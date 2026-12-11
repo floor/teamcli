@@ -97,7 +97,7 @@ import { ensureSeatLine, registerEnd, registerLaunch } from '../registry/sync.ts
 import { beginSession } from '../sessions/registry.ts';
 import { refreshAgentAddress, seatSocketDirs } from '../send/address.ts';
 import { seatSessionName, senderNameModeFor } from '../send/names.ts';
-import { teamIdOf } from '../registry/teams.ts';
+import { findTeams, teamIdOf } from '../registry/teams.ts';
 import { emptySession, mintSeatId, readState, carriedStartFolderProblem, keptStartFolder, recordedStartFolder, retireCarriedStartFolder, updateState, withLock, worktreeOf, type SeatState, type SessionState } from '../state.ts';
 import { approvalStanding, recordLedger, storePath, type Ceilings, type Standing } from '../store/store.ts';
 import { modelDiffers } from '../status/statusline.ts';
@@ -2067,14 +2067,116 @@ function copyTemplate(team: TeamFile, source: Seat): Seat | BuildRefusal {
  * copy starts now and has no nickname. A source that is a human's pane is refused:
  * nothing is launched over it.
  */
+function resolveCrossTeamLike(
+  like: string,
+  team: TeamFile,
+  home: string,
+): { template: Seat; donorTeam: TeamFile } | BuildRefusal {
+  const at = like.indexOf('@');
+  if (at <= 0 || at === like.length - 1 || like.indexOf('@', at + 1) !== -1) {
+    return { id: 'add.no-like', error: `--like must be <seat> or <seat>@<team>, not ${JSON.stringify(like)}` };
+  }
+  const seatName = like.slice(0, at);
+  const donorName = like.slice(at + 1);
+  if (team.entity === null || team.entity === '') {
+    return { id: 'add.no-like', error: `cannot copy from ${JSON.stringify(like)}: this team has no entity` };
+  }
+  const allMatches = (() => { try { return findTeams(home, donorName); } catch { return []; } })();
+  const mine = allMatches.filter((record) => record.entity === team.entity);
+  if (mine.length === 0) {
+    if (allMatches.length > 0) {
+      return { id: 'add.no-like', error: `team ${JSON.stringify(donorName)} belongs to another entity, not ${team.entity}` };
+    }
+    return { id: 'add.no-like', error: `no team ${JSON.stringify(donorName)} of entity ${team.entity} is registered on this machine` };
+  }
+  if (mine.length > 1) {
+    return { id: 'add.no-like', error: `${JSON.stringify(donorName)} names more than one team of entity ${team.entity} here` };
+  }
+  const donorRecord = mine[0]!;
+  let donorLoaded: ReturnType<typeof readTeamConfig>;
+  try {
+    donorLoaded = readTeamConfig(donorRecord.root, { home });
+  } catch {
+    return { id: 'add.no-like', error: `team ${JSON.stringify(donorName)} could not be read` };
+  }
+  if (!donorLoaded.ok || donorLoaded.team.entity !== team.entity) {
+    return { id: 'add.no-like', error: `team ${JSON.stringify(donorName)} could not be read for entity ${team.entity}` };
+  }
+  if (team.visibility === 'public' && donorLoaded.team.visibility === 'private') {
+    return { id: 'add.no-like', error: `cannot copy from private team ${JSON.stringify(donorName)} into public team ${team.project}` };
+  }
+  const source = donorLoaded.team.seats.find((item) => item.name === seatName);
+  if (!source) {
+    return { id: 'add.no-like', error: `team ${JSON.stringify(donorName)} has no seat ${JSON.stringify(seatName)}` };
+  }
+  if (source.human) {
+    return { id: 'add.human', error: `${like} is a human's pane: nothing is typed into it or launched over it; left as it is` };
+  }
+  const template = copyTemplate(donorLoaded.team, source);
+  if ('error' in template) return template;
+  if (namedResumeTarget(template.cli, template.launch) !== null) {
+    return { id: 'add.no-like', error: `${like}: the source launch pins a conversation; use a fresh launch line` };
+  }
+  return { template, donorTeam: donorLoaded.team };
+}
+
 function copiedSeat(
   name: string, like: string, current: string, team: TeamFile, home: string, fs: FsReader | undefined, place: string, root?: string,
 ): Built | BuildRefusal {
-  const source = team.seats.find((item) => item.name === like);
-  if (!source) return { id: 'add.no-like', error: `${place} has no seat ${JSON.stringify(like)}`, repair: declaringForm(name) };
   if (team.seats.some((item) => item.name === name)) {
     return { id: 'add.like-exists', error: `${place} already declares ${JSON.stringify(name)}; --like adds a copy under a new name` };
   }
+  if (like.includes('@')) {
+    const resolved = resolveCrossTeamLike(like, team, home);
+    if ('error' in resolved) return resolved;
+    const { template } = resolved;
+    const role = template.role && template.role !== 'orchestrator' && template.role !== 'coordinator' && template.role !== 'operator'
+      ? template.role
+      : defaultRoleForName(name);
+    const launch = template.cli === 'claude-code' ? withoutChannel(template.launch) : template.launch;
+    const dummySeat = {
+      name,
+      role,
+      cli: template.cli,
+      vendor: template.vendor,
+      model: template.model,
+      version: template.version,
+      display: template.display,
+      cwd: '.',
+      launch,
+    } as Seat;
+    const folder = planPresetSeatFolder(team, name, role, template.cli, root ?? '.', home, dummySeat);
+    if ('why' in folder) return { id: 'add.no-like', error: folder.why };
+    const edited = appendSeatStanza(current, {
+      name,
+      role,
+      cli: template.cli,
+      vendor: template.vendor,
+      model: template.model,
+      version: template.version,
+      display: template.display,
+      launch,
+      cwd: folder.cwd,
+      ...(template.launcher ? { launcher: template.launcher } : {}),
+      ...(template.effort ? { effort: template.effort } : {}),
+      ...(template.access ? { access: template.access } : {}),
+      ...(template.account ? { account: template.account } : {}),
+      ...(template.modelFrom ? { modelFrom: template.modelFrom } : {}),
+    });
+    const again = validateTeamFile(edited, { home, fs, root });
+    const copied = again.ok ? again.team.seats.find((item) => item.name === name) : undefined;
+    return {
+      name,
+      seat: copied ? { ...copied, stopped: false }
+        : { ...dummySeat, cwd: folder.cwd, cwdDefaulted: undefined, cwdOutside: undefined, stopped: false },
+      edited,
+      copiedFrom: like,
+      temporary: undefined,
+      ...(folder.worktree ? { presetWorktree: folder.worktree } : {}),
+    };
+  }
+  const source = team.seats.find((item) => item.name === like);
+  if (!source) return { id: 'add.no-like', error: `${place} has no seat ${JSON.stringify(like)}`, repair: declaringForm(name) };
   if (source.human) return { id: 'add.human', error: `${like} is a human's pane: nothing is typed into it or launched over it; left as it is` };
   const template = copyTemplate(team, source);
   if ('error' in template) return template;
@@ -2366,10 +2468,18 @@ function temporarySeat(
   values: Record<string, string>, current: string, approved: TeamFile, state: SessionState, agents: readonly HerdrAgent[],
   root: string, base: string | null, home: string, now: Date, place: string,
 ): Built | BuildRefusal {
-  const source = approved.seats.find((item) => item.name === values.like);
-  if (!source) return { id: 'add.no-like', error: `${place} has no seat ${JSON.stringify(values.like)}` };
-  const like = copyTemplate(approved, source);
-  if ('error' in like) return like;
+  let like: Seat;
+  if ((values.like ?? '').includes('@')) {
+    const resolved = resolveCrossTeamLike(values.like!, approved, home);
+    if ('error' in resolved) return resolved;
+    like = resolved.template;
+  } else {
+    const source = approved.seats.find((item) => item.name === values.like);
+    if (!source) return { id: 'add.no-like', error: `${place} has no seat ${JSON.stringify(values.like)}` };
+    const checked = copyTemplate(approved, source);
+    if ('error' in checked) return checked;
+    like = checked;
+  }
   const until = parseUntil(values.until ?? '');
   if (!until) return { id: 'add.until', error: '--until is result:<path> or merged:<branch>' };
   let own: boolean | undefined;
