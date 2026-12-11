@@ -123,7 +123,7 @@ const CMD_BOUNDARY = String.raw`(?:^|[;&|]\s*|\b(?:then|do|else|elif)\s+|\(\s*)`
 const POSITIONAL_REWRITE = new RegExp(
   `${CMD_BOUNDARY}(?:shift(?:\\s|$|[;&|])|set\\s+(?:-[A-Za-z]+\\s+)*--(?:\\s|$|[;&|])|(?:(?:local|typeset|declare|export|readonly)\\s+(?:-[A-Za-z]+\\s+)*)*argv(?:\\[[^\\]]*\\])?\\+?=)`,
 );
-const PREAMBLE_FORBIDDEN: ReadonlyArray<{ pattern: RegExp; rule: string }> = [
+const PASSTHROUGH_FORBIDDEN: ReadonlyArray<{ pattern: RegExp; rule: string }> = [
   { pattern: POSITIONAL_REWRITE, rule: 'preamble: rewrites positional args' },
   { pattern: new RegExp(`${CMD_BOUNDARY}eval(?:\\s|$|[;&|])`), rule: 'preamble: forbidden eval' },
   { pattern: new RegExp(`${CMD_BOUNDARY}source(?:\\s|$|[;&|])`), rule: 'preamble: forbidden source' },
@@ -132,9 +132,12 @@ const PREAMBLE_FORBIDDEN: ReadonlyArray<{ pattern: RegExp; rule: string }> = [
   { pattern: new RegExp(`${CMD_BOUNDARY}function(?:\\s|$|[;&|])`), rule: 'preamble: forbidden function' },
   { pattern: new RegExp(`${CMD_BOUNDARY}[A-Za-z_][A-Za-z0-9_.-]*\\s*\\(\\s*\\)`), rule: 'preamble: forbidden function definition' },
   { pattern: new RegExp(`${CMD_BOUNDARY}trap(?:\\s|$|[;&|])`), rule: 'preamble: forbidden trap' },
+  { pattern: new RegExp(`${CMD_BOUNDARY}exec(?:\\s|$|[;&|])`), rule: 'preamble: earlier exec' },
+];
+const PREAMBLE_FORBIDDEN: ReadonlyArray<{ pattern: RegExp; rule: string }> = [
+  ...PASSTHROUGH_FORBIDDEN,
   { pattern: new RegExp(`${CMD_BOUNDARY}setopt(?:\\s|$|[;&|])`), rule: 'preamble: forbidden setopt' },
   { pattern: new RegExp(`${CMD_BOUNDARY}unsetopt(?:\\s|$|[;&|])`), rule: 'preamble: forbidden unsetopt' },
-  { pattern: new RegExp(`${CMD_BOUNDARY}exec(?:\\s|$|[;&|])`), rule: 'preamble: earlier exec' },
   { pattern: new RegExp(`${CMD_BOUNDARY}(?:(?:local|typeset|declare|export|readonly)\\s+(?:-[A-Za-z]+\\s+)*)*args(?:\\[[^\\]]*\\])?\\+?=`), rule: 'preamble: forbidden args assignment' },
   { pattern: new RegExp(`${CMD_BOUNDARY}(?:(?:local|typeset|declare|export|readonly)\\s+(?:-[A-Za-z]+\\s+)*)*mcp_config(?:\\[[^\\]]*\\])?\\+?=`), rule: 'preamble: forbidden mcp_config assignment' },
 ];
@@ -204,8 +207,9 @@ function ownFlagsLineFailure(line: string): string | null {
   return null;
 }
 
-function preambleLineFailure(line: string): string | null {
-  for (const entry of PREAMBLE_FORBIDDEN) {
+function preambleLineFailure(line: string, kind: 'exec-args' | 'exec-claude' = 'exec-claude'): string | null {
+  const list = kind === 'exec-args' ? PASSTHROUGH_FORBIDDEN : PREAMBLE_FORBIDDEN;
+  for (const entry of list) {
     if (entry.pattern.test(line)) return entry.rule;
   }
   return null;
@@ -307,7 +311,7 @@ function wrapperPassthroughFailure(path: string, kind: 'exec-args' | 'exec-claud
   }
 
   for (let i = 0; i < lines.length - 1; i += 1) {
-    const fail = preambleLineFailure(lines[i]!);
+    const fail = preambleLineFailure(lines[i]!, kind);
     if (fail !== null) return fail;
   }
   if (POSITIONAL_REWRITE.test(last)) return 'rewrites positional args';
@@ -336,7 +340,7 @@ function wrapperPassthroughFailure(path: string, kind: 'exec-args' | 'exec-claud
         at += 2;
         continue;
       }
-      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(text)) {
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(text) && (kind !== 'exec-args' || !words[at]!.expands)) {
         at += 1;
         continue;
       }
