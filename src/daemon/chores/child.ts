@@ -1,3 +1,4 @@
+import { setPriority } from 'node:os';
 import { createChildSteps, traceChildStep, withChildRoot } from '../../diagnostics/child-steps.ts';
 // The chores child's own loop: one process per group of roots, started by the machine daemon
 // through a one-use token.
@@ -90,12 +91,29 @@ export type ServeChoresChildInput = {
    *  is the cache the fallback sweep fills; a test injects a quiet reading so its scene never
    *  depends on another test's files. */
   markerCacheStats?: () => ChoresMarkerCache;
+  /** Maximum roots allowed to run passes or presence concurrently in this child (default 2). */
+  maxConcurrent?: number;
+  /** Cap on per-root exponential backoff after slow or failing passes (default 60_000 ms). */
+  maxBackoffMs?: number;
   /** Ends the child on a terminate signal through the same stop path as a host frame, so the
    *  watches release their authority before the process leaves. The supervisor still forces a
    *  child that does not leave within its kill grace. The program entry sets this; a test does
    *  not, because a test process must not install handlers it cannot take back. */
   signals?: boolean;
 };
+
+/** Default nice level for background chores children so they yield CPU to interactive seats. */
+export const CHORES_NICE_PRIORITY = 10;
+
+/** Best-effort priority reduction for the chores child process. Never throws in restricted sandboxes. */
+export function lowerChoresPriority(apply: (pid: number, priority: number) => void = setPriority): boolean {
+  try {
+    apply(0, CHORES_NICE_PRIORITY);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** One root's watchdog: the seats it sees, the restart it starts, and the lead message it sends.
  *  The restart's promise is not awaited by the slice. */
@@ -318,12 +336,36 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
     return undefined;
   };
 
+  const maxConcurrent = Math.max(1, input.maxConcurrent ?? 2);
+  const maxBackoffMs = Math.max(config.beatMs, input.maxBackoffMs ?? 60_000);
+  const passSlowStreak = new Map<string, number>();
+  const passNextAllowedAt = new Map<string, number>();
+  const presenceSlowStreak = new Map<string, number>();
+  const presenceNextAllowedAt = new Map<string, number>();
+  const recordBackoff = (
+    root: string,
+    slowOrFailed: boolean,
+    streaks: Map<string, number>,
+    nextAt: Map<string, number>,
+  ): void => {
+    if (!slowOrFailed) {
+      streaks.delete(root);
+      nextAt.delete(root);
+      return;
+    }
+    const streak = Math.min((streaks.get(root) ?? 0) + 1, 4);
+    streaks.set(root, streak);
+    const delay = Math.min(config.beatMs * (1 << streak), maxBackoffMs);
+    nextAt.set(root, now().getTime() + delay);
+  };
+
   /** One root's slice: runs its pass, then reports it under that root alone, so a slow sibling
    *  never delays the report another root has already finished. */
   const runOne = (route: ChoresChildRoute, at: string): Promise<void> => (async (): Promise<void> => {
     const startedAt = now().getTime();
     const instant = new Date(at);
     let notes: string[];
+    let failed = false;
     try {
       notes = [...(await traceChildStep('fallback pass', () => pass({ route, at: instant, slices })))];
       // Lead decision 2026-11-11 05:53Z: display labels are optional and must not spend the
@@ -334,11 +376,13 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
     } catch (error) {
       // One root's failure is that root's own: the sibling roots still run, and the daemon log
       // names this one through the note list.
+      failed = true;
       const why = error instanceof Error ? error.message : String(error);
       notes = [`the pass failed: ${why}`];
     }
     // The row's own reading of this pass: what ran and how long it took on this child's clock.
     const ms = Math.max(0, now().getTime() - startedAt);
+    recordBackoff(route.root, failed || ms >= config.beatMs, passSlowStreak, passNextAllowedAt);
     if (!stopping) {
       write({ type: 'pass', passes: [{ root: route.root, at, notes, chore: PASS_CHORE, ms }] });
       if (firstPasses.delete(route.root)) {
@@ -354,6 +398,8 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
    *  route whose previous presence pass is still running. */
   const runPresence = (message: { id: string; root: string; at: string; readings: ChoresPresenceReading[] }): void => {
     if (stopping || presenceRuns.has(message.root)) return;
+    if (presenceRuns.size >= maxConcurrent) return;
+    if (now().getTime() < (presenceNextAllowedAt.get(message.root) ?? 0)) return;
     const at = new Date(message.at);
     if (Number.isNaN(at.getTime())) {
       write({
@@ -384,11 +430,13 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
       const startedAt = now().getTime();
       let proofs: ChoresPresenceProof[];
       let notes: string[];
+      let presenceFailed = false;
       try {
         const outcome = await presence.run(route, { at, readings: message.readings, slices });
         proofs = outcome.proofs;
         notes = outcome.notes;
       } catch (error) {
+        presenceFailed = true;
         // One root's presence failure is that root's own: the daemon still gets a proof row per
         // reading, and the log names the failure through the notes.
         const why = error instanceof Error ? error.message : String(error);
@@ -396,6 +444,8 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
         notes = [`the presence pass failed: ${why}`];
       }
       const ms = Math.max(0, now().getTime() - startedAt);
+      const slowThreshold = Math.max(1_000, Math.floor(config.beatMs / 2));
+      recordBackoff(route.root, presenceFailed || ms >= slowThreshold, presenceSlowStreak, presenceNextAllowedAt);
       if (!stopping) {
         write({ type: 'presence-result', id: message.id, root: message.root, at: message.at, proofs, notes, ms });
         // The bus replay is independent of the wake proof. Its own in-flight slot guards the
@@ -434,7 +484,7 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
     void (async (): Promise<void> => {
       try {
         while (!stopping) {
-          const route = eligible();
+          const route = running.size < maxConcurrent ? eligible() : undefined;
           if (route === undefined) {
             if (running.size === 0) break;
             await Promise.race([...running.values()]);
@@ -460,9 +510,11 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
   /** Asks for one pass per root that has none waiting, at this beat's instant. */
   const enqueue = (): void => {
     if (stopping) return;
-    const at = now().toISOString();
+    const nowMs = now().getTime();
+    const at = new Date(nowMs).toISOString();
     for (const route of config.routes) {
       if (running.has(route.root) || pending.has(route.root)) continue;
+      if (nowMs < (passNextAllowedAt.get(route.root) ?? 0)) continue;
       pending.set(route.root, at);
     }
     drain();
