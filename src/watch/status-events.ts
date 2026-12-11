@@ -887,8 +887,17 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     }
   }
 
+  function isTeamPaused(): boolean {
+    if (input.root === undefined) return false;
+    try {
+      return readState(join(input.root, '.agents')).pause !== undefined;
+    } catch {
+      return false;
+    }
+  }
+
   function teamIdleTick(atMs: number): void {
-    if (isTeamDown()) {
+    if (isTeamDown() || isTeamPaused()) {
       teamIdleEpisode = null;
       return;
     }
@@ -1447,6 +1456,8 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     const idleWindowMs = idleWindowMsFor(seatName);
     if (
       !stretch.emitted
+      && !isTeamDown()
+      && !isTeamPaused()
       && !isLead
       && !seat.parked
       && !seat.stopped
@@ -1488,6 +1499,11 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     if (isTeamDown()) {
       states.clear();
       quietSince.clear();
+      teamIdleEpisode = null;
+      return [];
+    }
+    if (isTeamPaused()) {
+      for (const state of states.values()) delete state.idleStretch;
       teamIdleEpisode = null;
       return [];
     }

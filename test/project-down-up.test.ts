@@ -359,6 +359,49 @@ describe('project grand orchestrator down/up, idle suppression, remote up timeou
     expect(emittedAfterUp.filter((e) => e.input.kind === 'seat.idle').length).toBe(1);
   });
 
+  test('a paused team raises no team-idle or seat.idle alarms on the next idle pass', async () => {
+    const dir = tempDir('proj-paused-idle-');
+    const home = join(dir, 'home');
+    mkdirSync(home, { recursive: true });
+    // Register entity head so teamIdleTick has a target to notify if not suppressed.
+    makeTeam(dir, home, 'acme', ['chief']);
+    const root = makeTeam(dir, home, 'alpha-api', ['lead', 'builder'], { projectId: projectIdOf('alpha'), lifecycle: 'running' });
+    const text = `format: 1\nproject: alpha-api\nentity: acme\ncoordinator: lead\noperator: lead\nsession: alpha-api\nworkspace:\n  mode: shared\ntrust:\n  - ${root}\nseats:\n  - role: coordinator\n    name: lead\n    cli: codex\n    vendor: test\n    model: Test\n    version: "1"\n    launch: codex\n  - role: implementer\n    name: builder\n    cli: codex\n    vendor: test\n    model: Test\n    version: "1"\n    launch: codex\n`;
+    const parsed = validateTeamFile(text, { home, root });
+    if (!parsed.ok) throw new Error(parsed.errors.map((e) => e.message).join('; '));
+
+    let t = NOW.getTime();
+    const climbs: string[] = [];
+    const events = createSeatStatusEngine({
+      session: 'alpha-api',
+      team: parsed.team,
+      home,
+      root,
+      now: () => t,
+      idleThresholdSeconds: 60,
+      hasAssignedWork: () => true,
+      deliverClimb: (climb) => {
+        climbs.push(`${climb.id}:${climb.text}`);
+        return true;
+      },
+    });
+
+    // Observe all automated seats idle while running.
+    await events.observe('lead', 'idle', t);
+    await events.observe('builder', 'idle', t);
+
+    // Pause the team (as `team pause` writes `state.pause` in team.state.json).
+    updateState(join(root, '.agents'), (state) => {
+      state.pause = { by: 'grand', at: new Date(t + 1000).toISOString(), stops: [] };
+    });
+
+    // Advance past both seat-idle and team-idle thresholds — neither may fire while paused.
+    t += 30 * 60 * 1000;
+    const emittedWhilePaused = events.tickSync(t);
+    expect(emittedWhilePaused.filter((e) => e.input.kind === 'seat.idle')).toEqual([]);
+    expect(climbs.filter((c) => c.startsWith('evt-team-idle-'))).toEqual([]);
+  });
+
   test('remote up timeout exceeds 60 s and remote up reports how it ended', async () => {
     expect(REMOTE_UP_TIMEOUT_MS).toBeGreaterThan(60_000);
     expect(remoteMainTimeoutMs(['team-up', '--entity', 'acme'])).toBe(REMOTE_UP_TIMEOUT_MS);
