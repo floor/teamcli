@@ -16,6 +16,7 @@ import { readLaunchedTeam } from '../file/team-text.ts';
 import { launchedTeamFile } from '../file/launched-file.ts';
 import { addressedTeam } from '../registry/binding.ts';
 import type { Problem, TeamFile } from '../file/types.ts';
+import { agentList, type HerdrAgent } from '../herdr.ts';
 import type { Command, Io } from '../io.ts';
 import { logLine } from '../log.ts';
 import { contextLine, displayPath, formatTable, hasJsonFlag, pluralCount, refuse, renderNotes, writeJson } from '../output/index.ts';
@@ -36,6 +37,8 @@ export type WorktreeSources = {
   // One `workspace.setup` command, in the new worktree. Absent: `sh -c` there. The status is
   // the command's own: zero ran, anything else stops the list.
   setup?(cwd: string, command: string): number;
+  /** Live herdr agents for checking whether a seat owning a worktree is still running. */
+  agents?(session: string): HerdrAgent[] | null;
 };
 
 export const realSources: WorktreeSources = {
@@ -296,7 +299,7 @@ function listWorktrees(io: Io, json: boolean, team: TeamFile, root: string, dir:
       session,
       notice: null,
       worktrees: rows.map((row) => ({
-        task: row.task,
+        task: seatWorktreeName(row.task, row.seat),
         branch: row.branch,
         path: row.path,
         session: row.session,
@@ -309,7 +312,7 @@ function listWorktrees(io: Io, json: boolean, team: TeamFile, root: string, dir:
   } else {
     const table = formatTable({
       headers: ['TASK', 'BRANCH', 'PATH'],
-      rows: rows.map((row) => [row.task, row.branch, displayPath(row.exists ? row.path : `${row.path} (gone)`, home)]),
+      rows: rows.map((row) => [seatWorktreeName(row.task, row.seat), row.branch, displayPath(row.exists ? row.path : `${row.path} (gone)`, home)]),
     });
     io.stdout(`${contextLine(team.project, session)}\n${table}${renderNotes([limit], { home }).join('\n')}\n${pluralCount(rows.length, 'worktree')}\n`);
   }
@@ -536,7 +539,7 @@ export function removeWorktree(
     return 1;
   }
   let refused: { id: string; message: string } | null = null;
-  const removal = (): false | { gone: boolean; branch: string; path: string } => {
+  const removal = (): false | { gone: boolean; branch: string; path: string; displayTask: string } => {
     const state = readState(dir);
     const found = findWorktree(state, task, session);
     if (!found) {
@@ -550,20 +553,26 @@ export function removeWorktree(
       };
       return false;
     }
-    const occupant = seatInTask(state, task);
+    const record = found.record;
+    const key = found.key;
+    const displayTask = seatWorktreeName(key, record.seat);
+    const occupant = seatInTask(state, key);
     if (occupant) {
       refused = { id: 'worktree.occupied', message: `seat ${occupant} is recorded in this worktree; team remove ${occupant} first` };
       return false;
     }
-    const record = found.record;
+    if (record.seat !== undefined && seatIsRunning(state, session, record.seat, sources.agents)) {
+      refused = { id: 'worktree.occupied', message: `seat ${record.seat} is running in this worktree; run \`team remove ${record.seat}\` first` };
+      return false;
+    }
     const absolute = resolve(root, record.path);
     if (!existsSync(absolute)) {
       if (!dry) {
         git(root, ['worktree', 'prune']);
-        delete found.session.worktrees[task];
+        delete found.session.worktrees[key];
         writeAtomic(join(dir, STATE_FILE), `${JSON.stringify(state, null, 2)}\n`);
       }
-      return { gone: true, branch: record.branch, path: record.path };
+      return { gone: true, branch: record.branch, path: record.path, displayTask };
     }
     const porcelain = worktreeStatus(absolute);
     if (porcelain.code !== 0) {
@@ -575,7 +584,8 @@ export function removeWorktree(
       refused = { id: 'worktree.dirty', message: `uncommitted or untracked files:\n${list(dirty)}` };
       return false;
     }
-    const expectedFolder = team.workspace.path ? fillPattern(team.workspace.path, { repo: team.project, task }) : null;
+    const isSeatWorktree = record.seat !== undefined && (key === `seat-${record.seat}` || key === record.seat);
+    const expectedFolder = !isSeatWorktree && team.workspace.path ? fillPattern(team.workspace.path, { repo: team.project, task: key }) : null;
     if (expectedFolder && absolute !== resolve(root, expectedFolder)) {
       refused = {
         id: 'worktree.remove-failed',
@@ -609,16 +619,16 @@ export function removeWorktree(
         refused = { id: 'worktree.remove-failed', message: `the worktree ${problem}; nothing was removed` };
         return false;
       }
-      return { gone: false, branch: real, path: record.path };
+      return { gone: false, branch: real, path: record.path, displayTask };
     }
     const gone = git(root, ['worktree', 'remove', absolute]);
     if (gone.code !== 0) {
       refused = { id: 'worktree.remove-failed', message: `the worktree was not removed: ${firstLine(gone.stderr || gone.stdout)}` };
       return false;
     }
-    delete found.session.worktrees[task];
+    delete found.session.worktrees[key];
     writeAtomic(join(dir, STATE_FILE), `${JSON.stringify(state, null, 2)}\n`);
-    return { gone: false, branch: real, path: record.path };
+    return { gone: false, branch: real, path: record.path, displayTask };
   };
   const removed = dry ? removal() : withLock(dir, removal);
   if (refused || removed === false) {
@@ -634,25 +644,26 @@ export function removeWorktree(
     // exit: worktree.remove-failed
     return 1;
   }
+  const shownTask = removed.displayTask;
   if (dry) {
     const plan = removed.gone
-      ? `would remove the record of ${task}; its folder is already gone. Would keep branch ${removed.branch}.`
-      : `would remove ${task} at ${removed.path}; would keep branch ${removed.branch}. Ignored files would be deleted with the worktree.`;
-    action(io, json, team, session, 'dry-run', plan, 'remove', task, removed.branch, removed.path);
+      ? `would remove the record of ${shownTask}; its folder is already gone. Would keep branch ${removed.branch}.`
+      : `would remove ${shownTask} at ${removed.path}; would keep branch ${removed.branch}. Ignored files would be deleted with the worktree.`;
+    action(io, json, team, session, 'dry-run', plan, 'remove', shownTask, removed.branch, removed.path);
     // exit: worktree.removal-dry-run
     return 0;
   }
   if (removed.gone) {
-    logLine(dir, 'worktree remove', who, `removed the record of ${task}; its folder was already gone`, sources.now());
+    logLine(dir, 'worktree remove', who, `removed the record of ${shownTask}; its folder was already gone`, sources.now());
     action(io, json, team, session, 'record-gone',
-      `removed the record of ${task}; its folder was already gone. No branch was deleted.`,
-      'remove', task, removed.branch, removed.path);
+      `removed the record of ${shownTask}; its folder was already gone. No branch was deleted.`,
+      'remove', shownTask, removed.branch, removed.path);
     // exit: worktree.record-gone
     return 0;
   }
-  logLine(dir, 'worktree remove', who, `removed ${task}; kept branch ${removed.branch}`, sources.now());
-  action(io, json, team, session, 'removed', `removed ${task}; the branch ${removed.branch} is kept`,
-    'remove', task, removed.branch, removed.path);
+  logLine(dir, 'worktree remove', who, `removed ${shownTask}; kept branch ${removed.branch}`, sources.now());
+  action(io, json, team, session, 'removed', `removed ${shownTask}; the branch ${removed.branch} is kept`,
+    'remove', shownTask, removed.branch, removed.path);
   // exit: worktree.removed
   return 0;
 }
@@ -795,22 +806,61 @@ function worktreeRows(
   return rows;
 }
 
+function seatWorktreeName(task: string, seat?: string): string {
+  return seat !== undefined && task === `seat-${seat}` ? seat : task;
+}
+
 function worktreeRow(row: { task: string; session: string; seat?: string; path: string; exists: boolean }): string {
+  const shown = seatWorktreeName(row.task, row.seat);
   const seat = row.seat ? ` seat ${row.seat}` : '';
-  const folder = row.exists ? 'folder exists' : `folder gone; team worktree remove ${row.task}`;
-  return `${row.task} session ${row.session}${seat} ${row.path} ${folder}`;
+  const folder = row.exists ? 'folder exists' : `folder gone; team worktree remove ${shown}`;
+  return `${shown} session ${row.session}${seat} ${row.path} ${folder}`;
+}
+
+function matchWorktreeEntry(
+  worktrees: Record<string, { path: string; branch: string; seat?: string }>,
+  query: string,
+): { key: string; record: { path: string; branch: string; seat?: string } } | null {
+  if (worktrees[query]) return { key: query, record: worktrees[query]! };
+  const seatKey = `seat-${query}`;
+  if (worktrees[seatKey]) return { key: seatKey, record: worktrees[seatKey]! };
+  for (const [key, work] of Object.entries(worktrees)) {
+    if (work.seat === query) return { key, record: work };
+  }
+  return null;
+}
+
+/** Find a seat's own worktree record in a session (readable under either `<seat>` or `seat-<seat>`). */
+export function findSeatWorktree(
+  state: State, seat: string, sessionName: string,
+): { key: string; record: { path: string; branch: string; seat?: string } } | null {
+  const recorded = state.sessions[sessionName];
+  if (!recorded) return null;
+  const hit = matchWorktreeEntry(recorded.worktrees, seat);
+  if (hit === null) return null;
+  if (hit.record.seat === seat || hit.key === `seat-${seat}`) return hit;
+  return null;
+}
+
+function seatIsRunning(
+  state: State, session: string, seat: string, agentsFn?: (session: string) => HerdrAgent[] | null,
+): boolean {
+  const live = (agentsFn ?? agentList)(session);
+  if (live !== null && live.some((agent) => agent.name === seat)) return true;
+  const recorded = state.sessions[session]?.seats[seat];
+  return recorded !== undefined && recorded.pane !== undefined;
 }
 
 // The record in the session this call is for. A record that lives only in another session is
 // reported, not removed: `--session` chooses, and one call never clears two.
 function findWorktree(state: State, task: string, sessionName: string) {
   const recorded = state.sessions[sessionName];
-  const record = recorded?.worktrees[task];
-  if (record && recorded) return { elsewhere: [] as string[], session: recorded, record };
+  const hit = recorded ? matchWorktreeEntry(recorded.worktrees, task) : null;
+  if (hit && recorded) return { key: hit.key, elsewhere: [] as string[], session: recorded, record: hit.record };
   const elsewhere = Object.entries(state.sessions)
-    .filter(([name, session]) => name !== sessionName && session.worktrees[task])
+    .filter(([name, session]) => name !== sessionName && matchWorktreeEntry(session.worktrees, task) !== null)
     .map(([name]) => name);
-  if (elsewhere.length) return { elsewhere, session: recorded ?? emptySession(), record: undefined };
+  if (elsewhere.length) return { key: task, elsewhere, session: recorded ?? emptySession(), record: undefined };
   return null;
 }
 
