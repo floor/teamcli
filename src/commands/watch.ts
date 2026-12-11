@@ -153,9 +153,9 @@ import {
   type StatusWaitResult,
   type StatusWaitSeat,
   type StatusClimb,
-  climbUnreadLead,
   keepSeatNoticeRemote,
 } from '../watch/status-events.ts';
+import { deliverStreamAlarm } from '../watch/state-stream.ts';
 import { mailTreeIn, seatMailDirIn } from '../queue/mail-tree.ts';
 import { floorState } from '../queue/floor.ts';
 
@@ -1967,7 +1967,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             if (report.to !== 'entity') continue;
             const isTrust = report.key.startsWith('trust:');
             const seatName = report.key.replace(/^(?:rate-limit|trust):/, '').replace(/:entity$/, '');
-            climbUnreadLead({
+            statusEngine?.observeBlockingReport(seatName, isTrust ? 'trust' : 'rate limit', report.text, sources.now().getTime());
+            deliverStreamAlarm({
               home: sources.home,
               root,
               project: team.project,

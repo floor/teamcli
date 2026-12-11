@@ -109,7 +109,7 @@ import { DELIVERY_LEGS } from '../settings/inherit.ts';
 import { messageKeyState } from '../store/keys.ts';
 import { MailPass, STUCK_MARKER } from './mail-pass.ts';
 import { notePassScreen, passPaneProcesses, passPaneScreen, passPaneScreenAsync, passPaneStatus, type RetryScene } from './retry.ts';
-import { climbUnreadLead } from './status-events.ts';
+import { deliverStreamAlarm } from './state-stream.ts';
 import { attemptGate, incarnationOf, prepareAttemptAs, sentWakeLines, tokenText, type GateOutcome } from '../queue/wake-attempt.ts';
 import { deactivate, floorPass } from '../queue/floor.ts';
 import { clearStranded, noteReachedPointer, noteStrandedPointer, strandedSeats } from '../queue/stranded.ts';
@@ -866,7 +866,7 @@ export function noteLeadEpisode(
   const home = scene.home;
   if (home === undefined) return;
   try {
-    climbUnreadLead({
+    deliverStreamAlarm({
       home,
       root: scene.root,
       project: scene.team.project,
@@ -1293,7 +1293,7 @@ async function tendChannelLiveness(scene: RetryScene, seat: Seat, key: KeyObject
     const lead = scene.team.orchestrator;
     let told = true;
     if (seat.name === lead) {
-      climbUnreadLead({
+      deliverStreamAlarm({
         home, root: scene.root, project: scene.team.project, seat: seat.name,
         episode: `channel${createHash('sha256').update(step.id).digest('hex').slice(0, 24)}`,
         why: body, at: scene.now.toISOString(),
@@ -1327,7 +1327,7 @@ function tellFloorDark(scene: RetryScene, home: string, body: string, activatedA
       const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
       writeRuntimeNotice({ home, root: scene.root, session: scene.session, lead, id, body, at });
     }
-    climbUnreadLead({
+    deliverStreamAlarm({
       home, root: scene.root, project: scene.team.project, seat: lead === '' ? 'team' : lead,
       episode: hex.slice(0, 24), why: body, at, idPrefix: 'evt-floor-dark',
       ...(scene.deliverClimb === undefined ? {} : { deliver: scene.deliverClimb }),
