@@ -148,21 +148,21 @@ describe('the codex daemon policy lands beside the permission options', () => {
 });
 
 describe('other profiles pair each default flag with its own value', () => {
-  test('cursor keeps an explicit --sandbox value and adds only --force', () => {
+  test('cursor keeps an explicit --sandbox value and adds --trust and --force', () => {
     expect(launched(cursor, 'cursor-agent --sandbox=enabled')).toBe(
-      'AGENT_UNATTENDED=1 cursor-agent --sandbox=enabled --force',
+      'AGENT_UNATTENDED=1 cursor-agent --sandbox=enabled --trust --force',
     );
   });
 
-  test('cursor keeps an explicit --force and adds the --sandbox pair', () => {
+  test('cursor keeps an explicit --force and adds --trust and the --sandbox pair', () => {
     expect(launched(cursor, 'cursor-agent --force')).toBe(
-      'AGENT_UNATTENDED=1 cursor-agent --force --sandbox disabled',
+      'AGENT_UNATTENDED=1 cursor-agent --force --trust --sandbox disabled',
     );
   });
 
-  test('cursor with both explicit adds nothing', () => {
-    expect(launched(cursor, 'cursor-agent --force --sandbox enabled')).toBe(
-      'AGENT_UNATTENDED=1 cursor-agent --force --sandbox enabled',
+  test('cursor with --trust, --force, and --sandbox explicit adds nothing', () => {
+    expect(launched(cursor, 'cursor-agent --trust --force --sandbox enabled')).toBe(
+      'AGENT_UNATTENDED=1 cursor-agent --trust --force --sandbox enabled',
     );
   });
 
