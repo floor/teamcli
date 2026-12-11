@@ -177,14 +177,16 @@ test('provable wrappers with exec env passthrough and absolute script paths also
   expect(result.command).toContain(`${FLAG} server:team-inbox`);
 });
 
-test('unprovable wrappers stay refused and never leak script contents', () => {
-  const cases: Array<{ name: string; scripts: Parameters<typeof makeWorld>[0] }> = [
+test('unprovable wrappers stay refused with script + rule name and never leak script contents', () => {
+  const cases: Array<{ name: string; expected: string; scripts: Parameters<typeof makeWorld>[0] }> = [
     {
       name: 'missing scripts',
+      expected: 'as-account.sh: missing or unreadable',
       scripts: {},
     },
     {
       name: 'symlinked account wrapper',
+      expected: 'as-account.sh: symlink',
       scripts: {
         account: `#!/bin/zsh\nexport SECRET=${SENTINEL}\nexec "$@"\n`,
         provider: '#!/bin/zsh\nexec claude "$@"\n',
@@ -193,6 +195,7 @@ test('unprovable wrappers stay refused and never leak script contents', () => {
     },
     {
       name: 'symlinked provider wrapper',
+      expected: 'claude-deepseek.sh: symlink',
       scripts: {
         account: '#!/bin/zsh\nexec "$@"\n',
         provider: `#!/bin/zsh\nexport SECRET=${SENTINEL}\nexec claude "$@"\n`,
@@ -201,6 +204,7 @@ test('unprovable wrappers stay refused and never leak script contents', () => {
     },
     {
       name: 'provider drops "$@"',
+      expected: 'claude-deepseek.sh: final line does not end in "$@',
       scripts: {
         account: '#!/bin/zsh\nexec "$@"\n',
         provider: `#!/bin/zsh\nexport SECRET=${SENTINEL}\nexec claude --dangerously-skip-permissions\n`,
@@ -208,6 +212,7 @@ test('unprovable wrappers stay refused and never leak script contents', () => {
     },
     {
       name: 'provider rewrites positional args with shift',
+      expected: 'claude-deepseek.sh: rewrites positional args',
       scripts: {
         account: '#!/bin/zsh\nexec "$@"\n',
         provider: '#!/bin/zsh\nshift\nexec claude "$@"\n',
@@ -215,6 +220,7 @@ test('unprovable wrappers stay refused and never leak script contents', () => {
     },
     {
       name: 'provider rewrites positional args with set --',
+      expected: 'claude-deepseek.sh: rewrites positional args',
       scripts: {
         account: '#!/bin/zsh\nexec "$@"\n',
         provider: '#!/bin/zsh\nset -- --model other\nexec claude "$@"\n',
@@ -222,6 +228,7 @@ test('unprovable wrappers stay refused and never leak script contents', () => {
     },
     {
       name: 'account wrapper rewrites positional args with shift',
+      expected: 'as-account.sh: rewrites positional args',
       scripts: {
         account: '#!/bin/zsh\nshift\nexec "$@"\n',
         provider: '#!/bin/zsh\nexec claude "$@"\n',
@@ -229,6 +236,7 @@ test('unprovable wrappers stay refused and never leak script contents', () => {
     },
     {
       name: 'provider has an earlier exec branch',
+      expected: 'claude-deepseek.sh: earlier exec',
       scripts: {
         account: '#!/bin/zsh\nexec "$@"\n',
         provider: '#!/bin/zsh\nif true; then exec claude; fi\nexec claude "$@"\n',
@@ -236,6 +244,7 @@ test('unprovable wrappers stay refused and never leak script contents', () => {
     },
     {
       name: 'provider execs a non-claude binary',
+      expected: 'claude-deepseek.sh: final exec target is not claude',
       scripts: {
         account: '#!/bin/zsh\nexec "$@"\n',
         provider: '#!/bin/zsh\nexec other-cli "$@"\n',
@@ -243,6 +252,7 @@ test('unprovable wrappers stay refused and never leak script contents', () => {
     },
     {
       name: 'provider puts -- delimiter before "$@"',
+      expected: 'claude-deepseek.sh: delimiter "--" before "$@"',
       scripts: {
         account: '#!/bin/zsh\nexec "$@"\n',
         provider: '#!/bin/zsh\nexec claude -- "$@"\n',
@@ -250,6 +260,7 @@ test('unprovable wrappers stay refused and never leak script contents', () => {
     },
     {
       name: 'provider overrides development-channels flag',
+      expected: 'claude-deepseek.sh: sets development-channels flag',
       scripts: {
         account: '#!/bin/zsh\nexec "$@"\n',
         provider: `#!/bin/zsh\nexec claude ${FLAG}=server:other "$@"\n`,
@@ -257,6 +268,7 @@ test('unprovable wrappers stay refused and never leak script contents', () => {
     },
     {
       name: 'provider has shell operator on final exec line',
+      expected: 'claude-deepseek.sh: unquoted operator',
       scripts: {
         account: '#!/bin/zsh\nexec "$@"\n',
         provider: '#!/bin/zsh\nexec claude "$@" || true\n',
@@ -264,13 +276,23 @@ test('unprovable wrappers stay refused and never leak script contents', () => {
     },
     {
       name: 'account wrapper runs without exec',
+      expected: 'as-account.sh: final line does not start with exec',
       scripts: {
         account: '#!/bin/zsh\n"$@"\n',
         provider: '#!/bin/zsh\nexec claude "$@"\n',
       },
     },
     {
+      name: 'provider passes expansion to an unknown flag',
+      expected: 'claude-deepseek.sh: unknown flag --custom-flag',
+      scripts: {
+        account: '#!/bin/zsh\nexec "$@"\n',
+        provider: `#!/bin/zsh\nexport SECRET=${SENTINEL}\nexec claude --custom-flag "$SECRET" "$@"\n`,
+      },
+    },
+    {
       name: 'oversized script exceeds static inspection bound',
+      expected: 'claude-deepseek.sh: too large',
       scripts: {
         account: '#!/bin/zsh\nexec "$@"\n',
         provider: `#!/bin/zsh\n# ${'x'.repeat(20_000)}\nexec claude "$@"\n`,
@@ -283,6 +305,7 @@ test('unprovable wrappers stay refused and never leak script contents', () => {
     const seat = w.team.seats.find((s) => s.name === 'worker')!;
     const fallback = channelLaunchFallback(w.team, seat, w.root, w.home);
     expect(fallback, tc.name).toContain('shipped Claude Code provider launcher');
+    expect(fallback, tc.name).toContain(tc.expected);
     expect(fallback, tc.name).not.toContain(SENTINEL);
   }
 });
