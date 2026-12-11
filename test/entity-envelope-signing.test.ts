@@ -125,7 +125,7 @@ function syntheticThreeTeamEntity() {
 describe('team envelope sign --entity (P1.3b)', () => {
   test('dry-run lists all 3 teams, their standing, invalid reasons, protected seats, and limits without writing', async () => {
     const { home, ownerSeatStore, alpha, beta, gamma } = syntheticThreeTeamEntity();
-    const io = testIo(alpha.root, { kind: 'seat', name: 'lead', pane: 'w1:p1', session: 'alpha' });
+    const io = testIo(alpha.root, { kind: 'seat', name: 'lead', pane: 'pane-1', session: 'alpha' });
     const code = await runEnvelope(['sign', '--entity', 'demo', '--dry-run'], io, {
       home,
       now: () => NOW,
@@ -146,7 +146,7 @@ describe('team envelope sign --entity (P1.3b)', () => {
 
   test('one owner card (--request -> approve -> --approval) signs all 3 teams as Format 3 and refuses replay', async () => {
     const { home, ownerSeatStore, alpha, beta, gamma } = syntheticThreeTeamEntity();
-    const lead = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: 'alpha' };
+    const lead = { kind: 'seat' as const, name: 'lead', pane: 'pane-1', session: 'alpha' };
 
     const reqIo = testIo(alpha.root, lead);
     expect(
@@ -209,7 +209,7 @@ describe('team envelope sign --entity (P1.3b)', () => {
 
   test('a team whose envelope changed between --request and --approval is refused while unchanged teams still apply', async () => {
     const { home, ownerSeatStore, alpha, beta, gamma } = syntheticThreeTeamEntity();
-    const lead = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: 'alpha' };
+    const lead = { kind: 'seat' as const, name: 'lead', pane: 'pane-1', session: 'alpha' };
 
     const reqIo = testIo(alpha.root, lead);
     expect(
@@ -250,7 +250,7 @@ describe('team envelope sign --entity (P1.3b)', () => {
 
   test('owner approval card for team-envelope-sign shows team count and each team cover, never no permission change', async () => {
     const { home, ownerSeatStore, alpha } = syntheticThreeTeamEntity();
-    const lead = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: 'alpha' };
+    const lead = { kind: 'seat' as const, name: 'lead', pane: 'pane-1', session: 'alpha' };
 
     const reqIo = testIo(alpha.root, lead);
     expect(
@@ -357,7 +357,7 @@ describe('team envelope sign --entity (P1.3b)', () => {
 
   test('drifted Format 3 team is included in --request with both old and new envelope hashes on the card and re-signs cleanly', async () => {
     const { home, ownerSeatStore, alpha } = syntheticThreeTeamEntity();
-    const lead = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: 'alpha' };
+    const lead = { kind: 'seat' as const, name: 'lead', pane: 'pane-1', session: 'alpha' };
 
     // First sign all 3 teams as Format 3.
     const req1Io = testIo(alpha.root, lead);

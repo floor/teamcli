@@ -85,7 +85,7 @@ seats:
         [SESSION]: {
           worktrees: {},
           seats: {
-            lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1' },
+            lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1' },
           },
         },
       },
@@ -153,7 +153,7 @@ function makeAddSources(home: string): AddSources {
     home,
     now: () => NOW,
     sessionState: () => 'running',
-    agents: () => [{ name: 'lead', agent: 'claude', cwd: '.', pane: 'w1:p1', workspace: 'w1', status: 'idle' }],
+    agents: () => [{ name: 'lead', agent: 'claude', cwd: '.', pane: 'pane-1', workspace: 'w1', status: 'idle' }],
     workspaces: () => [{ id: 'w1', label: 'lead' }],
     launch: {
       startServer: () => true,
@@ -193,7 +193,7 @@ function makeAddSources(home: string): AddSources {
   } as unknown as AddSources;
 }
 
-const leadCaller = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: SESSION };
+const leadCaller = { kind: 'seat' as const, name: 'lead', pane: 'pane-1', session: SESSION };
 
 describe('team add --preset and --recipe (P1.5 Commit 2)', () => {
   test('placed lead adds a seat on another lab via --preset vibe --dry-run inside Format 3 envelope', async () => {
@@ -310,8 +310,8 @@ describe('team add --preset and --recipe (P1.5 Commit 2)', () => {
       now: () => NOW,
       sources: {
         agents: () => [
-          { name: 'lead', agent: 'claude', cwd: root, pane: 'w1:p1', workspace: 'w1', status: 'idle' },
-          { name: 'builder-1', agent: 'claude', cwd: root, pane: 'w2:p1', workspace: 'w2', status: 'idle' },
+          { name: 'lead', agent: 'claude', cwd: root, pane: 'pane-1', workspace: 'w1', status: 'idle' },
+          { name: 'builder-1', agent: 'claude', cwd: root, pane: 'pane-2', workspace: 'w2', status: 'idle' },
         ],
       } as never,
     });

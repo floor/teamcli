@@ -93,10 +93,10 @@ seats:
         [SESSION]: {
           worktrees: {},
           seats: {
-            lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1' },
-            'owner-pane': { stage: 'ready', pane: 'w2:p1', workspace: 'w2' },
-            worker: { stage: 'ready', pane: 'w3:p1', workspace: 'w3' },
-            'worker-2': { stage: 'ready', pane: 'w4:p1', workspace: 'w4' },
+            lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1' },
+            'owner-pane': { stage: 'ready', pane: 'pane-2', workspace: 'w2' },
+            worker: { stage: 'ready', pane: 'pane-3', workspace: 'w3' },
+            'worker-2': { stage: 'ready', pane: 'pane-4', workspace: 'w4' },
           },
         },
       },
@@ -116,10 +116,10 @@ function makeRemoveSources(home: string) {
     alive: () => true,
     status: () => null,
     agents: () => [
-      { name: 'lead', agent: 'claude', cwd: '.', pane: 'w1:p1', workspace: 'w1', status: 'idle' },
-      { name: 'owner-pane', agent: 'claude', cwd: '.', pane: 'w2:p1', workspace: 'w2', status: 'idle' },
-      { name: 'worker', agent: 'claude', cwd: '.', pane: 'w3:p1', workspace: 'w3', status: 'busy' },
-      { name: 'worker-2', agent: 'claude', cwd: '.', pane: 'w4:p1', workspace: 'w4', status: 'idle' },
+      { name: 'lead', agent: 'claude', cwd: '.', pane: 'pane-1', workspace: 'w1', status: 'idle' },
+      { name: 'owner-pane', agent: 'claude', cwd: '.', pane: 'pane-2', workspace: 'w2', status: 'idle' },
+      { name: 'worker', agent: 'claude', cwd: '.', pane: 'pane-3', workspace: 'w3', status: 'busy' },
+      { name: 'worker-2', agent: 'claude', cwd: '.', pane: 'pane-4', workspace: 'w4', status: 'idle' },
     ],
     screen: () => ({ kind: 'working' }),
     screenText: () => '',
@@ -128,7 +128,7 @@ function makeRemoveSources(home: string) {
       typeText: (_s, _p, line) => { typed.push(line); return true; },
       sendKey: () => true,
       pressEnter: () => true,
-      agentPanes: () => ['w3:p1'],
+      agentPanes: () => ['pane-3'],
       closeWorkspace: (_s, ws) => { closed.push(ws); return true; },
       stopSession: () => false,
       deleteSession: () => false,
@@ -140,8 +140,8 @@ function makeRemoveSources(home: string) {
   return { sources, closed, typed };
 }
 
-const leadCaller = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: SESSION };
-const workerCaller = { kind: 'seat' as const, name: 'worker-2', pane: 'w4:p1', session: SESSION };
+const leadCaller = { kind: 'seat' as const, name: 'lead', pane: 'pane-1', session: SESSION };
+const workerCaller = { kind: 'seat' as const, name: 'worker-2', pane: 'pane-4', session: SESSION };
 
 describe('Lead --abandon on own team non-owner seats (P1.4)', () => {
   test('placed lead can abandon a stuck non-owner, non-orchestrator seat on its own team', async () => {
@@ -202,7 +202,7 @@ describe('Lead --abandon on own team non-owner seats (P1.4)', () => {
       home,
       now: () => NOW,
       sessionRunning: () => true,
-      agents: () => [{ name: 'lead', agent: 'claude', cwd: '.', pane: 'w1:p1', workspace: 'w1', status: 'idle' }],
+      agents: () => [{ name: 'lead', agent: 'claude', cwd: '.', pane: 'pane-1', workspace: 'w1', status: 'idle' }],
       alive: () => true,
       screen: () => ({ kind: 'idle' }),
       screenText: () => '',
@@ -240,10 +240,10 @@ describe('Lead --abandon on own team non-owner seats (P1.4)', () => {
       screenText: () => CLAUDE_IDLE,
       foreground: () => ['claude'],
       agents: () => [
-        { name: 'lead', agent: 'claude', cwd: root, pane: 'w1:p1', workspace: 'w1', status: 'idle' },
-        { name: 'owner-pane', agent: 'claude', cwd: root, pane: 'w2:p1', workspace: 'w2', status: 'idle' },
-        { name: 'worker', agent: 'claude', cwd: root, pane: 'w3:p1', workspace: 'w3', status: 'blocked' },
-        { name: 'worker-2', agent: 'claude', cwd: root, pane: 'w4:p1', workspace: 'w4', status: 'idle' },
+        { name: 'lead', agent: 'claude', cwd: root, pane: 'pane-1', workspace: 'w1', status: 'idle' },
+        { name: 'owner-pane', agent: 'claude', cwd: root, pane: 'pane-2', workspace: 'w2', status: 'idle' },
+        { name: 'worker', agent: 'claude', cwd: root, pane: 'pane-3', workspace: 'w3', status: 'blocked' },
+        { name: 'worker-2', agent: 'claude', cwd: root, pane: 'pane-4', workspace: 'w4', status: 'idle' },
       ],
       workspaces: () => [
         { id: 'w1', label: 'lead' },
@@ -264,7 +264,7 @@ describe('Lead --abandon on own team non-owner seats (P1.4)', () => {
         startServer: () => true,
         sessionUp: () => true,
         sessionState: () => 'running',
-        createWorkspace: () => ({ pane: 'w9:p1', workspace: 'w9' }),
+        createWorkspace: () => ({ pane: 'pane-9', workspace: 'w9' }),
         paneRun: () => true,
         renameAgent: () => true,
         closeWorkspace: () => true,

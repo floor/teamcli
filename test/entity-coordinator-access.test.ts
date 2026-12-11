@@ -119,8 +119,8 @@ function syntheticEntityWorld() {
         demo: {
           worktrees: {},
           seats: {
-            lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1' },
-            worker: { stage: 'ready', pane: 'w2:p1', workspace: 'w2' },
+            lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1' },
+            worker: { stage: 'ready', pane: 'pane-2', workspace: 'w2' },
           },
         },
       },
@@ -139,8 +139,8 @@ function syntheticEntityWorld() {
   return { home, head, subInside, subOutside, foreign };
 }
 
-const coordCaller = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: 'demo' };
-const nonCoordCaller = { kind: 'seat' as const, name: 'worker', pane: 'w2:p1', session: 'demo' };
+const coordCaller = { kind: 'seat' as const, name: 'lead', pane: 'pane-1', session: 'demo' };
+const nonCoordCaller = { kind: 'seat' as const, name: 'worker', pane: 'pane-2', session: 'demo' };
 
 describe('Entity coordinator cross-team access (P1.7)', () => {
   test('mayReadTeam admits entity coordinator across entity teams, refuses non-coordinator and foreign entity', () => {

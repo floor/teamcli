@@ -94,7 +94,7 @@ seats:
         [SESSION]: {
           worktrees: {},
           seats: {
-            lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1' },
+            lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1' },
           },
         },
       },
@@ -104,14 +104,14 @@ seats:
   return { home, root, file };
 }
 
-const leadCaller = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: SESSION };
+const leadCaller = { kind: 'seat' as const, name: 'lead', pane: 'pane-1', session: SESSION };
 
 describe('Lead team config on non-reserved keys (P1.6)', () => {
   test('placed lead can edit non-reserved seat fields and rules while keeping Format 3 envelope valid', async () => {
     const { home, root, file } = fixtureWorld();
     const agents = () => [
-      { name: 'lead', agent: 'claude', cwd: root, pane: 'w1:p1', workspace: 'w1', status: 'idle' },
-      { name: 'builder-1', agent: 'claude', cwd: root, pane: 'w2:p1', workspace: 'w2', status: 'idle' },
+      { name: 'lead', agent: 'claude', cwd: root, pane: 'pane-1', workspace: 'w1', status: 'idle' },
+      { name: 'builder-1', agent: 'claude', cwd: root, pane: 'pane-2', workspace: 'w2', status: 'idle' },
     ];
 
     const effortIo = testIo(root, leadCaller);
@@ -207,8 +207,8 @@ describe('Lead team config on non-reserved keys (P1.6)', () => {
     writeApproval(storePath(SESSION, root, home), { approval: envelopeApprovalOf(parsed.team, root, NOW), file: updatedYaml }, [], home, NOW);
 
     const agents = () => [
-      { name: 'lead', agent: 'claude', cwd: root, pane: 'w1:p1', workspace: 'w1', status: 'idle' },
-      { name: 'builder-1', agent: 'claude', cwd: root, pane: 'w2:p1', workspace: 'w2', status: 'idle' },
+      { name: 'lead', agent: 'claude', cwd: root, pane: 'pane-1', workspace: 'w1', status: 'idle' },
+      { name: 'builder-1', agent: 'claude', cwd: root, pane: 'pane-2', workspace: 'w2', status: 'idle' },
     ];
     const io = testIo(root, leadCaller);
     const code = await runConfig(['set', 'seats.builder-1.vendor', 'mistral'], io, { home, now: () => NOW, agents });
@@ -228,8 +228,8 @@ describe('Lead team config on non-reserved keys (P1.6)', () => {
   test('placed lead can set operator to an active non-human worker without drifting Format 3 envelope; human, protected, foreign seat, or operator-self-reassign are refused', async () => {
     const { home, root, file } = fixtureWorld();
     const agents = () => [
-      { name: 'lead', agent: 'claude', cwd: root, pane: 'w1:p1', workspace: 'w1', status: 'idle' },
-      { name: 'builder-1', agent: 'claude', cwd: root, pane: 'w2:p1', workspace: 'w2', status: 'idle' },
+      { name: 'lead', agent: 'claude', cwd: root, pane: 'pane-1', workspace: 'w1', status: 'idle' },
+      { name: 'builder-1', agent: 'claude', cwd: root, pane: 'pane-2', workspace: 'w2', status: 'idle' },
     ];
 
     // 1. Placed lead sets operator -> builder-1: succeeds, zero Format 3 drift.
@@ -263,7 +263,7 @@ describe('Lead team config on non-reserved keys (P1.6)', () => {
     expect(foreignIo.err).toContain('operator');
 
     // 5. Operator seat itself (builder-1) cannot reassign operator.
-    const opCaller = { kind: 'seat' as const, name: 'builder-1', pane: 'w2:p1', session: SESSION };
+    const opCaller = { kind: 'seat' as const, name: 'builder-1', pane: 'pane-2', session: SESSION };
     const opIo = testIo(root, opCaller);
     expect(await runConfig(['set', 'operator', 'builder-1'], opIo, { home, now: () => NOW, agents })).toBe(1);
     expect(opIo.err).toContain('only the owner');

@@ -90,16 +90,16 @@ describe('the wait after a launch', () => {
     const host: Host = {
       startServer: () => true,
       sessionUp: () => true,
-      createWorkspace: () => ({ pane: 'w1:p1', workspace: 'w1' }),
+      createWorkspace: () => ({ pane: 'pane-1', workspace: 'w1' }),
       paneRun: () => true,
       typeLine: () => { throw new Error('unexpected terminal typing'); },
       renameAgent: () => true,
       closeWorkspace: (_session, workspace) => { closed.push(workspace); return true; },
       stopSession: () => true,
       kill: () => { throw new Error('unexpected process signal'); },
-      agentPanes: () => ['w1:p1'],
+      agentPanes: () => ['pane-1'],
       agentList: () => scene.agents === undefined
-        ? [{ name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'blocked', cwd: null }]
+        ? [{ name: 'lead', agent: 'claude', pane: 'pane-1', workspace: 'w1', status: 'blocked', cwd: null }]
         : scene.agents,
       classify: (): ScreenKind => (screen() === IDLE ? 'idle' : 'question'),
       paneText: () => screen(),
@@ -123,13 +123,13 @@ describe('the wait after a launch', () => {
     const line = scene.line ?? CHANNEL_LINE;
     const launch: Step = {
       kind: 'run',
-      argv: ['herdr', 'pane', 'run', 'w1:p1', line],
-      do: { do: 'launch', seat: 'lead', label: 'lead', command: line, pane: 'w1:p1', workspace: 'w1', cli },
+      argv: ['herdr', 'pane', 'run', 'pane-1', line],
+      do: { do: 'launch', seat: 'lead', label: 'lead', command: line, pane: 'pane-1', workspace: 'w1', cli },
     };
     const wait: Step = {
       kind: 'wait',
       text: 'until lead shows its idle prompt',
-      do: { do: 'idle', seat: 'lead', label: 'lead', cli, seconds: 10, command: line, pane: 'w1:p1', workspace: 'w1', repairLine: 'synthetic repair' },
+      do: { do: 'idle', seat: 'lead', label: 'lead', cli, seconds: 10, command: line, pane: 'pane-1', workspace: 'w1', repairLine: 'synthetic repair' },
     };
     const steps: Step[] = scene.launchedHere === false ? [wait] : [launch, wait];
     const report = await executePlan(steps, 'acme', host);
@@ -138,7 +138,7 @@ describe('the wait after a launch', () => {
 
   test('the seat\'s own dialog for the team\'s inbox is answered once, with Enter, and logged', async () => {
     const { report, keys, logged, closed } = await run({});
-    expect(keys).toEqual([['acme', 'w1:p1']]);
+    expect(keys).toEqual([['acme', 'pane-1']]);
     // The log line carries the seat and the time; its words name the channel and the option.
     expect(logged).toContainEqual(['lead', 'answered its development-channels dialog for server:team-inbox with option 1 (I am using this for local development)']);
     expect(report.dropped).toEqual([]);
@@ -160,7 +160,7 @@ describe('the wait after a launch', () => {
   });
 
   test('nothing is pressed on a pane another seat holds, one the list cannot read, or with no CLI in front', async () => {
-    expect((await run({ agents: [{ name: 'other', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'blocked', cwd: null }] })).keys).toEqual([]);
+    expect((await run({ agents: [{ name: 'other', agent: 'claude', pane: 'pane-1', workspace: 'w1', status: 'blocked', cwd: null }] })).keys).toEqual([]);
     expect((await run({ agents: null })).keys).toEqual([]);
     expect((await run({ foreground: ['zsh'] })).keys).toEqual([]);
     expect((await run({ foreground: null })).keys).toEqual([]);
@@ -200,18 +200,18 @@ describe('the wait after a launch', () => {
       const host: Host = {
         startServer: () => true,
         sessionUp: () => true,
-        createWorkspace: () => ({ pane: 'w1:p1', workspace: 'w1' }),
+        createWorkspace: () => ({ pane: 'pane-1', workspace: 'w1' }),
         paneRun: () => true,
         typeLine: () => true,
         renameAgent: () => true,
         closeWorkspace: (_session, ws) => { closed.push(ws); return true; },
         stopSession: () => true,
         kill: () => true,
-        agentPanes: () => ['w1:p1'],
-        agentList: () => [{ name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'blocked', cwd: null }],
+        agentPanes: () => ['pane-1'],
+        agentList: () => [{ name: 'lead', agent: 'claude', pane: 'pane-1', workspace: 'w1', status: 'blocked', cwd: null }],
         workspaces: () => [{ id: 'w1', label: 'lead' }],
-        workspacePanes: () => ['w1:p1'],
-        seatStates: () => ({ lead: { stage: 'launched', pane: 'w1:p1', workspace: 'w1', launched: { shell: 100, cli: [200] } } }),
+        workspacePanes: () => ['pane-1'],
+        seatStates: () => ({ lead: { stage: 'launched', pane: 'pane-1', workspace: 'w1', launched: { shell: 100, cli: [200] } } }),
         processInfo: () => ({ shell: 100, foreground: [100, 200] }),
         classify: (): ScreenKind => (currentScreen() === IDLE ? 'idle' : (readScreen('claude-code', currentScreen()).kind as ScreenKind)),
         paneText: () => currentScreen(),
@@ -228,15 +228,15 @@ describe('the wait after a launch', () => {
         dialog: { mode: 'close-no-terminal', timeoutIsDialog: true },
       };
       const steps: Step[] = [
-        { kind: 'run', argv: [], do: { do: 'launch', seat: 'lead', label: 'lead', command: CHANNEL_LINE, pane: 'w1:p1', workspace: 'w1', cli: 'claude-code' } },
-        { kind: 'wait', text: 'idle', do: { do: 'idle', seat: 'lead', label: 'lead', cli: 'claude-code', seconds: 10, command: CHANNEL_LINE, pane: 'w1:p1', workspace: 'w1', repairLine: 'repair' } },
+        { kind: 'run', argv: [], do: { do: 'launch', seat: 'lead', label: 'lead', command: CHANNEL_LINE, pane: 'pane-1', workspace: 'w1', cli: 'claude-code' } },
+        { kind: 'wait', text: 'idle', do: { do: 'idle', seat: 'lead', label: 'lead', cli: 'claude-code', seconds: 10, command: CHANNEL_LINE, pane: 'pane-1', workspace: 'w1', repairLine: 'repair' } },
       ];
       return { host, steps, keys, logged, closed };
     };
 
     const ok = makeDelegated(false);
     const okReport = await executePlan(ok.steps, 'acme', ok.host);
-    expect(ok.keys).toEqual([['acme', 'w1:p1']]);
+    expect(ok.keys).toEqual([['acme', 'pane-1']]);
     expect(ok.logged).toContainEqual(['lead', 'answered its development-channels dialog for server:team-inbox with option 1 (I am using this for local development)']);
     expect(okReport.dropped).toEqual([]);
     expect(ok.closed).toEqual([]);
