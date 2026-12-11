@@ -1,0 +1,276 @@
+// The entity main orchestrator refreshes a remote machine's daemon over its admitted
+// remote-main ssh route (`team daemon refresh --machine <node>` -> `team remote-main daemon-refresh`).
+// Synthetic fixtures only: injected RemoteMainRun and fake ServiceManager, no network or live service calls.
+import { afterEach, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Caller, CallerSources, Process } from '../src/caller.ts';
+import { approveOwnerAction } from '../src/client/owner-action.ts';
+import { defaultMachineName } from '../src/client/owner-pin.ts';
+import { runDaemon } from '../src/commands/daemon.ts';
+import { runRemoteMain } from '../src/commands/remote-main.ts';
+import type { ServiceManager, ServicePlan, ServiceProgram } from '../src/daemon/service.ts';
+import { resolveLobby } from '../src/lobby/gate.ts';
+import { writePolicySet } from '../src/policy/sources.ts';
+import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { remoteMainSshArgv } from '../src/remote-main/route.ts';
+import { emptySession, updateState } from '../src/state.ts';
+import { testIo, type TestIo } from './helpers.ts';
+import { seatOwner, type FakeStore } from './helpers/owner-seat.ts';
+
+const NOW = new Date('2026-12-11T17:20:00.000Z');
+const MAC = defaultMachineName();
+const SSH_CHAIN: Process[] = [
+  { pid: 40, name: 'zsh' },
+  { pid: 39, name: 'sshd' },
+  { pid: 38, name: 'sshd' },
+  { pid: 1, name: 'systemd' },
+];
+const LOCAL_CHAIN: Process[] = [
+  { pid: 40, name: 'zsh' },
+  { pid: 1, name: 'launchd' },
+];
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()?.();
+});
+
+function tempDir(prefix: string): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function makeTeam(dir: string, home: string, name: string, seats: string[], projectId: string | null = null): string {
+  const root = join(dir, name);
+  mkdirSync(join(root, '.agents'), { recursive: true });
+  execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' });
+  const lobby = resolveLobby(home, { entity: 'acme' });
+  mkdirSync(lobby, { recursive: true });
+  const lines = seats
+    .map(
+      (seat, at) =>
+        `  - role: ${at === 0 ? 'coordinator' : 'implementer'}\n    name: ${seat}\n    cli: claude-code\n    vendor: test\n    model: Test\n    version: "1"\n    launch: claude\n`,
+    )
+    .join('');
+  writeFileSync(
+    join(root, '.agents', 'team.yaml'),
+    `format: 1\nproject: ${name}\nentity: acme\ncoordinator: ${seats[0]}\noperator: ${seats[0]}\nsession: ${name}\nworkspace:\n  mode: shared\ntrust:\n  - ${lobby}\n  - ${root}\nseats:\n${lines}`,
+  );
+  updateState(join(root, '.agents'), (state) => {
+    const session = (state.sessions[name] ??= emptySession());
+    for (const seat of seats) session.seats[seat] = { stage: 'ready', pane: `pane-${seat}` };
+  });
+  upsertTeam(home, teamIdOf(root), {
+    project: name,
+    entity: 'acme',
+    projectId,
+    session: name,
+    root,
+    roster: seats.map((seat, at) => ({
+      agent: `agt_${createHash('sha256').update(`${name}/${seat}`).digest('hex').slice(0, 12)}`,
+      seat,
+      role: at === 0 ? 'coordinator' : 'implementer',
+      ...(at === 0 ? { leads: true } : {}),
+    })),
+    lifecycle: 'running',
+    at: NOW.toISOString(),
+  });
+  return root;
+}
+
+function sshIo(cwd: string, chain: Process[] = SSH_CHAIN): TestIo {
+  const io = testIo(cwd, {
+    kind: 'unplaced',
+    reason: "this machine's owner signs on another machine",
+    pinned: true,
+  } as Caller);
+  io.callerSources = (): CallerSources => ({
+    ancestors: () => chain,
+    agents: () => null,
+    paneRootPid: () => null,
+    env: {},
+    stdinIsTTY: false,
+  });
+  return io;
+}
+
+function fakeServiceManager(home: string): { service: ServiceManager; installs: ServiceProgram[] } {
+  const installs: ServiceProgram[] = [];
+  const unitPath = join(home, '.config', 'systemd', 'user', 'teamcli-daemon.service');
+  const buildArgs = (program: ServiceProgram) => {
+    const args = [program.execPath, program.entry, 'daemon', 'run', '--started-by', 'service-manager'];
+    if (program.presence) args.push('--presence');
+    if (program.watch) args.push('--watch');
+    if (program.sendServer) args.push('--send-server');
+    return args;
+  };
+  const service: ServiceManager = {
+    kind: 'system-service-manager',
+    unitPath: () => unitPath,
+    job: () => ({ pid: 4242, program: '/usr/bin/node' }),
+    plan(_homePath: string, program: ServiceProgram) {
+      return { unitPath, program: buildArgs(program) };
+    },
+    unit() {
+      return {
+        path: unitPath,
+        label: 'teamcli-daemon',
+        ownerUid: 1000,
+        mode: 0o600,
+        programArguments: ['/usr/bin/node', '/old/team.js', 'daemon', 'run', '--started-by', 'service-manager', '--presence', '--watch'],
+      };
+    },
+    install(_homePath: string, program: ServiceProgram) {
+      installs.push(program);
+      return { ok: true, unitPath, program: buildArgs(program) };
+    },
+    restart() {
+      const ok = { ok: true as const, unitPath, program: [] as string[], undo: () => ok };
+      return ok;
+    },
+    uninstall() {
+      return { ok: true, unitPath, removed: true };
+    },
+  };
+  return { service, installs };
+}
+
+async function setupServer() {
+  const dir = tempDir('rdr-srv-');
+  const home = join(dir, 'home');
+  mkdirSync(home, { recursive: true });
+  const store: FakeStore = seatOwner(home);
+  const words = ['allow', '--entity', 'acme', '--seat', 'chief@acme', '--from-machine', MAC];
+  const asked = testIo(home, { kind: 'owner-no-tty' });
+  const pendingStore = { ...store, available: () => false };
+  expect(await runRemoteMain([...words, '--request'], asked, { home, now: () => NOW, ownerSeatStore: pendingStore }), asked.err).toBe(0);
+  const id = /owner-seat request (oa_[0-9a-f]{24})/.exec(asked.out)?.[1] ?? '';
+  expect(approveOwnerAction(home, id, 'oui', store, NOW)).toMatchObject({ ok: true });
+  const allowed = testIo(home, { kind: 'owner-no-tty' });
+  expect(await runRemoteMain([...words, '--approval', id], allowed, { home, now: () => NOW, ownerSeatStore: store }), allowed.err).toBe(0);
+  return { dir, home, store };
+}
+
+describe('remote daemon refresh', () => {
+  test('admitted entity main refreshes server daemon keeping unit opt-ins; --for and unadmitted callers refuse', async () => {
+    const srv = await setupServer();
+    const { service, installs } = fakeServiceManager(srv.home);
+    const daemonSources = {
+      home: srv.home,
+      service,
+      program: { execPath: '/usr/bin/node', entry: '/new/team.js' },
+      now: () => NOW,
+      version: '0.5.26',
+      sleep: async () => {},
+      health: async () => ({
+        state: 'running' as const,
+        pid: 4242,
+        startedAt: NOW.toISOString(),
+        version: '0.5.26',
+        roots: [],
+        probe: { state: 'answered' as const },
+      } as unknown as Awaited<ReturnType<typeof import('../src/daemon/health.ts').daemonHealth>>),
+    };
+
+    // 1. Admitted entity main over ssh -> installs/refreshes keeping --presence and --watch
+    const okIo = sshIo(srv.home);
+    const code = await runRemoteMain(
+      ['daemon-refresh', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC],
+      okIo,
+      { home: srv.home, now: () => NOW, ownerSeatStore: srv.store, daemon: daemonSources },
+    );
+    expect(code, okIo.err + okIo.out).toBe(0);
+    expect(installs).toHaveLength(1);
+    expect(installs[0]!.presence).toBe(true);
+    expect(installs[0]!.watch).toBe(true);
+    expect(okIo.out).toContain('installed');
+
+    // 2. --for origin (project grand orchestrator) is refused
+    const forIo = sshIo(srv.home);
+    expect(
+      await runRemoteMain(
+        ['daemon-refresh', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--for', 'grand@widgets'],
+        forIo,
+        { home: srv.home, now: () => NOW, ownerSeatStore: srv.store, daemon: daemonSources },
+      ),
+    ).toBe(2);
+    expect(installs).toHaveLength(1);
+
+    // 3. No sshd ancestry -> refused
+    const noSshIo = sshIo(srv.home, LOCAL_CHAIN);
+    expect(
+      await runRemoteMain(
+        ['daemon-refresh', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC],
+        noSshIo,
+        { home: srv.home, now: () => NOW, ownerSeatStore: srv.store, daemon: daemonSources },
+      ),
+    ).toBe(1);
+
+    // 4. Wrong --as -> refused
+    const wrongAsIo = sshIo(srv.home);
+    expect(
+      await runRemoteMain(
+        ['daemon-refresh', '--entity', 'acme', '--as', 'other@acme', '--from-machine', MAC],
+        wrongAsIo,
+        { home: srv.home, now: () => NOW, ownerSeatStore: srv.store, daemon: daemonSources },
+      ),
+    ).toBe(1);
+
+    // 5. Seat caller -> refused
+    const seatIo = testIo(srv.home, { kind: 'seat', name: 'chief', pane: 'pane-chief', session: 'acme' });
+    expect(
+      await runRemoteMain(
+        ['daemon-refresh', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC],
+        seatIo,
+        { home: srv.home, now: () => NOW, ownerSeatStore: srv.store, daemon: daemonSources },
+      ),
+    ).toBe(1);
+    expect(installs).toHaveLength(1);
+  });
+
+  test('Mac side `team daemon refresh --machine <node>` builds exact ssh argv for entity main and refuses grand orchestrator and non-leads', async () => {
+    const macDir = tempDir('rdr-mac-');
+    const macHome = join(macDir, 'home');
+    mkdirSync(macHome, { recursive: true });
+    const mainRoot = makeTeam(macDir, macHome, 'acme', ['chief']);
+    const grandRoot = makeTeam(macDir, macHome, 'widgets', ['grand', 'helper']);
+    const wrote = writePolicySet(macHome, { level: 'entity', target: 'acme', name: 'alarm-sources', value: 'server=acme@server' }, { now: NOW });
+    if (!wrote.ok) throw new Error(wrote.why);
+
+    const calls: Array<{ target: string; args: readonly string[] }> = [];
+    const remoteRun = (target: string, args: readonly string[]) => {
+      calls.push({ target, args });
+      return { ok: true as const, code: 0, stdout: 'installed for /home/acme\n', stderr: '' };
+    };
+
+    // Entity main -> runs over ssh with exact daemon-refresh argv
+    const mainIo = testIo(mainRoot, { kind: 'seat', name: 'chief', pane: 'pane-chief', session: 'acme' });
+    expect(
+      await runDaemon(['refresh', '--machine', 'server'], mainIo, { home: macHome, now: () => NOW, remoteRun }),
+      mainIo.err,
+    ).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.target).toBe('acme@server');
+    expect(calls[0]!.args).toEqual(['daemon-refresh', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC]);
+    expect(remoteMainSshArgv(calls[0]!.target, calls[0]!.args)).toContain('acme@server');
+
+    // Project grand orchestrator -> refused
+    const grandIo = testIo(grandRoot, { kind: 'seat', name: 'grand', pane: 'pane-grand', session: 'widgets' });
+    expect(
+      await runDaemon(['refresh', '--machine', 'server'], grandIo, { home: macHome, now: () => NOW, remoteRun }),
+    ).toBe(1);
+    expect(calls).toHaveLength(1);
+
+    // Non-lead seat -> refused
+    const helperIo = testIo(grandRoot, { kind: 'seat', name: 'helper', pane: 'pane-helper', session: 'widgets' });
+    expect(
+      await runDaemon(['refresh', '--machine', 'server'], helperIo, { home: macHome, now: () => NOW, remoteRun }),
+    ).toBe(1);
+    expect(calls).toHaveLength(1);
+  });
+});

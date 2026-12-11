@@ -68,7 +68,9 @@ import {
 } from '../daemon/service.ts';
 import type { DaemonHost } from '../send/daemon.ts';
 import { readTeamConfig } from '../file/team-config.ts';
+import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import { readTeams } from '../registry/teams.ts';
+import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { refuse, writeJson, writeJsonError } from '../output/index.ts';
 import { shellQuote } from '../profiles/profile.ts';
@@ -84,6 +86,7 @@ export const USAGE = `Usage: team daemon status [--json]
        team daemon run [--root <folder>] [--started-by <source>] [--presence] [--watch] [--send-server]
        team daemon install [--home <folder>] [--root <folder>] [--presence] [--watch] [--send-server] [--no-presence] [--no-watch] [--no-send-server] [--dry-run] [--request] [--reason <text>] [--approval <request-id>] [--json]
        team daemon restart [--dry-run] [--json]
+       team daemon refresh --machine <node> [--dry-run] [--json]
        team daemon uninstall [--home <folder>] [--request] [--reason <text>] [--approval <request-id>] [--json]
        team daemon fault-watch --root <folder> --route <routeId> [--dry-run] [--json]
 
@@ -175,6 +178,10 @@ export type DaemonCommandSources = {
   /** Injected for tests: the reaper `run` records at its start (src/orphan-reaper.ts); null
    *  records none. Absent: read from this process's parent and the service manager's word. */
   reaper?: ReaperRecord | null;
+  /** Injected for tests: the ssh runner for `team daemon refresh --machine <node>`. */
+  remoteRun?: RemoteMainRun;
+  /** Internal (`remote-main daemon-refresh`): resolve install roots from the account's registry. */
+  registryRoots?: boolean;
 };
 
 /** What a status reader answers: the reminders that read, and the entries the parser refused as
@@ -210,11 +217,13 @@ type Parsed = {
   extra: string | undefined;
   /** The one-use token a chores child is started with. Internal: never a user's option. */
   inherited: string | undefined;
+  /** `--machine <node>`: target machine for `team daemon refresh`. */
+  machine: string | undefined;
   error: string | null;
 };
 
 function parse(argv: string[]): Parsed {
-  const args = readArgs(argv, ['home', 'root', 'started-by', 'route', 'inherited', 'approval', 'reason'], ['json', 'dry-run', 'presence', 'watch', 'send-server', 'no-presence', 'no-watch', 'no-send-server', 'request']);
+  const args = readArgs(argv, ['home', 'root', 'started-by', 'route', 'inherited', 'approval', 'reason', 'machine'], ['json', 'dry-run', 'presence', 'watch', 'send-server', 'no-presence', 'no-watch', 'no-send-server', 'request']);
   const verb = args.rest[0];
   // The command contract reads these comparisons as the subcommand list. The parse itself
   // uses `known`; the flags and values come from `readArgs`. `chores` is the daemon's own child
@@ -223,10 +232,11 @@ function parse(argv: string[]): Parsed {
   const isRun = verb === 'run';
   const isInstall = verb === 'install';
   const isRestart = verb === 'restart';
+  const isRefresh = verb === 'refresh';
   const isUninstall = verb === 'uninstall';
   const isFaultWatch = verb === 'fault-watch';
   const isChores = verb === 'chores';
-  const known = isStatus || isRun || isInstall || isRestart || isUninstall || isFaultWatch || isChores;
+  const known = isStatus || isRun || isInstall || isRestart || isRefresh || isUninstall || isFaultWatch || isChores;
   // `--root` is repeatable; `readArgs` keeps one value per option, so a second pass collects
   // every occurrence for the daemon to host.
   const roots: string[] = [];
@@ -264,6 +274,7 @@ function parse(argv: string[]): Parsed {
     reason: args.values['reason'],
     extra: args.rest[1],
     inherited: args.values['inherited'],
+    machine: args.values['machine'],
     error: args.error ?? null,
   };
 }
@@ -276,7 +287,7 @@ function parse(argv: string[]): Parsed {
 function optionLikeValue(argv: readonly string[]): string | null {
   for (let index = 0; index < argv.length; index++) {
     const word = argv[index] as string;
-    for (const name of ['home', 'root', 'route', 'reason']) {
+    for (const name of ['home', 'root', 'route', 'reason', 'machine']) {
       if (word === `--${name}`) {
         const value = argv[index + 1];
         if (value !== undefined && value.startsWith('-')) return name;
@@ -349,6 +360,12 @@ function verbProblem(parsed: Parsed): string | null {
   if (parsed.verb === 'install' && parsed.startedBy !== undefined) return '--started-by belongs to run';
   if (parsed.verb === 'restart' && parsed.roots.length > 0) return '--root belongs to run or install';
   if (parsed.verb === 'restart' && parsed.startedBy !== undefined) return '--started-by belongs to run';
+  if (parsed.verb !== 'refresh' && parsed.machine !== undefined) return '--machine belongs to refresh';
+  if (parsed.verb === 'refresh') {
+    if (parsed.machine === undefined || parsed.machine === '') return 'refresh needs --machine <node>';
+    if (parsed.roots.length > 0) return '--root belongs to run or install';
+    if (parsed.startedBy !== undefined) return '--started-by belongs to run';
+  }
   if (parsed.verb === 'uninstall' && parsed.dryRun) return '--dry-run belongs to install, restart or fault-watch';
   if (parsed.verb === 'uninstall' && parsed.roots.length > 0) return '--root belongs to run or install';
   if (parsed.verb === 'uninstall' && parsed.startedBy !== undefined) return '--started-by belongs to run';
@@ -1602,6 +1619,45 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
     return await runInheritedChores(parsed, home, io, sources);
   }
 
+  if (parsed.verb === 'refresh') {
+    const main = placedEntityMain(home, rawIo);
+    if (main === null) {
+      refuse(io, parsed.json, 'daemon', {
+        id: 'daemon.not-owner',
+        message: `only the placed entity main orchestrator refreshes a remote machine's daemon; this call is ${describeCaller(callerOf(rawIo))}`,
+        repair: null,
+        rule: 'entity-main-only',
+      });
+      return 1;
+    }
+    const now = sources.now?.() ?? new Date();
+    const alarmSources = resolveAlarmSources(home, main.entity, now);
+    if (!alarmSources.ok) {
+      refuse(io, parsed.json, 'daemon', { id: 'daemon.remote-refused', message: alarmSources.why, repair: null });
+      return 1;
+    }
+    const node = parsed.machine as string;
+    const found = alarmSources.nodes.find((one) => one.node === node);
+    if (found === undefined) {
+      refuse(io, parsed.json, 'daemon', {
+        id: 'daemon.remote-refused',
+        message: `machine "${plainLine(node)}" is not listed in alarm-sources for entity ${main.entity}`,
+        repair: null,
+      });
+      return 1;
+    }
+    const remoteArgs = [
+      'daemon-refresh',
+      '--entity', main.entity,
+      '--as', `${main.seat}@${main.team}`,
+      '--from-machine', main.machine,
+      ...(parsed.dryRun ? ['--dry-run'] : []),
+      ...(parsed.json ? ['--json'] : []),
+    ];
+    const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgs, '');
+    return reportRemote(io, 'daemon', found.node, ran);
+  }
+
   if (parsed.verb === 'status') {
     const health = await daemonHealth(home, {
       ...(sources.now !== undefined ? { now: sources.now } : {}),
@@ -1878,7 +1934,14 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
   // install
   // An answered install's list is the registered checkouts its plan read and the answer bound;
   // the unit itself names none (it hosts the teams registered for this account at each start).
-  const named = answeredPlan?.roots != null ? { roots: answeredPlan.roots } : rootsOf(parsed, io, targetHome, 'install');
+  const named = answeredPlan?.roots != null
+    ? { roots: answeredPlan.roots }
+    : sources.registryRoots === true
+      ? (() => {
+          try { return { roots: runningRegistryRoots(readTeams(targetHome), targetHome).map((one) => one.root) }; }
+          catch (error) { return { problem: error instanceof Error ? error.message : 'the team registry could not be read' }; }
+        })()
+      : rootsOf(parsed, io, targetHome, 'install');
   if ('problem' in named) {
     refuse(io, parsed.json, 'daemon', { id: 'daemon.no-root', message: named.problem, repair: null });
     // exit: daemon.no-root
