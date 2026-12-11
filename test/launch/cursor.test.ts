@@ -1422,6 +1422,31 @@ describe('the closed Cursor status row', () => {
     expect(model('  Grok 4.7 wrote this answer in the transcript')).toBeNull();
   });
 
+  test('unified [unified] composer bottom-border status row reads GPT Sol 5.6 and other families, and rejects near-misses', () => {
+    const unifiedFooter = 'Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+.:shortcuts        [unified]';
+    const screen = (border: string, below = unifiedFooter) => [
+      '  ╭────────────────────────────────────────────────────────╮',
+      '  │ ❯                                                      │',
+      border,
+      below,
+    ].join('\n');
+
+    expect(model(screen('  ╰──────────── GPT-5.6 Sol (high) · always-approve ─╯'))).toEqual({ model: 'GPT Sol', version: '5.6' });
+    expect(model(screen('  ╰──────────── Grok 4.7 (high) · always-approve ─╯'))).toEqual({ model: 'Grok', version: '4.7' });
+    expect(model(screen('  ╰──────────── Gemini 3.8 Flash (high) · always-approve ─╯'))).toEqual({ model: 'Gemini Flash', version: '3.8' });
+    expect(model(screen('  ╰──────────── Gemini 4 Argon (high) · always-approve ─╯'))).toEqual({ model: 'Gemini Argon', version: '4' });
+    expect(model(screen('  ╰──────────── Gemini 4 Neon (high) · always-approve ─╯'))).toEqual({ model: 'Gemini Neon', version: '4' });
+    expect(model(screen('  ╰──────────── Composer 2.5 (high) · always-approve ─╯'))).toEqual({ model: 'Composer', version: '2.5' });
+
+    // Near-misses must read no model: no border, extra text, wrong family, missing effort, wrong footer
+    expect(statusOnLine('cursor', '  GPT-5.6 Sol (high) · always-approve')).toBeNull();
+    expect(statusOnLine('cursor', 'x ╰──────────── GPT-5.6 Sol (high) · always-approve ─╯')).toBeNull();
+    expect(statusOnLine('cursor', '  ╰──────────── GPT-5.6 Sol (high) · always-approve ─╯ extra')).toBeNull();
+    expect(statusOnLine('cursor', '  ╰──────────── Claude 5.5 Opus (high) · always-approve ─╯')).toBeNull();
+    expect(statusOnLine('cursor', '  ╰──────────── GPT-5.6 Sol · always-approve ─╯')).toBeNull();
+    expect(model(screen('  ╰──────────── GPT-5.6 Sol (high) · always-approve ─╯', '  unrelated prose below'))).toBeNull();
+  });
+
   test('one set of expressions, used in the three places', () => {
     const data = screenData('cursor');
     if (!data || data.composer.mode !== 'status-then-one' || !data.trust || !data.working) {

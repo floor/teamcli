@@ -233,6 +233,41 @@ status_model:
     version: '{1}'
     yields: [Composer]
     version_like: '^[0-9]+(?:\.[0-9]+)*$'
+  # Unified `[unified]` composer closing-border layout (captured 2026-12-11 on cursor-agent
+  # [unified]): the model sits in the box's bottom border with its effort in parentheses and the
+  # permission mode word (`always-approve`, produced by `--force` in `unattended` above), e.g.
+  # `╰──────────── GPT-5.6 Sol (high) · always-approve ─╯`, above the `Shift+Tab:mode ... [unified]`
+  # footer. Each rule is anchored whole-line to the closing border `╰─+ ... ─+╯`.
+  - match: '^\s*╰─+\s+GPT-(\d+(?:\.\d+)*) Sol \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+    model: 'GPT Sol'
+    version: '{1}'
+    yields: [GPT Sol]
+    version_like: '^[0-9]+(?:\.[0-9]+)*$'
+  - match: '^\s*╰─+\s+Grok (\d+(?:\.\d+)*) \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+    model: Grok
+    version: '{1}'
+    yields: [Grok]
+    version_like: '^[0-9]+(?:\.[0-9]+)*$'
+  - match: '^\s*╰─+\s+Gemini (\d+(?:\.\d+)*) Flash \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+    model: 'Gemini Flash'
+    version: '{1}'
+    yields: [Gemini Flash]
+    version_like: '^[0-9]+(?:\.[0-9]+)*$'
+  - match: '^\s*╰─+\s+Gemini (\d+(?:\.\d+)*) Argon \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+    model: 'Gemini Argon'
+    version: '{1}'
+    yields: [Gemini Argon]
+    version_like: '^[0-9]+(?:\.\d+)*$'
+  - match: '^\s*╰─+\s+Gemini (\d+(?:\.\d+)*) Neon \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+    model: 'Gemini Neon'
+    version: '{1}'
+    yields: [Gemini Neon]
+    version_like: '^[0-9]+(?:\.[0-9]+)*$'
+  - match: '^\s*╰─+\s+Composer (\d+(?:\.\d+)*) \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+    model: Composer
+    version: '{1}'
+    yields: [Composer]
+    version_like: '^[0-9]+(?:\.[0-9]+)*$'
 screen:
   unknown:
     - any: ['To resume this session:']
@@ -254,6 +289,12 @@ screen:
           - '^  Gemini \d+(?:\.\d+)* Flash(?: 256K| 272K)?(?: (?:None|Minimal|Low|Medium|High|Extra High|Max))?(?: · \d+(?:\.\d+)?%)?(?: · \d+ files? edited)?  +Run Everything$'
           - '^  Gemini \d+(?:\.\d+)* Argon(?: 256K| 272K)?(?: (?:None|Minimal|Low|Medium|High|Extra High|Max))?(?: · \d+(?:\.\d+)?%)?(?: · \d+ files? edited)?  +Run Everything$'
           - '^  Composer \d+(?:\.\d+)*(?: 256K| 272K)?(?: (?:None|Minimal|Low|Medium|High|Extra High|Max))?(?: · \d+(?:\.\d+)?%)?(?: · \d+ files? edited)?  +Run Everything$'
+          - '^\s*╰─+\s+GPT-\d+(?:\.\d+)* Sol \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+          - '^\s*╰─+\s+Grok \d+(?:\.\d+)* \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+          - '^\s*╰─+\s+Gemini \d+(?:\.\d+)* Flash \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+          - '^\s*╰─+\s+Gemini \d+(?:\.\d+)* Argon \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+          - '^\s*╰─+\s+Gemini \d+(?:\.\d+)* Neon \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+          - '^\s*╰─+\s+Composer \d+(?:\.\d+)* \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
   # A plan-mode switch, from the 2026.10.01 capture (`cursor/2026.10.01/permission-plan.txt`):
   # the CLI asks a person to confirm a mode change before it acts, and takes `y` or `n`. The bar
   # is the dialog's own rule; the title, the selected row, the reject row and the footer sit
@@ -329,6 +370,12 @@ screen:
               - '^  Gemini \d+(?:\.\d+)* Flash(?: 256K| 272K)?(?: (?:None|Minimal|Low|Medium|High|Extra High|Max))?(?: · \d+(?:\.\d+)?%)?(?: · \d+ files? edited)?  +Run Everything$'
               - '^  Gemini \d+(?:\.\d+)* Argon(?: 256K| 272K)?(?: (?:None|Minimal|Low|Medium|High|Extra High|Max))?(?: · \d+(?:\.\d+)?%)?(?: · \d+ files? edited)?  +Run Everything$'
               - '^  Composer \d+(?:\.\d+)*(?: 256K| 272K)?(?: (?:None|Minimal|Low|Medium|High|Extra High|Max))?(?: · \d+(?:\.\d+)?%)?(?: · \d+ files? edited)?  +Run Everything$'
+              - '^\s*╰─+\s+GPT-\d+(?:\.\d+)* Sol \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+              - '^\s*╰─+\s+Grok \d+(?:\.\d+)* \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+              - '^\s*╰─+\s+Gemini \d+(?:\.\d+)* Flash \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+              - '^\s*╰─+\s+Gemini \d+(?:\.\d+)* Argon \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+              - '^\s*╰─+\s+Gemini \d+(?:\.\d+)* Neon \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+              - '^\s*╰─+\s+Composer \d+(?:\.\d+)* \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
               - '^\s*<workspace>'
               - '^\s*~/'
               - '^\s*❯'
@@ -392,9 +439,15 @@ screen:
       - '^  Gemini \d+(?:\.\d+)* Flash(?: 256K| 272K)?(?: (?:None|Minimal|Low|Medium|High|Extra High|Max))?(?: · \d+(?:\.\d+)?%)?(?: · \d+ files? edited)?  +Run Everything$'
       - '^  Gemini \d+(?:\.\d+)* Argon(?: 256K| 272K)?(?: (?:None|Minimal|Low|Medium|High|Extra High|Max))?(?: · \d+(?:\.\d+)?%)?(?: · \d+ files? edited)?  +Run Everything$'
       - '^  Composer \d+(?:\.\d+)*(?: 256K| 272K)?(?: (?:None|Minimal|Low|Medium|High|Extra High|Max))?(?: · \d+(?:\.\d+)?%)?(?: · \d+ files? edited)?  +Run Everything$'
+      - '^\s*╰─+\s+GPT-\d+(?:\.\d+)* Sol \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+      - '^\s*╰─+\s+Grok \d+(?:\.\d+)* \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+      - '^\s*╰─+\s+Gemini \d+(?:\.\d+)* Flash \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+      - '^\s*╰─+\s+Gemini \d+(?:\.\d+)* Argon \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+      - '^\s*╰─+\s+Gemini \d+(?:\.\d+)* Neon \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
+      - '^\s*╰─+\s+Composer \d+(?:\.\d+)* \((?:none|minimal|low|medium|high|xhigh|extra high|max)\)(?: · [a-z-]+)? ─+╯\s*$'
     status_below:
-      line: '^  (?:<workspace>|~?/)'
-      except: '^  Grok\s+\d'
+      line: '^  (?:<workspace>|~?/)|^\s*Shift\+Tab:mode\b.*\[unified\]\s*$'
+      except: '^  Grok\s+\d|^\s*╰─+'
     # The input row carries the prompt at the pane's second column — unsent.txt and
     # follow-up-queue-typed.txt draw `  → Plan, search, build anything` there, continuations at
     # the fourth — and a prompt glyph on a content or popup row is never the input row. The
