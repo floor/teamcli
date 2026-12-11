@@ -6113,6 +6113,32 @@ export async function walkBriefDelivery(input: {
       continue;
     }
     if (leg === 'typed') {
+      const typedWake = human ? null : (profileFor(input.cli)?.typedWake ?? null);
+      if (typedWake !== null) {
+        const found = findAgent(input.host, input.session, seatName);
+        if (!found.ok) {
+          failures.push(`typed: ${found.reason}`);
+          continue;
+        }
+        if (isBareShellPane(input.dir, input.session, seatName, input.host.processInfo(input.session, found.pane))) {
+          failures.push('typed: the seat is back at its shell; nothing was typed');
+          continue;
+        }
+        const trigger = pointerLine(1, seatName, typedWakeMaxFor(input.cli))
+          ?? readTriggerLine(seatName, input.session);
+        if (trigger === null) {
+          failures.push(`typed: the trigger would exceed ${String(TRIGGER_MAX)} characters`);
+          continue;
+        }
+        const wake = await deliverTypedWakeSeat(
+          input.io, input.dir, input.root, from, from, project, input.session, seatName, input.cli,
+          found.pane, dropDir, input.payload, trigger, input.host, report, startedAt, failures, null,
+          (_attempt) => {}, true,
+        );
+        if (wake.delivered) return { via: 'typed', walked: true, exit: 0, failures };
+        failures.push(`typed: ${wake.reason}`);
+        continue;
+      }
       // No pane messaging (src/send/no-pane-messaging.ts): the leg is recorded, and the walk goes
       // on to the bus inbox.
       if (NO_PANE_MESSAGING.length > 0) {
