@@ -487,6 +487,8 @@ export function probeUnreadWork(
   const unreadable: string[] = [];
   const readers: Dir[] = [];
   let key: ReturnType<typeof messageKeyState> | undefined;
+  const claim = currentClaimIn(context.root, context.session, context.to);
+  const superseded = new Set(claim?.superseded ?? []);
   try {
     // Open both before scanning so a failure is reported even if the sibling has work.
     for (const folder of seatListingDirs(dropDir)) {
@@ -504,11 +506,13 @@ export function probeUnreadWork(
         catch { unreadable.push(dir.path); break; }
         if (entry === null) break;
         const id = entry.name;
-        if (!entry.isFile() || !messageNameOk(id) || exclude(id)) continue;
+        if (!entry.isFile() || !messageNameOk(id) || exclude(id) || superseded.has(id)) continue;
+        if (claim?.carried === true && id === claim.id) continue;
         key ??= messageKeyState(home);
-        if (key.kind !== 'key' || isReadOrCleared(dir.path, id, context, key.key)) continue;
+        const binding = claim !== null && id === claim.id ? briefBindingOf(claim) : undefined;
+        if (key.kind !== 'key' || isReadOrCleared(dir.path, id, context, key.key, binding)) continue;
         const payload = verifiedPayloadAt(join(dir.path, id), id, key.key);
-        if (payload === null || isGeneralBriefRecord(payload)) continue;
+        if (payload === null || isGeneralBriefRecord(payload) || supersededBrief(payload, id, context, claim)) continue;
         if (payload.to === context.to && payload.session === context.session && sameRoot(payload.root, context.root)) {
           return { kind: 'unread', unreadable };
         }
@@ -599,11 +603,15 @@ export function* listUnreadSteps(
       const at = join(folder, name);
       if (heldAt(at).kind !== 'file') continue;
       const binding = claim !== null && name === claim.id ? briefBindingOf(claim) : undefined;
-      const hasReceiptFile = nameSet.has(`${name}.read.json`) || nameSet.has(`${name}.replied.json`);
+      const hasReceiptFile = nameSet.has(`${name}.read.json`)
+        || nameSet.has(`${name}.replied.json`)
+        || nameSet.has(`${name}.ack.json`)
+        || nameSet.has(`${name}.cleared.json`);
       // A message a lead cleared is settled exactly as one the seat read: it is not waiting mail.
       if (key.kind === 'key' && hasReceiptFile && isReadOrCleared(folder, name, context, key.key, binding)) continue;
       const payload = readRecordAt === null ? null : readRecordAt(at, name);
       if (payload !== null && supersededBrief(payload, name, context, claim)) continue;
+      if (payload !== null && (payload.to !== context.to || payload.session !== context.session || !sameRoot(payload.root, context.root))) continue;
       let size = 0;
       let mtime: number;
       try {

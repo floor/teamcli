@@ -1427,6 +1427,11 @@ export function isRead(dropDir: string, id: string, context: StatusContext, key:
     }
     return receiptHolds(receiptFile(dropDir, id, 'replied'), id, 'replied', context, key, brief);
   }
+  const note = ackedFile(dropDir, id);
+  if (heldAt(note).kind === 'file') {
+    const acked = readVerifiedReceipt(note, id, 'read', context, key, brief);
+    if (acked !== null && acked.payload.read_by === 'ack') return true;
+  }
   return receiptHolds(receiptFile(dropDir, id, 'replied'), id, 'replied', context, key, brief);
 }
 

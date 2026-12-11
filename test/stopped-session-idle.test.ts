@@ -7,7 +7,9 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TeamFile } from '../src/file/types.ts';
-import { createSeatStatusEngine, type StatusClimb } from '../src/watch/status-events.ts';
+import { createSeatStatusEngine, seatHasAssignedWorkOnDisk, type StatusClimb } from '../src/watch/status-events.ts';
+import { listUnread, probeUnreadWork } from '../src/mcp/inbox.ts';
+import { RECORD_KIND, signRecord, signReceiptPayload, ackedFile, writeReceipt } from '../src/send/record.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 
 const CLAUDE_IDLE = '────────────────────\n❯ \n────────────────────\n? for shortcuts';
@@ -79,7 +81,7 @@ function makeWorld() {
     root: mainRoot,
     entity: 'acme',
     session: 'acme',
-    roster: [{ agent: 'agt_acme_chief', seat: 'chief', role: 'coordinator', leads: true }],
+    roster: [{ agent: 'agt_000000000001', seat: 'chief', role: 'coordinator', leads: true }],
     lifecycle: 'running',
   });
   upsertTeam(home, teamIdOf(teamRoot), {
@@ -187,7 +189,64 @@ describe('stopped-session idle suppression and once-only stale mail notice', () 
     engine.observeSync('worker', 'idle', t0);
     const ev = engine.tickSync(t0 + 700_000);
     expect(ev.some((e) => e.input.kind === 'seat.idle')).toBe(true);
-    expect(climbs.filter((c) => c.id.startsWith('evt-team-idle'))).toHaveLength(1);
+    const teamIdle = climbs.filter((c) => c.id.startsWith('evt-team-idle'));
+    expect(teamIdle).toHaveLength(1);
+    // Alarm names the team (acme-alpha), not its project (alpha)
+    expect(teamIdle[0]!.text).toMatch(/^acme-alpha: every seat, the lead included/);
     expect(climbs.filter((c) => c.id.startsWith('evt-stale-mail'))).toHaveLength(0);
+  });
+
+  test('watch unread check agrees with team drops --read on files without .read.json (legacy, replied, acked, other-session)', () => {
+    const w = makeWorld();
+    const session = 'acme-alpha';
+    const dropDir = join(w.teamRoot, '.agents', 'send-drops', session, 'orchestrator');
+    mkdirSync(dropDir, { recursive: true });
+    const at = '2026-12-11T18:20:00.000Z';
+
+    // 1. Legacy plain-text drop with no .read.json
+    const legacyId = '11111111-1111-4111-8111-111111111111';
+    writeFileSync(join(dropDir, legacyId), 'from: chief\nlegacy plain text drop\n');
+
+    const rec = (id: string, recSession: string, body: string) => JSON.stringify(signRecord({
+      kind: RECORD_KIND, id, from: 'chief', from_id: null,
+      to: 'orchestrator', to_id: null, root: w.teamRoot, session: recSession, at, body,
+      rule: 'entity-main', thread: id,
+    }, w.home, { stamp: false }));
+
+    // 2. Signed drop with .replied.json only (no .read.json)
+    const repliedId = '22222222-2222-4222-8222-222222222222';
+    writeFileSync(join(dropDir, repliedId), rec(repliedId, session, 'already replied'));
+    writeReceipt(dropDir, signReceiptPayload({
+      kind: 'receipt', status: 'replied', id: repliedId, to: 'orchestrator',
+      root: w.teamRoot, session, at,
+    }, w.home), w.home);
+
+    // 3. Signed drop with .ack.json (read_by: 'ack') only (no .read.json)
+    const ackedId = '33333333-3333-4333-8333-333333333333';
+    writeFileSync(join(dropDir, ackedId), rec(ackedId, session, 'already acked'));
+    writeFileSync(ackedFile(dropDir, ackedId), JSON.stringify(signReceiptPayload({
+      kind: 'receipt', status: 'read', id: ackedId, to: 'orchestrator',
+      root: w.teamRoot, session, at, read_by: 'ack',
+    }, w.home)));
+
+    // 4. Signed drop belonging to a pre-rename session ('alpha' != 'acme-alpha')
+    const oldSessionId = '44444444-4444-4444-8444-444444444444';
+    writeFileSync(join(dropDir, oldSessionId), rec(oldSessionId, 'alpha', 'pre-rename session drop'));
+
+    const context = { to: 'orchestrator', root: w.teamRoot, session, lead: 'orchestrator' };
+    expect(listUnread(dropDir, context, w.home)).toHaveLength(0);
+    expect(probeUnreadWork(dropDir, context, w.home, () => false).kind).toBe('empty');
+    expect(seatHasAssignedWorkOnDisk(w.teamRoot, session, 'orchestrator', Date.parse(at), {
+      project: 'alpha', home: w.home, lead: 'orchestrator',
+    })).toBe(false);
+
+    // Now add one real unread signed message for this session -> all three agree it IS unread
+    const liveId = '55555555-5555-4555-8555-555555555555';
+    writeFileSync(join(dropDir, liveId), rec(liveId, session, 'real unread work'));
+    expect(listUnread(dropDir, context, w.home)).toHaveLength(1);
+    expect(probeUnreadWork(dropDir, context, w.home, () => false).kind).toBe('unread');
+    expect(seatHasAssignedWorkOnDisk(w.teamRoot, session, 'orchestrator', Date.parse(at), {
+      project: 'alpha', home: w.home, lead: 'orchestrator',
+    })).toBe(true);
   });
 });
