@@ -932,7 +932,7 @@ export async function executePlan(
     host.progress?.(seat, state);
   };
 
-  type BufferedFinal = { clean: FinalRecord; what: string; rest: string };
+  type BufferedFinal = { clean: FinalRecord; what: string; rest: string; logSuffix: string };
   type SeatBuffer = {
     beforeSay: string[];
     settled?: BufferedFinal;
@@ -954,12 +954,12 @@ export async function executePlan(
     return buf;
   };
 
-  const emitFinal = (seat: string, clean: FinalRecord, what: string, rest: string) => {
+  const emitFinal = (seat: string, clean: FinalRecord, what: string, rest: string, logSuffix = '') => {
     if (host.final) {
       host.final(seat, clean);
       for (const line of rest.split('\n')) host.detail?.(line);
     } else host.say(`${seat}: ${what}\n${rest}`);
-    host.log(seat, what);
+    host.log(seat, `${what}${logSuffix}`);
   };
 
   const flushSettled = () => {
@@ -972,7 +972,7 @@ export async function executePlan(
       for (const line of buf.beforeSay) host.say(line);
       buf.beforeSay.length = 0;
       if (buf.settled) {
-        emitFinal(seat, buf.settled.clean, buf.settled.what, buf.settled.rest);
+        emitFinal(seat, buf.settled.clean, buf.settled.what, buf.settled.rest, buf.settled.logSuffix);
         flushedAny = true;
       }
       for (const line of buf.afterSay) host.say(line);
@@ -1051,7 +1051,7 @@ export async function executePlan(
   // own words as one line. The log's line is the record's words, with one exception: §7 writes
   // the stopped-cleanly record's log line as `<seat>: stopped cleanly`, without the `left out:`
   // the terminal line and §3's record keep.
-  const final = (seat: string, given: FinalRecord, detail = '') => {
+  const final = (seat: string, given: FinalRecord, detail = '', logSuffix = '') => {
     if (logged.has(seat)) return;
     logged.add(seat);
     lastProgress.delete(seat);
@@ -1072,11 +1072,11 @@ export async function executePlan(
     const what = clean.kind === 'left out' && clean.reason === 'stopped cleanly' ? 'stopped cleanly' : recordWhat(clean);
     const rest = detail + release(seat);
     if (!parallel) {
-      emitFinal(seat, clean, what, rest);
+      emitFinal(seat, clean, what, rest, logSuffix);
       return;
     }
     const buf = ensureBuffer(seat);
-    buf.settled = { clean, what, rest };
+    buf.settled = { clean, what, rest, logSuffix };
     flushSettled();
   };
 
@@ -1507,9 +1507,17 @@ export async function executePlan(
     repairLine: string,
   ): Promise<'idle' | 'settled'> => {
     const dialog = host.dialog;
+    // Read the pane once before any close so both named-dialog detection and the close excerpt
+    // share the same reading; a failed read must never stop the close.
+    let paneScreen: string | null = null;
+    try {
+      paneScreen = host.paneText?.(session, here.pane) ?? null;
+    } catch {
+      paneScreen = null;
+    }
     // A dialog known by its words is named, with the owner's step. No key goes to it from here.
     const dialogCli = launches.get(seat)?.cli ?? '';
-    const named = namedLaunchDialog(dialogCli, host.paneText?.(session, here.pane) ?? null)
+    const named = namedLaunchDialog(dialogCli, paneScreen)
       ?? (classification === 'login' ? signInStop(dialogCli) : null);
     const stoppedBy = named?.name ?? classification;
     const ownerStep = named === null ? '' : `  ${named.step}\n`;
@@ -1566,7 +1574,19 @@ export async function executePlan(
         closed.add(seat);
         freshFolders.get(seat)?.rememberClosed(identity, here.pane);
       }
-      final(seat, { kind: 'left out', reason: `${stoppedBy} (no terminal for owner)` }, `  its workspace was closed without input\n${ownerStep}`);
+      const excerpt = paneScreen === null ? null : paneExcerpt(paneScreen, launchedCommands.get(seat) ?? '');
+      const excerptDetail = excerpt === null ? '  pane unreadable\n' : excerpt;
+      const excerptLog = excerpt === null
+        ? '; pane unreadable'
+        : excerpt === ''
+          ? ''
+          : `; pane: ${excerpt.trimEnd().split('\n').map((line) => line.replace(/^\s*\|\s?/, '')).join(' | ')}`;
+      final(
+        seat,
+        { kind: 'left out', reason: `${stoppedBy} (no terminal for owner)` },
+        `  its workspace was closed without input\n${excerptDetail}${ownerStep}`,
+        excerptLog,
+      );
       return 'settled';
     }
     return 'settled';
