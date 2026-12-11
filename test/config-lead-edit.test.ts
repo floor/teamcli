@@ -4,9 +4,10 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { approvalDifferencesOf, envelopeApprovalOf, envelopeMatchesStanding } from '../src/approve/approval.ts';
+import { approvalDifferencesOf, approvalOf, envelopeApprovalOf, envelopeMatchesStanding } from '../src/approve/approval.ts';
 import { runConfig } from '../src/commands/config.ts';
 import { isOwnerReservedConfigPath } from '../src/config/edit.ts';
+import { writeDevelopmentMode } from '../src/development_mode.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
@@ -266,5 +267,29 @@ describe('Lead team config on non-reserved keys (P1.6)', () => {
     const opIo = testIo(root, opCaller);
     expect(await runConfig(['set', 'operator', 'builder-1'], opIo, { home, now: () => NOW, agents })).toBe(1);
     expect(opIo.err).toContain('only the owner');
+  });
+
+  test('dev-mode lift refuses reserved-key edit that would drift a signed Format 3 envelope, while Format 2 still lifts', async () => {
+    // 1. Signed Format 3 team: dev-mode lead edit of limits.seats refuses and points to owner card.
+    const f3 = fixtureWorld();
+    expect(writeDevelopmentMode({ home: f3.home, mode: 'local-fast', now: NOW, caller: 'test' }).ok).toBe(true);
+    const f3Io = testIo(f3.root, leadCaller);
+    const f3Code = await runConfig(['set', 'limits.seats', '10'], f3Io, { home: f3.home, now: () => NOW });
+    expect(f3Code, `${f3Io.out}\n${f3Io.err}`).toBe(2);
+    expect(f3Io.err).toContain('owner card');
+    // File was not mutated.
+    expect(readFileSync(f3.file, 'utf8')).toContain('seats: 6');
+
+    // 2. Signed Format 2 team: same dev-mode lead edit still lifts.
+    const f2 = fixtureWorld();
+    const f2Yaml = readFileSync(f2.file, 'utf8');
+    const f2Parsed = validateTeamFile(f2Yaml, { home: f2.home, root: f2.root });
+    if (!f2Parsed.ok) throw new Error(f2Parsed.errors.map((e) => e.message).join('; '));
+    writeApproval(storePath(SESSION, f2.root, f2.home), { approval: approvalOf(f2Parsed.team, f2.root, NOW), file: f2Yaml }, [], f2.home, NOW);
+    expect(writeDevelopmentMode({ home: f2.home, mode: 'local-fast', now: NOW, caller: 'test' }).ok).toBe(true);
+    const f2Io = testIo(f2.root, leadCaller);
+    const f2Code = await runConfig(['set', 'limits.seats', '10'], f2Io, { home: f2.home, now: () => NOW });
+    expect(f2Code, `${f2Io.out}\n${f2Io.err}`).toBe(0);
+    expect(readFileSync(f2.file, 'utf8')).toContain('seats: 10');
   });
 });

@@ -603,9 +603,15 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
           };
         }
       }
+    }
+    if ((auditRule.startsWith('leads-own-team:') || auditRule.startsWith('dev-mode:')) && namesAfter.ok) {
       const standing = approvalStanding(root, home);
       if (standing.kind === 'verified' && standing.record.approval.format === 3 && !envelopeMatchesStanding(standing, namesAfter.team, home)) {
-        return { policyRefused: 'this change modifies an owner-reserved envelope field' };
+        return {
+          policyRefused: auditRule.startsWith('dev-mode:')
+            ? 'this change modifies an owner-reserved envelope field on a signed Format 3 team; request an owner card instead of dev-mode lift'
+            : 'this change modifies an owner-reserved envelope field',
+        };
       }
     }
     const wrote = writeTeamText(file, next, {
