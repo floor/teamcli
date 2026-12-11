@@ -3150,6 +3150,11 @@ function seatNoticeDelay(home: string, root: string, team: TeamFile, seat: strin
   return SEAT_NOTICE_DEFAULT_SECONDS * 1000;
 }
 
+/** Total budget for one daemon watch notice send (pre-send terminal reads + drop write +
+ *  bus nudge + channel push grace). Must exceed CHANNEL_PUSH_GRACE_MS so pre-send reads
+ *  under load never starve awaitChannelPush of its 2 s push grace. */
+const NOTICE_SEND_BUDGET_MS = 5 * CHANNEL_PUSH_GRACE_MS;
+
 /** The notice worker shares one delivery allowance across fresh terminal reads, bus nudge
  *  and channel receipt. The durable copy never waits for the receiver's queue lock. */
 function sendWatchNotice(
@@ -3158,7 +3163,7 @@ function sendWatchNotice(
   home: string,
   now: () => Date,
 ): ReturnType<typeof sendDaemonDirect> {
-  const deadline = performance.now() + CHANNEL_PUSH_GRACE_MS;
+  const deadline = performance.now() + NOTICE_SEND_BUDGET_MS;
   const noticeTimeLeft = () => deadline - performance.now();
   return withHerdrReadBudget(noticeTimeLeft, () =>
     sendDaemonDirect(context, request, { ...realHost, home, now, noticeTimeLeft }));

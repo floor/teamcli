@@ -539,9 +539,10 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
   const isReachabilityFailure = (text: string): boolean => {
     const trimmed = text.trim();
     if (trimmed === '' || trimmed === 'refused') return true;
-    // Policy holds (model-drift, unread limits) and watch shutdown are not lead reachability
-    // failures: retry locally rather than escalating "cannot be reached".
-    if (/model-drift|model drift|the watch stopped/i.test(trimmed)) return false;
+    // Policy holds (model-drift, unread limits), watch shutdown, and local notice-budget
+    // timeouts are not lead reachability failures: retry locally rather than escalating
+    // "cannot be reached".
+    if (/model-drift|model drift|the watch stopped|notice delivery deadline passed/i.test(trimmed)) return false;
     return /no live route|not delivered|not running|no pane|cannot be reached|not woken|no route|gone|exited|stopped/i.test(trimmed);
   };
   type DeliverOutcome = 'delivered' | 'unreachable' | 'other';

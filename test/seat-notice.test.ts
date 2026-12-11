@@ -601,6 +601,32 @@ describe('who is told', () => {
     expect(w.sent).toEqual([]);
   });
 
+  test('a local notice delivery deadline timeout never escalates as cannot be reached and retries locally', async () => {
+    let attempts = 0;
+    const w = world({
+      send: async (target, body, id) => {
+        if (target.seat === 'lead') {
+          attempts += 1;
+          if (attempts === 1) {
+            return { ok: false, text: "team send: lead: not delivered: the notice delivery deadline passed; kept in lead's inbox" };
+          }
+        }
+        w.sent.push({ target, body, id });
+        return { ok: true, text: '' };
+      },
+    });
+    await w.at(T0, [seat('lead'), working('a')]);
+    await w.at(T0 + 1_000, [seat('lead'), seat('a')]);
+    await w.at(T0 + 1_000 + SETTLE, [seat('lead'), seat('a')]);
+    // First pass timed out locally: never escalated to chief.
+    expect(w.sent).toEqual([]);
+    // Next pass retries lead and delivers directly.
+    await w.at(T0 + 1_000 + SETTLE + 5_000, [seat('lead'), seat('a')]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.target.seat).toBe('lead');
+    expect(w.sent[0]!.body).not.toContain('cannot be reached');
+  });
+
   test('a lead whose delivery failed: the main orchestrator is told instead', async () => {
     const w = world({ refuse: (target) => target.seat === 'lead' });
     await w.at(T0, [seat('lead'), working('a')]);
