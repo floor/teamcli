@@ -31,6 +31,7 @@ export type CrossMachineSend = {
   words: readonly string[];
   subject?: string;
   json: boolean;
+  dryRun?: boolean;
   /** Set when the line asks for what a send across machines does not carry yet. */
   unsupported: string | null;
   ownerSeatStore?: OwnerSeatKeyStore;
@@ -68,7 +69,7 @@ export async function crossMachineSend(input: CrossMachineSend): Promise<number 
     if ('refused' in route) return refused(io, input.json, route.refused);
     if (input.unsupported !== null) return refused(io, input.json, `${spec} is on machine ${route.node}: ${input.unsupported}; nothing was sent`);
     const body = input.words.join(' ');
-    const ran = (input.remoteRun ?? realRemoteMainRun)(route.target, remoteSendArgs(route.main, spec, { ...(input.subject === undefined ? {} : { subject: input.subject }), json: input.json }), body);
+    const ran = (input.remoteRun ?? realRemoteMainRun)(route.target, remoteSendArgs(route.main, spec, { ...(input.subject === undefined ? {} : { subject: input.subject }), dryRun: input.dryRun === true, json: input.json }), body);
     return reportRemote(io, 'send', route.node, ran);
   }
   const mainOutbox = mainOutboxRoute(input, parsed);
@@ -76,6 +77,7 @@ export async function crossMachineSend(input: CrossMachineSend): Promise<number 
     // The caller's process supplies the placement; the send host has no standing of its own.
     hostedFallbackPoint('a send to the main orchestrator of another machine is kept in its outbox by the caller\'s own process');
     if ('refused' in mainOutbox) return refused(io, input.json, `${mainOutbox.refused}; nothing was sent`);
+    if (input.dryRun === true) return refused(io, input.json, 'a send across machines has no dry run; nothing was sent');
     return toMainOutbox(input, mainOutbox);
   }
   const signer = input.leadSigner === undefined ? localLeadSigner(home) : input.leadSigner;
@@ -93,6 +95,7 @@ export async function crossMachineSend(input: CrossMachineSend): Promise<number 
     return refused(io, input.json, `${spec}: only a placed team lead can send across machines`);
   }
   if (input.unsupported !== null) return refused(io, input.json, input.unsupported);
+  if (input.dryRun === true) return refused(io, input.json, 'a send across machines has no dry run');
   hostedFallbackPoint('a lead send to another machine is queued by its host signer');
   const queued = await signer({
     kind: 'send', to: spec, body: input.words.join(' '),

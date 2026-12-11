@@ -63,17 +63,27 @@ import { recordWebhookDelivery } from './webhook-record.ts';
 import type { SeatRecipientResolver } from './kinds.ts';
 import { RECORD_NAME, verifiedArrival } from './arrival.ts';
 import { hostedCommit } from '../host/request-scope.ts';
+import { execProcessToolSync } from '../process-tools-adapter.ts';
+import { buildIdentity } from '../version.ts';
 
 /** The serving bus's process marker, beside its socket. */
 export function busMarkerPath(root: string): string {
   return join(root, '.agents', 'bus.pid');
 }
 
-export type BusMarker = { pid: number; started: string };
+export type BusOwner = 'daemon' | 'standalone';
 
-function writeBusMarker(root: string, at: Date): void {
+export type BusMarker = { pid: number; started: string; build?: string; owner?: BusOwner };
+
+function writeBusMarker(root: string, at: Date, build?: string, owner?: BusOwner): void {
   try {
-    writeStateFile(busMarkerPath(root), `${JSON.stringify({ pid: process.pid, started: at.toISOString() })}\n`, { root });
+    const payload: BusMarker = {
+      pid: process.pid,
+      started: at.toISOString(),
+      ...(build === undefined ? {} : { build }),
+      ...(owner === undefined ? {} : { owner }),
+    };
+    writeStateFile(busMarkerPath(root), `${JSON.stringify(payload)}\n`, { root });
   } catch {
     // A marker that cannot be written leaves status unable to name the bus; the bus still serves.
   }
@@ -92,7 +102,14 @@ export function readBusMarker(root: string): BusMarker | null {
   try {
     const parsed = JSON.parse(readStateFile(busMarkerPath(root), 4096, root) ?? '') as Partial<BusMarker>;
     if (typeof parsed.pid !== 'number' || !Number.isInteger(parsed.pid) || typeof parsed.started !== 'string') return null;
-    return { pid: parsed.pid, started: parsed.started };
+    const build = typeof parsed.build === 'string' && parsed.build.length > 0 ? parsed.build : undefined;
+    const owner = parsed.owner === 'daemon' || parsed.owner === 'standalone' ? parsed.owner : undefined;
+    return {
+      pid: parsed.pid,
+      started: parsed.started,
+      ...(build === undefined ? {} : { build }),
+      ...(owner === undefined ? {} : { owner }),
+    };
   } catch {
     return null;
   }
@@ -195,6 +212,18 @@ export type StartBusInput = {
    * aborts and drains it. `firstPass` says how far it has got in either mode.
    */
   initialReconcile?: 'await' | 'background';
+  /** Who owns this bus listener (`daemon` or `standalone`). Written to `.agents/bus.pid`. */
+  owner?: BusOwner;
+  /** Build identifier written to `.agents/bus.pid` (defaults to `programBuildId()`). */
+  build?: string;
+  /** Daemon-only: when `bus.sock` is live and held by an older build (e.g. a detached standalone
+   *  `team bus` surviving a daemon refresh), stop it with SIGTERM and take over the socket.
+   *  Never stops a live holder of the current build or an unrelated process. */
+  takeOverStaleHolder?: boolean;
+  /** Injected for tests: returns `ps -o comm=` for `pid`, or null when unreadable. */
+  holderComm?: (pid: number) => string | null;
+  /** Injected for tests: sends a signal to `pid`. */
+  signalHolder?: (pid: number, signal: NodeJS.Signals) => void;
 };
 
 /**
@@ -694,12 +723,69 @@ function matchesSubscriber(
   return recipients.has(seat);
 }
 
+const TAKEOVER_WAIT_MS = 2000;
+const TAKEOVER_POLL_MS = 50;
+
+function defaultHolderComm(pid: number): string | null {
+  try {
+    const out = execProcessToolSync('ps', ['-o', 'comm=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000 });
+    const trimmed = out.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+function knownBusComm(comm: string): boolean {
+  const name = basename(comm.trim());
+  return name === 'bun' || name === 'node' || name === 'team' || name === basename(process.execPath);
+}
+
+/**
+ * Stops a live bus holder from an older build (e.g. a detached `team bus --inherited` surviving a
+ * daemon refresh) so the refreshed daemon can take over `bus.sock`. Fail-closed on every check:
+ * - only runs when `owner === 'daemon'` and `takeOverStaleHolder === true`;
+ * - requires a readable `.agents/bus.pid` with `pid > 1 && pid !== process.pid`;
+ * - NEVER signals a live holder whose `build` matches the current build;
+ * - verifies `ps -o comm=` (never args/env) is a known runtime (`bun`/`node`/`team`);
+ * - sends SIGTERM only (never SIGKILL) and waits up to 2 s for the socket to stop answering.
+ */
+async function tryStopStaleBusHolder(input: StartBusInput, path: string): Promise<boolean> {
+  if (input.owner !== 'daemon' || input.takeOverStaleHolder !== true) return false;
+  const currentBuild = input.build ?? buildIdentity().build;
+  if (!currentBuild) return false;
+  const marker = readBusMarker(input.root);
+  if (marker === null || marker.pid <= 1 || marker.pid === process.pid) return false;
+  if (marker.build !== undefined && marker.build === currentBuild) return false;
+  const comm = (input.holderComm ?? defaultHolderComm)(marker.pid);
+  if (comm === null || !knownBusComm(comm)) return false;
+  // Re-verify the marker and socket liveness right before signalling.
+  if (readBusMarker(input.root)?.pid !== marker.pid) return false;
+  if ((await probeSocket(path)) !== 'live') return true;
+  try {
+    (input.signalHolder ?? ((pid, sig) => process.kill(pid, sig)))(marker.pid, 'SIGTERM');
+  } catch {
+    return false;
+  }
+  const deadline = Date.now() + TAKEOVER_WAIT_MS;
+  while (Date.now() < deadline) {
+    if ((await probeSocket(path)) !== 'live') {
+      input.stderr(`team bus: stopped stale bus holder pid ${marker.pid} (build ${marker.build ?? 'older'})\n`);
+      return true;
+    }
+    await new Promise<void>((done) => setTimeout(done, TAKEOVER_POLL_MS));
+  }
+  return (await probeSocket(path)) !== 'live';
+}
+
 export async function startBus(input: StartBusInput): Promise<StartBusResult> {
   const path = busSocket(input.root);
   // A live socket is a bus already serving, answered before the start lock is read: a starting
   // bus holds that lock through its whole first pass while its listener already answers, so
   // waiting the lock out would report a serving bus as still starting.
-  if ((await probeSocket(path)) === 'live') return { kind: 'busy' };
+  if ((await probeSocket(path)) === 'live') {
+    if (!(await tryStopStaleBusHolder(input, path))) return { kind: 'busy' };
+  }
   const lock = await acquireStartLock(`${path}.lock`);
   if (lock.kind === 'timeout') return { kind: 'locked' };
   try {
@@ -1037,7 +1123,7 @@ async function startBusWalk(input: StartBusInput, path: string): Promise<StartBu
 
     // The process marker `team status` and `team check` read without dialling the socket: this
     // pid, while it serves. A marker whose pid is gone is a bus that died; `team up` starts one.
-    writeBusMarker(input.root, now());
+    writeBusMarker(input.root, now(), input.build ?? buildIdentity().build ?? undefined, input.owner);
 
     // Initial reconcile pass at bus start (Amendment 01 §4.2). The listener is already bound, so
     // the pass's own yields let a liveness probe and a subscriber connect while it runs. A host
