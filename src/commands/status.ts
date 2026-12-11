@@ -410,6 +410,7 @@ export interface StatusJson {
     effort?: string | null;
     effort_declared?: string | null;
     effort_running?: string | null;
+    effort_mismatch?: true;
     last_active?: string | null;
     pane: string;
     launch_line?: string | null;
@@ -754,7 +755,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
       })
     : undefined;
   const registryByName = registryRows ? new Map(registryRows.map((item) => [item.name, item])) : undefined;
-  const effortByName = new Map<string, { effort_declared: string | null; effort_running: string | null }>();
+  const effortByName = new Map<string, { effort_declared: string | null; effort_running: string | null; effort_mismatch?: true }>();
   const declaredByName = new Map(team.seats.map((seat) => [seat.name, seat]));
   if (live.running && sources.home !== undefined) {
     comparison.notes.push(...dropOnlySeatNotes({ dir, root, home, session, team, seats: state.seats, now: sources.now, ...(live.processes === undefined ? {} : { processes: live.processes }) }));
@@ -764,11 +765,16 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
     if (seat === undefined) continue;
     const running = row.untrusted === true || !live.running ? undefined : observedEffort(seat.cli, live.screens[row.pane]);
     if (seat.effort === undefined && running === undefined) continue;
-    effortByName.set(row.name, { effort_declared: seat.effort ?? null, effort_running: running ?? null });
+    const mismatch = seat.effort !== undefined && running !== undefined && running !== seat.effort;
+    effortByName.set(row.name, {
+      effort_declared: seat.effort ?? null,
+      effort_running: running ?? null,
+      ...(mismatch ? { effort_mismatch: true } : {}),
+    });
     // Compact status already reports drift through the model or effort difference. Keep the
     // separate declaration and reading in the expanded view and the structured row.
     if (all && !json) {
-      const observed = running === undefined ? '' : `, running ${running}`;
+      const observed = running === undefined ? '' : `, running ${running}${mismatch ? ' (mismatch)' : ''}`;
       comparison.notes.push(`${row.name}: effort declared ${seat.effort ?? 'unset'}${observed}`);
     }
   }

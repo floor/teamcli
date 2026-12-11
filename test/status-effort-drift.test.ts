@@ -257,4 +257,49 @@ describe('effort drift', () => {
     expect(readFileSync(join(root, '.agents/team.yaml'), 'utf8')).toBe(text);
     rmSync(base, { recursive: true, force: true });
   });
+
+  test('grok footer effort_running is read from display and mismatch shows in status (plain, --all, --json)', async () => {
+    const grokScreen = (label: string) => [
+      '  ╭──────────────────────────────────────────────────────╮',
+      '  │ ❯                                                    │',
+      `  ╰──────────────── Grok 4.7 (${label}) · always-approve ─╯`,
+    ].join('\n');
+    const block = [
+      '  - role: reviewer',
+      '    name: grok-acme',
+      '    cli: grok',
+      '    vendor: xai',
+      '    model: Grok',
+      '    version: "4.7"',
+      '    display: Grok 4.7',
+      '    effort: high',
+      '    launch: grok --model grok-4.7 --effort high',
+    ].join('\n');
+    const text = example.replace(/ {2}- role: reviewer\n[\s\S]*$/, `${block}\n`);
+    writeFileSync(file, text);
+    approveOnDisk();
+
+    for (const label of ['xhigh', 'extra high']) {
+      live = {
+        ...built(),
+        agents: [...built().agents, agent('grok-acme', 'ws-grok', 'idle', 'grok')],
+        workspaces: [...built().workspaces, { id: 'ws-grok', label: 'grok 4.7' }],
+        screens: { ...built().screens, 'ws-grok:p1': grokScreen(label) },
+      };
+      const plain = await status();
+      expect(plain.code).toBe(1);
+      expect(plain.out).toContain('difference: grok-acme: effort xhigh, file says high');
+
+      const expanded = await status('--all');
+      expect(expanded.code).toBe(1);
+      expect(expanded.out).toContain('note: grok-acme: effort declared high, running xhigh (mismatch)\n');
+
+      const doc = JSON.parse((await status('--json')).out);
+      expect(doc.rows.find((row: { name: string }) => row.name === 'grok-acme')).toMatchObject({
+        effort_declared: 'high',
+        effort_running: 'xhigh',
+        effort_mismatch: true,
+      });
+    }
+  });
 });
