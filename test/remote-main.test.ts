@@ -115,11 +115,14 @@ function sshIo(cwd: string, chain: Process[] = SSH_CHAIN): TestIo {
   return io;
 }
 
-/** The owner's allow, as the two runs make it: the request, the owner's signature, the approval. */
+/** The owner's allow, as the two runs make it: the request, the owner's signature, the approval.
+ *  Pass an unavailable store on `--request` so local Touch ID presentation leaves the card
+ *  pending for the explicit `approveOwnerAction` step below. */
 async function allow(s: Server, seat = 'chief@acme', extra: string[] = []): Promise<string> {
   const words = ['allow', '--entity', 'acme', '--seat', seat, '--from-machine', MAC, ...extra];
   const asked = testIo(s.home, { kind: 'owner-no-tty' });
-  expect(await runRemoteMain([...words, '--request'], asked, { home: s.home, now: () => NOW, ownerSeatStore: s.store }), asked.err).toBe(0);
+  const pendingStore = { ...s.store, available: () => false };
+  expect(await runRemoteMain([...words, '--request'], asked, { home: s.home, now: () => NOW, ownerSeatStore: pendingStore }), asked.err).toBe(0);
   const id = /owner-seat request (oa_[0-9a-f]{24})/.exec(asked.out)?.[1] ?? '';
   expect(id).not.toBe('');
   expect(existsSync(remoteMainPath(s.home, 'acme'))).toBe(false);
