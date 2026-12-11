@@ -6,8 +6,8 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { approvalOf } from '../src/approve/approval.ts';
-import { ownerActionCard } from '../src/client/approval-card.ts';
-import { approveOwnerAction, readOwnerActionRecord } from '../src/client/owner-action.ts';
+import { cardPrompt, ownerActionCard, PROMPT_MAX } from '../src/client/approval-card.ts';
+import { approveOwnerAction, createOwnerActionRequest, readOwnerActionRecord } from '../src/client/owner-action.ts';
 import { registerOwnerSeat, type OwnerSeatKeyStore } from '../src/client/owner-seat.ts';
 import { parsePinnedTargets, pinnedWordsFor, runEnvelope, type TeamEnvelopeEntry } from '../src/commands/envelope.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
@@ -277,7 +277,64 @@ describe('team envelope sign --entity (P1.3b)', () => {
     expect(card.change).toContain('protected:');
     expect(card.change).toContain('limits:');
     expect(card.changeShort).toBeDefined();
-    expect(card.changeShort).toContain('3 team');
+    expect(card.changeShort).toContain('for 3 demo teams');
+    expect(cardPrompt(card).length).toBeLessThanOrEqual(PROMPT_MAX);
+  });
+
+  test('envelope-sign prompt fits PROMPT_MAX for 10 and 50 long-named teams and a long entity name, and device-key signer accepts it', () => {
+    const { home, ownerSeatStore } = syntheticThreeTeamEntity();
+    const makeEntries = (count: number): TeamEnvelopeEntry[] =>
+      Array.from({ length: count }, (_, i) => ({
+        team: `synthetic-service-team-with-long-name-${String(i + 1).padStart(2, '0')}`,
+        root: `/tmp/synthetic-workspace/service-team-${i + 1}`,
+        standing: 'unsigned',
+        envelopeSha256: String(i + 1).padStart(64, 'a'),
+        ownerSections: [],
+        protectedSeats: ['lead', 'owner-seat'],
+        limits: { seats: 8, temporary: 3, vendors: {} },
+        policies: [],
+      }));
+
+    for (const [count, entity] of [
+      [10, 'synthetic-entity'],
+      [50, 'synthetic-entity'],
+      [12, `very-long-synthetic-entity-name-${'x'.repeat(220)}`],
+    ] as const) {
+      const entries = makeEntries(count);
+      const words = pinnedWordsFor(entity, entries);
+      const made = createOwnerActionRequest(home, {
+        actions: ['team-envelope-sign'],
+        root: home,
+        team: entity,
+        head: null,
+        args: { 'team-envelope-sign': words },
+        requestedBy: 'lead',
+        reason: `sign ${count} envelopes`,
+      }, NOW);
+      expect(made.ok).toBe(true);
+      if (!made.ok) continue;
+
+      const card = ownerActionCard(made.record.params);
+      // Owner page still receives the full per-team change line.
+      expect(card.change).toContain(`${count} team(s)`);
+      expect(card.change).toContain(entries[0]!.team);
+      expect(card.change).toContain(entries[count - 1]!.team);
+
+      // Device-key prompt fits PROMPT_MAX and preserves the full 12-char digest.
+      const prompt = cardPrompt(card);
+      expect(prompt.length).toBeLessThanOrEqual(PROMPT_MAX);
+      expect(prompt).toMatch(new RegExp(`^Sign team envelopes for ${count} .+ teams \\(limits \\+ protected seats\\), digest [0-9a-f]{12}$`));
+      if (entity.length > 100) {
+        expect(prompt).toContain('…');
+      }
+
+      // Device-key signer accepts the prompt without 400 / PROMPT_MAX refusal.
+      const answered = approveOwnerAction(home, made.record.request_id, 'oui', ownerSeatStore, NOW, {
+        signer: 'test-key',
+        expect: made.record.params_sha256,
+      });
+      expect(answered.ok, answered.ok ? '' : answered.why).toBe(true);
+    }
   });
 
   test('parsePinnedTargets round-trips team names and roots containing colons without misbinding', () => {
