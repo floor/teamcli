@@ -109,6 +109,7 @@ import { withoutChannel } from '../mcp/channel.ts';
 import { readLaunchedTeam, readTeamText, teamPlace, writeTeamText } from '../file/team-text.ts';
 import { autoNamedText, claimNames, namesAutoOf, nicknameChangeGate, withNamingLock } from '../registry/names.ts';
 import { parseYaml, toValue } from '../yaml.ts';
+import type { SendHost } from './send.ts';
 
 export type AddSources = {
   /** The credential store an owner-seat answer's signer key is confirmed against. Absent: the system one. */
@@ -136,6 +137,8 @@ export type AddSources = {
   delegateGate?: typeof delegateGate;
   /** The automatic order pass after a ready launch. Absent: the real one. */
   autoOrder?: typeof maybeAutoOrder;
+  /** Optional send host override for walking the general seat brief in tests. */
+  briefSendHost?: SendHost;
 };
 
 const realLaunch: Launch = {
@@ -1758,7 +1761,20 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       attributed: [planSeat.name],
       broadcast: true,
     });
-    await walkBriefDeliveries(briefs, { dir, home: sources.home });
+    const briefWalkOpts = {
+      dir,
+      home: sources.home,
+      ...(sources.briefSendHost === undefined ? {} : { sendHost: sources.briefSendHost }),
+    };
+    // Walk peer seats now (their routes are already live); defer the newly-added seat's walk
+    // until after executePlan brings it to ready, so its route is live and no premature
+    // "no live route" refusal is logged (at-least-once, single walk, no duplicate).
+    const allWalks = briefs.walks ?? [];
+    const peerWalks = allWalks.filter((walk) => walk.seat !== planSeat.name);
+    const newSeatWalks = allWalks.filter((walk) => walk.seat === planSeat.name);
+    if (peerWalks.length > 0) {
+      await walkBriefDeliveries({ deliveries: briefs.deliveries, walks: peerWalks }, briefWalkOpts);
+    }
     for (const delivery of briefs.deliveries) {
       if (delivery.ok) continue;
       const said = `${delivery.seat}: the general seat brief was not delivered (${delivery.reason})`;
@@ -1816,6 +1832,17 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     if (!outcome.launched) restorePresenceBinding(dir, session, planSeat.name, priorBinding);
     const afterwards = readState(dir).sessions[session]?.seats[built.name];
     const launched = !report.held && !report.dropped.includes(built.name) && afterwards?.stage === 'ready';
+    const pendingNewSeatWalks = newSeatWalks.filter((walk) => briefs.deliveries.some((d) => d.ok && d.seat === walk.seat));
+    if (launched && pendingNewSeatWalks.length > 0) {
+      const newSeatReport = { deliveries: briefs.deliveries, walks: pendingNewSeatWalks };
+      await walkBriefDeliveries(newSeatReport, briefWalkOpts);
+      for (const delivery of newSeatReport.deliveries) {
+        if (delivery.seat !== planSeat.name || delivery.ok) continue;
+        const said = `${delivery.seat}: the general seat brief was not delivered (${delivery.reason})`;
+        out.stderr(`team add: ${plainText(said)}\n`);
+        logLine(dir, 'add', who, said, sources.now());
+      }
+    }
     // A lead stopped for a swap runs again: the swap's record goes, and the log says who closed it.
     // A launch that did not reach ready keeps it, so `doctor` still names the gap as a swap.
     const swapped = launched ? readState(dir).sessions[session]?.swapping?.[built.name] : undefined;
