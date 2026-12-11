@@ -2297,7 +2297,10 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   const directWalk = host.direct !== undefined || host.watch !== undefined;
   const boundedNotice = host.noticeTimeLeft !== undefined;
   const declaredWalk = chosen.filter((leg) => {
-    if (boundedNotice) return leg === 'channel' || leg === 'drop';
+    if (boundedNotice) {
+      if (chosen.includes('channel')) return leg === 'channel' || leg === 'drop';
+      return leg === 'socket' || leg === 'drop';
+    }
     return !directWalk || DIRECT_WAKE_LEGS.includes(leg) || (leg === 'typed' && walkingTyped);
   });
   // The walk is the cascade exactly as resolved: a live MCP inbox server standing beside the
