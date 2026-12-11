@@ -58,6 +58,8 @@ export type ApprovalCard = {
   changeShort?: string;
   /** The required device text when the full card also shows supporting identifiers and paths. */
   deviceChange?: string;
+  /** The complete device confirmation prompt when the action supplies its own bounded prompt. */
+  devicePrompt?: string;
   /** The target and requester for a config prompt, which always carries the whole change. */
   configPrompt?: string;
 };
@@ -70,6 +72,7 @@ export function cardLines(card: ApprovalCard): string[] {
 /** The card as one signing line. A config change always stays whole. Other actions may
  *  supply a short form for the prompt. */
 export function cardPrompt(card: ApprovalCard): string {
+  if (card.devicePrompt !== undefined) return card.devicePrompt;
   if (card.change === undefined) return cardLines(card).join(' — ');
   if (card.configPrompt !== undefined) return `${card.configPrompt} — ${card.change}`;
   // A card with an exact change gives the prompt's room to the change: the title and the scope
@@ -239,7 +242,7 @@ function configChange(action: ConfigAction, words: readonly string[], home?: str
 }
 
 /** The exact change for an action whose bound words must appear on the card. */
-export function ownerActionChange(action: string, words: readonly string[] | undefined, home?: string): Pick<ApprovalCard, 'changeShort' | 'deviceChange'> & { change: string } | null {
+export function ownerActionChange(action: string, words: readonly string[] | undefined, home?: string): Pick<ApprovalCard, 'changeShort' | 'deviceChange' | 'devicePrompt'> & { change: string } | null {
   if (words === undefined || words.length === 0) return null;
   if (isConfigAction(action)) return configChange(action, words, home);
   if (action === PLACED_SEAT_GRANT_ACTION) {
@@ -367,11 +370,21 @@ export function ownerActionChange(action: string, words: readonly string[] | und
       }
     }
     if (covers.length === 0) return null;
-    const names = covers.map((c) => bare(c.team)).join(', ');
     const digest = shortDigest(JSON.stringify(words));
+    const entityLabel = bare(entity);
+    const prefix = `Sign team envelopes for ${covers.length} `;
+    const suffix = ` teams (limits + protected seats), digest ${digest}`;
+    const maxEntity = Math.max(0, PROMPT_MAX - prefix.length - suffix.length);
+    const shortEntity = entityLabel.length <= maxEntity
+      ? entityLabel
+      : maxEntity <= 1
+        ? '…'.slice(0, maxEntity)
+        : `${entityLabel.slice(0, maxEntity - 1)}…`;
+    const devicePrompt = `${prefix}${shortEntity}${suffix}`;
     return {
       change: `Sign envelopes for entity ${quoted(entity)} (${covers.length} team(s)): ${covers.map((c) => c.detail).join('; ')}`,
-      changeShort: `sign ${covers.length} team envelope(s) for ${bare(entity)} (${names}), digest ${digest}`,
+      changeShort: devicePrompt,
+      devicePrompt,
     };
   }
   return null;
