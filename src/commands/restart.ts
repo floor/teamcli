@@ -49,6 +49,8 @@ import type { LobbyRefusal, LobbySeen } from '../lobby/gate.ts';
 import { recheckLaunchLobby, verifyLaunchLobby, verifySeatLobbyFolder } from '../lobby/launch-gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { isMainOrchestrator } from '../send/main-pane-fallback.ts';
+import { resolveAlarmSources } from '../policy/alarm-sources.ts';
+import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
 import { readLaunchedTeam, readTeamText, readTeamTextTarget, teamPlace, writeTeamText } from '../file/team-text.ts';
 import { clearStopped, hasSeat, markStopped } from '../file/lines.ts';
 import { setSeatStopped } from '../file/stopped-mark.ts';
@@ -161,6 +163,7 @@ import { declaredSeatFolders, teamSeatOrphans, teamPlaces } from '../launch/orph
 import { writeSelfRestartRequest } from '../launch/self-restart.ts';
 
 export const USAGE = `Usage: team restart <seat> [--abandon] [--fresh] [--resume <cli-session-id>] [--resolve-launch] [--dry-run] [--session <name>] [--file <path>] [--json]
+       team restart <seat>@<team> --machine <node> [--abandon] [--dry-run] [--json]
        team restart <seat> --client <grant-file> --key <client-key> [--team <team>] [--dry-run] [--json]
        team restart <own-seat> --self
 
@@ -186,6 +189,8 @@ export type RestartSources = RemoveSources & {
   doctor: DoctorSources;
   authCommand?: LaunchAuthCommand;
   machine?: (root: string) => Machine;
+  /** Injected for tests: the ssh runner for `team restart <seat>@<team> --machine <node>`. */
+  remoteRun?: RemoteMainRun;
   standing?: (root: string) => Standing;
   seatBudget?: typeof seatBudget;
   /** Reads the threads a managed Codex endpoint holds, for the seat state and record a fresh
@@ -382,7 +387,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   // A bad option stops the parser before `--json` is read when it comes first, and the
   // structured refusal is still the one the caller asked for.
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['session', 'file', 'client', 'key', 'team', 'resume'], ['abandon', 'fresh', 'dry-run', 'json', 'resolve-launch', 'self']);
+  const args = readArgs(argv, ['session', 'file', 'client', 'key', 'team', 'resume', 'machine'], ['abandon', 'fresh', 'dry-run', 'json', 'resolve-launch', 'self']);
   const self = args.flags.has('self');
   if (self && args.error === undefined && (Object.keys(args.values).length > 0 || args.flags.size > 1 || (args.rest[0] ?? '').includes('@'))) {
     return usage(out, json, '--self takes no other option: run `team restart <own-seat> --self` from the seat\'s own pane');
@@ -424,6 +429,60 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   // stop may do to a pane.
   const fresh = args.flags.has('fresh');
   const dry = args.flags.has('dry-run');
+  if (args.values.machine !== undefined) {
+    const machineNode = args.values.machine;
+    if (args.values.file !== undefined || args.values.session !== undefined || args.values.client !== undefined
+      || args.values.key !== undefined || pinnedResume !== undefined || fresh || args.flags.has('resolve-launch') || self) {
+      return usage(out, json, '--machine accepts only <seat>@<team> (or <seat> --team <team>), --abandon, --dry-run and --json');
+    }
+    const remoteTeam = address !== null && address.kind === 'at' ? address.scope : args.values.team;
+    if (address !== null && args.values.team !== undefined) {
+      return usage(out, json, 'use either <seat>@<team> or <seat> --team <team>, not both');
+    }
+    if (remoteTeam === undefined || remoteTeam.trim() === '') {
+      return usage(out, json, '--machine requires <seat>@<team> or --team <team>');
+    }
+    const home = sources.home ?? homedir();
+    const main = placedEntityMain(home, io);
+    if (main === null) {
+      refuse(out, json, 'restart', {
+        id: 'restart.refused',
+        message: 'only the placed entity main orchestrator can restart a seat on another machine',
+        repair: null,
+      });
+      // exit: restart.refused
+      return 1;
+    }
+    const resolved = resolveAlarmSources(home, main.entity, sources.now());
+    if (!resolved.ok) {
+      refuse(out, json, 'restart', { id: 'restart.refused', message: resolved.why, repair: null });
+      // exit: restart.refused
+      return 1;
+    }
+    const found = resolved.nodes.find((one) => one.node === machineNode);
+    if (found === undefined) {
+      refuse(out, json, 'restart', {
+        id: 'restart.refused',
+        message: `machine "${plainLine(machineNode)}" is not listed in alarm-sources for entity ${main.entity}`,
+        repair: null,
+      });
+      // exit: restart.refused
+      return 1;
+    }
+    const remoteArgs = [
+      'seat-restart',
+      '--entity', main.entity,
+      '--as', `${main.seat}@${main.team}`,
+      '--from-machine', main.machine,
+      '--team', remoteTeam,
+      '--seat', name,
+      ...(abandon ? ['--abandon'] : []),
+      ...(dry ? ['--dry-run'] : []),
+      ...(json ? ['--json'] : []),
+    ];
+    const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgs, '');
+    return reportRemote(out, 'restart', found.node, ran);
+  }
   // Collapsed notes: what plain output writes to stdout while it works (the pre-close readings,
   // the stop's own lines) ride on the document instead.
   const notes: string[] = [];
