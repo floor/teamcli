@@ -92,7 +92,7 @@ export function seatReadingOf(
   // A limit screen is read at the composer, so it is the pane's current state: a herdr or native
   // "working" over it is a turn that failed into the same wall, not work. Read as working, each
   // such blip would end the wall and start a new idle episode, and a new notice.
-  if ((seat.working || nativeWorking.has(seat.name)) && screen.kind !== 'rate limit') return { kind: 'working' };
+  if ((seat.working || seat.backgroundWork === true || nativeWorking.has(seat.name)) && screen.kind !== 'rate limit') return { kind: 'working' };
   if (screen.kind === 'rate limit') {
     const reset = screen.reset === null ? '' : ` (resets ${screen.reset.value})`;
     // A rule that names what the screen needs (a full context, a model switch) says that, not
