@@ -1672,6 +1672,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         heldThresholdSeconds: thresholds.thresholds.held_threshold_seconds,
         now,
         initialReconcile: 'background',
+        owner: 'daemon',
+        takeOverStaleHolder: true,
       });
     } catch (error) {
       watch.busStarted = true;
@@ -2463,6 +2465,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       stderr: (text) => logLine(text),
       heldThresholdSeconds: thresholds.thresholds.held_threshold_seconds,
       now,
+      owner: 'daemon',
+      takeOverStaleHolder: true,
     }, watch.busState, at, undefined, input.busStart);
     // A revive started before admission can land after it: the handles admission stopped were
     // already spliced, so a listener bound now would belong to no one. It is closed here instead

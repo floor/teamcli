@@ -161,6 +161,7 @@ export async function runBus(argv: string[], io: Io, sources: BusCommandSources 
       : { reconcileIntervalMs: thresholds.thresholds.reconcile_interval_seconds * 1000 }),
     retentionSeconds: thresholds.thresholds.retention_days * 86_400,
     heldThresholdSeconds: thresholds.thresholds.held_threshold_seconds,
+    owner: 'standalone',
     stderr: (text) => io.stderr(text),
   });
 
