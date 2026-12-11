@@ -499,15 +499,15 @@ export function proveGrokProviderWrapper(
       i += 1;
       continue;
     }
-    if (text === '--reasoning-effort') {
-      if (effortVar !== null) return { ok: false, rule: 'final line: duplicate --reasoning-effort flag' };
+    if (text === '--reasoning-effort' || text === '--effort') {
+      if (effortVar !== null) return { ok: false, rule: 'final line: duplicate effort flag' };
       const val = words[i + 1];
       if (val === undefined || i + 1 >= words.length - 1) {
-        return { ok: false, rule: 'final line: missing --reasoning-effort knob value' };
+        return { ok: false, rule: `final line: missing ${text} knob value` };
       }
       const rawVal = last.slice(val.start, val.end);
       const m = ENV_KNOB_VALUE.exec(rawVal);
-      if (m === null) return { ok: false, rule: 'final line: --reasoning-effort must be "${VAR:-literal}"' };
+      if (m === null) return { ok: false, rule: `final line: ${text} must be "\${VAR:-literal}"` };
       effortVar = m[1]!;
       i += 1;
       continue;
