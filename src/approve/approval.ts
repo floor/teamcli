@@ -5,6 +5,7 @@ import type { TeamFile } from '../file/types.ts';
 import { defaultBudgets, defaultWatch, validateTeamFile } from '../file/validate.ts';
 import {
   approvalStanding,
+  approvedEnvelopeOf,
   LEGACY_LINE,
   storePath,
   withApprovalLock,
@@ -14,6 +15,7 @@ import {
   type Ceilings,
   type Standing,
 } from '../store/store.ts';
+import { canonicalRecord, isProtectedEnvelopeSeat, teamEnvelopeOf } from '../file/canonical-record.ts';
 import { applyTempo, type Tempo } from '../file/sections/tempo.ts';
 import { parseYaml } from '../yaml.ts';
 import { compare, describe, fingerprints, legacyLabelDigests, legacySeatDigests, legacyWatchDigests, OWNER_SECTIONS, type Fingerprints } from './fingerprint.ts';
@@ -45,6 +47,42 @@ export function approvalOf(
     checks,
     ...(actor !== undefined ? { actor } : {}),
   };
+}
+
+/** Approval Format 3: signs only the owner-reserved team envelope (`team-envelope-c14n-v1`),
+ *  so lead-managed non-orchestrator seat edits stay inside the verified envelope. */
+export function envelopeApprovalOf(
+  team: TeamFile,
+  root: string,
+  now: Date = new Date(),
+  checks: Record<string, ApprovedCheck> = {},
+  actor?: string,
+): Approval {
+  return {
+    ...approvalOf(team, root, now, checks, actor),
+    format: 3,
+  };
+}
+
+/** Whether `liveTeam`'s owner-reserved envelope matches a verified Format 3 approval byte-for-byte. */
+export function envelopeMatchesStanding(
+  standing: Standing,
+  liveTeam: TeamFile,
+  home: string = homedir(),
+): boolean {
+  if (standing.kind !== 'verified' || standing.record.approval.format !== 3) return false;
+  const approved = approvedEnvelopeOf(standing.record.file, {
+    home,
+    root: standing.record.approval.root,
+    ...(standing.record.approval.lead !== undefined ? { lead: standing.record.approval.lead } : {}),
+  });
+  if (approved === null) return false;
+  try {
+    const live = canonicalRecord(teamEnvelopeOf(liveTeam as unknown as Record<string, unknown> & { seats: object[] }));
+    return live === approved;
+  } catch {
+    return false;
+  }
 }
 
 /** A standing that is not `verified`: no record, a legacy one, or one the verification refused. */
@@ -406,6 +444,46 @@ export function approvalDifferencesOf(
 ): string[] {
   const approved = approvedFingerprints(standing.record, home);
   const current = fingerprints(team);
+  if (standing.record.approval.format === 3) {
+    const checked = validateTeamFile(standing.record.file, {
+      home,
+      root: standing.record.approval.root,
+      ...(standing.record.approval.lead !== undefined ? { lead: standing.record.approval.lead } : {}),
+    });
+    const protectedApproved = new Set(
+      checked.ok
+        ? checked.team.seats
+            .filter((seat) => isProtectedEnvelopeSeat(seat as unknown as Record<string, unknown>, checked.team.orchestrator))
+            .map((seat) => seat.name)
+        : Object.keys(approved.seats),
+    );
+    const protectedCurrent = new Set(
+      team.seats
+        .filter((seat) => isProtectedEnvelopeSeat(seat as unknown as Record<string, unknown>, team.orchestrator))
+        .map((seat) => seat.name),
+    );
+    const keep = (seats: Record<string, string>, names: ReadonlySet<string>) =>
+      Object.fromEntries(Object.entries(seats).filter(([name]) => names.has(name)));
+    const diffs = compare(
+      { sections: approved.sections, seats: keep(approved.seats, protectedApproved) },
+      { sections: current.sections, seats: keep(current.seats, protectedCurrent) },
+      team,
+    ).map(describe);
+    const liveSeatNames = new Set(team.seats.map((seat) => seat.name));
+    for (const name of protectedApproved) {
+      if (!protectedCurrent.has(name)) {
+        diffs.push(
+          liveSeatNames.has(name)
+            ? `protected seat ${name} lost its protected status`
+            : `protected seat ${name} was removed`,
+        );
+      }
+    }
+    if (!envelopeMatchesStanding(standing, team, home) && diffs.length === 0) {
+      diffs.push('the signed team envelope changed after approval');
+    }
+    return diffs;
+  }
   return compare(approved, current, team).map(describe);
 }
 

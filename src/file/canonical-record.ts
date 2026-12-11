@@ -25,6 +25,7 @@
 // wrote something (`seats[].line`): see `teamRecordOf`.
 
 export const CANONICAL_RECORD_VERSION = 'team-record-c14n-v1';
+export const CANONICAL_ENVELOPE_VERSION = 'team-envelope-c14n-v1';
 
 /** Fields that record a position in the source text, not the team: dropped from a team record. */
 const SEAT_SOURCE_FIELDS: readonly string[] = ['line'];
@@ -133,5 +134,28 @@ export function teamRecordOf(team: { seats?: readonly object[] } & Record<string
         // the file implies, so approvals signed before the seat folder existed still verify.
         .map(([key, value]) => (key === 'cwd' && (seat as { cwdDefaulted?: true }).cwdDefaulted === true ? [key, '.'] : [key, value]))),
     ),
+  };
+}
+
+/** Whether a seat stanza belongs in the owner-signed envelope: the orchestrator seat, every
+ *  human seat, and any seat carrying owner-reserved privileges (`reach`, `cwdOutside`). */
+export function isProtectedEnvelopeSeat(seat: Record<string, unknown>, orchestrator: unknown): boolean {
+  if (typeof orchestrator === 'string' && seat.name === orchestrator) return true;
+  if (seat.human === true) return true;
+  if (seat.reach !== undefined) return true;
+  if (seat.cwdOutside === true) return true;
+  return false;
+}
+
+/** The owner-signed team envelope (`team-envelope-c14n-v1`): every owner-reserved top-level
+ *  field plus only protected seat stanzas. Adding, removing, or swapping ordinary
+ *  non-orchestrator agent seats leaves these bytes identical. Pure. */
+export function teamEnvelopeOf(team: { seats?: readonly object[] } & Record<string, unknown>): Record<string, unknown> {
+  const record = teamRecordOf(team);
+  if (!Array.isArray(record.seats)) return record;
+  const orchestrator = record.orchestrator;
+  return {
+    ...record,
+    seats: (record.seats as readonly Record<string, unknown>[]).filter((seat) => isProtectedEnvelopeSeat(seat, orchestrator)),
   };
 }
