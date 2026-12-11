@@ -1,8 +1,9 @@
 import { namedLaunchDialog, signInStop } from './named-dialog.ts';
 import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
-import { dirname } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { realpathSync } from 'node:fs';
+import { verifySeatLobbyFolder } from '../lobby/launch-gate.ts';
 import { ownedCodexFolder, type CodexFolderProof, type FolderStamp } from './codex-folder.ts';
 import { PANE_RUN_PROMPT_WAIT_MS, SIDEBAR_TTL_CAP_MS, type AgentRenameResult, type ConfigReload, type HerdrAgent, type PaneProcesses, type SidebarApply } from '../herdr.ts';
 
@@ -1887,6 +1888,17 @@ export async function executePlan(
           const proof = host.codexTrustFolder?.(op.seat, op.cwd, stamp);
           if (proof) codexFolders.set(op.seat, proof);
         }
+        if (op.seat && op.lobby && (op.channel === undefined || channelAside.has(op.seat))) {
+          try {
+            mkdirSync(op.cwd, { recursive: true, mode: 0o700 });
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+              dropped.add(op.seat);
+              final(op.seat, { kind: 'left out', reason: 'its lobby folder could not be created' });
+              break;
+            }
+          }
+        }
         if (op.lobby && host.confirmLobby) {
           // The last look at the starting folder, with nothing between it and the create. The
           // host call takes a path, not a handle, so the multiplexer resolves the path itself:
@@ -1908,6 +1920,16 @@ export async function executePlan(
           }
         }
         if (op.seat && !guardRestore(op.seat)) break;
+        if (op.seat && op.lobby) {
+          // Last look immediately before createWorkspace, with nothing awaited in between.
+          const lobbyRoot = basename(op.cwd) === op.seat ? dirname(op.cwd) : op.cwd;
+          const folderError = verifySeatLobbyFolder(lobbyRoot, op.cwd, op.seat);
+          if (folderError !== null) {
+            dropped.add(op.seat);
+            final(op.seat, { kind: 'left out', reason: folderError });
+            break;
+          }
+        }
         const made = host.createWorkspace(session, op.cwd, op.label);
         if (!made) {
           if (op.seat) {

@@ -64,3 +64,44 @@ export function verifyLaunchLobby(home: string, options: VerifyLobbyOptions) {
 export function recheckLaunchLobby(home: string, seen: LobbySeen, options: Omit<VerifyLobbyOptions, 'create'>) {
   return recheckLobby(home, seen, { ...options, checkout: recordedCheckouts(home, options.lobby ?? lobbyDir(home)) });
 }
+
+/**
+ * Proves that a seat's lobby start folder (`cwd`) is a real directory (not a regular file or
+ * symlink) whose realpath matches `realpath(lobbyRoot)` (for a shared-lobby seat) or
+ * `realpath(lobbyRoot) + "/" + seatName` (for a per-seat `<lobby>/<seat>` folder) exactly.
+ *
+ * The window between this last check and the terminal host's own change of folder cannot be
+ * closed with a path string; this proves the folder immediately before hand-off and does not
+ * claim more.
+ */
+export function verifySeatLobbyFolder(
+  lobbyRoot: string,
+  cwd: string,
+  seatName: string,
+  options?: { allowMissing?: boolean },
+): string | null {
+  try {
+    const info = lstatSync(cwd);
+    if (!info.isDirectory() || info.isSymbolicLink()) {
+      return 'its lobby folder is not a real directory';
+    }
+  } catch (error) {
+    if (options?.allowMissing === true && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return null;
+    }
+    return 'its lobby folder could not be verified as a directory';
+  }
+  try {
+    const lobbyReal = realpathSync(lobbyRoot);
+    const selfReal = realpathSync(cwd);
+    const expected = resolve(cwd) === resolve(lobbyRoot)
+      ? lobbyReal
+      : join(lobbyReal, seatName);
+    if (selfReal !== expected) {
+      return 'its lobby folder resolves outside the lobby';
+    }
+  } catch {
+    return 'its lobby folder could not be verified as a directory';
+  }
+  return null;
+}

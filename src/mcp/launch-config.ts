@@ -35,7 +35,9 @@ export function claudeChannelSeat(seat: ChannelSeat): boolean {
   return seat.cli === 'claude-code' && seat.channelOff !== true && seat.human !== true && seat.stopped !== true;
 }
 
-/** Used at placement and again after the existing lobby gate canonicalizes its root. */
+/** Used at placement and again after the existing lobby gate canonicalizes its root.
+ *  Every Claude seat — whether channel-on or channel-fallback — gets its own `<lobby>/<seat>`
+ *  folder so fallback seats never share the lobby root or fall through to $HOME. */
 export function channelLobbyFolder(lobby: string, seat: ChannelSeat & { name: string }): string {
   return claudeChannelSeat(seat) ? join(lobby, seat.name) : lobby;
 }
