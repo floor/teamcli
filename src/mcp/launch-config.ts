@@ -406,6 +406,15 @@ function vendorWrapperRoute(seat: ChannelSeat, root: string, home?: string): { p
   return { providerName, failure: null };
 }
 
+/** Proves an outer pass-through wrapper (Change 8: final exec "$@" or literal exec env ... "$@",
+ *  setopt/unsetopt allowed, no eval/source/alias/function/name()/trap/earlier exec/positional rewrite).
+ *  Returns null when proven; otherwise returns a rule name only (never any script text or value). */
+export function proveOuterPassthroughWrapper(rawScript: string, root: string, home?: string): string | null {
+  const resolved = resolveWrapperScript(rawScript, root, home);
+  if (resolved === null) return 'unresolvable path';
+  return wrapperPassthroughFailure(resolved, 'exec-args');
+}
+
 /** True when the seat launches through a vendor wrapper whose static contract proof passed. */
 export function provenVendorWrapperRoute(seat: ChannelSeat, root: string, home?: string): boolean {
   const route = vendorWrapperRoute(seat, root, home);

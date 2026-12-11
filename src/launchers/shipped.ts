@@ -160,11 +160,13 @@ function muse(options: ShippedOptions): LauncherDefinition {
 }
 
 /** The Antigravity model id: `Gemini Argon` + `4` + effort `high` is `gemini-4-argon-high`, the
- *  ids `agy models` listed on 1.5.6 (2026-11-12). With no effort the seat runs `high`. */
-function antigravityModelId(model: string | undefined, version: string | undefined, effort: string | undefined): string | null {
-  const family = /^Gemini ([A-Za-z]+)$/.exec(model ?? '')?.[1];
+ *  ids `agy models` listed on 1.5.6 (2026-11-12). With no effort the seat runs `high`.
+ *  `agy --help` (1.5.29): `--model` ("Model for the current CLI session") and
+ *  `--effort` ("Reasoning effort for the current CLI session (none|low|medium|high|xhigh|max)"). */
+export function antigravityModelId(model: string | undefined, version: string | undefined, effort: string | undefined): string | null {
+  const family = /^Gemini ([A-Za-z]+)$/i.exec(model ?? '')?.[1];
   if (family === undefined || version === undefined || !/^\d+(\.\d+)*$/.test(version)) return null;
-  const level = effort !== undefined && /^(low|medium|high)$/.test(effort) ? effort : 'high';
+  const level = effort !== undefined && /^(none|low|medium|high|xhigh|max)$/.test(effort) ? effort : 'high';
   return `gemini-${version}-${family.toLowerCase()}-${level}`;
 }
 
@@ -172,6 +174,8 @@ function antigravityModelId(model: string | undefined, version: string | undefin
  *  and pre-trusts the seat's folder); a reader also runs with the CLI's terminal sandbox. */
 function antigravity(options: ShippedOptions): LauncherDefinition {
   const model = antigravityModelId(options.model, options.version, options.effort);
+  const effortFlag = options.effort !== undefined && /^(none|low|medium|high|xhigh|max)$/.test(options.effort)
+    ? options.effort : null;
   // Measured 2026-11-12 on agy 1.5.7: `--sandbox` limits the terminal only — a reader's edit tool
   // still wrote a file — and inside it `team` could not place its caller, so the seat could not
   // send. A reader runs the builder line until ACP lets TeamCLI refuse writes itself; its
@@ -182,7 +186,12 @@ function antigravity(options: ShippedOptions): LauncherDefinition {
     name: 'antigravity',
     kind: 'custom',
     summary: `Antigravity${model === null ? '' : `, ${model}`}${readOnly ? ', read-only seat' : ''}`,
-    argv: ['agy', ...(model === null ? [] : ['--model', model]), ...(readOnly ? ['--sandbox'] : [])],
+    argv: [
+      'agy',
+      ...(model === null ? [] : ['--model', model]),
+      ...(effortFlag === null ? [] : ['--effort', effortFlag]),
+      ...(readOnly ? ['--sandbox'] : []),
+    ],
   };
 }
 

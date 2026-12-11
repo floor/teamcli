@@ -2494,7 +2494,7 @@ export async function executePlan(
         // when its argv0 is one of these: "anything that is not the pane's shell" also names a
         // wrapper's interpreter, which is not a prompt and not a launch.
         const processNames = op.cli ? profileFor(op.cli)?.processNames ?? [] : [];
-        const vibeFirstTurn = op.cli === 'vibe' && ranLines.has(op.seat) && rulesAtLaunch.has(op.seat);
+        const launchPromptFirstTurn = (op.cli === 'vibe' || op.cli === 'antigravity') && ranLines.has(op.seat) && rulesAtLaunch.has(op.seat);
         // Record readiness and compare the model without yielding the seat's launch slot.
         const recordIdle = (grok: LaunchedIdentity | null, restoredSession?: string): void => {
           // What this run leaves watching for a drop is recorded before the screen is read, so
@@ -2887,12 +2887,12 @@ export async function executePlan(
               herdrIdleBefore = true;
             } else herdrIdleBefore = false;
           } else herdrIdleBefore = false;
-          // Vibe takes the rules prompt on its launch line and can start working before it
-          // ever draws an idle box. Either frame still needs the live CLI in the foreground.
+          // Vibe and Antigravity take the rules prompt on their launch line and can start working
+          // before ever drawing an idle box. Either frame still needs the live CLI in the foreground.
           // This banner stands above Grok's prompt. Bind the proven process normally so the
           // watch can report it, but let the lead act. All input paths still see a vendor notice.
           const privacyNotice = kind === 'vendor notice' && grokReading !== null && isGrokPrivacyNotice(grokReading);
-          if ((kind === 'idle' || privacyNotice || (vibeFirstTurn && kind === 'working')) && back !== true && grokFrameMatches
+          if ((kind === 'idle' || privacyNotice || (launchPromptFirstTurn && kind === 'working')) && back !== true && grokFrameMatches
             && (grok !== null || (identities.get(op.seat)?.grok === undefined
               && reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames)))) {
             if (privacyNotice) hold(op.seat, `${op.seat}: shows Help improve Grok: ${GROK_PRIVACY_REPAIR}\n`);

@@ -1479,11 +1479,12 @@ export function withLaunchOverrides(
         addition: `-c model_reasoning_effort=${overrides.effort}`,
       });
     } else if (supportsEffortLaunch(profile.cli)) {
+      const effortFlag = profile.cli === 'grok' ? '--reasoning-effort' : '--effort';
       next = rewriteOnLaunchLine(profile, next, {
         flags: ['--effort', '--reasoning-effort'],
         wanted: () => true,
         value: overrides.effort,
-        addition: `--effort ${overrides.effort}`,
+        addition: `${effortFlag} ${overrides.effort}`,
       });
     }
   }
