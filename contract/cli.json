@@ -400,6 +400,39 @@
           "flags": [
             {
               "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "list",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team alarms list [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "read-only listing of pulled alarms recorded on this machine"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
               "name": "--from",
               "repeatable": false,
               "takesValue": true
@@ -2759,6 +2792,39 @@
           "who": {
             "gate": "owner-only",
             "why": "registering the user service unit is the owner's act; a verified general grant whose ops name `daemon`, the owner's dev-mode admission for a placed lead, or the owner's signed answer to that exact install (`--request`, `--approval`) are the other ways"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "refresh",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team daemon refresh --machine <node> [--dry-run] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "only the placed entity main orchestrator runs it, forwarding `team remote-main daemon-refresh` over ssh to a machine listed in the entity's alarm-sources policy"
           }
         },
         {
@@ -6958,7 +7024,41 @@
       "hidden": false,
       "name": "projects",
       "positionals": [],
-      "subcommands": [],
+      "subcommands": [
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "join",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team projects join <team> <project> [--machine <node>] [--dry-run] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "only the placed entity main orchestrator runs it, forwarding `team remote-main project-join` over ssh to a machine listed in the entity's alarm-sources policy"
+          }
+        }
+      ],
       "usage": [
         "team projects [--json]"
       ],
@@ -7916,6 +8016,105 @@
           "flags": [
             {
               "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "channel-setup",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main channel-setup --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); writes the project channel pair (.mcp.json and .claude/settings.local.json) for a Claude channel seat"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "daemon-refresh",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main daemon-refresh --entity <entity> --as <address> --from-machine <name> [--dry-run] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); refreshes the machine daemon unit keeping its current opt-ins"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "entity-config-set",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main entity-config-set --entity <entity> --as <address> --from-machine <name> --key <worktrees|root> --value <folder> [--dry-run] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); sets the entity worktrees or root folder on this machine"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
               "name": "--as",
               "repeatable": false,
               "takesValue": true
@@ -7968,6 +8167,72 @@
           "who": {
             "gate": "any-caller",
             "why": "admitted as send is; it prints the main orchestrator outbox of the entity, signed by this machine's key"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "legacy-trust",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main legacy-trust --entity <entity> --as <address> --from-machine <name> [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); read-only list of the entity's teams whose trust is still legacy"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "project-join",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main project-join --entity <entity> --as <address> --from-machine <name> --team <team> --project <project> [--dry-run] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); puts a team of its entity on this machine into a project of that entity"
           }
         },
         {
@@ -8075,6 +8340,72 @@
           "who": {
             "gate": "any-caller",
             "why": "it moves the record aside so it admits nothing; the command refuses a seat"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "seat-restart",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main seat-restart --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); restarts a seat of a team of its entity on this machine"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "seat-swap",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main seat-swap --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --preset <preset> [--vendor <v>] [--model <m>] [--version <v>] [--effort <e>] [--dry-run] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); swaps a seat of a team of its entity onto a shipped launcher or recipe"
           }
         },
         {
@@ -8273,6 +8604,138 @@
           "who": {
             "gate": "any-caller",
             "why": "only the isolated service account can create a key in its private directory, and the command prints only the public key fingerprint"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "team-add",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main team-add --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--preset <p>] [--recipe <r>] [--vendor <v>] [--model <m>] [--version <v>] [--role <r>] [--access <a>] [--effort <e>] [--like <l>] [--worktree <w>] [--until <u>] [--temporary] [--dry-run] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); adds a seat to a team of the entity on this machine"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "team-down",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main team-down --entity <entity> --as <address> --from-machine <name> --team <team> [--wait] [--dry-run] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted by sshd ancestry and the owner-signed remote-main record for the entity main or project grand orchestrator (--for within project, no owner flags); stops a team of the entity on this machine"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "team-init",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main team-init --entity <entity> --as <address> --from-machine <name> --root <path> [--project <project>] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); creates a new team of the entity on this machine"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "team-up",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main team-up --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--dry-run] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted by sshd ancestry and the owner-signed remote-main record for the entity main or project grand orchestrator (--for within project, no owner flags); starts a team of the entity on this machine"
           }
         }
       ],
