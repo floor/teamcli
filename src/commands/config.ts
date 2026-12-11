@@ -20,6 +20,7 @@ import {
 } from '../config/registry.ts';
 import { sayApply, sayConfigValue } from '../config/text.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
+import type { HerdrAgent } from '../herdr.ts';
 import type { RestartSources } from './restart.ts';
 import { hasJsonFlag, renderTable, ttyStyle, writeJson, writeJsonError } from '../output/index.ts';
 
@@ -111,6 +112,8 @@ export type ConfigSources = {
   env?: Record<string, string | undefined>;
   /** Runs the editor on the file; returns its exit status. The user's $VISUAL/$EDITOR when absent. */
   editor?: (path: string) => number;
+  /** Live agents reader for staffing-limit checks on lead seat edits. Absent: herdr's agentList. */
+  agents?: (session: string) => HerdrAgent[] | null;
 };
 
 /**
