@@ -103,7 +103,7 @@ import { readHistory, readHistorySteps, type HistoryEntry } from '../send/histor
 import { strayWebhookOf } from '../send/webhook.ts';
 import { classifyWith, overridesInForceOf, quotaWith, type OverrideForce } from '../profiles/overrides.ts';
 import { ofTeam } from '../registry/projects.ts';
-import { teamIdOf } from '../registry/teams.ts';
+import { getTeam, teamIdOf } from '../registry/teams.ts';
 import { findAgent } from '../registry/agents.ts';
 import { loadAndResolvePolicyChain } from '../policy/sources.ts';
 import { resolveProjectIdForTeam } from './policy.ts';
@@ -1373,6 +1373,16 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       if (!live) {
         if (!liveSkipped && !silent) tell('herdr doesn\'t answer; the watch keeps trying', true);
         if (!liveSkipped) silent = true;
+      } else if (sources.home !== undefined && (() => {
+        try {
+          const rec = getTeam(sources.home!, teamIdOf(root));
+          return rec?.lifecycle === 'stopped' || rec?.lifecycle === 'archived';
+        } catch {
+          return false;
+        }
+      })()) {
+        // A down team raises no idle alarms until it is up again.
+        silent = false;
       } else {
         silent = false;
         // `human: true` seats have zero screen reads and zero keys typed (`workspace-adapters` §6).

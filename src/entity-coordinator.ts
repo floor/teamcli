@@ -8,7 +8,8 @@ import type { TeamFile } from './file/types.ts';
 import { pathUnderGranted, placedGrantRoots } from './grant.ts';
 import type { Io } from './io.ts';
 import { leadsAuthorityOf } from './leads-authority.ts';
-import { readTeams, teamIdOf } from './registry/teams.ts';
+import { projectIdOf } from './registry/projects.ts';
+import { readTeams, teamIdOf, type TeamRecord } from './registry/teams.ts';
 
 type CoordCaller = Pick<Io, 'env' | 'stdinIsTTY' | 'caller' | 'callerSources'>;
 
@@ -73,4 +74,69 @@ export function entityCoordinatorUpAdmits(
     entity: options.entity,
     requireRegisteredTarget: false,
   }) !== null;
+}
+
+/** Whether `team` (from this machine's registry) belongs to `projectName`. */
+export function teamInProject(team: TeamRecord, projectName: string): boolean {
+  let id: string;
+  try {
+    id = projectIdOf(projectName);
+  } catch {
+    return false;
+  }
+  if (team.projectId === id) return true;
+  if (team.projects?.includes(id) === true) return true;
+  if (team.projectId === null) {
+    try {
+      return projectIdOf(team.project) === id;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/** Returns the placed project grand orchestrator `Caller` when `io` stands on a project's head team
+ *  (`record.entity === entity && record.project !== entity` and `projectId === null || projectId === projectIdOf(project)`)
+ *  as its verified orchestrator, AND the registered target team at `root` belongs to that project. */
+export function projectGrandOrchestratorForTeam(
+  io: CoordCaller,
+  options: { home: string; root: string; entity: string | null },
+): Caller | null {
+  if (options.entity === null || options.entity === '') return null;
+  let records: ReturnType<typeof readTeams>;
+  try {
+    records = readTeams(options.home);
+  } catch {
+    return null;
+  }
+  const targetId = teamIdOf(options.root);
+  const target = records[targetId];
+  if (target === undefined || target.entity !== options.entity) return null;
+  for (const [id, record] of Object.entries(records)) {
+    if (id === targetId) continue;
+    if (record.entity !== options.entity || record.project === options.entity) continue;
+    let ownProjectId: string;
+    try {
+      ownProjectId = projectIdOf(record.project);
+    } catch {
+      continue;
+    }
+    if (record.projectId !== null && record.projectId !== ownProjectId) continue;
+    if (!teamInProject(target, record.project)) continue;
+    const placed = callerOf(io, record.session);
+    if (placed.kind !== 'seat' || placed.session !== record.session) continue;
+    let loaded: ReturnType<typeof readTeamConfig>;
+    try {
+      loaded = readTeamConfig(record.root, { home: options.home });
+    } catch {
+      continue;
+    }
+    if (!loaded.ok) continue;
+    if (loaded.team.entity !== options.entity || placed.name !== loaded.team.orchestrator) continue;
+    const at = standingOf(dirname(loaded.path), record.session, placed);
+    if (callerVerdict(placed, placed.name, at).kind !== 'ok') continue;
+    return placed;
+  }
+  return null;
 }

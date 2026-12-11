@@ -51,7 +51,7 @@ import { herdrUnreliable } from '../profiles/index.ts';
 import { heldWakeRefusal } from '../quota/limit-reset.ts';
 import { quotaSeat, accountQuotaHold, quotaRefusalOf } from '../quota/account-hold.ts';
 import { tokenMark } from '../quota/out-of-tokens.ts';
-import { readTeams, teamIdOf } from '../registry/teams.ts';
+import { getTeam, readTeams, teamIdOf } from '../registry/teams.ts';
 import { isReadOrCleared, readRecord, RECEIPT_STATUSES, sameFolder, verifyRecord, type StatusContext } from '../send/record.ts';
 import { readState, type PauseRecord } from '../state.ts';
 import { messageKeyState } from '../store/keys.ts';
@@ -877,7 +877,30 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
    * a later instant against the previous pass's screens, and tell a quota wall the next pass
    * would read as unread work.
    */
+  function isTeamDown(): boolean {
+    if (input.home === undefined || input.root === undefined) return false;
+    try {
+      const rec = getTeam(input.home, teamIdOf(input.root));
+      return rec?.lifecycle === 'stopped' || rec?.lifecycle === 'archived';
+    } catch {
+      return false;
+    }
+  }
+
+  function isTeamPaused(): boolean {
+    if (input.root === undefined) return false;
+    try {
+      return readState(join(input.root, '.agents')).pause !== undefined;
+    } catch {
+      return false;
+    }
+  }
+
   function teamIdleTick(atMs: number): void {
+    if (isTeamDown() || isTeamPaused()) {
+      teamIdleEpisode = null;
+      return;
+    }
     // Only seats this engine has observed are judged: a seat the watch never reads (not running,
     // or stopped since this engine's copy of the file was taken) is not working, and must not keep
     // the whole team from ever reading idle.
@@ -1433,6 +1456,8 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     const idleWindowMs = idleWindowMsFor(seatName);
     if (
       !stretch.emitted
+      && !isTeamDown()
+      && !isTeamPaused()
       && !isLead
       && !seat.parked
       && !seat.stopped
@@ -1471,6 +1496,17 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
   /** The per-seat due events alone: what a status waiter's tick between passes may fire. */
   function seatTicks(atMs: number): EmittedStatusEvent[] {
+    if (isTeamDown()) {
+      states.clear();
+      quietSince.clear();
+      teamIdleEpisode = null;
+      return [];
+    }
+    if (isTeamPaused()) {
+      for (const state of states.values()) delete state.idleStretch;
+      teamIdleEpisode = null;
+      return [];
+    }
     const emitted: EmittedStatusEvent[] = [];
     const ts = new Date(atMs).toISOString();
     for (const [seatName, state] of states.entries()) {

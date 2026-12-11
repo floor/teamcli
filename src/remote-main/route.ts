@@ -52,14 +52,29 @@ export function shellWord(word: string): string {
 
 const SSH_NOISE = /post-quantum|vulnerable|upgraded|openssh\.com\/pq/i;
 
+/** Default SSH timeout for short remote-main verbs (send, reply, export, ack, etc.). */
+export const REMOTE_DEFAULT_TIMEOUT_MS = 60_000;
+/** Remote `team-up` timeout: profiles allow 90 s for idle prompt + 90 s for rules delivery, plus multi-seat margin. */
+export const REMOTE_UP_TIMEOUT_MS = 300_000;
+/** Remote `team-down --wait` timeout: `WAIT_SECONDS` (120 s) + profile exit timeout (30 s) + margin. */
+export const REMOTE_DOWN_WAIT_TIMEOUT_MS = 180_000;
+
+export function remoteMainTimeoutMs(args: readonly string[]): number {
+  const verb = args[0];
+  if (verb === 'team-up') return REMOTE_UP_TIMEOUT_MS;
+  if (verb === 'team-down' && args.includes('--wait')) return REMOTE_DOWN_WAIT_TIMEOUT_MS;
+  return REMOTE_DEFAULT_TIMEOUT_MS;
+}
+
 export const realRemoteMainRun: RemoteMainRun = (target, args, stdin) => {
   hostedCommit('node:child_process.spawnSync');
-  const run = spawnSync('ssh', remoteMainSshArgv(target, args), { input: stdin, encoding: 'utf8', timeout: 60_000, stdio: ['pipe', 'pipe', 'pipe'] });
+  const timeoutMs = remoteMainTimeoutMs(args);
+  const run = spawnSync('ssh', remoteMainSshArgv(target, args), { input: stdin, encoding: 'utf8', timeout: timeoutMs, stdio: ['pipe', 'pipe', 'pipe'] });
   const stderr = (run.stderr ?? '').split('\n').filter((line) => !SSH_NOISE.test(line)).join('\n');
   if (run.error !== undefined) {
     const timedOut = (run.error as NodeJS.ErrnoException).code === 'ETIMEDOUT';
     return timedOut
-      ? { ok: false, sent: 'unknown', why: 'the ssh call did not end within 60 s; whether the other machine took the message is not known, and it is not sent again' }
+      ? { ok: false, sent: 'unknown', why: `the ssh call did not end within ${Math.round(timeoutMs / 1000)} s; whether the other machine took the message is not known, and it is not sent again` }
       : { ok: false, sent: false, why: plainLine(run.error.message).slice(0, 200) };
   }
   // 255 is ssh's own failure (no connection, no key, host refused): the command never ran.

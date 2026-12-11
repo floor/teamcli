@@ -65,6 +65,7 @@ export const USAGE = `Usage: team remote-main allow --entity <entity> --seat <ad
        team remote-main team-init --entity <entity> --as <address> --from-machine <name> --root <path> [--project <project>] [--json]
        team remote-main team-add --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--preset <p>] [--recipe <r>] [--vendor <v>] [--model <m>] [--version <v>] [--role <r>] [--access <a>] [--effort <e>] [--like <l>] [--worktree <w>] [--until <u>] [--temporary] [--dry-run] [--json]
        team remote-main team-up --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--dry-run] [--json]
+       team remote-main team-down --entity <entity> --as <address> --from-machine <name> --team <team> [--wait] [--dry-run] [--json]
        team remote-main entity-config-set --entity <entity> --as <address> --from-machine <name> --key <worktrees|root> --value <folder> [--dry-run] [--json]
        team remote-main send <address> --entity <entity> --as <address> --from-machine <name> --lead --stdin
        team remote-main export --entity <entity> --as <address> --from-machine <name> --lead
@@ -107,6 +108,8 @@ export type RemoteMainSources = {
   addRunner?: (argv: string[], io: Io) => Promise<number>;
   /** Injected for tests: runs `team up` on the target team root for `team-up`. */
   upRunner?: (argv: string[], io: Io) => Promise<number>;
+  /** Injected for tests: runs `team down` on the target team root for `team-down`. */
+  downRunner?: (argv: string[], io: Io) => Promise<number>;
 };
 
 export const remoteMain: Command = (argv, io) => runRemoteMain(argv, io);
@@ -160,7 +163,7 @@ export async function runRemoteMain(argv: string[], rawIo: Io, sources: RemoteMa
 export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainSources = {}): number | Promise<number> {
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['entity', 'seat', 'from-machine', 'as', 'for', 'approval', 'reason', 'subject', 'lead-key', 'local-lead-key', 'source-uid', 'private-key', 'team', 'project', 'preset', 'vendor', 'model', 'version', 'effort', 'root', 'recipe', 'role', 'access', 'like', 'worktree', 'until', 'key', 'value'], ['json', 'request', 'stdin', 'lead', 'dry-run', 'temporary']);
+  const args = readArgs(argv, ['entity', 'seat', 'from-machine', 'as', 'for', 'approval', 'reason', 'subject', 'lead-key', 'local-lead-key', 'source-uid', 'private-key', 'team', 'project', 'preset', 'vendor', 'model', 'version', 'effort', 'root', 'recipe', 'role', 'access', 'like', 'worktree', 'until', 'key', 'value'], ['json', 'request', 'stdin', 'lead', 'dry-run', 'temporary', 'wait']);
   if (args.error) return invocation(io, json, args.error);
   const verb = args.rest[0];
   const words = args.rest.slice(1);
@@ -294,15 +297,18 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     return 0;
   }
 
-  const isAdminVerb = verb === 'daemon-refresh' || verb === 'project-join' || verb === 'seat-restart' || verb === 'seat-swap' || verb === 'channel-setup' || verb === 'team-init' || verb === 'team-add' || verb === 'team-up' || verb === 'entity-config-set';
+  const isAdminVerb = verb === 'daemon-refresh' || verb === 'project-join' || verb === 'seat-restart' || verb === 'seat-swap' || verb === 'channel-setup' || verb === 'team-init' || verb === 'team-add' || verb === 'team-up' || verb === 'team-down' || verb === 'entity-config-set';
   if (verb !== 'send' && verb !== 'reply' && verb !== 'export' && verb !== 'ack' && !isAdminVerb) return invocation(io, json, `unknown verb "${plainLine(verb)}"`);
   if (isAdminVerb && (args.flags.has('request') || args.values.approval !== undefined || args.values.reason !== undefined)) {
     return invocation(io, json, `--request, --approval and --reason are owner-only and not accepted by ${verb}`);
   }
-  if (args.flags.has('dry-run') && verb !== 'send' && verb !== 'daemon-refresh' && verb !== 'project-join' && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'entity-config-set') {
+  if (args.flags.has('dry-run') && verb !== 'send' && verb !== 'daemon-refresh' && verb !== 'project-join' && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'entity-config-set') {
     return invocation(io, json, `--dry-run is not accepted by ${verb}`);
   }
-  if (args.values.team !== undefined && verb !== 'project-join' && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up') {
+  if (args.flags.has('wait') && verb !== 'team-down') {
+    return invocation(io, json, `--wait is accepted only by team-down`);
+  }
+  if (args.values.team !== undefined && verb !== 'project-join' && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down') {
     return invocation(io, json, `--team is not accepted by ${verb}`);
   }
   if (args.values.project !== undefined && verb !== 'project-join' && verb !== 'team-init') return invocation(io, json, '--project is accepted only by project-join or team-init');
@@ -327,8 +333,8 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
   if (args.values.for !== undefined && forOrigin === null) {
     return invocation(io, json, `--for needs <seat>@<team>`);
   }
-  if (forOrigin !== null && (leadTransport || (verb !== 'send' && verb !== 'reply'))) {
-    return invocation(io, json, '--for is accepted only by send or reply');
+  if (forOrigin !== null && (leadTransport || (verb !== 'send' && verb !== 'reply' && verb !== 'team-down' && verb !== 'team-up'))) {
+    return invocation(io, json, '--for is accepted only by send, reply, team-down or team-up');
   }
   const ask = { entity, as, fromMachine };
   if (leadTransport) {
@@ -620,8 +626,36 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
         : `"${teamName}" names more than one team of entity ${entity} here`);
     }
     const targetTeam = mine[0]!;
+    if (forOrigin !== null && !teamInProject(targetTeam, forOrigin.team)) {
+      return refused(io, json, `team "${targetTeam.project}" is not in project ${forOrigin.team}; nothing was started`);
+    }
     return runRemoteTeamUp(rawIo, sources, home, targetTeam.root, {
       ...(seatName === undefined ? {} : { seat: seatName }),
+      dryRun: args.flags.has('dry-run'),
+      json,
+    });
+  }
+
+  if (verb === 'team-down') {
+    if (words.length > 0) return invocation(io, json, `unexpected "${plainLine(words[0]!)}"`);
+    const teamName = args.values.team;
+    if (teamName === undefined) return invocation(io, json, 'team-down needs --team <team>');
+    if (!PROJECT_NAME.test(teamName)) return invocation(io, json, `"${plainLine(teamName)}" is not a valid team name`);
+    const admitted = admitRemoteMain(rawIo, home, ask, store, now());
+    if (!admitted.ok) return refused(io, json, admitted.why);
+    const found = (() => { try { return findTeams(home, teamName); } catch { return []; } })();
+    const mine = found.filter((team) => team.entity === entity);
+    if (mine.length !== 1) {
+      return refused(io, json, mine.length === 0
+        ? `no team "${teamName}" of entity ${entity} is registered on this machine`
+        : `"${teamName}" names more than one team of entity ${entity} here`);
+    }
+    const targetTeam = mine[0]!;
+    if (forOrigin !== null && !teamInProject(targetTeam, forOrigin.team)) {
+      return refused(io, json, `team "${targetTeam.project}" is not in project ${forOrigin.team}; nothing was stopped`);
+    }
+    return runRemoteTeamDown(rawIo, sources, home, targetTeam.root, {
+      wait: args.flags.has('wait'),
       dryRun: args.flags.has('dry-run'),
       json,
     });
@@ -929,6 +963,26 @@ async function runRemoteTeamUp(
   }
   const { realSources, runUp } = await import('./up.ts');
   return runUp(argv, upIo, { ...realSources, home, ...(sources.now === undefined ? {} : { now: sources.now }) });
+}
+
+async function runRemoteTeamDown(
+  rawIo: Io,
+  sources: RemoteMainSources,
+  home: string,
+  root: string,
+  options: { wait: boolean; dryRun: boolean; json: boolean },
+): Promise<number> {
+  const argv = [
+    ...(options.wait ? ['--wait'] : []),
+    ...(options.dryRun ? ['--dry-run'] : []),
+    ...(options.json ? ['--json'] : []),
+  ];
+  const downIo: Io = { ...rawIo, cwd: root, caller: { kind: 'owner' } };
+  if (sources.downRunner !== undefined) {
+    return sources.downRunner(argv, downIo);
+  }
+  const { realSources, runDown } = await import('./down.ts');
+  return runDown(argv, downIo, { ...realSources, home, ...(sources.now === undefined ? {} : { now: sources.now }) });
 }
 
 async function runRemoteEntityConfigSet(
