@@ -354,4 +354,58 @@ describe('team envelope sign --entity (P1.3b)', () => {
       { team: 'org:alpha:v1', root: '/tmp/dir:with:colons/alpha', expectedSha256: sha },
     ]);
   });
+
+  test('drifted Format 3 team is included in --request with both old and new envelope hashes on the card and re-signs cleanly', async () => {
+    const { home, ownerSeatStore, alpha } = syntheticThreeTeamEntity();
+    const lead = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: 'alpha' };
+
+    // First sign all 3 teams as Format 3.
+    const req1Io = testIo(alpha.root, lead);
+    expect(await runEnvelope(['sign', '--entity', 'demo', '--request', '--json'], req1Io, { home, now: () => NOW, ownerSeatStore, present: false })).toBe(0);
+    const req1 = JSON.parse(req1Io.out) as { request_id: string };
+    const rec1 = readOwnerActionRecord(home, req1.request_id);
+    if (typeof rec1 === 'string') throw new Error(rec1);
+    expect(approveOwnerAction(home, req1.request_id, 'oui', ownerSeatStore, NOW, { signer: 'test-key', expect: rec1.params_sha256 }).ok).toBe(true);
+    const app1Io = testIo(alpha.root, lead);
+    expect(await runEnvelope(['sign', '--entity', 'demo', '--approval', req1.request_id, '--json'], app1Io, { home, now: () => NOW, ownerSeatStore, present: false })).toBe(0);
+
+    // Record alpha's original envelope hash, then drift alpha's owner-reserved limits.seats.
+    const dryBeforeIo = testIo(alpha.root, lead);
+    expect(await runEnvelope(['sign', '--entity', 'demo', '--dry-run', '--json'], dryBeforeIo, { home, now: () => NOW, ownerSeatStore, present: false })).toBe(0);
+    const beforeAlpha = (JSON.parse(dryBeforeIo.out) as { teams: TeamEnvelopeEntry[] }).teams.find((t) => t.team === 'alpha')!;
+    const oldHash12 = beforeAlpha.envelopeSha256!.slice(0, 12);
+
+    const alphaYamlPath = join(alpha.root, '.agents', 'team.yaml');
+    writeFileSync(alphaYamlPath, readFileSync(alphaYamlPath, 'utf8').replace('seats: 6', 'seats: 9'));
+
+    // Second --request must include drifted alpha and show old->new hash on the card while staying within PROMPT_MAX.
+    const req2Io = testIo(alpha.root, lead);
+    expect(await runEnvelope(['sign', '--entity', 'demo', '--request', '--json'], req2Io, { home, now: () => NOW, ownerSeatStore, present: false })).toBe(0);
+    const req2 = JSON.parse(req2Io.out) as { request_id: string };
+    const rec2 = readOwnerActionRecord(home, req2.request_id);
+    expect(typeof rec2).toBe('object');
+    if (typeof rec2 === 'string') return;
+
+    const dryDriftedIo = testIo(alpha.root, lead);
+    expect(await runEnvelope(['sign', '--entity', 'demo', '--dry-run', '--json'], dryDriftedIo, { home, now: () => NOW, ownerSeatStore, present: false })).toBe(0);
+    const driftedAlpha = (JSON.parse(dryDriftedIo.out) as { teams: TeamEnvelopeEntry[] }).teams.find((t) => t.team === 'alpha')!;
+    expect(driftedAlpha.standing).toBe('invalid');
+    expect(driftedAlpha.previousEnvelopeSha256?.slice(0, 12)).toBe(oldHash12);
+    const newHash12 = driftedAlpha.envelopeSha256!.slice(0, 12);
+    expect(newHash12).not.toBe(oldHash12);
+
+    const card = ownerActionCard(rec2.params);
+    expect(card.change).toContain(`${oldHash12}->${newHash12}`);
+    expect(cardPrompt(card).length).toBeLessThanOrEqual(PROMPT_MAX);
+
+    // Owner signs and applies the new envelope.
+    expect(approveOwnerAction(home, req2.request_id, 'oui', ownerSeatStore, NOW, { signer: 'test-key', expect: rec2.params_sha256 }).ok).toBe(true);
+    const app2Io = testIo(alpha.root, lead);
+    expect(await runEnvelope(['sign', '--entity', 'demo', '--approval', req2.request_id, '--json'], app2Io, { home, now: () => NOW, ownerSeatStore, present: false })).toBe(0);
+    const dryAfterIo = testIo(alpha.root, lead);
+    expect(await runEnvelope(['sign', '--entity', 'demo', '--dry-run', '--json'], dryAfterIo, { home, now: () => NOW, ownerSeatStore, present: false })).toBe(0);
+    const afterAlpha = (JSON.parse(dryAfterIo.out) as { teams: TeamEnvelopeEntry[] }).teams.find((t) => t.team === 'alpha')!;
+    expect(afterAlpha.standing).toBe('valid-envelope');
+    expect(afterAlpha.envelopeSha256?.slice(0, 12)).toBe(newHash12);
+  });
 });
