@@ -31,6 +31,7 @@ import {
 import { charterGate, passCharterOwner } from '../charter/check.ts';
 import { devModeOwnerLift, devModeOwnerLiftAtCwd } from '../dev_mode.ts';
 import { gateVerdict } from '../permissions/who.ts';
+import { isProtectedEnvelopeSeat } from '../file/canonical-record.ts';
 import { envelopeMatchesStanding } from '../approve/approval.ts';
 import { leadsOwnTeamAdmits } from '../leads-authority.ts';
 import { checkStaffingLimits, runningSummaryOf } from './staffing-limits.ts';
@@ -586,6 +587,22 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
           if (limitProblem !== null) return { policyRefused: limitProblem };
         }
       }
+      if (path.length === 1 && path[0] === 'operator') {
+        if (auditRule !== 'leads-own-team:lead') {
+          return { policyRefused: 'only the placed lead may set operator (the operator cannot reassign itself)' };
+        }
+        const targetSeat = namesAfter.team.seats.find((seat) => seat.name === namesAfter.team.operator);
+        if (
+          targetSeat === undefined
+          || targetSeat.stopped
+          || targetSeat.human === true
+          || isProtectedEnvelopeSeat(targetSeat as unknown as Record<string, unknown>, namesAfter.team.orchestrator)
+        ) {
+          return {
+            policyRefused: 'operator may only be set to an existing, declared, active, non-human, non-protected agent seat of this team',
+          };
+        }
+      }
       const standing = approvalStanding(root, home);
       if (standing.kind === 'verified' && standing.record.approval.format === 3 && !envelopeMatchesStanding(standing, namesAfter.team, home)) {
         return { policyRefused: 'this change modifies an owner-reserved envelope field' };
@@ -780,7 +797,7 @@ function syncSeatNames(
  * `owner-asks` restores the owner door. Return the caller proved in the team session for audit.
  */
 const OWNER_RESERVED_TOP_KEYS: ReadonlySet<string> = new Set([
-  'trust', 'orchestrator', 'coordinator', 'operator', 'limits', 'budgets', 'delegates',
+  'trust', 'orchestrator', 'coordinator', 'limits', 'budgets', 'delegates',
   'entity', 'project', 'session', 'lobby', 'workspace', 'machine', 'grant', 'clients',
   'identity', 'policies', 'visibility', 'in_project', 'format',
 ]);
@@ -819,12 +836,14 @@ function leadEditsOwnRecord(
 ): { role: 'lead' | 'operator'; caller: Caller } | null {
   if (verb !== 'set' && verb !== 'unset') return null;
   if (path.length === 0 || OWNER_RESERVED_TOP_KEYS.has(String(path[0]))) return null;
+  const settingOperator = path.length === 1 && path[0] === 'operator';
+  if (settingOperator && verb !== 'set') return null;
   const loaded = readTeamConfig(root, { home, ...(sources.env === undefined ? {} : { env: sources.env }) });
   if (!loaded.ok) return null;
   if (isOwnerReservedConfigPath(path, loaded.team)) return null;
   const dir = join(root, '.agents');
   const judged = judgeCallerIn(io, dir, loaded.team);
-  if (leadOnly && (judged.caller.kind !== 'seat' || judged.caller.name !== loaded.team.orchestrator)) return null;
+  if ((leadOnly || settingOperator) && (judged.caller.kind !== 'seat' || judged.caller.name !== loaded.team.orchestrator)) return null;
   const admitted = leadsOwnTeamAdmits({
     caller: judged.caller,
     team: loaded.team,
