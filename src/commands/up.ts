@@ -3281,6 +3281,12 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         cliLookupWarnings.push(`${seats.join(', ')}: the restore process could not read ${binary}'s version; the terminal host will resolve each seat's launch command`);
         continue;
       }
+      // When bringing up named seats only, a missing client on an unnamed seat is a warning, never a refusal.
+      if (scopedSeats.size > 0 && finding.cliVersionUnavailable !== undefined
+        && !finding.cliVersionUnavailable.seats.some((seatName) => scopedSeats.has(seatName))) {
+        cliLookupWarnings.push(`warning: ${finding.text}`);
+        continue;
+      }
       if (!blocksLaunch(finding)) continue;
       if (!dev.on && (finding.text.includes('team approve') || finding.text.includes('never approved'))) continue;
       if (finding.text.includes(' is read at start by ')) startupReadRefusals.push(finding.text);

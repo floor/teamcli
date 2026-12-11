@@ -1249,6 +1249,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   // this same return. A `miss` found at a resumed seat's recorded folder is only said, never
   // refused — that seat runs nothing now, and its miss is left out here exactly as `up` leaves
   // one out of the plan for a resumed seat.
+  const targetSeat = built.temporary ? built.temporary.like : built.name;
   for (const finding of [
     ...doctorFindings(doctorTeam, root, dir, session, sources.doctor, prepared.warnings, standing, team, [], [], rulesOriginOf(loaded.source)),
     ...(launchProblem && !stray
@@ -1265,6 +1266,14 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       // The approval miss dev mode's fold answered is that same absence: the live file counts
       // as approved, so the sentence the fold took does not stop the add either.
       if (devApprovalRefusal !== null && finding.text === devApprovalRefusal) continue;
+      // A missing client on another seat is a warning, never a refusal of this seat's add.
+      if (finding.cliVersionUnavailable !== undefined && !finding.cliVersionUnavailable.seats.includes(targetSeat)) {
+        const warning = `warning: ${plainText(finding.text)}`;
+        if (json) (dry ? finalRecords : jsonNotes).push(warning);
+        else if (dry) out.stdout(`team add: ${warning}\n`);
+        else out.stderr(`team add: ${warning}\n`);
+        continue;
+      }
       // A file a CLI reads at start is said here and refused later, only when this seat is
       // about to start in the lobby. Other misses still stop the run here.
       if (finding.text.includes(' is read at start by ')) {
