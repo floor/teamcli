@@ -19,7 +19,7 @@ import type { Discovery, ResolveContext } from '../launchers/resolve.ts';
 import { seatEffortLine, cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, standingRulesText, supportsCliHook, withoutResume } from '../profiles/profile.ts';
 import { isLite } from '../lite.ts';
 import { applyConfinementToLaunch, isConfinementEnabled } from './confinement.ts';
-import { seatTokenPath } from '../send/talky-carrier.ts';
+import { seatTokenPath, talkySeatAddress } from '../send/talky-carrier.ts';
 import { isTalkyCarrierEnabled } from '../send/talky-route.ts';
 import { resolvedCommand } from './resolve-flag.ts';
 import type { LaunchedIdentity } from './identity.ts';
@@ -2330,7 +2330,8 @@ export function upPlan(input: UpInput): Step[] {
         }
       }
       if (carrierOn) {
-        const carrierPrefix = `TALKYAI_CARRIER=1 TALKY_SEAT=${shellQuote(seat.name)} TALKY_TOKEN_FILE=${shellQuote(seatTokenPath(input.root, session, seat.name))} `;
+        const talkySeat = talkySeatAddress(seat.name, input.team?.project ?? session);
+        const carrierPrefix = `TALKYAI_CARRIER=1 TALKY_SEAT=${shellQuote(talkySeat)} TALKY_TOKEN_FILE=${shellQuote(seatTokenPath(input.root, session, seat.name))} `;
         effectiveCommand = `${carrierPrefix}${effectiveCommand}`;
         if (effectiveSubmitted !== undefined) effectiveSubmitted = `${carrierPrefix}${effectiveSubmitted}`;
       }

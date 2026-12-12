@@ -26,7 +26,7 @@ import { readStoreSessions, sessionsPath } from '../sessions/registry.ts';
 import { CHANNEL_FLAG, CHANNEL_SERVER } from './channel.ts';
 import { inboxServeArgs } from './register.ts';
 import { installSeatProgram, seatRunner } from '../launch/seat-program.ts';
-import { seatTokenPath } from '../send/talky-carrier.ts';
+import { seatTokenPath, talkySeatAddress } from '../send/talky-carrier.ts';
 import { isTalkyCarrierEnabled } from '../send/talky-route.ts';
 import { namesRuntimeCopy } from '../daemon/runtime-entry.ts';
 import { addJsonName, setJsonValue } from './json-text.ts';
@@ -820,13 +820,17 @@ export function planChannelPair(input: ChannelPairScope, privateFolder = true): 
   // claim written after that start is never adopted. A lobby pair is written by each launch.
   const epoch = privateFolder ? input.epoch : undefined;
   const carrierOn = isTalkyCarrierEnabled({ home: input.home, root: input.root });
+  const loadedForSeat = carrierOn
+    ? readTeamConfig(input.root, { ...(input.home === undefined ? {} : { home: input.home }) })
+    : null;
+  const talkyTeam = loadedForSeat !== null && loadedForSeat.ok ? loadedForSeat.team.project : input.session;
   const entry = { command: runner.command,
     args: [runner.entry, ...inboxServeArgs(input.seat, input.session, undefined, epoch)],
     env: {
       [OWNER_ENV]: owner,
       ...(carrierOn ? {
         TALKYAI_CARRIER: '1',
-        TALKY_SEAT: input.seat,
+        TALKY_SEAT: talkySeatAddress(input.seat, talkyTeam),
         TALKY_TOKEN_FILE: seatTokenPath(input.root, input.session, input.seat),
       } : {}),
     } };

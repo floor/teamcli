@@ -2410,7 +2410,7 @@ export async function executePlan(
             if (reg.kind === 'registered') {
               const prefixParts: string[] = [];
               if (!/\bTALKYAI_CARRIER=/.test(launch.command)) prefixParts.push('TALKYAI_CARRIER=1');
-              if (!/\bTALKY_SEAT=/.test(launch.command)) prefixParts.push(`TALKY_SEAT=${shellQuote(op.seat)}`);
+              if (!/\bTALKY_SEAT=/.test(launch.command)) prefixParts.push(`TALKY_SEAT=${shellQuote(reg.address)}`);
               if (!/\bTALKY_TOKEN_FILE=/.test(launch.command)) prefixParts.push(`TALKY_TOKEN_FILE=${shellQuote(reg.tokenPath)}`);
               if (prefixParts.length > 0) {
                 launch = { ...launch, command: `${prefixParts.join(' ')} ${launch.command}` };
