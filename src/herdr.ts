@@ -308,9 +308,10 @@ export function foregroundArgv0(result: unknown): string[] | null {
     ?.process_info?.foreground_processes;
   if (!Array.isArray(list)) return null;
   return list.map((proc) => {
-    if (typeof proc?.argv0 === 'string') return proc.argv0;
-    const first = Array.isArray(proc?.argv) ? proc.argv[0] : undefined;
-    return typeof first === 'string' ? first : '';
+    const raw = typeof proc?.argv0 === 'string'
+      ? proc.argv0
+      : (Array.isArray(proc?.argv) && typeof proc.argv[0] === 'string' ? proc.argv[0] : '');
+    return raw.includes('/') ? basename(raw) : raw;
   });
 }
 
