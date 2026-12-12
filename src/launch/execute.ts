@@ -51,7 +51,7 @@ import {
   type WaitingReads,
 } from './pause.ts';
 import { plainLine, plainPaneText, plainText } from './plain.ts';
-import { bareShellEmptyPrompt, screenShowsAgentMarker } from './bare-shell.ts';
+import { bareShellEmptyPrompt, matchedAgentMarker } from './bare-shell.ts';
 import { grokLaunchFrame, grokSubmission, proveGrokProcess, type GrokProcessReads, type GrokSubmission } from './linux-grok.ts';
 import type { LaunchShell, SeatLaunchLine } from './shell-launch.ts';
 import { signalProblem } from './stop-guard.ts';
@@ -1204,7 +1204,8 @@ export async function executePlan(
     if (before !== null) return before;
     const frame = host.paneText?.(session, pane) ?? null;
     if (!bareShellEmptyPrompt(frame, undefined, host.paneCwd?.(session, pane) ?? null)) {
-      return frame !== null && screenShowsAgentMarker(frame) ? 'shows an agent screen, not a shell prompt' : 'is not at a proven empty prompt';
+      const marker = frame === null ? null : matchedAgentMarker(frame);
+      return marker !== null ? `shows an agent screen (matched ${marker}), not a shell prompt` : 'is not at a proven empty prompt';
     }
     return own();
   };
