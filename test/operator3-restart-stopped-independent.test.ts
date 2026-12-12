@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, readFileSync, unlinkSync, writeFi
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { Caller } from '../src/caller.ts';
+import type { RemoveSources } from '../src/commands/remove.ts';
 import type { RestartSources } from '../src/commands/restart.ts';
 import type { Launch, UpSources } from '../src/commands/up.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
@@ -124,7 +125,6 @@ for (const dev of [false, true]) {
 }
 const ordinaryLeadEdits = [
   ['set', 'seats.paused.stopped', 'false'],
-  ['unset', 'seats.paused'],
   ['unset', 'seats.paused.leads'],
 ];
 for (const args of ordinaryLeadEdits) for (const dev of [false, true]) {
@@ -135,6 +135,36 @@ for (const args of ordinaryLeadEdits) for (const dev of [false, true]) {
     const exit = await runConfig(args, io.value, { home: w.home, now, env: io.value.env, present: false });
     expect(exit).toBe(0);
     expect(w.text()).not.toBe(before);
+    expect(io.output()).not.toContain('dev mode continues');
+  }));
+}
+for (const dev of [false, true]) {
+  // Whole-seat unset routes through `team remove`'s stop-and-audit path rather than bare deletion.
+  test(`ordinary config unset seats.paused is the own lead's; dev mode ${dev}`, () => underRegistry(async () => {
+    const w = world(dev), before = w.text(), io = w.io(lead);
+    let stopChecked = false;
+    const remove: RemoveSources = {
+      home: w.home,
+      now,
+      sessionRunning: () => { stopChecked = true; return true; },
+      agents: () => [{ name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: w.root }],
+      alive: () => true,
+      workspacePanes: (_s, ws) => [`${ws}:p1`],
+      screen: () => ({ kind: 'idle', text: '❯ ' } as ReturnType<RemoveSources['screen']>),
+      screenText: () => '❯ ',
+      status: () => 'idle',
+      foreground: () => ['claude'],
+      processes: () => ({ shell: 1000, foreground: [1001] }),
+      sleep: async () => {},
+    };
+    const exit = await runConfig(['unset', 'seats.paused'], io.value, { home: w.home, now, env: io.value.env, present: false, remove });
+    expect(exit).toBe(0);
+    expect(stopChecked).toBe(true);
+    expect(w.text()).not.toBe(before);
+    expect(w.text()).not.toContain('name: paused');
+    const log = readFileSync(join(w.dir, 'team.log'), 'utf8');
+    expect(log).toContain('remove');
+    expect(log).toContain('paused');
     expect(io.output()).not.toContain('dev mode continues');
   }));
 }
