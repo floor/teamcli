@@ -4,6 +4,7 @@ import { callerOf, describeCaller, readAncestors, SANDBOXED_WALK_REASON, type Ca
 import type { ActingCommand, Delegate, DelegateCommand } from './delegate-types.ts';
 import { ACTING_COMMANDS } from './delegate-types.ts';
 import { devModeFileApproval, type DevModeRun } from './dev_mode.ts';
+import { isLite, noteLiteOnce } from './lite.ts';
 import type { TeamFile } from './file/types.ts';
 import { validateTeamFile } from './file/validate.ts';
 import { agentList, paneRootPid, sessionRunning, type HerdrAgent } from './herdr.ts';
@@ -206,7 +207,13 @@ export function delegateGate(input: {
   }
   const prohibited = input.swap ? PROHIBITED[command].filter((name) => name !== 'keep') : PROHIBITED[command];
   const flag = prohibited.find((name) => flags.includes(name));
-  if (flag !== undefined) return refuse('delegate-flag', `--${flag} is the owner's; the approved delegate cannot use it`);
+  if (flag !== undefined) {
+    if (isLite({ home: input.home, root: input.root, env: input.io.env })) {
+      noteLiteOnce({ home: input.home, root: input.root, env: input.io.env }, input.io as { stderr?: (t: string) => void });
+    } else {
+      return refuse('delegate-flag', `--${flag} is the owner's; the approved delegate cannot use it`);
+    }
+  }
   return { kind: 'passed', pane: found.entry.pane, ...(devApproval === undefined ? {} : { devApproval }) };
 }
 

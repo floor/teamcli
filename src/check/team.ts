@@ -25,6 +25,7 @@ import { existsSync, readdirSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, isAbsolute, relative, resolve } from 'node:path';
 import { notInForce, sessionDefaultMoveNotes } from '../approve/approval.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { inspectRecordedCodexEndpoint, readRecordedCodexEndpoint } from '../daemon/presence/endpoint-record.ts';
 import {
   isSocketFile,
@@ -437,7 +438,9 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     const fallbackNotice = current.notice ? plainText(current.notice) : undefined;
     // The caller passes and is not the owner: the flags aim nothing, and one aimed meets the
     // refusal every other command gives it — after the gate, never before it.
-    if (args.file !== undefined) {
+    const checkLite = isLite({ home: sources.home, root: current.root, env: io.env, team: current.team });
+    if (checkLite) noteLiteOnce({ home: sources.home, root: current.root, env: io.env, team: current.team }, io);
+    if (args.file !== undefined && !checkLite) {
       const msg = fileOwnerRefusal(io, args.file) ?? "--file is the owner's";
       if (args.json) {
         writeJsonError(io, 'check.file-owner', msg, null, 1, undefined, fallbackNotice);
@@ -447,7 +450,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
       // exit: check.file-owner
       return 1;
     }
-    if (args.session !== undefined) {
+    if (args.session !== undefined && !checkLite) {
       const msg = sessionOwnerRefusal(walked);
       if (args.json) {
         writeJsonError(io, 'check.session-owner', msg, null, 1, undefined, fallbackNotice);

@@ -3026,7 +3026,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     }
     return { verdict, delegated, grantedSeat, grantRefusal, approval, approvalDir };
   };
-  if (!mayLaunchSeats(walked) && aimed) {
+  if (!mayLaunchSeats(walked) && aimed && !isLite({ home: sources.home, root: io.cwd, env: io.env })) {
     const gates = judgeGates();
     if (gates.grantedSeat !== null) {
       const flag = args.values.session !== undefined ? 'session' : 'file';
@@ -3310,7 +3310,9 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   // No record at all is neither: it is the ordinary file, refused in no mode — a refusal pushed
   // only when dev mode was on was the inverse of what its id said. Dev mode keeps the notice.
   const approvalSource = loaded.source === 'registry' ? 'registry' as const : 'team-file' as const;
-  const noApprovalNotice = dev.on && standing.kind === 'none' ? NO_APPROVAL_NOTICE : null;
+  const noApprovalNotice = dev.on && standing.kind === 'none'
+    ? (isLite({ home: sources.home, root, env: io.env, team }) ? null : NO_APPROVAL_NOTICE)
+    : null;
   if (standing.kind !== 'none' && standing.kind !== 'verified') {
     refusals.push({ id: 'up.never-approved', message: notInForce(standing, approvalSource) });
   }

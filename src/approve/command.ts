@@ -19,6 +19,7 @@ import { grantGate, logGranted } from '../grant.ts';
 import { readLauncherCover, withLauncherCover } from '../launch/launcher-cover.ts';
 import type { Command, Io } from '../io.ts';
 import { logLine } from '../log.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { OVERRIDE_CHANGED, overrideFile } from '../profiles/overrides.ts';
 import { approvalStanding, approvedRecordOf, findStore, LEGACY_LINE, otherMatchingStores, otherStoreNote, readApproval, storePath, writeApproval, type ApprovalRecord, type Ceilings } from '../store/store.ts';
 import { keyFingerprint, keyOf, keyRefusal, keyState, recordedGeneration } from '../store/keys.ts';
@@ -457,7 +458,9 @@ export async function runApprove(argv: string[], io: Io, sources: ApproveSources
         if (said.kind === 'passed') grantedSeat = said.grant.seat;
         else grantRefusal = said.text;
       }
-      if (grantedSeat !== undefined && foreignFile) {
+      const approveLite = isLite({ home: sources.home, root, env: io.env, team });
+      if (approveLite) noteLiteOnce({ home: sources.home, root, env: io.env, team }, io);
+      if (grantedSeat !== undefined && foreignFile && !approveLite) {
         io.stderr(`team approve: --file is the owner's; the granted seat cannot use it\n`);
         // exit: approve.grant-flag
         return 1;

@@ -22,6 +22,7 @@ import { relaunchRepair } from '../file/sections/lead.ts';
 import { displayAgent, workspaceLabel } from '../file/sections/seats.ts';
 import type { Seat } from '../file/types.ts';
 import { grantGate, logGranted, type GrantVerdict } from '../grant.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import {
   agentList,
   agentRename,
@@ -354,7 +355,9 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       devWarning = folded;
     }
   }
-  if (!owner && foreign) {
+  const reloadLite = isLite({ home: sources.home, root, env: io.env, team });
+  if (reloadLite) noteLiteOnce({ home: sources.home, root, env: io.env, team }, io);
+  if (!owner && foreign && !reloadLite) {
     refuse(io, json, 'reload', {
       id: 'reload.grant-flag',
       message: "--file is the owner's; the granted seat cannot use it",

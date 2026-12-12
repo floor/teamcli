@@ -10,6 +10,7 @@
 import { homedir } from 'node:os';
 import { readArgs } from '../args.ts';
 import { callerOf, describeCaller, detachedRefusal, isOwner, type Caller } from '../caller.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { isNoRepository, withoutFileOffer } from '../file/load.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
@@ -133,7 +134,7 @@ export async function runFallback(
   const ctx: EscalationContext = { team: loaded.team, root: loaded.root, home: sources.home, now: sources.now };
 
   if (apply) {
-    const refusal = applyProblem(callerOf(out));
+    const refusal = applyProblem(callerOf(out), out, sources.home);
     if (refusal !== null) {
       refuse(out, json, 'fallback', { id: 'fallback.owner', message: refusal, repair: null });
       // exit: fallback.owner
@@ -238,7 +239,11 @@ export async function runFallback(
 }
 
 /** Why `--apply` cannot run for this caller, or null when it can: the owner, at a terminal. */
-function applyProblem(caller: Caller): string | null {
+function applyProblem(caller: Caller, io: Io, home?: string): string | null {
+  if (isLite({ home, root: io.cwd, env: io.env })) {
+    noteLiteOnce({ home, root: io.cwd, env: io.env }, io);
+    return null;
+  }
   const detached = detachedRefusal(caller);
   if (detached !== undefined) return detached;
   if (!isOwner(caller)) return `--apply is the owner's; ${describeCaller(caller)} is not the owner`;

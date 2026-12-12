@@ -23,6 +23,7 @@ import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { callerLabel, describeCaller, detachedRefusal, judgeCallerIn, mayLaunchSeats, sessionOwnerRefusal, standingOf, walkCaller, type Caller, type SeatStanding } from '../caller.ts';
 import { delegateGate, logDelegated } from '../delegate.ts';
 import { devModeCallerGate, devModeExpiryNote, devModeMark, logDevMode, logDevModeState, resolveDevMode } from '../dev_mode.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { noteLaunchedPane } from '../file/launched-file.ts';
 import { withoutFileOffer } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
@@ -566,7 +567,9 @@ export async function runRegister(argv: string[], io: Io, sources: RegisterSourc
   // included — before the named session is read. The grant is asked for its sentence alone; its
   // verdict decides nothing here, and a grant that refused the run never turns the aim into an
   // ordinary one.
-  if (args.values.session !== undefined && !mayLaunchSeats(walked) && !createGranted) {
+  const regLite = isLite({ home: sources.home, root, env: io.env, team });
+  if (regLite) noteLiteOnce({ home: sources.home, root, env: io.env, team }, io);
+  if (args.values.session !== undefined && !mayLaunchSeats(walked) && !createGranted && !regLite) {
     const said = team.grant !== null ? (sources.grantGate ?? grantGate)({ act: 'up', io, home: sources.home }) : null;
     if (said?.kind === 'passed') return grantFlagRefused(io, json);
     const line = `${sessionOwnerRefusal(walked)}${devModeExpiryNote(dev)}`;
