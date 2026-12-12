@@ -37,6 +37,7 @@ import {
   type SeatStanding,
 } from '../caller.ts';
 import { devModeCallerGate, devModeExpiryNote, devModeMark, logDevMode, logDevModeState, resolveDevMode, type DevModeRun } from '../dev_mode.ts';
+import { isLite } from '../lite.ts';
 import { gateVerdict } from '../permissions/who.ts';
 import { forgetLaunchedPane, launchedTeamFile, noteLaunchedPane } from '../file/launched-file.ts';
 import { launchTeamFile, placedProblems } from '../file/load.ts';
@@ -1374,10 +1375,11 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   // Inspect the target seat's current pane before any preflight or stop.
   let continuitySession = input.command === 'restart' ? (input.continuity ?? input.resume) : undefined;
   const vibeRules = declared.cli === 'vibe' ? rulesFilePath(team.project, root, home, name) ?? undefined : undefined;
+  const liteMode = isLite({ home, root, env: out.env, team });
   const inspect = (held: SeatState | undefined, listed: readonly HerdrAgent[],
     records: Readonly<Record<string, SeatState>>) =>
     inspectSeat(root, session, name, declared, held, listed, abandon, owner, sources, input.broken === true,
-      input.command === 'restart', continuitySession, records, codexTrustRetry, vibeRules, input.dev.on);
+      input.command === 'restart', continuitySession, records, codexTrustRetry, vibeRules, input.dev.on, liteMode);
   const inspected = inspect(recordedSeat, agents, readState(dir).sessions[session]?.seats ?? {});
   if (inspected.kind === 'replaced') return { kind: 'replaced', takeable: inspected.takeable };
   if (inspected.kind === 'abandon-working') return { kind: 'abandon-working' };
@@ -1634,7 +1636,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       ? `${plainLine(name)}: will cancel a pending permission prompt (stopping CLI with SIGTERM, no keys sent)\n`
       : inspected.resumePicker === true
         ? `${plainLine(name)}: will cancel session-not-found resume picker (stopping CLI with SIGTERM, no keys sent)\n`
-        : '';
+        : inspected.liteUnknownIdle === true
+          ? `${plainLine(name)}: lite mode will stop resting seat with unrecognised screen (stopping CLI with SIGTERM, no keys sent)\n`
+          : '';
     // An unsent box the run would move: the dry answer names where its text waits and when it
     // goes back, so the plan never reads as a close that drops it.
     const draftStep = inspected.draftScreen === undefined
@@ -1642,7 +1646,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       : `${plainLine(name)}: input box: holds unsent text; it is copied to ${restartDraftPath(dir, session, name)} before the close and pasted back once the new pane is ready\n`;
     // The stop comes before the launch the plan prints; a seat that is not running is a skip.
     const stopPlan: PlanStep[] = inspected.agent
-      ? [{ step: 'stop', seat: name, detail: `stop ${name} in ${inspected.agent.pane} (${inspected.where})${inspected.permissionPrompt === true ? ' — will cancel a pending permission prompt with SIGTERM, no keys sent' : inspected.resumePicker === true ? ' — will cancel session-not-found resume picker with SIGTERM, no keys sent' : ''}`, prefix: '+' }]
+      ? [{ step: 'stop', seat: name, detail: `stop ${name} in ${inspected.agent.pane} (${inspected.where})${inspected.permissionPrompt === true ? ' — will cancel a pending permission prompt with SIGTERM, no keys sent' : inspected.resumePicker === true ? ' — will cancel session-not-found resume picker with SIGTERM, no keys sent' : inspected.liteUnknownIdle === true ? ' — lite mode will stop resting seat with unrecognised screen via SIGTERM, no keys sent' : ''}`, prefix: '+' }]
       : [{ step: 'stop', seat: name, detail: 'not currently running', prefix: 'skip' }];
     return {
       kind: 'dry',
@@ -2008,7 +2012,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
             cli: declared.cli,
             pane: stopObs.agent.pane,
             workspace: stopObs.agent.workspace,
-            state: closesDialog ? 'exited' : !abandon && (stopObs.brokenScreen || stopObs.permissionPrompt === true || stopObs.resumePicker === true || draftCopy !== undefined) ? 'free' : stopObs.where,
+            state: closesDialog ? 'exited' : !abandon && (stopObs.brokenScreen || stopObs.permissionPrompt === true || stopObs.resumePicker === true || stopObs.liteUnknownIdle === true || draftCopy !== undefined) ? 'free' : stopObs.where,
             ...(closesDialog ? { notStarted: true as const } : {}),
             ...(stopObs.exitInBox ? { exitInBox: true } : {}),
             ...(stopObs.atExitQuestion ? { atExitQuestion: true } : {}),
@@ -2035,6 +2039,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
           ...(draftText === undefined || draftCopy === undefined ? {} : { savedDraft: draftText }),
           ...(stopObs.permissionPrompt === true ? { allowPermissionPrompt: true as const } : {}),
           ...(stopObs.resumePicker === true ? { allowResumePicker: true as const } : {}),
+          ...(stopObs.liteUnknownIdle === true ? { allowLiteUnknownIdle: true as const } : {}),
           unasked: `team ${input.command} ${name} --abandon closes it`,
         });
       }
@@ -2829,6 +2834,8 @@ type InspectedSeat =
       permissionPrompt?: true;
       /** A dev-mode restart of a seat stuck on its CLI's session-not-found resume picker is stopped with SIGTERM (never keys) and launched fresh. */
       resumePicker?: true;
+      /** A lite-mode restart of a resting seat with an unrecognised screen (e.g. a Codex error above an idle prompt) is stopped with SIGTERM (never keys). */
+      liteUnknownIdle?: true;
       /** A proven settings dialog is closed directly, without typing an exit or a choice. */
       settingsDialog?: true;
       folderDialog?: (frame: string) => boolean;
@@ -2879,6 +2886,7 @@ function inspectSeat(
   codexTrustRetry?: (cwd: string, frame: string) => boolean,
   vibeRules?: string,
   devMode = false,
+  liteMode = false,
 ): InspectedSeat {
   if (draftCapture && !abandon && recorded?.stage === 'launched'
     && recorded.waiting === undefined && recorded.pane !== undefined && recorded.pane_shell !== undefined && recorded.pane_shell_start !== undefined
@@ -3040,6 +3048,16 @@ function inspectSeat(
   // Under dev mode, a seat stuck on its CLI's "No session found" resume picker is non-resumable:
   // stop via SIGTERM (never keys, never --abandon) and launch fresh.
   const resumePicker = draftCapture && devMode && screen.kind === 'resume picker';
+  // Under lite mode, a resting seat whose screen is unrecognised (`unknown`, e.g. a Codex error
+  // above an idle prompt) is stopped via SIGTERM (never keys, never --abandon) and relaunched,
+  // provided herdr reports it resting (`idle`/`done`, never `working`) and the composer does not
+  // hold unsent user text.
+  const liteUnknownRaw = draftCapture && liteMode && where === 'unknown' && restingStatus(agent.status, declared.cli)
+    ? sources.screenText(session, agent.pane, declared.cli)
+    : undefined;
+  const liteUnknownIdle = draftCapture && liteMode && where === 'unknown' && restingStatus(agent.status, declared.cli)
+    && (liteUnknownRaw === undefined
+      || classifyComposer(declared.cli, liteUnknownRaw.split('\n'), { cwd: liveCwd ?? undefined, home: sources.home }).kind !== 'unsent');
 
   if (abandon && !owner && where === 'working') {
     return { kind: 'abandon-working' };
@@ -3078,7 +3096,7 @@ function inspectSeat(
     // old word stands below.
   }
 
-  if (where !== 'free' && where !== 'exited' && !abandon && !clearable && !brokenScreen && !permissionPrompt && !resumePicker) {
+  if (where !== 'free' && where !== 'exited' && !abandon && !clearable && !brokenScreen && !permissionPrompt && !resumePicker && !liteUnknownIdle) {
     const way = where !== 'unknown'
       ? ''
       : owner
@@ -3103,6 +3121,7 @@ function inspectSeat(
     brokenScreen,
     ...(permissionPrompt ? { permissionPrompt: true as const } : {}),
     ...(resumePicker ? { resumePicker: true as const } : {}),
+    ...(liteUnknownIdle ? { liteUnknownIdle: true as const } : {}),
     taken: takeable,
   };
 }
@@ -3970,7 +3989,7 @@ function deferredOf(why: string, request?: SelfRequest): { kind: 'deferred'; mes
 
 function selfStrictProblem(name: string, request: SelfRequest, seen: InspectedSeat): { kind: 'deferred'; message: string } | null {
   if (seen.kind === 'ok' && seen.agent?.pane === request.pane && seen.where === 'free' && seen.draftScreen === undefined
-    && seen.settingsDialog !== true && seen.permissionPrompt !== true && seen.resumePicker !== true && !seen.exitInBox && !seen.atExitQuestion && seen.taken !== true
+    && seen.settingsDialog !== true && seen.permissionPrompt !== true && seen.resumePicker !== true && seen.liteUnknownIdle !== true && !seen.exitInBox && !seen.atExitQuestion && seen.taken !== true
     && (!request.restoreChannel || (seen.agent.session === request.conversation && !seen.brokenScreen
       && (seen.agent.status === 'idle' || seen.agent.status === 'done')))) return null;
   const context = request.restoreChannel ? ' in its recorded conversation' : '';
