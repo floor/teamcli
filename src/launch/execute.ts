@@ -2493,8 +2493,21 @@ export async function executePlan(
         host.running(op.seat);
         // The watcher is what this run left beside the seat: a hook the map installed, an MCP
         // inbox the launch registered, or nothing. Written even when the launch path had no
-        // created workspace to record it with.
-        if (op.watcher) recordSeat(op.seat, { stage: 'launched', watcher: op.watcher });
+        // created workspace to record it with. Also refresh the pane's current shell pid so a
+        // seat left at `launched` never keeps a stale shell pid from an older pane.
+        const launchedShell = host.processInfo?.(session, here.pane, true)?.shell ?? null;
+        const launchedShellStart = launchedShell === null ? null : (host.processStartOf ?? processStartOf)(launchedShell);
+        if (launchedShell !== null) keepShell(op.seat, launchedShell, launchedShellStart);
+        if (op.watcher || launchedShell !== null) {
+          recordSeat(op.seat, {
+            stage: 'launched',
+            pane: here.pane,
+            ...(here.workspace ? { workspace: here.workspace } : {}),
+            ...(launchedShell !== null ? { pane_shell: launchedShell } : {}),
+            ...(launchedShellStart !== null ? { pane_shell_start: launchedShellStart } : {}),
+            ...(op.watcher ? { watcher: op.watcher } : {}),
+          });
+        }
         break;
         } finally {
           if (channel?.ok) channel.lease.release();
@@ -3029,6 +3042,19 @@ export async function executePlan(
           break;
         }
         dropped.add(op.seat);
+        // Refresh the pane's current shell pid when leaving a seat at `launched` so a subsequent
+        // restart never sees a stale shell pid from an older pane.
+        const leftShell = host.processInfo?.(session, here.pane, true)?.shell ?? null;
+        const leftShellStart = leftShell === null ? null : (host.processStartOf ?? processStartOf)(leftShell);
+        if (leftShell !== null) {
+          recordSeat(op.seat, {
+            stage: 'launched',
+            pane: here.pane,
+            ...(here.workspace ? { workspace: here.workspace } : {}),
+            pane_shell: leftShell,
+            ...(leftShellStart !== null ? { pane_shell_start: leftShellStart } : {}),
+          });
+        }
         const read = endedRead ?? host.paneText?.(session, here.pane) ?? null;
         if (outcome === 'ended') {
           // The report says only what was read: the shell has been the pane's foreground

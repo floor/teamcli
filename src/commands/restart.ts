@@ -2946,8 +2946,6 @@ export function inspectSeat(
             ?? null;
           if (paneProc === null) {
             liteWhy = `recorded pane ${recorded.pane} is missing or its process info is unreadable`;
-          } else if (paneProc.shell !== recorded.pane_shell) {
-            liteWhy = `pane ${recorded.pane} shell pid ${paneProc.shell} is not recorded shell ${recorded.pane_shell}`;
           } else {
             const liveCwd = sources.foregroundCwd?.(session, recorded.pane) ?? paneAgent?.cwd ?? null;
             const raw = sources.screenText(session, recorded.pane, declared.cli);
