@@ -215,10 +215,17 @@ test('placed lead cannot write reserved keys; owner still can', async () => {
   await refuse('lead set tools true', ['set', 'tools', 'true']);
   await refuse('lead set watch.checks []', ['set', 'watch.checks', '[]']);
   await refuse('lead set unknown key', ['set', 'notARealKey', 'true']);
-  await refuse('lead set seats.builder-1.launch', ['set', 'seats.builder-1.launch', 'claude']);
-  await refuse('lead set seats.2.launch (index alias of builder)', ['set', 'seats.2.launch', 'claude']);
+  await allow('lead set seats.builder-1.launch', ['set', 'seats.builder-1.launch', 'claude --marked-launch'], { holds: 'claude --marked-launch' });
+  await allow('lead set seats.2.launch (index alias of builder)', ['set', 'seats.2.launch', 'claude --marked-index'], { holds: 'claude --marked-index' });
   await refuse('lead set seats.0.launch (index alias of orchestrator)', ['set', 'seats.0.launch', 'claude']);
-  await refuse('lead set whole seats.builder-1', ['set', 'seats.builder-1', '{role: builder}']);
+  await allow('lead set whole seats.builder-1', ['set', 'seats.builder-1', '{name: builder-1, role: builder, cli: claude-code, vendor: anthropic, model: "Claude Sonnet", version: "5.5", cwd: ".", launch: claude, label: whole-ok}'], { holds: 'whole-ok' });
+  await refuse('format2 append YAML seat with human', ['set', 'seats.smuggle', '{name: smuggle, role: builder, cli: claude-code, vendor: anthropic, model: "Claude Sonnet", version: "5.5", launch: claude, human: true}'], 'format2');
+  await refuse('format2 replace YAML seat with reach', ['set', 'seats.builder-1', '{name: builder-1, role: builder, cli: claude-code, vendor: anthropic, model: "Claude Sonnet", version: "5.5", launch: claude, reach: {to: [local]}}'], 'format2');
+  await refuse('format2 replace YAML role coordinator', ['set', 'seats.builder-1', '{name: builder-1, role: " Coordinator ", cli: claude-code, vendor: anthropic, model: "Claude Sonnet", version: "5.5", launch: claude}'], 'format2');
+  await refuse('format2 replace YAML delegates', ['set', 'seats.builder-1', '{name: builder-1, role: builder, cli: claude-code, vendor: anthropic, model: "Claude Sonnet", version: "5.5", launch: claude, delegates: [lead]}'], 'format2');
+  await refuse('format2 index JSON role orchestrator', ['set', 'seats.2', '{"name":"builder-1","role":"orchestrator","cli":"claude-code","vendor":"anthropic","model":"Claude Sonnet","version":"5.5","launch":"claude"}'], 'format2');
+  await refuse('format2 append JSON cwd_outside', ['set', 'seats.smuggle-json', '{"name":"smuggle-json","role":"builder","cli":"claude-code","vendor":"anthropic","model":"Claude Sonnet","version":"5.5","launch":"claude","cwd_outside":true}'], 'format2');
+  await refuse('format2 replace JSON human', ['set', 'seats.builder-1', '{"name":"builder-1","role":"builder","cli":"claude-code","vendor":"anthropic","model":"Claude Sonnet","version":"5.5","launch":"claude","human":true}'], 'format2');
   await refuse('lead set seats.lead.effort (orchestrator by name)', ['set', 'seats.lead.effort', 'high']);
   await refuse('lead set seats.lead.label (orchestrator by name)', ['set', 'seats.lead.label', 'hijacked']);
   await refuse('lead set seats.owner-pane.label (human by name)', ['set', 'seats.owner-pane.label', 'hijacked']);
@@ -320,18 +327,18 @@ test('placed lead cannot write reserved keys; owner still can', async () => {
     ['predicate tools', ['tools'], true],
     ['predicate watch.checks', ['watch', 'checks'], true],
     ['predicate unknown', ['notARealKey'], true],
-    ['predicate seats.builder-1.launch', ['seats', 'builder-1', 'launch'], true],
-    ['predicate seats.builder-1 (whole seat)', ['seats', 'builder-1'], true],
+    ['predicate seats.builder-1.launch', ['seats', 'builder-1', 'launch'], false],
+    ['predicate seats.builder-1 (whole seat)', ['seats', 'builder-1'], false],
     ['predicate seats.lead.effort', ['seats', 'lead', 'effort'], true],
     ['predicate seats.owner-pane.label', ['seats', 'owner-pane', 'label'], true],
-    ['predicate seats.builder-1.Effort', ['seats', 'builder-1', 'Effort'], true],
+    ['predicate seats.builder-1.Effort', ['seats', 'builder-1', 'Effort'], false],
     ['predicate operator depth 2', ['operator', 'name'], true],
     ['predicate seats.0.effort (orchestrator index)', ['seats', '0', 'effort'], true],
     ['predicate seats.0.label (orchestrator index)', ['seats', '0', 'label'], true],
     ['predicate seats.0.stopped (orchestrator index)', ['seats', '0', 'stopped'], true],
     ['predicate seats.0.launch (orchestrator index)', ['seats', '0', 'launch'], true],
     ['predicate seats.1.label (human index)', ['seats', '1', 'label'], true],
-    ['predicate seats.2.launch (builder index)', ['seats', '2', 'launch'], true],
+    ['predicate seats.2.launch (builder index)', ['seats', '2', 'launch'], false],
     ['predicate operator set', ['operator'], false],
     ['predicate rules', ['rules'], false],
     ['predicate seats.builder-1.effort', ['seats', 'builder-1', 'effort'], false],
