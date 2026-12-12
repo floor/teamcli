@@ -1,5 +1,3 @@
-import { basename } from 'node:path';
-
 // The CLIs version 0.1 knows. A seat's `cli` picks one; `processes` are the names its process
 // runs under, which the caller check looks for among a command's ancestors.
 export type Profile = { cli: string; processes: string[] };
@@ -27,6 +25,5 @@ export const CLI_PROCESSES: string[] = PROFILES.flatMap((profile) => profile.pro
 /** Whether a process name is one of `patterns`. A pattern is the exact name, or a prefix with a
  *  single trailing `*` for a CLI whose process name carries a version the OS may cut short. */
 export function processNameMatches(name: string, patterns: readonly string[]): boolean {
-  const base = name.includes('/') ? basename(name) : name;
-  return patterns.some((pattern) => (pattern.endsWith('*') ? base.startsWith(pattern.slice(0, -1)) : base === pattern));
+  return patterns.some((pattern) => (pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : name === pattern));
 }
