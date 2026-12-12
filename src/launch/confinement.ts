@@ -1,7 +1,6 @@
 // Per-CLI worktree confinement launch writer (active only under lite + confinement switch).
-// Replaces bypass/YOLO flags with vendor-native worktree confinement for Codex, Claude (plus
-// DeepSeek/Kimi wrappers), and Grok. CLIs without a proven never-prompt non-bypass mode (agy,
-// cursor, vibe) are left untouched until explicitly authorized.
+// Replaces bypass/YOLO flags with vendor-native non-bypass confinement for Codex, Claude (plus
+// DeepSeek/Kimi wrappers), Grok, agy, cursor-agent, and vibe (paired with the OS sandbox layer).
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -258,7 +257,53 @@ export function applyConfinementToLaunch(input: {
     };
   }
 
-  // agy, cursor, vibe, and any other CLI: leave untouched until owner answers.
+  if (input.cli === 'agy') {
+    let base = input.command;
+    for (const flag of ['--yolo', '--force', '--dangerously-skip-permissions', '--always-approve']) {
+      base = stripFlagNoArg(base, flag);
+    }
+    base = stripFlagWithArg(base, '--mode');
+    const hasSandbox = /(?:^|\s)--sandbox(?:\s|=|$)/.test(base);
+    const sandboxFlag = hasSandbox ? '' : ' --sandbox';
+    return {
+      command: `${base}${sandboxFlag} --mode accept-edits${addCommon}`.trim(),
+      applied: true,
+      writableRoots: roots.writableRoots,
+    };
+  }
+
+  if (input.cli === 'cursor') {
+    let base = input.command;
+    for (const flag of ['--force', '-f', '--yolo', '--dangerously-skip-permissions', '--always-approve']) {
+      base = stripFlagNoArg(base, flag);
+    }
+    base = stripFlagWithArg(base, '--sandbox');
+    return {
+      command: `${base} --sandbox enabled${addCommon}`.trim(),
+      applied: true,
+      writableRoots: roots.writableRoots,
+    };
+  }
+
+  if (input.cli === 'vibe') {
+    let base = input.command;
+    for (const flag of ['--yolo', '--force', '--always-approve', '--dangerously-skip-permissions']) {
+      base = stripFlagNoArg(base, flag);
+    }
+    // Strip auto-approve (bypass) and replace with non-bypass smart-approve if stripped.
+    const hadAutoApprove = /(?:^|\s)--approval-policy(?:\s+|=)auto-approve(?=\s|$)/.test(base);
+    if (hadAutoApprove) {
+      base = stripFlagWithArg(base, '--approval-policy');
+      base = `${base} --approval-policy smart-approve`.trim();
+    }
+    const envPrefix = /\bVIBE_OUTSIDE_WORKDIR=/.test(base) ? '' : 'VIBE_OUTSIDE_WORKDIR=deny ';
+    return {
+      command: `${envPrefix}${base}${addCommon}`.trim(),
+      applied: true,
+      writableRoots: roots.writableRoots,
+    };
+  }
+
   return {
     command: input.command,
     applied: false,

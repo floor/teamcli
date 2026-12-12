@@ -175,23 +175,56 @@ describe('per-CLI worktree confinement writer', () => {
     expect(toml).toContain('network = true');
   });
 
-  test('agy, cursor, and vibe remain untouched pending owner decision', () => {
+  test('agy, cursor, and vibe strip bypass flags and emit their best non-bypass confinement modes (PAIR)', () => {
     const { root, worktree, common } = makeFixture();
-    for (const cli of ['agy', 'cursor', 'vibe']) {
-      const original = `${cli} --existing-flag`;
-      const res = applyConfinementToLaunch({
-        cli,
-        command: original,
-        cwd: worktree,
-        root,
-        session: 'demo',
-        seat: `s-${cli}`,
-        writeFiles: true,
-        gitCommonDir: common,
-      });
-      expect(res.applied).toBe(false);
-      expect(res.command).toBe(original);
-    }
+
+    const agyRes = applyConfinementToLaunch({
+      cli: 'agy',
+      command: 'agy --yolo --mode auto',
+      cwd: worktree,
+      root,
+      session: 'demo',
+      seat: 's-agy',
+      gitCommonDir: common,
+    });
+    expect(agyRes.applied).toBe(true);
+    expect(agyRes.command).not.toContain('--yolo');
+    expect(agyRes.command).not.toContain('--mode auto');
+    expect(agyRes.command).toContain('--sandbox');
+    expect(agyRes.command).toContain('--mode accept-edits');
+    expect(agyRes.command).toContain(`--add-dir ${common}`);
+
+    const cursorRes = applyConfinementToLaunch({
+      cli: 'cursor',
+      command: 'cursor-agent --force --yolo --sandbox disabled',
+      cwd: worktree,
+      root,
+      session: 'demo',
+      seat: 's-cursor',
+      gitCommonDir: common,
+    });
+    expect(cursorRes.applied).toBe(true);
+    expect(cursorRes.command).not.toContain('--force');
+    expect(cursorRes.command).not.toContain('--yolo');
+    expect(cursorRes.command).not.toContain('disabled');
+    expect(cursorRes.command).toContain('--sandbox enabled');
+    expect(cursorRes.command).toContain(`--add-dir ${common}`);
+
+    const vibeRes = applyConfinementToLaunch({
+      cli: 'vibe',
+      command: 'vibe --approval-policy auto-approve --yolo',
+      cwd: worktree,
+      root,
+      session: 'demo',
+      seat: 's-vibe',
+      gitCommonDir: common,
+    });
+    expect(vibeRes.applied).toBe(true);
+    expect(vibeRes.command).not.toContain('auto-approve');
+    expect(vibeRes.command).not.toContain('--yolo');
+    expect(vibeRes.command).toContain('VIBE_OUTSIDE_WORKDIR=deny');
+    expect(vibeRes.command).toContain('--approval-policy smart-approve');
+    expect(vibeRes.command).toContain(`--add-dir ${common}`);
   });
 
   test('upPlan preview reflects confinement when lite+confinement ON and stays unchanged when lite OFF', () => {
