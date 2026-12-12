@@ -1427,7 +1427,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   let verifiedLobby: string | undefined;
   let lobbySeen: LobbySeen | undefined;
   if (migrated) {
-    const gate = verifyLaunchLobby(home, { create: false, lobby: teamLobby });
+    const gate = verifyLaunchLobby(home, { create: false, lobby: teamLobby, projectRoot: root, lite: liteMode, env: out.env });
     if (!gate.ok) return { kind: 'not-ready', message: gate.text };
     if ('path' in gate) {
       verifiedLobby = gate.path;
@@ -1439,7 +1439,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     return { kind: 'not-ready', message: start.problem };
   }
   if (start.lobby === true && migrated && !input.dry) {
-    const gate = verifyLaunchLobby(home, { create: true, lobby: teamLobby });
+    const gate = verifyLaunchLobby(home, { create: true, lobby: teamLobby, projectRoot: root, lite: liteMode, env: out.env });
     if (!gate.ok) return { kind: 'not-ready', message: gate.text };
     if ('path' in gate) {
       verifiedLobby = gate.path;
@@ -1452,7 +1452,8 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     }
   }
   const doctorTeam = { ...team, seats: [next] };
-  for (const finding of doctorFindings(doctorTeam, root, dir, session, sources.doctor, [], standing, team, [], [], input.rulesOrigin ?? 'file')) {
+  const doctorSources = out.env === undefined ? sources.doctor : { ...sources.doctor, env: out.env };
+  for (const finding of doctorFindings(doctorTeam, root, dir, session, doctorSources, [], standing, team, [], [], input.rulesOrigin ?? 'file')) {
     if (blocksLaunch(finding)) {
       if (finding.text.includes('team approve') || finding.text.includes('never approved')) continue;
       // Dev mode already said this standing and is continuing. The preflight must not refuse
@@ -2312,7 +2313,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       teamFile: path,
       startCwd: planSeat.cwd,
       inLobby: planSeat.lobby === true,
-      confirmLobby: () => (lobbySeen ? recheckLaunchLobby(home, lobbySeen, { lobby: teamLobby }) : null),
+      confirmLobby: () => (lobbySeen ? recheckLaunchLobby(home, lobbySeen, { lobby: teamLobby, projectRoot: root, lite: liteMode, env: out.env }) : null),
       records,
       bindings,
       allowCodexFolderTrust: input.allowCodexFolderTrust === true,

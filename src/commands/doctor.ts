@@ -39,6 +39,7 @@ import { declaredModel } from '../file/model.ts';
 import type { BudgetAccount, Deprecation, Seat, TeamFile } from '../file/types.ts';
 import { HERDR_TESTED, herdrVersion, paneProcesses, paneRead, sessionRunning, agentList, workspaceList, workspacePanes, type HerdrAgent, type PaneProcesses } from '../herdr.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
+import { isLite } from '../lite.ts';
 import { verifyLaunchLobby as verifyLobby } from '../lobby/launch-gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { launchBinary, launchLineFindings } from '../launch/line.ts';
@@ -74,6 +75,7 @@ export type DoctorSources = {
   agentList?(session?: string): HerdrAgent[] | null;
   now(): Date;
   home: string;
+  env?: Record<string, string | undefined>;
   getuid?(): number;
   // One approved check's raw stdout, or null when it failed or timed out. Absent: the real
   // runner, the same one the watch uses. The raw bytes are parsed and dropped, never returned.
@@ -999,7 +1001,7 @@ export function doctorFindings(
   // The same walk `up` and `add` use before a launch into the lobby: a path a shipped CLI
   // reads at start is a miss. A file a CLI only writes is named afterwards, so an owner
   // still sees whose lock is sitting in the folder.
-  const gate = verifyLobby(sources.home, { create: false, getuid: sources.getuid, reads: shippedStartupReads(), lobby });
+  const gate = verifyLobby(sources.home, { create: false, getuid: sources.getuid, reads: shippedStartupReads(), lobby, projectRoot: root, lite: isLite({ home: sources.home, root, team, env: sources.env }), env: sources.env });
   if (!gate.ok) {
     findings.push({ level: 'miss', text: gate.text });
   } else if ('missing' in gate) {

@@ -709,7 +709,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
     let verifiedLobby: string | undefined;
     let lobbySeen: LobbySeen | undefined;
     if (migrated) {
-      const gate = verifyLaunchLobby(effectiveHome, { create: false, lobby: teamLobby });
+      const gate = verifyLaunchLobby(effectiveHome, { create: false, lobby: teamLobby, projectRoot: root, lite: reloadLite, env: io.env });
       if (!gate.ok) {
         refuse(io, json, 'reload', { id: 'reload.start', message: gate.text, repair: null });
         return 1; // exit: reload.start
@@ -725,7 +725,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       return 1; // exit: reload.start
     }
     if (start.lobby === true && migrated) {
-      const gate = verifyLaunchLobby(effectiveHome, { create: true, lobby: teamLobby });
+      const gate = verifyLaunchLobby(effectiveHome, { create: true, lobby: teamLobby, projectRoot: root, lite: reloadLite, env: io.env });
       if (!gate.ok) {
         refuse(io, json, 'reload', { id: 'reload.start', message: gate.text, repair: null });
         return 1; // exit: reload.start
@@ -865,7 +865,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       agentStatus: (current, pane) => launch.agentStatus?.(current, pane) ?? null,
       agentPanes: (current) => launch.agentPanes(current),
       createWorkspace: (current, cwd, label) => launch.createWorkspace(current, cwd, label),
-      confirmLobby: () => (lobbySeen ? recheckLaunchLobby(effectiveHome, lobbySeen, { lobby: teamLobby }) : null),
+      confirmLobby: () => (lobbySeen ? recheckLaunchLobby(effectiveHome, lobbySeen, { lobby: teamLobby, projectRoot: root, lite: reloadLite, env: io.env }) : null),
       paneRun: (current, pane, command, once) => launch.paneRun(current, pane, command, once),
       ...(launch.seatLaunch === undefined ? {} : { seatLaunch: launch.seatLaunch }),
       ...(launch.grokProcesses === undefined ? {} : { grokProcesses: launch.grokProcesses }),

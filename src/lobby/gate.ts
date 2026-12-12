@@ -3,6 +3,8 @@ import { mkdirSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isLite } from '../lite.ts';
+import { teamConfigRecordPath } from '../registry/team-config-store.ts';
+import { teamIdOf } from '../registry/teams.ts';
 
 /** The machine-global lobby path for a given user home: `<home>/.config/team/lobby`. This is the
  *  lobby a team that sets neither `entity` nor `lobby` uses, the shape every team used before
@@ -211,11 +213,18 @@ function isOwnClaudeSettingsSymlink(
   }
   if (!isAbsolute(target) || !target.endsWith(`${sep}.claude${sep}settings.local.json`)) return false;
   if (options?.projectRoot !== undefined) {
-    return resolve(target) === join(resolve(options.projectRoot), '.claude', 'settings.local.json');
+    if (resolve(target) !== join(resolve(options.projectRoot), '.claude', 'settings.local.json')) return false;
+    try {
+      return !fs.lstat(target).isSymbolicLink();
+    } catch {
+      return false;
+    }
   }
   const projectDir = dirname(dirname(target));
   try {
-    return existsSync(join(projectDir, '.agents', 'team.yaml')) && !fs.lstat(target).isSymbolicLink();
+    const knownProject = existsSync(join(projectDir, '.agents', 'team.yaml'))
+      || existsSync(teamConfigRecordPath(home, teamIdOf(projectDir)));
+    return knownProject && !fs.lstat(target).isSymbolicLink();
   } catch {
     return false;
   }
