@@ -304,22 +304,9 @@ export function listenerRuntime(listener: InboxListener, build: BuildIdentity): 
     if (listener.version !== build.version) {
       return { kind: 'stale', reason: `the inbox listener runs ${listener.version}, this build is ${build.version}; ${restart}` };
     }
-    // The packed commit is the install's own identity. A listener that records no head cannot
-    // vouch for the install it runs, and one from another commit is another install of the same
-    // version: either way its in-process parsers are not this build's.
-    const listenerHead = listener.head ?? null;
-    const buildHead = build.head ?? null;
-    if (listenerHead !== buildHead) {
-      return {
-        kind: 'stale',
-        reason: `the inbox listener runs another install of ${build.version}${
-          listenerHead === null ? ' and records no packaged commit' : ` (${listenerHead.slice(0, 12)})`
-        }, this build is ${buildHead === null ? 'not a packed install' : buildHead.slice(0, 12)}; ${restart}`,
-      };
-    }
-    if (listener.build != null && build.build != null && listener.build !== build.build) {
-      return { kind: 'stale', reason: `the inbox listener runs a different build of ${build.version}; ${restart}` };
-    }
+    // Message verification (`src/send/record.ts:verifyRecord`) checks `MESSAGE_DOMAIN` and
+    // `RECORD_FIELDS`, not the build digest or packaged commit. Builds of the same version speak
+    // the same wire protocol, so a same-version listener is a live route and raises no notice.
     return { kind: 'current' };
   }
   const started = Date.parse(listener.ts);

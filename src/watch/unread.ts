@@ -62,7 +62,7 @@ function floorActive(root: string, home: string): boolean {
 }
 import { appendDeliverySync } from '../queue/append.ts';
 import { queueLog } from '../queue/log.ts';
-import { createHash, type KeyObject } from 'node:crypto';
+import { createHash, randomBytes, type KeyObject } from 'node:crypto';
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, readdirSync, realpathSync, readFileSync } from 'node:fs';
 import { mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { dirname, join } from 'node:path';
@@ -71,6 +71,7 @@ import type { PermittedEventLegs } from '../commands/send.ts';
 import { legacyReceiptMatches, receiptFile } from '../commands/messages.ts';
 import { nudgeBus } from '../bus/server.ts';
 import { LIVE_ROUTE_NOTICE_PREFIX, OWNER_ALARM_PREFIX, OWNER_MAILBOX, OWNER_RECORD_FROM, writeRuntimeMailboxRecord } from '../bus/owner.ts';
+import { readEntityOrchestrator } from '../bus/seats.ts';
 import { postArrivalWebhook } from '../bus/webhook.ts';
 import { strayWebhookOf } from '../send/webhook.ts';
 import type { Seat, SeatWebhook } from '../file/types.ts';
@@ -3217,33 +3218,103 @@ export type MissingRouteReports = {
   notifyOwner(text: string): void;
 };
 
+type PersistedMissingRouteEpisode = {
+  reason: string;
+  at: string;
+  text: string;
+  ownerStored: boolean;
+  leadStored: boolean;
+};
+
+type PersistedMissingRoutes = {
+  v: 1;
+  episodes: Record<string, PersistedMissingRouteEpisode>;
+};
+
+export function missingRouteEpisodesPath(dir: string): string {
+  return join(dir, 'missing-route-episodes.json');
+}
+
+function readPersistedMissingRoutes(dir: string): PersistedMissingRoutes {
+  try {
+    const raw = JSON.parse(readFileSync(missingRouteEpisodesPath(dir), 'utf8')) as Partial<PersistedMissingRoutes>;
+    const episodes: Record<string, PersistedMissingRouteEpisode> = {};
+    if (raw.episodes && typeof raw.episodes === 'object') {
+      for (const [k, v] of Object.entries(raw.episodes)) {
+        if (
+          v && typeof v === 'object'
+          && typeof v.reason === 'string'
+          && typeof v.at === 'string'
+          && typeof v.text === 'string'
+          && typeof v.ownerStored === 'boolean'
+          && typeof v.leadStored === 'boolean'
+        ) {
+          episodes[k] = v;
+        }
+      }
+    }
+    return { v: 1, episodes };
+  } catch {
+    return { v: 1, episodes: {} };
+  }
+}
+
+function writePersistedMissingRoutes(dir: string, data: PersistedMissingRoutes): void {
+  const path = missingRouteEpisodesPath(dir);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tmp = join(dir, `.missing-route-episodes.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+    writeFileSync(tmp, `${JSON.stringify(data)}\n`, { mode: 0o600 });
+    renameSync(tmp, path);
+  } catch {
+    // Best-effort persistence: never break the watch pass on a transient write error.
+  }
+}
+
+function clearPersistedMissingRoute(dir: string, session: string, seat: string): void {
+  const key = `${session}\0${seat}`;
+  const persisted = readPersistedMissingRoutes(dir);
+  if (!(key in persisted.episodes)) return;
+  delete persisted.episodes[key];
+  writePersistedMissingRoutes(dir, persisted);
+}
+
 function pendingRouteMail<T extends { id: string }>(
   scene: RetryScene, mail: MailPass, seat: string, dropDir: string, unread: readonly T[], key: KeyObject,
 ): T | undefined {
   const context = { to: seat, root: scene.root, session: scene.session, lead: scene.team.orchestrator };
   return unread.find(({ id }) => {
     const payload = mail.recordAt(recordFile(dropDir, id), id);
-    return payload !== null && !isRuntimeReport(payload)
+    return payload !== null && !isRuntimeReport(payload) && !isSystemNotice(payload)
       && !isReadOrCleared(dropDir, id, context, key, claimBindingIn(scene.root, scene.session, seat, id));
   });
 }
 
 function missingRouteText(scene: RetryScene, seat: string, reason: string, id: string): string {
-  return `${scene.team.project}: ${seat} has no live message route (${reason}). Unread mail is held in its inbox (id ${id}).`;
+  const teamName = scene.session !== '' ? scene.session : scene.team.project;
+  return `${teamName}: ${seat} has no live message route (${reason}). Unread mail is held in its inbox (id ${id}).`;
 }
 
-/** Report once per outage with pending mail. The owner is reached independently of the
- *  missing wake route, and mailbox writes are retried under the same id. */
+/** Report once per outage with pending mail. Persisted on disk so restarts and child passes do
+ *  not repeat the notice, and never dropped into the dead seat's own inbox (a lead's own dead
+ *  route climbs to the entity main instead). */
 function reportMissingRoute(
   scene: RetryScene, reports: MissingRouteReports, seat: string, reason: string, pendingId: string,
   home: string, lead: ReportTarget | null,
 ): void {
-  let episode = reports.episodes.get(seat);
+  const key = `${scene.session}\0${seat}`;
+  const persisted = readPersistedMissingRoutes(scene.dir);
+  const stored = persisted.episodes[key];
+  let episode = stored !== undefined && stored.reason === reason
+    ? { at: stored.at, text: stored.text, ownerStored: stored.ownerStored, leadStored: stored.leadStored }
+    : reports.episodes.get(seat);
   if (episode === undefined) {
     const text = missingRouteText(scene, seat, reason, pendingId);
     episode = { at: scene.now.toISOString(), text, ownerStored: false, leadStored: false };
     reports.episodes.set(seat, episode);
     reports.notifyOwner(text);
+  } else {
+    reports.episodes.set(seat, episode);
   }
   const hex = createHash('sha256').update(`live-route-loss\0${scene.root}\0${scene.session}\0${seat}\0${episode.at}`).digest('hex');
   const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
@@ -3254,10 +3325,44 @@ function reportMissingRoute(
     }).ok;
   }
   if (!episode.leadStored) {
-    episode.leadStored = lead === null || writeRuntimeNotice({
-      home, root: lead.root, session: lead.session, lead: lead.to, id, body: text, at,
-    }).ok;
+    const isSelf = lead !== null && lead.root === scene.root && lead.session === scene.session && lead.to === seat;
+    if (lead === null) {
+      episode.leadStored = true;
+    } else if (!isSelf) {
+      episode.leadStored = writeRuntimeNotice({
+        home, root: lead.root, session: lead.session, lead: lead.to, id, body: text, at,
+      }).ok;
+    } else {
+      // Never drop a notice about a seat's own dead route into that seat's own inbox:
+      // climb to the entity main (locally via runtime notice, or remotely via alarm outbox).
+      const entityMain = readEntityOrchestrator(home, teamIdOf(scene.root));
+      if (entityMain !== null && (entityMain.root !== scene.root || entityMain.session !== scene.session || entityMain.seat !== seat)) {
+        episode.leadStored = writeRuntimeNotice({
+          home, root: entityMain.root, session: entityMain.session, lead: entityMain.seat, id, body: text, at,
+        }).ok;
+      } else if (entityMain === null) {
+        const teamName = scene.session !== '' ? scene.session : scene.team.project;
+        const climbed = deliverStreamAlarm({
+          home,
+          root: scene.root,
+          project: scene.team.project,
+          teamName,
+          session: scene.session,
+          seat,
+          episode: id,
+          why: `${seat} has no live message route (${reason}). Unread mail is held in its inbox (id ${pendingId}).`,
+          at,
+          idPrefix: 'evt-live-route',
+        });
+        episode.leadStored = climbed.outcome === 'told' || climbed.outcome === 'queued' || climbed.outcome === 'nobody';
+      } else {
+        // This seat is itself the entity main; the owner mailbox above is the only non-self target.
+        episode.leadStored = true;
+      }
+    }
   }
+  persisted.episodes[key] = { reason, ...episode };
+  writePersistedMissingRoutes(scene.dir, persisted);
 }
 
 function isRuntimeReport(payload: RecordPayload): boolean {
@@ -3288,7 +3393,7 @@ function writeOwnerAlarm(scene: RetryScene, home: string, seat: string, id: stri
   writeRuntimeMailboxRecord({
     home, root: scene.root, session: scene.session, to: OWNER_MAILBOX, id: OWNER_ALARM_PREFIX + digest.slice(0, 32),
     at: scene.now.toISOString(), once: true,
-    text: `${scene.team.project}: alarm to ${seat} is still unread after ${OWNER_ALARM_WAIT_SECONDS / 60} minutes and has no live route (id ${id}).\n\n${body}`,
+    text: `${scene.session !== '' ? scene.session : scene.team.project}: alarm to ${seat} is still unread after ${OWNER_ALARM_WAIT_SECONDS / 60} minutes and has no live route (id ${id}).\n\n${body}`,
   });
 }
 
@@ -3347,7 +3452,10 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
     // The seat's class is read only for a seat something waits at, as the wake pass reads it.
     const unread = mail.unread(seat.name);
     if (unread.length === 0) {
-      if (!mail.partial(seat.name)) missingRoutes?.episodes.delete(seat.name);
+      if (!mail.partial(seat.name)) {
+        missingRoutes?.episodes.delete(seat.name);
+        clearPersistedMissingRoute(scene.dir, scene.session, seat.name);
+      }
       continue;
     }
     // Two audiences, two rules. The senders are told as always, whatever the seat's state: the
@@ -3363,6 +3471,7 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
     if (missingRoutes !== undefined && legs !== undefined && legs.why === undefined && !seat.stopped && !seat.parked) {
       if (legs.noLiveRoute === undefined) {
         missingRoutes.episodes.delete(seat.name);
+        clearPersistedMissingRoute(scene.dir, scene.session, seat.name);
       } else {
         const episode = missingRoutes.episodes.get(seat.name);
         if (episode?.ownerStored !== true || episode.leadStored !== true) {
