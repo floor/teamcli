@@ -1,7 +1,7 @@
 // The direct preset form. It keeps the queued model-rule form's stop/launch engine, but
 // installs a whole recipe at once and never borrows the old conversation's session id.
 import { retiredModelDeclaration } from '../profiles/model-retirements.ts';
-import { antigravityModelId, isShippedLauncher, VIBE_EFFORT_LEVELS, vibeModelSpec } from '../launchers/shipped.ts';
+import { antigravityModelId, codexModelId, isShippedLauncher, VIBE_EFFORT_LEVELS, vibeModelSpec } from '../launchers/shipped.ts';
 import { homedir } from 'node:os';
 import { basename, dirname } from 'node:path';
 import { readArgs } from '../args.ts';
@@ -165,6 +165,59 @@ function wrappedGrokLaunch(
  * the seat does not already run names its model and version. The launch line is the CLI's name:
  * the launcher builds the rest at launch.
  */
+type CodexSafetyFlags = { approval: string[]; sandbox: string[] };
+
+/** Extracts Codex approval (`-a`, `--ask-for-approval`, `--full-auto`, `--dangerously-bypass-approvals-and-sandbox`)
+ *  and sandbox (`-s`, `--sandbox`) flags from a launch line. */
+export function extractCodexSandboxAndApprovalFlags(launch: string): CodexSafetyFlags {
+  const tokens = shellWords(launch)?.map((w) => w.text) ?? launch.trim().split(/\s+/).filter(Boolean);
+  const approval: string[] = [];
+  const sandbox: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    if (t === '--') break;
+    if (t === '-a' || t === '--ask-for-approval') {
+      const next = tokens[i + 1];
+      if (next !== undefined && !next.startsWith('-')) {
+        approval.splice(0, approval.length, t, next);
+        i++;
+      }
+    } else if (t.startsWith('--ask-for-approval=')) {
+      approval.splice(0, approval.length, t);
+    } else if (t === '-s' || t === '--sandbox') {
+      const next = tokens[i + 1];
+      if (next !== undefined && !next.startsWith('-')) {
+        sandbox.splice(0, sandbox.length, t, next);
+        i++;
+      }
+    } else if (t.startsWith('--sandbox=')) {
+      sandbox.splice(0, sandbox.length, t);
+    } else if (t === '--full-auto' || t === '--dangerously-bypass-approvals-and-sandbox') {
+      approval.splice(0, approval.length, t);
+      sandbox.splice(0, sandbox.length, t);
+    }
+  }
+  return { approval, sandbox };
+}
+
+/** Preserves a Codex seat's own approval and sandbox flags onto a target Codex launch line
+ *  whenever the target launch line does not name its own. */
+export function preserveCodexSandboxAndApprovalFlags(declaredLaunch: string, nextLaunch: string): string {
+  const fromSeat = extractCodexSandboxAndApprovalFlags(declaredLaunch);
+  if (fromSeat.approval.length === 0 && fromSeat.sandbox.length === 0) return nextLaunch;
+  const fromNext = extractCodexSandboxAndApprovalFlags(nextLaunch);
+  const add: string[] = [];
+  if (fromNext.approval.length === 0 && fromSeat.approval.length > 0) {
+    add.push(...fromSeat.approval);
+  }
+  if (fromNext.sandbox.length === 0 && fromSeat.sandbox.length > 0) {
+    const combined = fromSeat.sandbox.length === 1 && add.includes(fromSeat.sandbox[0]!);
+    if (!combined) add.push(...fromSeat.sandbox);
+  }
+  if (add.length === 0) return nextLaunch;
+  return `${nextLaunch.trim()} ${add.map(shellQuote).join(' ')}`;
+}
+
 export function shippedRecipe(name: string, choice: ShippedChoice, seat: Seat, ctx?: { root: string; home?: string }): Recipe | { why: string } {
   if (choice.version !== undefined && !DOTTED.test(choice.version)) return { why: `--version must be a plain dotted number, not "${choice.version}"` };
   if (choice.effort !== undefined && !/^[a-z]+$/.test(choice.effort)) return { why: `--effort must be one word, not "${choice.effort}"` };
@@ -188,6 +241,19 @@ export function shippedRecipe(name: string, choice: ShippedChoice, seat: Seat, c
     case 'codex': {
       if (choice.vendor !== undefined && choice.vendor !== 'openai') return { why: 'codex runs OpenAI models only' };
       const picked = pick('codex', 'GPT Sol', '6.1', 'openai');
+      if (seat.cli === 'codex') {
+        const kept = extractCodexSandboxAndApprovalFlags(seat.launch);
+        if (kept.approval.length > 0 || kept.sandbox.length > 0) {
+          const modelId = codexModelId(picked.model, picked.version);
+          const eff = effort !== undefined && /^[a-z]+$/.test(effort) ? ['-c', `model_reasoning_effort=${effort}`] : [];
+          const baseLaunch = ['codex', ...(modelId === null ? [] : ['-m', modelId]), ...eff].map(shellQuote).join(' ');
+          return {
+            cli: 'codex', vendor: 'openai', model: picked.model, version: picked.version, display: picked.display,
+            launch: preserveCodexSandboxAndApprovalFlags(seat.launch, baseLaunch),
+            ...withEffort,
+          };
+        }
+      }
       return { cli: 'codex', vendor: 'openai', model: picked.model, version: picked.version, display: picked.display, launch: 'codex', launcher: name, ...withEffort };
     }
     case 'muse': {
@@ -342,6 +408,9 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
     ? shippedRecipe(preset, choice, declared, { root, home })
     : presetRecipe(preset, team, root, declared.cwd);
   if ('why' in recipe) return fail('swap.target', recipe.why);
+  if (declared.cli === 'codex' && recipe.cli === 'codex') {
+    recipe.launch = preserveCodexSandboxAndApprovalFlags(declared.launch, recipe.launch);
+  }
   const charter = charterGate(home, { operation: 'swap', cwd: root, vendor: recipe.vendor }, options.ownerSeatStore);
   if (charter.kind === 'block' && !owner && !lite) return fail('swap.caller', charter.message);
   if (charter.kind === 'block' && owner) passCharterOwner(io, charter.message, { dir, command: 'swap', caller: callerLabel(walkCaller(io)), now });
