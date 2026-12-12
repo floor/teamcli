@@ -23,6 +23,7 @@ import { launchRefusal, readEntityModelRule } from '../launch/model-guard.ts';
 import { plainText } from '../launch/plain.ts';
 import { resolveLaunch } from '../launchers/resolve.ts';
 import { logLine } from '../log.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { hasJsonFlag, writeJson, writeJsonError } from '../output/index.ts';
 import { modelRuleAllows } from '../policy/model-rule.ts';
 import { loadAndResolvePolicyChain } from '../policy/sources.ts';
@@ -305,26 +306,28 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   const current = readTeamConfig(io.cwd, { home, ...(args.values.file !== undefined ? { file: args.values.file } : {}) });
   if (!current.ok) return fail('swap.file', owner ? current.errors.map(p => p.message).join('; ') : 'this team is not yours to read', 2);
   const { team, root, path } = current;
+  const lite = isLite({ home, root, env: io.env, team });
+  if (lite) noteLiteOnce({ home, root, env: io.env, team }, io);
   const dir = dirname(path);
   const judged = judgeCallerOf(io, team.session);
   const coordinator = owner ? null : entityCoordinatorForTeam(io, { home, root, entity: team.entity });
   const roster = rosterOf(home, root);
-  if (!owner && coordinator === null && (roster.kind === 'unreadable' || (roster.kind === 'listed' && !roster.roster.some(s => judged.caller.kind === 'seat' && s.seat === judged.caller.name)))) {
+  if (!owner && !lite && coordinator === null && (roster.kind === 'unreadable' || (roster.kind === 'listed' && !roster.roster.some(s => judged.caller.kind === 'seat' && s.seat === judged.caller.name)))) {
     return fail('swap.caller', 'the caller has no readable record in this team');
   }
-  if (coordinator === null && mayChangeTeamVerdict(judged.caller, team, standingOf(dir, team.session, judged.caller)).kind !== 'ok') {
+  if (!lite && coordinator === null && mayChangeTeamVerdict(judged.caller, team, standingOf(dir, team.session, judged.caller)).kind !== 'ok') {
     return fail('swap.caller', 'only the owner or a placed lead or operator of this team swaps a preset');
   }
   // The default-rule lane adds this key to the catalogue. An explicit owner-asks word
   // (or an unreadable chain) must retain its refusal when the two branches are integrated.
   const authority = loadAndResolvePolicyChain({ home, teamRoot: root, team }, { now });
-  if (!owner && (!authority.ok || authority.policies['leads.authority']?.value === 'owner-asks')) {
+  if (!owner && !lite && (!authority.ok || authority.policies['leads.authority']?.value === 'owner-asks')) {
     return fail('swap.caller', 'the authority policy requires the owner for this preset swap');
   }
   const declared = team.seats.find(s => s.name === name);
   if (!declared || declared.human || declared.stopped) return fail('swap.seat', 'the target must be a declared, active agent seat');
   // A sub-team's own lead cannot swap its orchestrator; the owner or entity coordinator may swap a non-human sub-team lead.
-  if (!owner && coordinator === null && name === team.orchestrator) return fail('swap.caller', 'only the owner swaps the orchestrator seat');
+  if (!owner && !lite && coordinator === null && name === team.orchestrator) return fail('swap.caller', 'only the owner swaps the orchestrator seat');
   // A launcher TeamCLI ships is its own recipe; its model options apply to it alone.
   const choice: ShippedChoice = {
     ...(args.values.model === undefined ? {} : { model: args.values.model }),
@@ -340,8 +343,8 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
     : presetRecipe(preset, team, root, declared.cwd);
   if ('why' in recipe) return fail('swap.target', recipe.why);
   const charter = charterGate(home, { operation: 'swap', cwd: root, vendor: recipe.vendor }, options.ownerSeatStore);
-  if (charter.kind === 'block' && !owner) return fail('swap.caller', charter.message);
-  if (charter.kind === 'block') passCharterOwner(io, charter.message, { dir, command: 'swap', caller: callerLabel(walkCaller(io)), now });
+  if (charter.kind === 'block' && !owner && !lite) return fail('swap.caller', charter.message);
+  if (charter.kind === 'block' && owner) passCharterOwner(io, charter.message, { dir, command: 'swap', caller: callerLabel(walkCaller(io)), now });
   if (profileFor(recipe.cli) === null || namedResumeTarget(recipe.cli, recipe.launch) !== null) return fail('swap.target', 'the recipe must name a supported CLI and a fresh launch line');
   const nextBase: Seat = { ...declared, ...recipe };
   for (const k of ['account', 'modelFrom', 'effort', 'launcher'] as const) if (recipe[k] === undefined) delete nextBase[k];
@@ -350,7 +353,7 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   if (rule.kind === 'rule' && !modelRuleAllows(rule.entries, { name, role: declared.role, vendor: recipe.vendor })) return fail('swap.target', 'the seat policy does not allow this preset’s vendor');
   const sources = options.sources ?? realSources;
   const sessionUp = sources.sessionRunning ? sources.sessionRunning(team.session) : true;
-  if (!owner) {
+  if (!owner && !lite) {
     const liveAgents = sessionUp ? sources.agents(team.session) : [];
     const liveRunning = liveAgents === null
       ? null
