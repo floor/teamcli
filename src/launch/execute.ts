@@ -1,13 +1,34 @@
 import { namedLaunchDialog, signInStop } from './named-dialog.ts';
 import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
-import { basename, dirname } from 'node:path';
-import { existsSync, realpathSync } from 'node:fs';
+import { basename, dirname, resolve, sep } from 'node:path';
+import { existsSync, lstatSync, readlinkSync, realpathSync, symlinkSync } from 'node:fs';
 import { defaultTalkySocket, registerSeatWithTalky } from '../send/talky-carrier.ts';
 import { applyConfinementToLaunch } from './confinement.ts';
 import { verifySeatLobbyFolder } from '../lobby/launch-gate.ts';
 import { ownedCodexFolder, type CodexFolderProof, type FolderStamp } from './codex-folder.ts';
 import { PANE_RUN_PROMPT_WAIT_MS, SIDEBAR_TTL_CAP_MS, type AgentRenameResult, type ConfigReload, type HerdrAgent, type PaneProcesses, type SidebarApply } from '../herdr.ts';
+
+function ensureClaudeSettingsSymlink(linkPath: string, targetPath: string, root: string): boolean {
+  const absRoot = resolve(root);
+  const absLink = resolve(linkPath);
+  // Never create a link inside the protected checkout.
+  if (absLink === absRoot || absLink.startsWith(`${absRoot}${sep}`)) return false;
+  try {
+    const st = lstatSync(absLink);
+    // Already our own link -> keep as-is; never replace or touch a real file or foreign link.
+    return st.isSymbolicLink() && readlinkSync(absLink) === targetPath;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+  }
+  try {
+    mkdirSync(dirname(absLink), { recursive: true });
+    symlinkSync(targetPath, absLink);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function saveTextFile(path: string, text: string): boolean {
   try {
@@ -2394,6 +2415,13 @@ export async function executePlan(
             writeFiles: true,
           });
         }
+        if (op.claudeSettingsLink !== undefined) {
+          ensureClaudeSettingsSymlink(
+            op.claudeSettingsLink.linkPath,
+            op.claudeSettingsLink.targetPath,
+            op.claudeSettingsLink.root,
+          );
+        }
         if (options?.talkyCarrier !== undefined) {
           const sockPath = options.talkyCarrier.sockPath ?? defaultTalkySocket(host.home, options.talkyCarrier.env);
           if (existsSync(sockPath)) {
@@ -2410,7 +2438,7 @@ export async function executePlan(
             if (reg.kind === 'registered') {
               const prefixParts: string[] = [];
               if (!/\bTALKYAI_CARRIER=/.test(launch.command)) prefixParts.push('TALKYAI_CARRIER=1');
-              if (!/\bTALKY_SEAT=/.test(launch.command)) prefixParts.push(`TALKY_SEAT=${shellQuote(op.seat)}`);
+              if (!/\bTALKY_SEAT=/.test(launch.command)) prefixParts.push(`TALKY_SEAT=${shellQuote(reg.address)}`);
               if (!/\bTALKY_TOKEN_FILE=/.test(launch.command)) prefixParts.push(`TALKY_TOKEN_FILE=${shellQuote(reg.tokenPath)}`);
               if (prefixParts.length > 0) {
                 launch = { ...launch, command: `${prefixParts.join(' ')} ${launch.command}` };
@@ -2960,7 +2988,12 @@ export async function executePlan(
           // This banner stands above Grok's prompt. Bind the proven process normally so the
           // watch can report it, but let the lead act. All input paths still see a vendor notice.
           const privacyNotice = kind === 'vendor notice' && grokReading !== null && isGrokPrivacyNotice(grokReading);
-          if ((kind === 'idle' || privacyNotice || (launchPromptFirstTurn && kind === 'working')) && back !== true && grokFrameMatches
+          // Vibe 3.1.4 paints the previous run's cached model from ui_startup_config.json while
+          // `Initializing…` is still on screen, then switches to VIBE_ACTIVE_MODEL once startup
+          // completes. Do not treat `Initializing…` as a running first turn or ready prompt.
+          const vibeInitializing = op.cli === 'vibe' && kind === 'working'
+            && /\bInitializing…/.test(plainText(host.paneText?.(session, here.pane) ?? ''));
+          if ((kind === 'idle' || privacyNotice || (launchPromptFirstTurn && kind === 'working' && !vibeInitializing)) && back !== true && grokFrameMatches
             && (grok !== null || (identities.get(op.seat)?.grok === undefined
               && reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames)))) {
             if (privacyNotice) hold(op.seat, `${op.seat}: shows Help improve Grok: ${GROK_PRIVACY_REPAIR}\n`);

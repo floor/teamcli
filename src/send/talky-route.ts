@@ -3,7 +3,6 @@
 // pinned hub advertises `protocol === 0` + `capabilities.tokenAuth && capabilities.secretGuard`.
 // When `TALKYAI_CARRIER=1` is active and the hub is down or incompatible, commands fail closed
 // with zero fallback to legacy legs. When unset, returns `null` immediately so existing legs stay live.
-import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readArgs } from '../args.ts';
@@ -16,6 +15,7 @@ import type { TeamFile } from '../file/types.ts';
 import {
   createTalkyCarrier,
   defaultTalkySocket,
+  randomUUIDv7,
   readSeatEpoch,
   readSeatToken,
   registerSeatWithTalky,
@@ -163,7 +163,7 @@ export async function maybeRouteSendViaTalky(argv: string[], io: Io, home?: stri
   const { seat: senderSeat, epoch, bearerToken, lite } = caller;
   const fromAddr = talkySeatAddress(senderSeat, team.project);
   const toAddr = target.includes('@') ? target : talkySeatAddress(target, team.project);
-  const messageId = randomUUID();
+  const messageId = randomUUIDv7();
 
   const res = await tryTalkyCarrierSend({
     sockPath,
@@ -225,7 +225,7 @@ export async function maybeRouteReplyViaTalky(argv: string[], io: Io, home?: str
     io.stderr(`team reply: message ${id} not found on talky hub\n`);
     return 1;
   }
-  const replyId = randomUUID();
+  const replyId = randomUUIDv7();
   const sent = await tryTalkyCarrierSend({
     sockPath,
     carrierRequired: true,

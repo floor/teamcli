@@ -33,7 +33,7 @@ import { installSeatProgram, seatRunner } from '../launch/seat-program.ts';
 import { registeredRootOf, type RegisteredRoot } from '../registry/teams.ts';
 import { readState, updateState } from '../state.ts';
 import { hostedCommit } from '../host/request-scope.ts';
-import { seatTokenPath } from '../send/talky-carrier.ts';
+import { seatTokenPath, talkySeatAddress } from '../send/talky-carrier.ts';
 import { isTalkyCarrierEnabled } from '../send/talky-route.ts';
 
 /** A registration's outcome: made (with optional note), or refused with the reason the seat's line carries. */
@@ -171,7 +171,7 @@ export function registerInbox(input: {
     ...(carrierOn ? {
       env: {
         TALKYAI_CARRIER: '1',
-        TALKY_SEAT: input.seat,
+        TALKY_SEAT: talkySeatAddress(input.seat, loaded.team.project),
         TALKY_TOKEN_FILE: seatTokenPath(loaded.root, loaded.team.session, input.seat),
       },
     } : {}),

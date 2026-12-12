@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ownStartFolderProblem, type StartFolder, type OwnStartFolderInput } from '../worktree/place.ts';
@@ -19,7 +19,7 @@ import type { Discovery, ResolveContext } from '../launchers/resolve.ts';
 import { seatEffortLine, cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, standingRulesText, supportsCliHook, withoutResume } from '../profiles/profile.ts';
 import { isLite } from '../lite.ts';
 import { applyConfinementToLaunch, isConfinementEnabled } from './confinement.ts';
-import { seatTokenPath } from '../send/talky-carrier.ts';
+import { seatTokenPath, talkySeatAddress } from '../send/talky-carrier.ts';
 import { isTalkyCarrierEnabled } from '../send/talky-route.ts';
 import { resolvedCommand } from './resolve-flag.ts';
 import type { LaunchedIdentity } from './identity.ts';
@@ -162,6 +162,9 @@ export type Op =
       cursorCommandDeny?: Exclude<GrokCommandDeny, 'off'>;
       /** When set, materialize per-seat worktree confinement files before launching. */
       confinement?: { root: string; cwd: string };
+      /** When set, symlink `<seat-cwd>/.claude/settings.json -> <project>/.claude/settings.local.json`
+       *  only when absent or already our own link, and never inside the protected checkout. */
+      claudeSettingsLink?: { linkPath: string; targetPath: string; root: string };
       /** The seat may not control the computer: its managed app-server starts with the
        *  profile's computer, browser and connector pins. Absent: on, the default, and the server
        *  carries none of them. */
@@ -2315,22 +2318,40 @@ export function upPlan(input: UpInput): Step[] {
           }
         }
       }
-      // Generic Claude Code hook scope: a Claude seat whose worktree cwd is outside the project
-      // does not load <project>/.claude/settings.local.json automatically. Pass --settings when
-      // that file exists without inspecting or copying its contents.
+      // Generic Claude Code hook scope: a Claude seat whose cwd is outside the project does not
+      // load <project>/.claude/settings.local.json automatically, and Claude only loads the last
+      // --settings flag. Symlink <seat-cwd>/.claude/settings.json -> <project>/.claude/settings.local.json
+      // only when absent or already our own link, never touching a real file or creating a link
+      // inside the protected checkout. TeamCLI never reads or copies hook contents.
+      let claudeSettingsLink: { linkPath: string; targetPath: string; root: string } | undefined;
       if (profile.cli === 'claude-code') {
         const absRoot = resolve(input.root);
         const absCwd = resolve(cwd);
         const outsideProject = absCwd !== absRoot && !absCwd.startsWith(`${absRoot}${sep}`);
         const projectLocalSettings = join(absRoot, '.claude', 'settings.local.json');
-        if (outsideProject && existsSync(projectLocalSettings) && !setsSettings(effectiveCommand)) {
-          const settingsFlag = ` --settings ${shellQuote(projectLocalSettings)}`;
-          effectiveCommand = `${effectiveCommand}${settingsFlag}`;
-          if (effectiveSubmitted !== undefined) effectiveSubmitted = `${effectiveSubmitted}${settingsFlag}`;
+        if (outsideProject && existsSync(projectLocalSettings)) {
+          const linkPath = join(absCwd, '.claude', 'settings.json');
+          let canLink = false;
+          try {
+            const st = lstatSync(linkPath);
+            if (st.isSymbolicLink() && readlinkSync(linkPath) === projectLocalSettings) canLink = true;
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === 'ENOENT') canLink = true;
+          }
+          if (canLink) {
+            claudeSettingsLink = { linkPath, targetPath: projectLocalSettings, root: absRoot };
+          }
         }
       }
+      const claudeLinkNote = claudeSettingsLink === undefined
+        ? undefined
+        : `symlink ${claudeSettingsLink.linkPath} -> ${claudeSettingsLink.targetPath}`;
+      const fullLaunchNote = [launchNote, claudeLinkNote]
+        .filter((part): part is string => part !== undefined && part !== '')
+        .join('; ');
       if (carrierOn) {
-        const carrierPrefix = `TALKYAI_CARRIER=1 TALKY_SEAT=${shellQuote(seat.name)} TALKY_TOKEN_FILE=${shellQuote(seatTokenPath(input.root, session, seat.name))} `;
+        const talkySeat = talkySeatAddress(seat.name, input.team?.project ?? session);
+        const carrierPrefix = `TALKYAI_CARRIER=1 TALKY_SEAT=${shellQuote(talkySeat)} TALKY_TOKEN_FILE=${shellQuote(seatTokenPath(input.root, session, seat.name))} `;
         effectiveCommand = `${carrierPrefix}${effectiveCommand}`;
         if (effectiveSubmitted !== undefined) effectiveSubmitted = `${carrierPrefix}${effectiveSubmitted}`;
       }
@@ -2341,8 +2362,8 @@ export function upPlan(input: UpInput): Step[] {
       steps.push({
         kind: 'run',
         argv: herdr(session, 'pane', 'run', pane, previewLine),
-        note: launchNote,
-        do: { do: 'launch', seat: seat.name, label: seat.label, command: effectiveCommand, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(seatTemp === undefined ? {} : { seatTemp }), ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(confinementMeta === undefined ? {} : { confinement: confinementMeta }), ...(desktopControl ? {} : { desktopControl: false as const }) },
+        note: fullLaunchNote,
+        do: { do: 'launch', seat: seat.name, label: seat.label, command: effectiveCommand, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(seatTemp === undefined ? {} : { seatTemp }), ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(confinementMeta === undefined ? {} : { confinement: confinementMeta }), ...(claudeSettingsLink === undefined ? {} : { claudeSettingsLink }), ...(desktopControl ? {} : { desktopControl: false as const }) },
       });
     }
     const rules = profile.rulesMode;

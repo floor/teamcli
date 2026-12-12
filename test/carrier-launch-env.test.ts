@@ -111,12 +111,12 @@ describe('TalkyAI carrier launch env, precedence, MCP env, and Claude external -
     const expectedToken = seatTokenPath(root, 'demo', 's-claude');
     if (launchStep?.do?.do === 'launch') {
       expect(launchStep.do.command).toContain('TALKYAI_CARRIER=1');
-      expect(launchStep.do.command).toContain('TALKY_SEAT=s-claude');
+      expect(launchStep.do.command).toContain('TALKY_SEAT=s-claude@demo');
       expect(launchStep.do.command).toContain(`TALKY_TOKEN_FILE=${expectedToken}`);
     }
     const preview = formatPlan(steps);
     expect(preview).toContain('TALKYAI_CARRIER=1');
-    expect(preview).toContain('TALKY_SEAT=s-claude');
+    expect(preview).toContain('TALKY_SEAT=s-claude@demo');
     expect(preview).toContain(`TALKY_TOKEN_FILE=${expectedToken}`);
 
     // When disabled via env=0, no carrier env vars are added
@@ -151,7 +151,7 @@ describe('TalkyAI carrier launch env, precedence, MCP env, and Claude external -
     }
   });
 
-  test('Claude launches with cwd outside project pass --settings <project>/.claude/settings.local.json when present', () => {
+  test('Claude launches with cwd outside project plan symlink <seat-cwd>/.claude/settings.json -> <project>/.claude/settings.local.json without touching real files or protected checkouts', () => {
     const { root, home, externalCwd } = makeTeamDir();
     const loaded = readTeamConfig(root, { home });
     expect(loaded.ok).toBe(true);
@@ -161,6 +161,7 @@ describe('TalkyAI carrier launch env, precedence, MCP env, and Claude external -
     mkdirSync(join(root, '.claude'), { recursive: true });
     writeFileSync(settingsFile, '{}\n');
 
+    // Absent in externalCwd -> planned symlink + named in dry run preview
     const externalSteps = upPlan({
       root,
       session: 'demo',
@@ -185,12 +186,49 @@ describe('TalkyAI carrier launch env, precedence, MCP env, and Claude external -
       ],
     });
     const extLaunch = externalSteps.find((s) => s.do?.do === 'launch');
+    const expectedLink = join(externalCwd, '.claude', 'settings.json');
     expect(extLaunch?.do?.do).toBe('launch');
     if (extLaunch?.do?.do === 'launch') {
-      expect(extLaunch.do.command).toContain(`--settings ${settingsFile}`);
+      expect(extLaunch.do.claudeSettingsLink).toEqual({
+        linkPath: expectedLink,
+        targetPath: settingsFile,
+        root,
+      });
+    }
+    expect(formatPlan(externalSteps)).toContain(`symlink ${expectedLink} -> ${settingsFile}`);
+
+    // Real file already at <seat-cwd>/.claude/settings.json -> never replaced or planned
+    mkdirSync(join(externalCwd, '.claude'), { recursive: true });
+    writeFileSync(expectedLink, '{"existing":true}\n');
+    const realFileSteps = upPlan({
+      root,
+      session: 'demo',
+      sessionRunning: true,
+      watchLabel: 'Watch',
+      watchAlive: true,
+      startWatch: false,
+      home,
+      team: loaded.team,
+      env: {},
+      seats: [
+        {
+          name: 's-claude',
+          label: 'Builder',
+          cli: 'claude-code',
+          launch: 'claude',
+          cwd: externalCwd,
+          repairLine: 'team restart',
+          stopped: false,
+          rules: '',
+        },
+      ],
+    });
+    const realFileLaunch = realFileSteps.find((s) => s.do?.do === 'launch');
+    if (realFileLaunch?.do?.do === 'launch') {
+      expect(realFileLaunch.do.claudeSettingsLink).toBeUndefined();
     }
 
-    // Inside project root -> no redundant --settings added
+    // Inside project root (protected checkout) -> never creates a symlink
     const internalSteps = upPlan({
       root,
       session: 'demo',
@@ -216,7 +254,7 @@ describe('TalkyAI carrier launch env, precedence, MCP env, and Claude external -
     });
     const intLaunch = internalSteps.find((s) => s.do?.do === 'launch');
     if (intLaunch?.do?.do === 'launch') {
-      expect(intLaunch.do.command).not.toContain('--settings');
+      expect(intLaunch.do.claudeSettingsLink).toBeUndefined();
     }
   });
 
@@ -239,7 +277,7 @@ describe('TalkyAI carrier launch env, precedence, MCP env, and Claude external -
     };
     expect(cursorMcp.mcpServers['team-inbox'].env).toEqual({
       TALKYAI_CARRIER: '1',
-      TALKY_SEAT: 's-claude',
+      TALKY_SEAT: 's-claude@demo',
       TALKY_TOKEN_FILE: seatTokenPath(root, 'demo', 's-claude'),
     });
 
@@ -251,7 +289,7 @@ describe('TalkyAI carrier launch env, precedence, MCP env, and Claude external -
       mcpServers: { 'team-inbox': { env?: Record<string, string> } };
     };
     expect(claudeMcp.mcpServers['team-inbox'].env?.TALKYAI_CARRIER).toBe('1');
-    expect(claudeMcp.mcpServers['team-inbox'].env?.TALKY_SEAT).toBe('s-claude');
+    expect(claudeMcp.mcpServers['team-inbox'].env?.TALKY_SEAT).toBe('s-claude@demo');
     expect(claudeMcp.mcpServers['team-inbox'].env?.TALKY_TOKEN_FILE).toBe(seatTokenPath(root, 'demo', 's-claude'));
   });
 });
