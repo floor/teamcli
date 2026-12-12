@@ -112,6 +112,55 @@ function isAtPromptStartPayload(text: string): boolean {
     && typeof record.source === 'string' && AT_PROMPT_SOURCES.has(record.source);
 }
 
+/** Deadline (ms) for reading hook payload from stdin before carrying on.
+ *  Engineering decision: Claude Code writes its small JSON payload immediately at hook spawn;
+ *  250 ms bounds an unclosed pipe well under the 10 s Stop hook timeout. */
+export const STDIN_READ_DEADLINE_MS = 250;
+
+/** Reads up to 65,537 bytes from `stream` (default `process.stdin`), stopping at EOF or after
+ *  `deadlineMs` so an unclosed pipe can never stall a turn-end hook. */
+export function readPayloadBounded(
+  deadlineMs = STDIN_READ_DEADLINE_MS,
+  stream: NodeJS.ReadableStream & { isTTY?: boolean; pause?: () => unknown } = process.stdin,
+): Promise<string> {
+  if (stream.isTTY === true) return Promise.resolve('');
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      stream.removeListener('data', onData);
+      stream.removeListener('end', finish);
+      stream.removeListener('error', finish);
+      try { stream.pause?.(); } catch { /* ignore */ }
+      const full = Buffer.concat(chunks, size);
+      resolve(full.subarray(0, 65_537).toString('utf8'));
+    };
+    const onData = (chunk: Buffer | string) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+      const room = 65_537 - size;
+      if (room > 0) {
+        chunks.push(buf.length > room ? buf.subarray(0, room) : buf);
+        size += Math.min(buf.length, room);
+      }
+      if (size >= 65_537) finish();
+    };
+    const timer = setTimeout(finish, Math.max(1, deadlineMs));
+    if (typeof (timer as { unref?: () => void }).unref === 'function') {
+      (timer as { unref: () => void }).unref();
+    }
+    stream.on('data', onData);
+    stream.on('end', finish);
+    stream.on('error', finish);
+    if (typeof (stream as { resume?: () => unknown }).resume === 'function') {
+      (stream as { resume: () => unknown }).resume();
+    }
+  });
+}
+
 /** The CLI's payload buffer. A terminal never carries one, so the command declines without
  *  blocking on a read that would wait for a person's EOF. */
 function readPayload(): string {
@@ -137,15 +186,19 @@ export default function run(argv: readonly string[], readInput: () => string = r
   if (parsed === null) return 1;
   let payload: string | undefined;
   const input = (): string => payload ??= readInput();
-  // Without a current daemon marker, preserve the old stdin/staging path exactly. Placement
-  // is checked before the native path can read stdin; no argv token authenticates a caller.
+  // Without a current daemon marker, preserve the old stdin/staging path exactly. For turn-end
+  // (Stop), seat/session/dir/binding are baked into the 0600 per-seat settings file and matched
+  // against the daemon's marker, so placement (ps + herdr) is skipped and nativeHookEnabled runs once.
   const identity = { stateDir: parsed.dir, session: parsed.session, seat: parsed.seat, binding: parsed.binding };
-  const native = io !== undefined && nativeHookEnabled(identity, io, undefined, nativeHome);
+  const skipPlacement = parsed.event === 'turn-end';
+  const native = io !== undefined && nativeHookEnabled(identity, io, undefined, nativeHome, { skipPlacement });
   // The session-start bootstrap is a presence word only: it is filtered before any write and never
   // feeds the native advisory channel, so a `compact` start (or any other shape) writes nothing.
   // exit: team.presence-hook-ignored
   if (parsed.start !== undefined && !isAtPromptStartPayload(input())) return 0;
-  if (native && parsed.start === undefined) stageNativeHook(identity, input(), io!, nativeHome);
+  if (native && parsed.start === undefined) {
+    stageNativeHook(identity, input(), io!, nativeHome, { verified: true, skipPlacement });
+  }
   // exit: team.presence-hook-ignored
   if (parsed.notification !== undefined && !isPermissionPromptPayload(input())) return 0;
   const staged = stagePresenceRecord(parsed.dir, {
@@ -159,5 +212,39 @@ export default function run(argv: readonly string[], readInput: () => string = r
   });
   // exit: team.presence-hook-staged
   // exit: team.presence-hook-refused
+  return staged.kind === 'staged' ? 0 : 1;
+}
+
+/** Async entry used by `src/cli.ts`: bounds any stdin read to `deadlineMs` so an unclosed pipe
+ *  can never stall a Stop/Notification/SessionStart hook. */
+export async function runWithBoundedStdin(
+  argv: readonly string[],
+  io?: Io,
+  nativeHome?: () => string,
+  deadlineMs = STDIN_READ_DEADLINE_MS,
+): Promise<number> {
+  const parsed = parse(argv);
+  if (parsed === null) return 1;
+  const identity = { stateDir: parsed.dir, session: parsed.session, seat: parsed.seat, binding: parsed.binding };
+  const skipPlacement = parsed.event === 'turn-end';
+  const native = io !== undefined && nativeHookEnabled(identity, io, undefined, nativeHome, { skipPlacement });
+  const needsStdin = parsed.start !== undefined
+    || parsed.notification !== undefined
+    || (native && parsed.start === undefined);
+  const payload = needsStdin ? await readPayloadBounded(deadlineMs) : '';
+  if (parsed.start !== undefined && !isAtPromptStartPayload(payload)) return 0;
+  if (native && parsed.start === undefined) {
+    stageNativeHook(identity, payload, io!, nativeHome, { verified: true, skipPlacement });
+  }
+  if (parsed.notification !== undefined && !isPermissionPromptPayload(payload)) return 0;
+  const staged = stagePresenceRecord(parsed.dir, {
+    session: parsed.session,
+    seat: parsed.seat,
+    binding: parsed.binding,
+    source: 'runtime-hook',
+    event: parsed.event,
+    ...(parsed.notification !== undefined ? { raw: parsed.notification } : {}),
+    ...(parsed.start !== undefined ? { raw: parsed.start } : {}),
+  });
   return staged.kind === 'staged' ? 0 : 1;
 }

@@ -66,9 +66,13 @@ function paths(identity: Pick<Identity, 'stateDir' | 'session' | 'seat'>) {
   return base === null ? null : { root: base.root, marker: join(base.root, 'status-feed.json'), spool: join(base.root, 'status-spool') };
 }
 
-/** Hook gate: placement is proved before the caller reads any additional stdin. */
+/** Hook gate: placement is proved before the caller reads any additional stdin.
+ *  When `skipPlacement` is true (used by the per-seat Stop/turn-end hook whose seat, session,
+ *  dir, and binding are baked into the 0600 settings file and verified against `status-feed.json`),
+ *  no `ps` ancestor walk or `herdr` read is performed. */
 export function nativeHookEnabled(identity: Identity, io: Io, placed = placementOf,
-  readHome: () => string = () => userInfo().homedir): boolean {
+  readHome: () => string = () => userInfo().homedir,
+  options?: { skipPlacement?: boolean }): boolean {
   try {
     const one = paths(identity);
     if (one === null) return false;
@@ -86,6 +90,7 @@ export function nativeHookEnabled(identity: Identity, io: Io, placed = placement
     if (inCheckout === '' || (!isAbsolute(inCheckout) && inCheckout !== '..' && !inCheckout.startsWith(`..${sep}`))) return false;
     const daemon = readDaemonState(home);
     if (daemon.kind !== 'ok' || daemon.state.nativeFeedOwner !== marker.daemon || !daemonStateAlive(daemon.state)) return false;
+    if (options?.skipPlacement === true) return launch(identity)?.epoch === held.epoch;
     return placed(io, identity.stateDir, identity.session, identity.seat).ok && launch(identity)?.epoch === held.epoch;
   } catch { return false; }
 }
@@ -119,9 +124,16 @@ function stage(identity: Identity, source: Source, reason: string, epoch?: strin
 }
 
 /** Called only after the hook's marker/placement/claim gate. No payload or provider ids persist. */
-export function stageNativeHook(identity: Identity, text: unknown, io: Io, readHome?: () => string): boolean {
+export function stageNativeHook(
+  identity: Identity,
+  text: unknown,
+  io: Io,
+  readHome?: () => string,
+  options?: { verified?: boolean; skipPlacement?: boolean },
+): boolean {
   const held = launch(identity);
-  if (held === null || !nativeHookEnabled(identity, io, undefined, readHome)) return false;
+  if (held === null) return false;
+  if (options?.verified !== true && !nativeHookEnabled(identity, io, undefined, readHome, options)) return false;
   const reduced = nativeCandidateFromText(initialNativeCandidate(), 'claude-hook', text);
   return stage(identity, 'claude-hook', REASONS.has(reduced.reason) ? reduced.reason : 'missing_context', held.epoch);
 }

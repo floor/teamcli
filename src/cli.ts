@@ -215,8 +215,8 @@ export async function main(argv: string[], io: Io): Promise<number> {
   // prints nothing. It is not a command in the help text.
   if (name === 'presence-hook') {
     if (rest.includes('--help') || rest.includes('-h')) return printHelp(io, PRESENCE_HOOK_USAGE);
-    const { default: run } = await import('./daemon/presence/hook.ts');
-    return run(rest, undefined, io);
+    const { runWithBoundedStdin } = await import('./daemon/presence/hook.ts');
+    return runWithBoundedStdin(rest, io);
   }
   const load = commands[name];
   if (!load) {
