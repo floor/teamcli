@@ -75,6 +75,9 @@ function effortOnScreen(cli: string, screen: string): string | undefined {
     const raw = last(plain, /Grok\s+\d+(?:\.\d+)*(?:\s+Fast)?\s+\(([A-Za-z]+(?:\s+[A-Za-z]+)?)\)/g);
     return raw === 'extra high' ? 'xhigh' : raw;
   }
+  if (cli === 'vibe') {
+    return last(plain, /─\s*Mistral\s+(?:Large|Medium)\s+\d+(?:\.\d+)*\[([a-z]+)\]\s*·/gi);
+  }
   return undefined;
 }
 

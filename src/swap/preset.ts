@@ -1,7 +1,7 @@
 // The direct preset form. It keeps the queued model-rule form's stop/launch engine, but
 // installs a whole recipe at once and never borrows the old conversation's session id.
 import { retiredModelDeclaration } from '../profiles/model-retirements.ts';
-import { antigravityModelId, isShippedLauncher } from '../launchers/shipped.ts';
+import { antigravityModelId, isShippedLauncher, VIBE_EFFORT_LEVELS, vibeModelSpec } from '../launchers/shipped.ts';
 import { homedir } from 'node:os';
 import { basename, dirname } from 'node:path';
 import { readArgs } from '../args.ts';
@@ -211,10 +211,26 @@ export function shippedRecipe(name: string, choice: ShippedChoice, seat: Seat, c
     }
     case 'vibe': {
       if (choice.vendor !== undefined && choice.vendor !== 'mistral') return { why: 'vibe runs Mistral models only' };
-      // Vibe 3.1.4 takes a thinking level on its headless line only; the model's own level stands.
-      if (choice.effort !== undefined) return { why: 'vibe takes no --effort at launch: the model keeps its own thinking level' };
       const picked = pick('vibe', 'Mistral Large', '4', 'mistral');
-      return { cli: 'vibe', vendor: 'mistral', model: picked.model, version: picked.version, display: picked.display, launch: 'vibe', launcher: name };
+      const vibeEffort = choice.effort ?? (seat.cli === 'vibe' ? seat.effort : undefined);
+      if (vibeEffort !== undefined) {
+        if (!VIBE_EFFORT_LEVELS.test(vibeEffort)) {
+          return { why: `vibe --effort must be one of off, low, medium, high, xhigh, max, not "${vibeEffort}"` };
+        }
+        if (vibeModelSpec(picked.model, picked.version) === null) {
+          return { why: `vibe sets thinking only in its config; no per-seat config route for ${picked.display}` };
+        }
+      }
+      return {
+        cli: 'vibe',
+        vendor: 'mistral',
+        model: picked.model,
+        version: picked.version,
+        display: picked.display,
+        launch: 'vibe',
+        launcher: name,
+        ...(vibeEffort === undefined ? {} : { effort: vibeEffort }),
+      };
     }
     case 'claude-code': {
       const vendor = choice.vendor ?? (seat.cli === 'claude-code' ? seat.vendor : 'anthropic');
