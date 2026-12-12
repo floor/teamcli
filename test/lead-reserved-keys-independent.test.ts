@@ -252,7 +252,9 @@ test('placed lead cannot write reserved keys; owner still can', async () => {
   await allow('lead set seats.builder-1.effort medium', ['set', 'seats.builder-1.effort', 'medium'], { holds: 'effort: medium' });
   await allow('lead set seats.builder-1.label', ['set', 'seats.builder-1.label', 'bench'], { holds: 'label: bench' });
   await allow('lead set seats.2.stopped (builder index)', ['set', 'seats.2.stopped', 'true'], { holds: 'stopped: true' });
-  await allow('format3 lead set rules', ['set', 'rules', '["keep commits small", "second rule"]'], { holds: 'second rule' });
+  // Format 3 signs rules: teamEnvelopeOf drops only operator. The allowlist admits the path;
+  // the envelope check then refuses the write and the file stays unchanged.
+  await refuse('format3 lead set rules', ['set', 'rules', '["keep commits small", "second rule"]']);
   await allow('format2 lead set rules', ['set', 'rules', '["keep commits small", "second rule"]'], { holds: 'second rule', signed: 'format2' });
   await allow('no-approval lead set rules', ['set', 'rules', '["keep commits small", "second rule"]'], { holds: 'second rule', signed: 'none' });
   await allow('lead set operator builder-1', ['set', 'operator', 'builder-1'], { holds: 'operator: builder-1' });
