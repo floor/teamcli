@@ -2845,16 +2845,25 @@ function fail(line: number, message: string): never {
 }
 
 /** Only a direct CLI line uses the measured conversation store; wrappers keep resume intact. */
+const DIRECT_LAUNCH_ENV_PREFIX = /^(?:AGENT_UNATTENDED=1|TALKYAI_CARRIER=1|TALKY_SEAT=|TALKY_TOKEN_FILE=)/;
+
 export function directConversationLaunch(cli: string, command: string): boolean {
   const binary = profileFor(cli)?.binary;
   const words = shellWords(command);
   if (binary === undefined || plainBodyOf(command) === null || words === null
     || words.length === 0 || words.some((word) => word.expands)) return false;
-  // The launch builder's literal marker changes neither the start folder nor the store.
+  // TeamCLI's own literal env markers change neither the start folder nor the conversation store.
   // Other assignments and wrapper programs remain unmeasured; quoted text is no assignment.
-  const first = words[0]!;
-  const at = first.text === 'AGENT_UNATTENDED=1'
-    && command.slice(first.start, first.end) === 'AGENT_UNATTENDED=1' ? 1 : 0;
+  let at = 0;
+  while (at < words.length) {
+    const word = words[at]!;
+    const raw = command.slice(word.start, word.end);
+    if (DIRECT_LAUNCH_ENV_PREFIX.test(word.text) && !raw.startsWith('"') && !raw.startsWith("'")) {
+      at++;
+      continue;
+    }
+    break;
+  }
   return words[at]?.text.split('/').pop() === binary;
 }
 
