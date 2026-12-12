@@ -25,7 +25,7 @@ afterEach(() => {
 
 type Signed = 'format3' | 'format2' | 'none';
 
-function fixtureWorld(signed: Signed = 'format3') {
+function fixtureWorld(signed: Signed = 'format3', collide = false) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'lead-reserved-keys-')));
   dirs.push(base);
   const home = join(base, 'home');
@@ -37,7 +37,7 @@ function fixtureWorld(signed: Signed = 'format3') {
   keyOf(home);
 
   const file = join(root, '.agents', 'team.yaml');
-  const yaml = `format: 1
+  let yaml = `format: 1
 project: ${SESSION}
 entity: demo
 session: ${SESSION}
@@ -82,6 +82,17 @@ seats:
     cwd: .
     launch: claude --model claude-sonnet-5-5 --dangerously-skip-permissions
 `;
+  if (collide) {
+    yaml += `  - name: "1"
+    role: builder
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Sonnet
+    version: "5.5"
+    cwd: .
+    launch: claude --model claude-sonnet-5-5 --dangerously-skip-permissions
+`;
+  }
   writeFileSync(file, yaml);
   const parsed = validateTeamFile(yaml, { home, root });
   if (!parsed.ok) throw new Error(parsed.errors.map((e) => e.message).join('; '));
@@ -227,6 +238,37 @@ test('placed lead cannot write reserved keys; owner still can', async () => {
   await refuse('no-approval lead set seats.0.stopped (orchestrator index)', ['set', 'seats.0.stopped', 'true'], 'none');
   await refuse('no-approval lead set seats.1.label (human index)', ['set', 'seats.1.label', 'hijacked'], 'none');
   await refuse('no-approval lead set seats.0.label (orchestrator index)', ['set', 'seats.0.label', 'hijacked'], 'none');
+  await refuse('format2 seats.00.label is not index 0', ['set', 'seats.00.label', 'hijacked'], 'format2');
+  {
+    const world = fixtureWorld('format2', true);
+    const io = testIo(world.root, leadCaller);
+    let code = -1;
+    let thrown = '';
+    try {
+      code = await runConfig(['set', 'seats.1.label', 'alias-name'], io, {
+        home: world.home,
+        now: () => NOW,
+        agents: () => [
+          ...agentsOf(world.root)(),
+          { name: '1', agent: 'claude', cwd: world.root, pane: 'pane-3', workspace: 'w3', status: 'idle' },
+        ],
+      });
+    } catch (error) {
+      thrown = error instanceof Error ? error.message : String(error);
+    }
+    const after = readFileSync(world.file, 'utf8');
+    const owner = (after.split('- name: owner-pane')[1] ?? '').split('\n  - name:')[0] ?? '';
+    const named = after.split('- name: "1"')[1] ?? after.split('- name: 1\n')[1] ?? '';
+    const humanClean = !owner.includes('alias-name');
+    const namedHolds = named.includes('alias-name');
+    const actual = `exit ${code}, human ${humanClean ? 'unchanged' : 'WRITTEN'}, seat named 1 ${namedHolds ? 'holds alias-name' : 'missing label'}${thrown ? `; ${thrown}` : ''}; ${firstLine(io.err) || firstLine(io.out)}`;
+    note(
+      'format2 seats.1.label names seat 1, not the human at index 1',
+      'exit 0, seat named 1 labeled, human unchanged',
+      actual,
+      code === 0 && humanClean && namedHolds && thrown === '' ? 'PASS' : 'FAIL',
+    );
+  }
 
   let editorCalls = 0;
   const inject = (path: string) => {
