@@ -10,11 +10,15 @@ import { readArgs } from '../args.ts';
 import type { Io } from '../io.ts';
 import { logLine } from '../log.ts';
 import { readTeamConfigForMail } from '../file/team-config.ts';
+import { isLite } from '../lite.ts';
 import { readState } from '../state.ts';
+import type { TeamFile } from '../file/types.ts';
 import {
   createTalkyCarrier,
   defaultTalkySocket,
+  readSeatEpoch,
   readSeatToken,
+  registerSeatWithTalky,
   talkySeatAddress,
   tryTalkyCarrierAck,
   tryTalkyCarrierDrops,
@@ -28,7 +32,7 @@ export function isTalkyCarrierEnvEnabled(env: Record<string, string | undefined>
   return raw === '1' || raw === 'true';
 }
 
-function bearerTokenForSeat(
+export function bearerTokenForSeat(
   root: string,
   session: string,
   seat: string,
@@ -49,13 +53,51 @@ function callerSeatName(io: Io): string | null {
   return null;
 }
 
-function seatEpochOf(root: string, session: string, seat: string): number {
+export function seatEpochOf(root: string, session: string, seat: string): number {
   try {
     const state = readState(join(root, '.agents'));
-    return state.sessions[session]?.seats[seat]?.talky?.epoch ?? 1;
-  } catch {
-    return 1;
+    const fromState = state.sessions[session]?.seats[seat]?.talky?.epoch;
+    if (typeof fromState === 'number' && fromState > 0) return fromState;
+  } catch { /* fall back to epoch sidecar */ }
+  return readSeatEpoch(root, session, seat) ?? 1;
+}
+
+async function resolveTalkyCaller(input: {
+  sockPath: string;
+  root: string;
+  session: string;
+  team: TeamFile;
+  seatArg?: string;
+  io: Io;
+  home?: string;
+}): Promise<
+  | { ok: true; seat: string; epoch: number; bearerToken: string | undefined }
+  | { ok: false; why: string }
+> {
+  const lite = isLite({ home: input.home, root: input.root, env: input.io.env, team: input.team });
+  const seat = input.seatArg ?? callerSeatName(input.io) ?? (lite ? 'terminal' : input.team.orchestrator);
+  const existingToken = bearerTokenForSeat(input.root, input.session, seat, input.io.env);
+  if (lite && seat === 'terminal' && existingToken === undefined) {
+    const reg = await registerSeatWithTalky({
+      sockPath: input.sockPath,
+      root: input.root,
+      session: input.session,
+      team: input.team.project,
+      seat: 'terminal',
+      cli: 'terminal',
+      cwd: input.root,
+    });
+    if (reg.kind !== 'registered') {
+      return { ok: false, why: reg.kind === 'failed' ? reg.why : reg.reason };
+    }
+    return { ok: true, seat: 'terminal', epoch: reg.epoch, bearerToken: reg.token };
   }
+  return {
+    ok: true,
+    seat,
+    epoch: seatEpochOf(input.root, input.session, seat),
+    bearerToken: existingToken,
+  };
 }
 
 export async function maybeRouteSendViaTalky(argv: string[], io: Io, home?: string): Promise<number | null> {
@@ -73,12 +115,15 @@ export async function maybeRouteSendViaTalky(argv: string[], io: Io, home?: stri
   if (!loaded.ok) return null;
   const { team, root } = loaded;
   const session = team.session;
-  const senderSeat = args.values.as ?? callerSeatName(io) ?? team.orchestrator;
   const sockPath = defaultTalkySocket(home, io.env);
+  const caller = await resolveTalkyCaller({ sockPath, root, session, team, seatArg: args.values.as, io, home });
+  if (!caller.ok) {
+    io.stderr(`team send: ${caller.why}\n`);
+    return 1;
+  }
+  const { seat: senderSeat, epoch, bearerToken } = caller;
   const fromAddr = talkySeatAddress(senderSeat, team.project);
   const toAddr = target.includes('@') ? target : talkySeatAddress(target, team.project);
-  const epoch = seatEpochOf(root, session, senderSeat);
-  const bearerToken = bearerTokenForSeat(root, session, senderSeat, io.env);
   const messageId = randomUUID();
 
   const res = await tryTalkyCarrierSend({
@@ -116,11 +161,14 @@ export async function maybeRouteReplyViaTalky(argv: string[], io: Io, home?: str
   if (!loaded.ok) return null;
   const { team, root } = loaded;
   const session = team.session;
-  const senderSeat = callerSeatName(io) ?? team.orchestrator;
   const sockPath = defaultTalkySocket(home, io.env);
+  const caller = await resolveTalkyCaller({ sockPath, root, session, team, io, home });
+  if (!caller.ok) {
+    io.stderr(`team reply: ${caller.why}\n`);
+    return 1;
+  }
+  const { seat: senderSeat, epoch, bearerToken } = caller;
   const fromAddr = talkySeatAddress(senderSeat, team.project);
-  const epoch = seatEpochOf(root, session, senderSeat);
-  const bearerToken = bearerTokenForSeat(root, session, senderSeat, io.env);
 
   const carrier = createTalkyCarrier(sockPath);
   const health = await carrier.checkCapabilities();
@@ -128,7 +176,7 @@ export async function maybeRouteReplyViaTalky(argv: string[], io: Io, home?: str
     io.stderr(`team reply: ${health.reason}\n`);
     return 1;
   }
-  const hist = await carrier.history(fromAddr, epoch);
+  const hist = await carrier.history(fromAddr, epoch, bearerToken);
   if (!hist.ok) {
     io.stderr(`team reply: ${hist.message}\n`);
     return 1;
@@ -155,7 +203,14 @@ export async function maybeRouteReplyViaTalky(argv: string[], io: Io, home?: str
     io.stderr(`team reply: ${why}\n`);
     return 1;
   }
-  await tryTalkyCarrierAck({ sockPath, carrierRequired: true, seat: fromAddr, epoch, messageIds: [original.messageId] });
+  await tryTalkyCarrierAck({
+    sockPath,
+    carrierRequired: true,
+    seat: fromAddr,
+    epoch,
+    messageIds: [original.messageId],
+    ...(bearerToken === undefined ? {} : { bearerToken }),
+  });
   logLine(join(root, '.agents'), 'reply', senderSeat, `${original.from}: replied via talky (${sent.messageId} -> ${original.messageId})`);
   io.stdout(`${original.from}: replied (talky, id ${sent.messageId})\n`);
   return 0;
@@ -175,12 +230,23 @@ export async function maybeRouteAckViaTalky(argv: string[], io: Io, home?: strin
   if (!loaded.ok) return null;
   const { team, root } = loaded;
   const session = team.session;
-  const seat = callerSeatName(io) ?? team.orchestrator;
   const sockPath = defaultTalkySocket(home, io.env);
+  const caller = await resolveTalkyCaller({ sockPath, root, session, team, io, home });
+  if (!caller.ok) {
+    io.stderr(`team ack: ${caller.why}\n`);
+    return 1;
+  }
+  const { seat, epoch, bearerToken } = caller;
   const addr = talkySeatAddress(seat, team.project);
-  const epoch = seatEpochOf(root, session, seat);
 
-  const res = await tryTalkyCarrierAck({ sockPath, carrierRequired: true, seat: addr, epoch, messageIds: [id] });
+  const res = await tryTalkyCarrierAck({
+    sockPath,
+    carrierRequired: true,
+    seat: addr,
+    epoch,
+    messageIds: [id],
+    ...(bearerToken === undefined ? {} : { bearerToken }),
+  });
   if (res.kind !== 'acked') {
     const why = res.kind === 'refused' ? res.why : res.reason;
     io.stderr(`team ack: ${why}\n`);
@@ -202,31 +268,45 @@ export async function maybeRouteDropsViaTalky(argv: string[], io: Io, home?: str
   if (!loaded.ok) return null;
   const { team, root } = loaded;
   const session = team.session;
-  const seat = args.values.seat ?? callerSeatName(io) ?? team.orchestrator;
   const sockPath = defaultTalkySocket(home, io.env);
+  const caller = await resolveTalkyCaller({ sockPath, root, session, team, seatArg: args.values.seat, io, home });
+  if (!caller.ok) {
+    io.stderr(`team drops: ${caller.why}\n`);
+    return 1;
+  }
+  const { seat, epoch, bearerToken } = caller;
   const addr = talkySeatAddress(seat, team.project);
-  const epoch = seatEpochOf(root, session, seat);
 
-  const res = await tryTalkyCarrierDrops({ sockPath, carrierRequired: true, seat: addr, epoch });
+  const res = await tryTalkyCarrierDrops({
+    sockPath,
+    carrierRequired: true,
+    seat: addr,
+    epoch,
+    ...(bearerToken === undefined ? {} : { bearerToken }),
+  });
   if (res.kind !== 'unread') {
     const why = res.kind === 'refused' ? res.why : res.reason;
     io.stderr(`team drops: ${why}\n`);
     return 1;
   }
-  if (res.messages.length === 0) {
+  if (args.flags.has('json')) {
+    io.stdout(`${JSON.stringify({ unread: res.messages })}\n`);
+  } else if (res.messages.length === 0) {
     io.stdout('no unread drops\n');
     return 0;
+  } else {
+    for (const m of res.messages) {
+      io.stdout(`${m.messageId} from ${m.from}: ${m.text}\n`);
+    }
   }
-  for (const m of res.messages) {
-    io.stdout(`${m.messageId} from ${m.from}: ${m.text}\n`);
-  }
-  if (args.flags.has('read')) {
+  if (args.flags.has('read') && res.messages.length > 0) {
     await tryTalkyCarrierAck({
       sockPath,
       carrierRequired: true,
       seat: addr,
       epoch,
       messageIds: res.messages.map((m) => m.messageId),
+      ...(bearerToken === undefined ? {} : { bearerToken }),
     });
   }
   return 0;

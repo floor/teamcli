@@ -84,6 +84,31 @@ export function seatTokenPath(root: string, session: string, seat: string): stri
   return join(root, '.agents', 'seat-tokens', safeSession, `${safeSeat}.token`);
 }
 
+export function seatEpochPath(root: string, session: string, seat: string): string {
+  const safeSession = session.replace(/[^A-Za-z0-9._-]+/g, '-');
+  const safeSeat = seat.replace(/[^A-Za-z0-9._-]+/g, '-');
+  return join(root, '.agents', 'seat-tokens', safeSession, `${safeSeat}.epoch`);
+}
+
+function writeSeatEpochFile(root: string, session: string, seat: string, epoch: number): string {
+  const path = seatEpochPath(root, session, seat);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  writeFileSync(path, `${epoch}\n`, { mode: 0o600 });
+  try { chmodSync(path, 0o600); } catch { /* best effort */ }
+  return path;
+}
+
+export function readSeatEpoch(root: string, session: string, seat: string): number | null {
+  const path = seatEpochPath(root, session, seat);
+  if (!existsSync(path)) return null;
+  try {
+    const raw = Number(readFileSync(path, 'utf8').trim());
+    return Number.isInteger(raw) && raw > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
 export function hashSeatToken(token: string): string {
   return createHash('sha256').update(Buffer.from(token, 'utf8')).digest('hex');
 }
@@ -173,15 +198,16 @@ export type TalkyCarrier = {
     | { ok: false; code: string; message: string }
   >;
   receipts(messageId: string): Promise<{ ok: true; receipts: TalkyReceipt[] } | { ok: false; code: string; message: string }>;
-  unread(seat: string, epoch: number): Promise<{ ok: true; messages: TalkyMessage[] } | { ok: false; code: string; message: string }>;
+  unread(seat: string, epoch: number, bearerToken?: string): Promise<{ ok: true; messages: TalkyMessage[] } | { ok: false; code: string; message: string }>;
   markReceipt(
     seat: string,
     epoch: number,
     messageIds: readonly string[],
     event: 'delivered' | 'notified' | 'read',
     at?: string,
+    bearerToken?: string,
   ): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
-  history(seat: string, epoch: number): Promise<{ ok: true; messages: TalkyMessage[] } | { ok: false; code: string; message: string }>;
+  history(seat: string, epoch: number, bearerToken?: string): Promise<{ ok: true; messages: TalkyMessage[] } | { ok: false; code: string; message: string }>;
 };
 
 async function unixJson(
@@ -309,22 +335,27 @@ export function createTalkyCarrier(sockPath: string): TalkyCarrier {
       return { ok: true, receipts: Array.isArray(res.data.receipts) ? (res.data.receipts as TalkyReceipt[]) : [] };
     },
 
-    async unread(seat, epoch) {
-      const res = await unixJson(sockPath, `/v0/unread?seat=${encodeURIComponent(seat)}&epoch=${encodeURIComponent(String(epoch))}`);
+    async unread(seat, epoch, bearerToken) {
+      const res = await unixJson(sockPath, `/v0/unread?seat=${encodeURIComponent(seat)}&epoch=${encodeURIComponent(String(epoch))}`, {
+        ...(bearerToken === undefined ? {} : { bearerToken }),
+      });
       if (!res.ok) return res;
       return { ok: true, messages: Array.isArray(res.data.messages) ? (res.data.messages as TalkyMessage[]) : [] };
     },
 
-    async markReceipt(seat, epoch, messageIds, event, at) {
+    async markReceipt(seat, epoch, messageIds, event, at, bearerToken) {
       const res = await unixJson(sockPath, '/v0/receipt', {
         method: 'POST',
+        ...(bearerToken === undefined ? {} : { bearerToken }),
         body: { seat, epoch, messageIds, event, at: at ?? new Date().toISOString() },
       });
       return res.ok ? { ok: true } : res;
     },
 
-    async history(seat, epoch) {
-      const res = await unixJson(sockPath, `/v0/history?seat=${encodeURIComponent(seat)}&epoch=${encodeURIComponent(String(epoch))}`);
+    async history(seat, epoch, bearerToken) {
+      const res = await unixJson(sockPath, `/v0/history?seat=${encodeURIComponent(seat)}&epoch=${encodeURIComponent(String(epoch))}`, {
+        ...(bearerToken === undefined ? {} : { bearerToken }),
+      });
       if (!res.ok) return res;
       return { ok: true, messages: Array.isArray(res.data.messages) ? (res.data.messages as TalkyMessage[]) : [] };
     },
@@ -368,6 +399,7 @@ export async function registerSeatWithTalky(input: {
   });
   if (!joined.ok) return { kind: 'failed', why: `${joined.code}: ${joined.message}` };
   const tokenPath = writeSeatTokenFile(input.root, input.session, input.seat, token);
+  writeSeatEpochFile(input.root, input.session, input.seat, joined.epoch);
   return {
     kind: 'registered',
     address,
@@ -430,6 +462,7 @@ export async function tryTalkyCarrierAck(input: {
   epoch: number;
   messageIds: readonly string[];
   at?: string;
+  bearerToken?: string;
 }): Promise<{ kind: 'acked' } | { kind: 'gated-off'; reason: string } | { kind: 'refused'; code: string; why: string }> {
   const carrier = createTalkyCarrier(input.sockPath);
   const health = await carrier.checkCapabilities();
@@ -438,7 +471,7 @@ export async function tryTalkyCarrierAck(input: {
       ? { kind: 'refused', code: health.kind, why: health.reason }
       : { kind: 'gated-off', reason: health.reason };
   }
-  const res = await carrier.markReceipt(input.seat, input.epoch, input.messageIds, 'read', input.at);
+  const res = await carrier.markReceipt(input.seat, input.epoch, input.messageIds, 'read', input.at, input.bearerToken);
   return res.ok ? { kind: 'acked' } : { kind: 'refused', code: res.code, why: res.message };
 }
 
@@ -448,6 +481,7 @@ export async function tryTalkyCarrierDrops(input: {
   carrierRequired: boolean;
   seat: string;
   epoch: number;
+  bearerToken?: string;
 }): Promise<
   | { kind: 'unread'; messages: TalkyMessage[] }
   | { kind: 'gated-off'; reason: string }
@@ -460,6 +494,6 @@ export async function tryTalkyCarrierDrops(input: {
       ? { kind: 'refused', code: health.kind, why: health.reason }
       : { kind: 'gated-off', reason: health.reason };
   }
-  const res = await carrier.unread(input.seat, input.epoch);
+  const res = await carrier.unread(input.seat, input.epoch, input.bearerToken);
   return res.ok ? { kind: 'unread', messages: res.messages } : { kind: 'refused', code: res.code, why: res.message };
 }

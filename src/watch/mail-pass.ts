@@ -22,6 +22,15 @@ import { listUnread, listUnreadSteps, type InboxMessage } from '../mcp/inbox.ts'
 import { isStampedPayload, recordFile, recordStampAt, verifiedRecordAt, type RecordPayload, type RecordReader } from '../send/record.ts';
 import { messageKeyState } from '../store/keys.ts';
 import { seatMailDirIn } from '../queue/mail-tree.ts';
+import {
+  createTalkyCarrier,
+  defaultTalkySocket,
+  talkySeatAddress,
+} from '../send/talky-carrier.ts';
+import {
+  bearerTokenForSeat,
+  seatEpochOf,
+} from '../send/talky-route.ts';
 
 /** What every reader of one pass names: the checkout's `.agents` directory, the checkout, the
  *  session whose drops are read, the home whose message key verifies them, and the team's resolved
@@ -227,6 +236,17 @@ export class MailPass {
     return this.listedBySeat.get(seat)?.includes(STUCK_MARKER) ?? false;
   }
 
+  /** Seed a seat's unread drops from an external carrier (e.g., TalkyAI) for this pass. */
+  seedUnread(seat: string, messages: InboxMessage[]): void {
+    this.unreadBySeat.set(seat, messages);
+    this.listedBySeat.set(seat, messages.map((m) => m.id));
+  }
+
+  /** Seed the pass's unacked list from an external carrier (e.g., TalkyAI). */
+  seedUnacked(messages: UnackedMessage[]): void {
+    this.unackedOnce = messages;
+  }
+
   /** Every record in the session's drops with no verifying read receipt, listed once for the
    *  pass. */
   unacked(): UnackedMessage[] {
@@ -254,4 +274,64 @@ export class MailPass {
     }
     return this.unackedOnce;
   }
+}
+
+/**
+ * Prefetches TalkyAI unread drops for every declared seat into a `MailPass` when `TALKYAI_CARRIER=1`.
+ * Always seeds `mail` (empty on hub unreachable/incompatible) so the pass fails closed with zero
+ * fallback to legacy drop folders.
+ */
+export async function prefetchTalkyUnread(
+  mail: MailPass,
+  input: {
+    home: string;
+    root: string;
+    session: string;
+    project: string;
+    seats: readonly string[];
+    env?: Record<string, string | undefined>;
+  },
+): Promise<{ ok: true; count: number } | { ok: false; reason: string }> {
+  const env = input.env ?? process.env;
+  const sockPath = defaultTalkySocket(input.home, env);
+  const carrier = createTalkyCarrier(sockPath);
+  const health = await carrier.checkCapabilities();
+  if (!health.ok) {
+    for (const seat of input.seats) mail.seedUnread(seat, []);
+    mail.seedUnacked([]);
+    return { ok: false, reason: health.reason };
+  }
+  const allUnacked: UnackedMessage[] = [];
+  for (const seat of input.seats) {
+    const addr = talkySeatAddress(seat, input.project);
+    const epoch = seatEpochOf(input.root, input.session, seat);
+    const bearerToken = bearerTokenForSeat(input.root, input.session, seat, env);
+    const res = await carrier.unread(addr, epoch, bearerToken);
+    if (!res.ok) {
+      mail.seedUnread(seat, []);
+      continue;
+    }
+    const inbox: InboxMessage[] = [];
+    for (const m of res.messages) {
+      inbox.push({
+        id: m.messageId,
+        from: m.from,
+        ts: m.sentAt,
+        bytes: Buffer.byteLength(m.text, 'utf8'),
+        sender_attribution: 'unverified_claim',
+        seq: m.seq,
+      });
+      allUnacked.push({
+        id: m.messageId,
+        to: seat,
+        at: m.sentAt,
+        from: m.from,
+        from_id: null,
+        body: m.text,
+      });
+    }
+    mail.seedUnread(seat, inbox);
+  }
+  mail.seedUnacked(allUnacked);
+  return { ok: true, count: allUnacked.length };
 }

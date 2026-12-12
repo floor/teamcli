@@ -72,7 +72,8 @@ import { applyBlockingNotices, blockingSeatOf, walledSeat } from '../watch/block
 import { lastFinishedTurn, probedTurn } from '../watch/seat-notice-wake.ts';
 import { labelSweep } from '../watch/label-tick.ts';
 import { newMemory, NUDGE_TEXT, ownUnsent, pass, ringText, type MailboxWaiting, type Memory } from '../watch/pass.ts';
-import { MailPass, MailStartupOrder } from '../watch/mail-pass.ts';
+import { MailPass, MailStartupOrder, prefetchTalkyUnread } from '../watch/mail-pass.ts';
+import { isTalkyCarrierEnvEnabled } from '../send/talky-route.ts';
 import { finishReadSteps, sliceReadSteps } from '../file/read-steps.ts';
 import { modelRuleOfPass } from '../watch/rule-pass.ts';
 import { promoteInboxDrops, retryHeldDrops } from '../watch/retry.ts';
@@ -1704,6 +1705,17 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           ? new MailPass({ dir, root, session, home: sources.home, lead: team.orchestrator },
             startupMail?.active === true ? { order: startupMail, now } : undefined)
           : undefined;
+        const talkyCarrierActive = isTalkyCarrierEnvEnabled(process.env);
+        if (mail !== undefined && talkyCarrierActive) {
+          await prefetchTalkyUnread(mail, {
+            home: sources.home!,
+            root,
+            session,
+            project: team.project,
+            seats: team.seats.map((s) => s.name),
+            env: process.env,
+          });
+        }
         const scanMail = function* (): Generator<void, { mailbox: MailboxWaiting[]; queued: Set<string> }, void> {
           const mailbox = mail === undefined ? [] : sources.readMailbox !== undefined
             ? sources.readMailbox(root, dir, team, live, mail.input.home, new Date(now), mail)
@@ -2275,38 +2287,42 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               stuckReading,
               missingRoutes,
             );
-            await traceChildStep('watch unread wake', () => wakeUnreadDrops(
-              {
-                dir, session, root, home: sources.home, team, live, processes, readOptions: recoveryReadOptions, ownPane, sources, now: sources.now(), say, nativeHeld: nativeHeldNow, nativeWorking: new Set(workingSinceNow.keys()),
-                ...(mail === undefined ? {} : { mail }),
-                socketRedeliver,
-                // E7b (R3.4): the re-send scheduler's adapter, the seat's own resolved walk. It binds
-                // no pane writer: at its typed leg it asks for the pass's own guarded typed wake
-                // (src/watch/unread.ts), which types the pointer only.
-                resendStamped: (seat: Seat, dropDir: string, id: string, typedRequest: () => boolean, startAfter?: 'typed') => {
-                  const { typedWake: _unbound, ...rest } = realHost;
-                  const host: SendHost = { ...rest, home: sources.home ?? realHost.home, now: sources.now };
-                  return resendStampedRecord({
-                    host, dir, root, project: team.project, session, seat: seat.name, cli: seat.cli,
-                    dropDir, id, team, typedRequest,
-                    ...(workObservation === undefined ? {} : { workObservation }),
-                    ...(startAfter === undefined ? {} : { startAfter }),
-                  });
-                },
-                eventLegs,
-                ...(hosted === undefined ? {} : { yieldTurn: yieldBeat, stopping: stopped }),
-                ...(proofBudget === null ? {} : { proofReadDeferred: proofBudget.cut }),
-                // A hosted watch sends the unread-lead climb as the daemon's notice, like a prompt's.
-                ...(hosted === undefined ? {} : {
-                  deliverClimb: (climb: StatusClimb): boolean => {
-                    if (!hostedClimbTakes(climb, root, session, team)) return false;
-                    holdClimb(dir, hostedClimbs, climb);
-                    return true;
+            // When TALKYAI_CARRIER=1, TalkyAI's own per-CLI hook owns the wake leg; TeamCLI's
+            // daemon reads unread drops for reporting/state without running a legacy wake bridge.
+            if (!talkyCarrierActive) {
+              await traceChildStep('watch unread wake', () => wakeUnreadDrops(
+                {
+                  dir, session, root, home: sources.home, team, live, processes, readOptions: recoveryReadOptions, ownPane, sources, now: sources.now(), say, nativeHeld: nativeHeldNow, nativeWorking: new Set(workingSinceNow.keys()),
+                  ...(mail === undefined ? {} : { mail }),
+                  socketRedeliver,
+                  // E7b (R3.4): the re-send scheduler's adapter, the seat's own resolved walk. It binds
+                  // no pane writer: at its typed leg it asks for the pass's own guarded typed wake
+                  // (src/watch/unread.ts), which types the pointer only.
+                  resendStamped: (seat: Seat, dropDir: string, id: string, typedRequest: () => boolean, startAfter?: 'typed') => {
+                    const { typedWake: _unbound, ...rest } = realHost;
+                    const host: SendHost = { ...rest, home: sources.home ?? realHost.home, now: sources.now };
+                    return resendStampedRecord({
+                      host, dir, root, project: team.project, session, seat: seat.name, cli: seat.cli,
+                      dropDir, id, team, typedRequest,
+                      ...(workObservation === undefined ? {} : { workObservation }),
+                      ...(startAfter === undefined ? {} : { startAfter }),
+                    });
                   },
-                }),
-              },
-              { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf, rung, heldDropRetry, ...(quiet || !paceVerified ? { noNudge: true } : {}), ...(quiet || foreign ? { keysHeld: true } : {}) },
-            ));
+                  eventLegs,
+                  ...(hosted === undefined ? {} : { yieldTurn: yieldBeat, stopping: stopped }),
+                  ...(proofBudget === null ? {} : { proofReadDeferred: proofBudget.cut }),
+                  // A hosted watch sends the unread-lead climb as the daemon's notice, like a prompt's.
+                  ...(hosted === undefined ? {} : {
+                    deliverClimb: (climb: StatusClimb): boolean => {
+                      if (!hostedClimbTakes(climb, root, session, team)) return false;
+                      holdClimb(dir, hostedClimbs, climb);
+                      return true;
+                    },
+                  }),
+                },
+                { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf, rung, heldDropRetry, ...(quiet || !paceVerified ? { noNudge: true } : {}), ...(quiet || foreign ? { keysHeld: true } : {}) },
+              ));
+            }
             reportUnreadDrops(
               { dir, session, root, home: sources.home, team, live, processes, readOptions: recoveryReadOptions, ownPane, sources, now: sources.now(), say, eventLegs: reportEventLegs, ...(mail === undefined ? {} : { mail }) },
               { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf },
