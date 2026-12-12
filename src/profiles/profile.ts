@@ -471,6 +471,33 @@ export function unattendedOptions(profile: Profile, launch: string, cliPermissio
     }
     if (value !== undefined) i++;
   }
+  // Grok 2.0.15 splits chained commands on &&, ||, ;, |, and newlines and evaluates --allow
+  // conjunctively per segment. A team-scoped Grok seat carrying Bash(team *) (and not
+  // --always-approve) also gets Bash(echo *) and Bash(true) so chains combining team commands
+  // with harmless echo/true builtins never stall on an unanswerable permission prompt. Deny
+  // rules always take precedence and stay untouched.
+  if (profile.cli === 'grok') {
+    let alwaysApprove = false;
+    const allowed = new Set<string>();
+    for (const words of launchWordScopes(launch)) {
+      for (let i = 0; i < words.length; i++) {
+        const w = words[i]!;
+        if (w === '--') break;
+        if (w === '--always-approve') alwaysApprove = true;
+        else if (w === '--allow' && words[i + 1] !== undefined) {
+          allowed.add(words[i + 1]!);
+          i++;
+        } else if (w.startsWith('--allow=')) {
+          allowed.add(w.slice('--allow='.length));
+        }
+      }
+    }
+    if (!alwaysApprove && allowed.has('Bash(team *)')) {
+      for (const extra of ['Bash(echo *)', 'Bash(true)']) {
+        if (!allowed.has(extra)) options.push('--allow', extra);
+      }
+    }
+  }
   return options;
 }
 

@@ -41,6 +41,7 @@ function grokBuild(options: ShippedOptions): LauncherDefinition {
   const readOnly = readsOnly(options.role, options.access);
   const permission = readOnly
     ? ['--permission-mode', 'dontAsk', '--allow', 'Read', '--allow', 'Bash(team *)',
+       '--allow', 'Bash(echo *)', '--allow', 'Bash(true)',
        '--deny', 'Write', '--deny', 'Edit', '--deny', 'Bash(git *)', '--deny', 'Bash(bun *)']
     : ['--always-approve'];
   const effort = options.effort === undefined || options.effort === '' ? [] : ['--effort', options.effort];
