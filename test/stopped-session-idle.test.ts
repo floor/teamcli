@@ -249,4 +249,65 @@ describe('stopped-session idle suppression and once-only stale mail notice', () 
       project: 'alpha', home: w.home, lead: 'orchestrator',
     })).toBe(true);
   });
+
+  test('runtime and daemon notices never count as unread mail for open work or idle alarms, and never self-feed', () => {
+    const w = makeWorld();
+    const session = 'acme-alpha';
+    const dropDir = join(w.teamRoot, '.agents', 'send-drops', session, 'orchestrator');
+    mkdirSync(dropDir, { recursive: true });
+    const at = '2026-12-11T22:37:00.000Z';
+
+    const writeNotice = (id: string, from: string, rule: string, body: string) => {
+      writeFileSync(join(dropDir, id), JSON.stringify(signRecord({
+        kind: RECORD_KIND, id, from, from_id: null,
+        to: 'orchestrator', to_id: null, root: w.teamRoot, session, at, body,
+        rule, thread: id,
+      }, w.home, { stamp: false })));
+    };
+
+    // All four notice classes seen on the server:
+    writeNotice('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', 'runtime', "the team's unread-message report", 'unread report 1');
+    writeNotice('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 'daemon', "the daemon's drops-archive notice", 'archived 3 drops');
+    writeNotice('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3', 'daemon', "the daemon's blocked-episode notice", 'seat blocked');
+    writeNotice('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4', 'the launch', 'the launch delivers it to every seat of its team', 'launch brief');
+
+    const context = { to: 'orchestrator', root: w.teamRoot, session, lead: 'orchestrator' };
+    expect(probeUnreadWork(dropDir, context, w.home, () => false).kind).toBe('empty');
+    expect(seatHasAssignedWorkOnDisk(w.teamRoot, session, 'orchestrator', Date.parse(at), {
+      project: 'alpha', home: w.home, lead: 'orchestrator',
+    })).toBe(false);
+
+    // Idle engine with only those notices raises zero team-idle alarms
+    const climbs: StatusClimb[] = [];
+    const t0 = Date.parse('2026-12-11T22:40:00.000Z');
+    const engine = createSeatStatusEngine({
+      team: w.team,
+      session,
+      root: w.teamRoot,
+      home: w.home,
+      idleThresholdSeconds: 60,
+      sessionLive: () => true,
+      deliverClimb: (climb) => { climbs.push(climb); return true; },
+    });
+    engine.observeSync('orchestrator', 'working', t0 - 10_000);
+    engine.observeSync('worker', 'working', t0 - 10_000);
+    engine.observeSync('orchestrator', 'idle', t0);
+    engine.observeSync('worker', 'idle', t0);
+    engine.tickSync(t0 + 700_000);
+    expect(climbs.filter((c) => c.id.startsWith('evt-team-idle'))).toHaveLength(0);
+
+    // Writing another unread-message report still does not feed a next alarm
+    writeNotice('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5', 'runtime', "the team's unread-message report", 'unread report 2');
+    engine.tickSync(t0 + 1_400_000);
+    expect(climbs.filter((c) => c.id.startsWith('evt-team-idle'))).toHaveLength(0);
+
+    // Real mail from a seat or the owner STILL counts as unread work and raises the idle alarm
+    writeNotice('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', 'chief', "the entity's main orchestrator to any seat of the entity's teams", 'real task');
+    expect(probeUnreadWork(dropDir, context, w.home, () => false).kind).toBe('unread');
+    expect(seatHasAssignedWorkOnDisk(w.teamRoot, session, 'orchestrator', t0 + 1_500_000, {
+      project: 'alpha', home: w.home, lead: 'orchestrator',
+    })).toBe(true);
+    engine.tickSync(t0 + 1_500_000);
+    expect(climbs.filter((c) => c.id.startsWith('evt-team-idle'))).toHaveLength(1);
+  });
 });

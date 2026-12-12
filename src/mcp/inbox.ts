@@ -25,6 +25,7 @@ import { lstatSync, opendirSync, readdirSync, readFileSync, realpathSync, type D
 import { chmodSync, mkdirSync, unlinkSync } from '../host/guarded-fs.ts';
 import { claimRead, ownerOfClaim, READ_CLAIMS } from '../send/read-claim.ts';
 import { join } from 'node:path';
+import { isSystemNotice } from '../send/system-notice.ts';
 import {
   briefBindingOf,
   currentBriefClaim,
@@ -512,7 +513,7 @@ export function probeUnreadWork(
         const binding = claim !== null && id === claim.id ? briefBindingOf(claim) : undefined;
         if (key.kind !== 'key' || isReadOrCleared(dir.path, id, context, key.key, binding)) continue;
         const payload = verifiedPayloadAt(join(dir.path, id), id, key.key);
-        if (payload === null || isGeneralBriefRecord(payload) || supersededBrief(payload, id, context, claim)) continue;
+        if (payload === null || isGeneralBriefRecord(payload) || isSystemNotice(payload) || supersededBrief(payload, id, context, claim)) continue;
         if (payload.to === context.to && payload.session === context.session && sameRoot(payload.root, context.root)) {
           return { kind: 'unread', unreadable };
         }
