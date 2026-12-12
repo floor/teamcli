@@ -7,6 +7,8 @@
 // session's run lock for the whole pass and hands it to `runUp` through its internal seam, so a
 // concurrent manual `team up` refuses rather than launching over the sweep.
 import { dirname } from 'node:path';
+import { entityHasGeneralGrant } from '../commands/forget.ts';
+import { machineLocalFast } from '../dev_mode.ts';
 import { launchTeamFile } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import type { SessionState } from '../herdr.ts';
@@ -248,7 +250,10 @@ export async function runRestoreSweepForRoute(input: RestoreSweepInput): Promise
     lock.release();
   }
   const lead = team.seats.find((seat) => seat.name === team.orchestrator);
-  if (lead !== undefined && mainOrchestratorSeat(team, lead.name)
+  const sweepNow = sources.now?.() ?? new Date();
+  const grantOrDevAdmits = machineLocalFast(sources.home)?.on === true
+    || (team.entity !== null && entityHasGeneralGrant(sources.home, team.entity, 'up', sweepNow));
+  if (lead !== undefined && mainOrchestratorSeat(team, lead.name) && !grantOrDevAdmits
     && managedRestoreReading({ root: loaded.root, dir, session, team, sources }, lead).kind === 'ready') {
     const ticket = offerOwnerChannelRestore({
       root: loaded.root, dir, team, sources, ...(relaunchFile === undefined ? {} : { launchFile: relaunchFile }),

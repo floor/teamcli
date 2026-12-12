@@ -17,7 +17,8 @@ import { readArgs, type Args } from '../args.ts';
 import { callerLabel, callerOf, describeCaller, detachedRefusal, judgeCallerIn, mayLaunchSeats, standingOf, walkCaller, type Caller, type SeatStanding } from '../caller.ts';
 import { daemonHealth, type DaemonHealth } from '../daemon/health.ts';
 import { delegateGate, delegateNamedFor, logDelegated } from '../delegate.ts';
-import { devModeCallerGate, devModeExpiryLine, devModeExpiryNote, devModeMark, devModeOwnerLift, devModeOwnerLiftAtCwd, logDevMode, logDevModeState, resolveDevMode } from '../dev_mode.ts';
+import { entityHasGeneralGrant } from './forget.ts';
+import { devModeCallerGate, devModeExpiryLine, devModeExpiryNote, devModeMark, devModeOwnerLift, devModeOwnerLiftAtCwd, logDevMode, logDevModeState, machineLocalFast, resolveDevMode } from '../dev_mode.ts';
 import { entityCoordinatorUpAdmits, projectGrandOrchestratorForTeam } from '../entity-coordinator.ts';
 import { leadsAuthorityOf } from '../leads-authority.ts';
 import { entityGrantAdmits, grantGate, logGranted } from '../grant.ts';
@@ -3788,7 +3789,10 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     let planned: UpSeat;
     if (handoff.kind === 'ready') {
       const target = handoff.target;
+      const grantOrDevAdmits = machineLocalFast(sources.home)?.on === true
+        || (team.entity !== null && entityHasGeneralGrant(sources.home, team.entity, 'up', sources.now?.() ?? new Date()));
       const ownerRequiresAnswer = isMainOrchestrator(team, seat.name)
+        && !grantOrDevAdmits
         && (ownerHandoff?.seat !== seat.name || ownerHandoff.generation !== target.generation);
       const why = ownerRequiresAnswer ? "its empty shell awaits the owner's signed answer on the owner page"
         : checkManagedConversation(managedScope, seat, target);
