@@ -271,7 +271,7 @@ export function presetRecipe(name: string, team: TeamFile, root: string, cwd: st
       ...(donor.account ? { account: donor.account } : {}) };
   }
   if (found.def.kind !== 'preset' || found.def.seat === undefined) return { why: 'the preset must declare its seat vendor, model, version and display' };
-  const resolved = resolveLaunch({ launcher: name }, discovery, { teamRoot: root, teamHome: `${root}/.agents`, cwd });
+  const resolved = resolveLaunch({ launcher: name }, discovery, { teamRoot: cwd, teamHome: `${root}/.agents`, cwd });
   if (!resolved.ok) return { why: resolved.diagnostics.find(d => d.severity === 'error')?.message ?? 'the preset does not resolve' };
   if (resolved.resume.kind !== 'none') return { why: 'a swap preset must start fresh and name no resume selection' };
   if (resolved.env.some(e => 'secret' in e) || Object.keys(resolved.settings).length > 0 || found.def.env_policy?.mode === 'scrub') {
