@@ -22,6 +22,7 @@ import { listUnread, listUnreadSteps, type InboxMessage } from '../mcp/inbox.ts'
 import { isStampedPayload, recordFile, recordStampAt, verifiedRecordAt, type RecordPayload, type RecordReader } from '../send/record.ts';
 import { messageKeyState } from '../store/keys.ts';
 import { seatMailDirIn } from '../queue/mail-tree.ts';
+import { isLite } from '../lite.ts';
 import {
   createTalkyCarrier,
   defaultTalkySocket,
@@ -293,8 +294,9 @@ export async function prefetchTalkyUnread(
   },
 ): Promise<{ ok: true; count: number } | { ok: false; reason: string }> {
   const env = input.env ?? process.env;
+  const lite = isLite({ home: input.home, root: input.root, env });
   const sockPath = defaultTalkySocket(input.home, env);
-  const carrier = createTalkyCarrier(sockPath);
+  const carrier = createTalkyCarrier(sockPath, { lite });
   const health = await carrier.checkCapabilities();
   if (!health.ok) {
     for (const seat of input.seats) mail.seedUnread(seat, []);

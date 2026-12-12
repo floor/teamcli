@@ -336,4 +336,51 @@ describe('TalkyAI carrier part 2 (lite terminal token, MCP inbox, daemon MailPas
     expect(mailDown.unread('worker')).toEqual([]);
     expect(mailDown.unacked()).toEqual([]);
   });
+
+  test('under lite, accepts a protocol-0 ok:true hub without capabilities while still failing closed on ok:false, wrong protocol, or non-lite', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'lite-carrier-caps-'));
+    dirs.push(base);
+    const okSock = join(base, 'ok.sock');
+    const badOkSock = join(base, 'badok.sock');
+    const badProtoSock = join(base, 'badproto.sock');
+
+    const okSrv = Bun.serve({
+      unix: okSock,
+      fetch() {
+        return Response.json({ protocol: 0, ok: true });
+      },
+    });
+    const badOkSrv = Bun.serve({
+      unix: badOkSock,
+      fetch() {
+        return Response.json({ protocol: 0, ok: false });
+      },
+    });
+    const badProtoSrv = Bun.serve({
+      unix: badProtoSock,
+      fetch() {
+        return Response.json({ protocol: 1, ok: true });
+      },
+    });
+    try {
+      // Lite accepts protocol 0 + ok: true without capabilities
+      expect(await createTalkyCarrier(okSock, { lite: true }).checkCapabilities()).toEqual({
+        ok: true,
+        protocol: 0,
+        tokenAuth: false,
+        secretGuard: false,
+      });
+      // Non-lite still refuses hub without capabilities
+      const strict = await createTalkyCarrier(okSock, { lite: false }).checkCapabilities();
+      expect(strict.ok).toBe(false);
+      // Lite still fails closed on ok: false, wrong protocol, and absent hub
+      expect((await createTalkyCarrier(badOkSock, { lite: true }).checkCapabilities()).ok).toBe(false);
+      expect((await createTalkyCarrier(badProtoSock, { lite: true }).checkCapabilities()).ok).toBe(false);
+      expect((await createTalkyCarrier(join(base, 'missing.sock'), { lite: true }).checkCapabilities()).ok).toBe(false);
+    } finally {
+      okSrv.stop(true);
+      badOkSrv.stop(true);
+      badProtoSrv.stop(true);
+    }
+  });
 });

@@ -8,6 +8,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { dirname, join } from 'node:path';
+import { isLite } from '../lite.ts';
 
 export const TALKY_PROTOCOL = 0;
 
@@ -163,7 +164,7 @@ export type TalkyMessage = {
 };
 
 export type TalkyHealthResult =
-  | { ok: true; protocol: number; tokenAuth: true; secretGuard: true }
+  | { ok: true; protocol: number; tokenAuth: boolean; secretGuard: boolean }
   | { ok: false; kind: 'unreachable' | 'incompatible'; reason: string };
 
 export type TalkyCarrier = {
@@ -251,7 +252,8 @@ async function unixJson(
   return { ok: true, status: res.status, data };
 }
 
-export function createTalkyCarrier(sockPath: string): TalkyCarrier {
+export function createTalkyCarrier(sockPath: string, opts?: { lite?: boolean }): TalkyCarrier {
+  const lite = opts?.lite ?? isLite({ env: process.env });
   return {
     sockPath,
 
@@ -260,14 +262,26 @@ export function createTalkyCarrier(sockPath: string): TalkyCarrier {
       if (!res.ok) return { ok: false, kind: 'unreachable', reason: 'talky hub unreachable' };
       const protocol = res.data.protocol;
       const caps = res.data.capabilities as { tokenAuth?: unknown; secretGuard?: unknown } | undefined;
-      if (protocol !== TALKY_PROTOCOL || caps?.tokenAuth !== true || caps?.secretGuard !== true) {
+      if (protocol !== TALKY_PROTOCOL) {
         return {
           ok: false,
           kind: 'incompatible',
-          reason: 'talky hub lacks required 0.0.2 capabilities (tokenAuth and secretGuard)',
+          reason: `talky hub protocol ${String(protocol)} does not match required protocol ${TALKY_PROTOCOL}`,
         };
       }
-      return { ok: true, protocol: TALKY_PROTOCOL, tokenAuth: true, secretGuard: true };
+      if (caps?.tokenAuth === true && caps?.secretGuard === true) {
+        return { ok: true, protocol: TALKY_PROTOCOL, tokenAuth: true, secretGuard: true };
+      }
+      if (lite && res.data.ok === true) {
+        return { ok: true, protocol: TALKY_PROTOCOL, tokenAuth: false, secretGuard: false };
+      }
+      return {
+        ok: false,
+        kind: 'incompatible',
+        reason: lite
+          ? 'talky hub health did not report ok: true for protocol 0'
+          : 'talky hub lacks required 0.0.2 capabilities (tokenAuth and secretGuard)',
+      };
     },
 
     async join(input) {
@@ -376,12 +390,13 @@ export async function registerSeatWithTalky(input: {
   cli: string;
   cwd: string;
   pid?: number;
+  lite?: boolean;
 }): Promise<
   | { kind: 'registered'; address: string; epoch: number; token: string; tokenHash: string; tokenPath: string }
   | { kind: 'gated-off'; reason: string }
   | { kind: 'failed'; why: string }
 > {
-  const carrier = createTalkyCarrier(input.sockPath);
+  const carrier = createTalkyCarrier(input.sockPath, { ...(input.lite === undefined ? {} : { lite: input.lite }) });
   const health = await carrier.checkCapabilities();
   if (!health.ok) return { kind: 'gated-off', reason: health.reason };
 
@@ -427,12 +442,13 @@ export async function tryTalkyCarrierSend(input: {
   kind?: string;
   replyTo?: string;
   bearerToken?: string;
+  lite?: boolean;
 }): Promise<
   | { kind: 'sent'; messageId: string; proven: 'seat' | 'account'; receipts: TalkyReceipt[] }
   | { kind: 'gated-off'; reason: string }
   | { kind: 'refused'; code: string; why: string }
 > {
-  const carrier = createTalkyCarrier(input.sockPath);
+  const carrier = createTalkyCarrier(input.sockPath, { ...(input.lite === undefined ? {} : { lite: input.lite }) });
   const health = await carrier.checkCapabilities();
   if (!health.ok) {
     if (input.carrierRequired) {
@@ -463,8 +479,9 @@ export async function tryTalkyCarrierAck(input: {
   messageIds: readonly string[];
   at?: string;
   bearerToken?: string;
+  lite?: boolean;
 }): Promise<{ kind: 'acked' } | { kind: 'gated-off'; reason: string } | { kind: 'refused'; code: string; why: string }> {
-  const carrier = createTalkyCarrier(input.sockPath);
+  const carrier = createTalkyCarrier(input.sockPath, { ...(input.lite === undefined ? {} : { lite: input.lite }) });
   const health = await carrier.checkCapabilities();
   if (!health.ok) {
     return input.carrierRequired
@@ -482,12 +499,13 @@ export async function tryTalkyCarrierDrops(input: {
   seat: string;
   epoch: number;
   bearerToken?: string;
+  lite?: boolean;
 }): Promise<
   | { kind: 'unread'; messages: TalkyMessage[] }
   | { kind: 'gated-off'; reason: string }
   | { kind: 'refused'; code: string; why: string }
 > {
-  const carrier = createTalkyCarrier(input.sockPath);
+  const carrier = createTalkyCarrier(input.sockPath, { ...(input.lite === undefined ? {} : { lite: input.lite }) });
   const health = await carrier.checkCapabilities();
   if (!health.ok) {
     return input.carrierRequired

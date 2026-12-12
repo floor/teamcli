@@ -120,7 +120,8 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   const grok = seat.cli === 'grok' && seat.proven === true && seat.workspace !== undefined && reads.panes !== undefined ? reads.grok : undefined;
   if (listed.length > 1) return 'the host lists its pane more than once';
   const entry = listed[0];
-  if (entry === undefined && grok === undefined) return 'the host does not list its pane any more';
+  const liteUnlisted = reads.allowLiteUnknownIdle === true && seat.proven === true;
+  if (entry === undefined && grok === undefined && !liteUnlisted) return 'the host does not list its pane any more';
   if (agents.filter((agent) => agent.name === seat.seat).length > 1) return 'the host names this seat on more than one pane';
   if (entry === undefined && agents.some((agent) => agent.name === seat.seat)) return 'the host names this seat on another pane';
   const own = entry === undefined || entry.name === seat.seat || (seat.title !== undefined && entry.name === seat.title) || (seat.proven === true && entry.name === null);
@@ -147,9 +148,10 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
     && screenKind !== 'working'
     && screenKind !== 'unsent'
     && entry?.status !== 'working'
+    && status !== 'working'
     && (restingStatus(status, seat.cli) || status === 'unknown' || status == null)
     && (typeof frame !== 'string' || classifyComposer(seat.cli, frame.split('\n'), { cwd, home: reads.home }).kind !== 'unsent');
-  if (entry?.status === 'working' || (entry?.status === 'blocked' && !admittedBlocked)) return `it is no longer free (${entry.status})`;
+  if (entry?.status === 'working' || status === 'working' || (entry?.status === 'blocked' && !admittedBlocked)) return `it is no longer free (${entry?.status ?? status})`;
   if (!restingStatus(status, seat.cli) && !(grok !== undefined && (status == null || status === 'unknown')) && !admittedBlocked && !atLiteUnknownIdle) {
     return `it is no longer free (${status === 'working' ? 'working' : `herdr reports ${status ?? 'no status'}`})`;
   }

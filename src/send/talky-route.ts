@@ -71,7 +71,7 @@ async function resolveTalkyCaller(input: {
   io: Io;
   home?: string;
 }): Promise<
-  | { ok: true; seat: string; epoch: number; bearerToken: string | undefined }
+  | { ok: true; seat: string; epoch: number; bearerToken: string | undefined; lite: boolean }
   | { ok: false; why: string }
 > {
   const lite = isLite({ home: input.home, root: input.root, env: input.io.env, team: input.team });
@@ -86,17 +86,19 @@ async function resolveTalkyCaller(input: {
       seat: 'terminal',
       cli: 'terminal',
       cwd: input.root,
+      lite,
     });
     if (reg.kind !== 'registered') {
       return { ok: false, why: reg.kind === 'failed' ? reg.why : reg.reason };
     }
-    return { ok: true, seat: 'terminal', epoch: reg.epoch, bearerToken: reg.token };
+    return { ok: true, seat: 'terminal', epoch: reg.epoch, bearerToken: reg.token, lite };
   }
   return {
     ok: true,
     seat,
     epoch: seatEpochOf(input.root, input.session, seat),
     bearerToken: existingToken,
+    lite,
   };
 }
 
@@ -121,7 +123,7 @@ export async function maybeRouteSendViaTalky(argv: string[], io: Io, home?: stri
     io.stderr(`team send: ${caller.why}\n`);
     return 1;
   }
-  const { seat: senderSeat, epoch, bearerToken } = caller;
+  const { seat: senderSeat, epoch, bearerToken, lite } = caller;
   const fromAddr = talkySeatAddress(senderSeat, team.project);
   const toAddr = target.includes('@') ? target : talkySeatAddress(target, team.project);
   const messageId = randomUUID();
@@ -134,6 +136,7 @@ export async function maybeRouteSendViaTalky(argv: string[], io: Io, home?: stri
     messageId,
     to: toAddr,
     text,
+    lite,
     ...(bearerToken === undefined ? {} : { bearerToken }),
   });
   if (res.kind !== 'sent') {
@@ -167,10 +170,10 @@ export async function maybeRouteReplyViaTalky(argv: string[], io: Io, home?: str
     io.stderr(`team reply: ${caller.why}\n`);
     return 1;
   }
-  const { seat: senderSeat, epoch, bearerToken } = caller;
+  const { seat: senderSeat, epoch, bearerToken, lite } = caller;
   const fromAddr = talkySeatAddress(senderSeat, team.project);
 
-  const carrier = createTalkyCarrier(sockPath);
+  const carrier = createTalkyCarrier(sockPath, { lite });
   const health = await carrier.checkCapabilities();
   if (!health.ok) {
     io.stderr(`team reply: ${health.reason}\n`);
@@ -196,6 +199,7 @@ export async function maybeRouteReplyViaTalky(argv: string[], io: Io, home?: str
     to: original.from,
     text,
     replyTo: original.messageId,
+    lite,
     ...(bearerToken === undefined ? {} : { bearerToken }),
   });
   if (sent.kind !== 'sent') {
@@ -209,6 +213,7 @@ export async function maybeRouteReplyViaTalky(argv: string[], io: Io, home?: str
     seat: fromAddr,
     epoch,
     messageIds: [original.messageId],
+    lite,
     ...(bearerToken === undefined ? {} : { bearerToken }),
   });
   logLine(join(root, '.agents'), 'reply', senderSeat, `${original.from}: replied via talky (${sent.messageId} -> ${original.messageId})`);
@@ -236,7 +241,7 @@ export async function maybeRouteAckViaTalky(argv: string[], io: Io, home?: strin
     io.stderr(`team ack: ${caller.why}\n`);
     return 1;
   }
-  const { seat, epoch, bearerToken } = caller;
+  const { seat, epoch, bearerToken, lite } = caller;
   const addr = talkySeatAddress(seat, team.project);
 
   const res = await tryTalkyCarrierAck({
@@ -245,6 +250,7 @@ export async function maybeRouteAckViaTalky(argv: string[], io: Io, home?: strin
     seat: addr,
     epoch,
     messageIds: [id],
+    lite,
     ...(bearerToken === undefined ? {} : { bearerToken }),
   });
   if (res.kind !== 'acked') {
@@ -274,7 +280,7 @@ export async function maybeRouteDropsViaTalky(argv: string[], io: Io, home?: str
     io.stderr(`team drops: ${caller.why}\n`);
     return 1;
   }
-  const { seat, epoch, bearerToken } = caller;
+  const { seat, epoch, bearerToken, lite } = caller;
   const addr = talkySeatAddress(seat, team.project);
 
   const res = await tryTalkyCarrierDrops({
@@ -282,6 +288,7 @@ export async function maybeRouteDropsViaTalky(argv: string[], io: Io, home?: str
     carrierRequired: true,
     seat: addr,
     epoch,
+    lite,
     ...(bearerToken === undefined ? {} : { bearerToken }),
   });
   if (res.kind !== 'unread') {
@@ -306,6 +313,7 @@ export async function maybeRouteDropsViaTalky(argv: string[], io: Io, home?: str
       seat: addr,
       epoch,
       messageIds: res.messages.map((m) => m.messageId),
+      lite,
       ...(bearerToken === undefined ? {} : { bearerToken }),
     });
   }
