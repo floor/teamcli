@@ -4139,6 +4139,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     const gate = verifyLobby(sources.home, {
       create: false, getuid: sources.getuid, fs: sources.fs,
       reads: launchingIntoLobby ? startupReads : [], lobby: teamLobby,
+      projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team }), env: io.env,
     });
     if (!gate.ok) refusals.push({ id: 'up.lobby', message: gate.text });
     else if ('path' in gate) {
@@ -4965,7 +4966,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       // The run's first write, under the lock: the lobby the read-only pass above found absent.
       // Serialised here, no competing mkdir can turn into this run's refusal, and this run's own
       // make cannot land on another run's — which is what the read-only pass exists for.
-      const gate = verifyLobby(sources.home, { create: true, getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby: teamLobby });
+      const gate = verifyLobby(sources.home, { create: true, getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby: teamLobby, projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team }), env: io.env });
       if (!gate.ok) {
         refuse(io, json, 'up', { id: 'up.lobby', message: plainText(gate.text), repair: null });
         // exit: up.lobby
@@ -5240,7 +5241,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       // it allowed still the file it read. The declared files travel with it, so the recheck
       // walks the same closed tree the gate did.
       confirmLobby() {
-        return lobbySeen ? recheckLobby(sources.home, lobbySeen, { getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby: teamLobby }) : null;
+        return lobbySeen ? recheckLobby(sources.home, lobbySeen, { getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby: teamLobby, projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team }), env: io.env }) : null;
       },
       paneRun: launch.paneRun,
       home: sources.home ?? homedir(),

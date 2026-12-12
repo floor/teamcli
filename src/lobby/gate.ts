@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
@@ -211,11 +212,25 @@ function isOwnClaudeSettingsSymlink(
   }
   if (!isAbsolute(target) || !target.endsWith(`${sep}.claude${sep}settings.local.json`)) return false;
   if (options?.projectRoot !== undefined) {
-    return resolve(target) === join(resolve(options.projectRoot), '.claude', 'settings.local.json');
+    if (resolve(target) !== join(resolve(options.projectRoot), '.claude', 'settings.local.json')) return false;
+    try {
+      return !fs.lstat(target).isSymbolicLink();
+    } catch {
+      return false;
+    }
   }
   const projectDir = dirname(dirname(target));
   try {
-    return existsSync(join(projectDir, '.agents', 'team.yaml')) && !fs.lstat(target).isSymbolicLink();
+    let realProjectDir: string;
+    try {
+      realProjectDir = fs.realpath(projectDir);
+    } catch {
+      realProjectDir = resolve(projectDir);
+    }
+    const projectId = createHash('sha256').update(realProjectDir).digest('hex').slice(0, 12);
+    const knownProject = existsSync(join(projectDir, '.agents', 'team.yaml'))
+      || existsSync(join(home, '.config', 'team', 'team-config', `${projectId}.json`));
+    return knownProject && !fs.lstat(target).isSymbolicLink();
   } catch {
     return false;
   }
