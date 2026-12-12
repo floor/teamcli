@@ -83,7 +83,7 @@ export function teamBootstrapLaunchOf(input: BootstrapInput, io: Io): BootstrapA
 
 const FRESH_KEYS = new Set([
   'format', 'project', 'entity', 'session', 'lobby', 'coordinator', 'orchestrator',
-  'operator', 'workspace', 'seats', 'rules', 'trust', 'identity', 'visibility', 'limits',
+  'operator', 'workspace', 'seats', 'rules', 'trust', 'identity', 'visibility', 'limits', 'test_world',
 ]);
 
 /** The first launch of a staged team file. The source lead is proven in its own session;

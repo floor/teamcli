@@ -887,6 +887,10 @@
       "type": "boolean",
       "$comment": "whether the team's seats may control the computer (computer use, the user's browser, desktop apps, connectors acting under the user's accounts): on when omitted; a seat's own desktop_control wins, so false keeps a seat or a team off the user's apps"
     },
+    "test_world": {
+      "type": "boolean",
+      "$comment": "whether this team is a declared test world (scratch/simulation team); gates test-world-only options such as `team down --stop-unlaunched`"
+    },
     "messaging": {
       "type": "object",
       "additionalProperties": false,

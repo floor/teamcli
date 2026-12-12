@@ -26,6 +26,7 @@ import { watchChecks } from './watch-checks.ts';
 import { seats } from './seats.ts';
 import { deliveryOrder } from './delivery_order.ts';
 import { desktopControl } from './desktop_control.ts';
+import { testWorld } from './test_world.ts';
 import { senderName } from './sender_name.ts';
 import { messaging } from './messaging.ts';
 import { policies } from './policies.ts';
@@ -102,6 +103,7 @@ export const SECTIONS: readonly Section[] = [
   // The file's word on whether its seats may control the computer: non-owner and additive, like
   // `delivery_order`. The seat-level word sits on a seat and is read by the seats section.
   desktopControl,
+  testWorld,
   // The file's word on the store a send leaves for its seats (ADR D8): non-owner and additive,
   // like `delivery_order`. The seat-level word sits on a seat and is read by the seats section.
   messaging,

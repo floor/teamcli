@@ -234,7 +234,7 @@ export const realSources: DownSources = {
 /** How long `--wait` gives a working seat, in seconds. */
 export const WAIT_SECONDS = 120;
 
-export const USAGE = 'Usage: team down [--dry-run] [--wait] [--abandon] [--stop-unlaunched] [--session <name>] [--file <path>] [--json]\n       team down --client <grant-file> --key <client-key> [--team <team>] [--dry-run] [--wait] [--abandon] [--json]\n       team down --request [--reason <text>] [--dry-run] [--wait] [--json]\n       team down --approval <request-id> [--dry-run] [--wait] [--abandon] [--json]\n\nThe owner-seat form needs no owner terminal: --request records this stop (repository, team, HEAD, arguments; fifteen minutes; --reason <text> is the short reason the card shows) and sends it to the owner seat, where the owner answers on the owner page with a passkey or Touch ID; --approval <request-id> then runs it, once, as signed. A signed always rule for team-down covering this folder admits the run with no request. A seat the team marks leads, on its own pane, may run it too.\n\nThe --client form is for a client with no terminal that the owner signed a down grant for (team grant --client <id> --entity <entity> --public-key <file> --team <team> --down --request): it stops that one team at that one folder, as signed, and nothing else. It never prompts. --abandon (seats holding unsent text, unrecognised screens, or not launched by team) takes --client only on a default bundle grant (--bundle default, formerly developer), still for that one team; --file and --session never take --client. --stop-unlaunched is an explicit non-owner opt-in: it closes live agents TeamCLI did not launch cleanly with SIGTERM (never typing) and names each one in --dry-run.\n\nExits 0 when the session is down or the dry-run plan is printed, 1 when the stop is refused, 2 when the invocation, team file, or herdr can\'t be read.\n';
+export const USAGE = 'Usage: team down [--dry-run] [--wait] [--abandon] [--stop-unlaunched] [--session <name>] [--file <path>] [--json]\n       team down --client <grant-file> --key <client-key> [--team <team>] [--dry-run] [--wait] [--abandon] [--json]\n       team down --request [--reason <text>] [--dry-run] [--wait] [--json]\n       team down --approval <request-id> [--dry-run] [--wait] [--abandon] [--json]\n\nThe owner-seat form needs no owner terminal: --request records this stop (repository, team, HEAD, arguments; fifteen minutes; --reason <text> is the short reason the card shows) and sends it to the owner seat, where the owner answers on the owner page with a passkey or Touch ID; --approval <request-id> then runs it, once, as signed. A signed always rule for team-down covering this folder admits the run with no request. A seat the team marks leads, on its own pane, may run it too.\n\nThe --client form is for a client with no terminal that the owner signed a down grant for (team grant --client <id> --entity <entity> --public-key <file> --team <team> --down --request): it stops that one team at that one folder, as signed, and nothing else. It never prompts. --abandon (seats holding unsent text, unrecognised screens, or not launched by team) takes --client only on a default bundle grant (--bundle default, formerly developer), still for that one team; --file and --session never take --client. --stop-unlaunched is an explicit non-owner opt-in for a declared test world (test_world: true) or an inactive test world inside the entity checkout: it closes live agents TeamCLI did not launch cleanly with SIGTERM (never typing) and names each one in --dry-run.\n\nExits 0 when the session is down or the dry-run plan is printed, 1 when the stop is refused, 2 when the invocation, team file, or herdr can\'t be read.\n';
 
 export const down: Command = (argv, io) => runDown(argv, io, realSources);
 export default down;
@@ -817,6 +817,16 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     };
     return proveStaleTeam({ team: targetRecord, home: downHome, now: downNow, sessionState: sessionRead, allowRunningSession: true }).ok;
   })();
+  const stopUnlaunched = args.flags.has('stop-unlaunched');
+  const declaredTestWorld = team.testWorld === true || inactiveTestWorld;
+  if (stopUnlaunched && !declaredTestWorld) {
+    refuse(io, json, 'down', {
+      id: 'down.stop-unlaunched-requires-test-world',
+      message: `--stop-unlaunched is only allowed on a declared test world (set \`test_world: true\` in the team config) or an inactive test world; refusing on ${team.project}`,
+      repair: null,
+    });
+    return 1;
+  }
   const coordinatorGranted = !branching() && rule.kind !== 'ok'
     && !args.flags.has('abandon') && args.values.file === undefined && args.values.session === undefined
     && leadsAuthorityOf(downHome, root, downNow, team) === 'own-team'
@@ -1172,7 +1182,6 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     }
   }
 
-  const stopUnlaunched = args.flags.has('stop-unlaunched');
   const cliOfHerdrAgent = (kind: string | null): string => {
     switch (kind) {
       case 'claude': return 'claude-code';
