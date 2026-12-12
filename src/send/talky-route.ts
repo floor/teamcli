@@ -3,9 +3,11 @@
 // pinned hub advertises `protocol === 0` + `capabilities.tokenAuth && capabilities.secretGuard`.
 // When `TALKYAI_CARRIER=1` is active and the hub is down or incompatible, commands fail closed
 // with zero fallback to legacy legs. When unset, returns `null` immediately so existing legs stay live.
+import { timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readArgs } from '../args.ts';
+import { judgeCallerIn } from '../caller.ts';
 import type { Io } from '../io.ts';
 import { logLine } from '../log.ts';
 import { readTeamConfigForMail } from '../file/team-config.ts';
@@ -70,24 +72,66 @@ export function isTalkyCarrierEnabled(ctx: TalkyCarrierContext = {}): boolean {
   return false;
 }
 
+function readTokenFromEnvFile(env: Record<string, string | undefined>): string | undefined {
+  const fromFile = env.TALKY_TOKEN_FILE?.trim();
+  if (!fromFile || !existsSync(fromFile)) return undefined;
+  try {
+    const raw = readFileSync(fromFile, 'utf8').trim();
+    if (HEX64.test(raw)) return raw;
+  } catch { /* unreadable token file */ }
+  return undefined;
+}
+
+function tokensEqual(a: string, b: string): boolean {
+  const ba = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  return ba.length === bb.length && timingSafeEqual(ba, bb);
+}
+
+/** Identifies the declared seat proved by TALKY_TOKEN_FILE by matching its 64-hex token
+ *  against the team's stored per-seat tokens (constant-time). TALKY_SEAT is never trusted. */
+export function seatFromTokenFile(
+  root: string,
+  session: string,
+  team: Pick<TeamFile, 'seats'>,
+  env: Record<string, string | undefined>,
+): string | null {
+  const envToken = readTokenFromEnvFile(env);
+  if (envToken === undefined) return null;
+  for (const declared of team.seats) {
+    const stored = readSeatToken(root, session, declared.name);
+    if (stored !== null && tokensEqual(envToken, stored)) {
+      return declared.name;
+    }
+  }
+  return null;
+}
+
 export function bearerTokenForSeat(
   root: string,
   session: string,
   seat: string,
   env: Record<string, string | undefined>,
 ): string | undefined {
-  const fromFile = env.TALKY_TOKEN_FILE?.trim();
-  if (fromFile && existsSync(fromFile)) {
-    try {
-      const raw = readFileSync(fromFile, 'utf8').trim();
-      if (HEX64.test(raw)) return raw;
-    } catch { /* fall back to state token path */ }
+  const stored = readSeatToken(root, session, seat);
+  if (seat !== 'terminal') {
+    const fromFile = readTokenFromEnvFile(env);
+    if (fromFile !== undefined && (stored === null || tokensEqual(fromFile, stored))) {
+      return fromFile;
+    }
   }
-  return readSeatToken(root, session, seat) ?? undefined;
+  return stored ?? undefined;
 }
 
-function callerSeatName(io: Io): string | null {
+function callerSeatName(io: Io, root: string, team: TeamFile): string | null {
   if (io.caller?.kind === 'seat') return io.caller.name;
+  try {
+    const judged = judgeCallerIn(io, join(root, '.agents'), team);
+    const placed = judged.caller;
+    if (placed.kind === 'seat' && team.seats.some((s) => s.name === placed.name)) {
+      return placed.name;
+    }
+  } catch { /* fall through to token-file proof */ }
   return null;
 }
 
@@ -113,7 +157,10 @@ async function resolveTalkyCaller(input: {
   | { ok: false; why: string }
 > {
   const lite = isLite({ home: input.home, root: input.root, env: input.io.env, team: input.team });
-  const seat = input.seatArg ?? callerSeatName(input.io) ?? (lite ? 'terminal' : input.team.orchestrator);
+  const seat = input.seatArg
+    ?? callerSeatName(input.io, input.root, input.team)
+    ?? seatFromTokenFile(input.root, input.session, input.team, input.io.env)
+    ?? (lite ? 'terminal' : input.team.orchestrator);
   const existingToken = bearerTokenForSeat(input.root, input.session, seat, input.io.env);
   if (lite && seat === 'terminal' && existingToken === undefined) {
     const reg = await registerSeatWithTalky({
