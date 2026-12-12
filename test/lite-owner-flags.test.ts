@@ -8,6 +8,7 @@ import { runAdd, type AddSources } from '../src/commands/add.ts';
 import { runAgents } from '../src/commands/agents.ts';
 import { runArchive } from '../src/commands/archive.ts';
 import { runFallback } from '../src/commands/fallback.ts';
+import { runUp } from '../src/commands/up.ts';
 import { resetLiteLogForTests } from '../src/lite.ts';
 import { emptySession, updateState } from '../src/state.ts';
 import { testIo } from './helpers.ts';
@@ -166,5 +167,41 @@ describe('lite mode admits owner-only flag gates while lite off keeps refusals',
     const agOnCode = await runAgents(['prune', '--apply'], agOn, { home: w.home, now: () => NOW });
     expect(agOnCode, `${agOn.out}\n${agOn.err}`).toBe(0);
     expect(agOn.err).not.toContain("--apply is the owner's");
+  });
+
+  test('team up --dry-run under lite silences the no-approval-record notice', async () => {
+    const w = makeWorld();
+    const caller: Caller = { kind: 'unplaced', reason: 'test' };
+    const upSources = {
+      home: w.home,
+      now: () => NOW,
+      sessionRunning: () => false,
+      sessionState: () => 'absent' as const,
+      agents: () => [],
+      standing: () => ({ kind: 'none' as const }),
+      doctor: {
+        home: w.home,
+        now: () => NOW,
+        which: () => '/usr/bin/fake-claude',
+        version: () => '2.0.0',
+        loggedIn: () => true,
+        herdrVersion: () => '0.9.5',
+        sessionRunning: () => false,
+        sessionState: () => 'absent',
+        agents: () => [],
+      } as never,
+      launch: {
+        sessionRunning: () => false,
+        agentList: () => [],
+        workspaceList: () => [],
+        workspacePanes: () => [],
+        sleep: async () => {},
+        now: () => NOW,
+      } as never,
+    };
+
+    const onIo = makeIo(w.root, caller, { TEAMCLI_LITE: '1' });
+    await runUp(['--dry-run'], onIo, upSources);
+    expect(`${onIo.out}\n${onIo.err}`).not.toContain('has no approval record');
   });
 });
