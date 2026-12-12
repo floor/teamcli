@@ -27,9 +27,47 @@ import {
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
+export type TalkyCarrierContext = {
+  home?: string;
+  team?: { carrier?: string | null; entity?: string | null } | null;
+  root?: string | null;
+  env?: Record<string, string | undefined>;
+};
+
+function readCarrierFromFile(path: string): boolean | null {
+  try {
+    if (!existsSync(path)) return null;
+    const raw = readFileSync(path, 'utf8');
+    const c = raw.match(/^\s*carrier\s*:\s*["']?(talkyai|legacy)["']?\s*(?:#.*)?$/im);
+    if (c?.[1]?.toLowerCase() === 'talkyai') return true;
+    if (c?.[1]?.toLowerCase() === 'legacy') return false;
+    const b = raw.match(/^\s*talkyai_carrier\s*:\s*(true|false)\s*(?:#.*)?$/im);
+    if (b?.[1]?.toLowerCase() === 'true') return true;
+    if (b?.[1]?.toLowerCase() === 'false') return false;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function isTalkyCarrierEnvEnabled(env: Record<string, string | undefined>): boolean {
   const raw = env.TALKYAI_CARRIER?.trim().toLowerCase();
   return raw === '1' || raw === 'true';
+}
+
+/** Resolves whether TalkyAI carrier is active (env TALKYAI_CARRIER overrides team.yaml carrier). */
+export function isTalkyCarrierEnabled(ctx: TalkyCarrierContext = {}): boolean {
+  const env = ctx.env ?? process.env;
+  const rawEnv = env.TALKYAI_CARRIER?.trim().toLowerCase();
+  if (rawEnv === '1' || rawEnv === 'true') return true;
+  if (rawEnv === '0' || rawEnv === 'false') return false;
+  if (ctx.team?.carrier === 'talkyai') return true;
+  if (ctx.team?.carrier === 'legacy') return false;
+  if (ctx.root) {
+    const fileFlag = readCarrierFromFile(join(ctx.root, '.agents', 'team.yaml'));
+    if (fileFlag !== null) return fileFlag;
+  }
+  return false;
 }
 
 export function bearerTokenForSeat(
@@ -103,7 +141,8 @@ async function resolveTalkyCaller(input: {
 }
 
 export async function maybeRouteSendViaTalky(argv: string[], io: Io, home?: string): Promise<number | null> {
-  if (!isTalkyCarrierEnvEnabled(io.env)) return null;
+  const loaded = readTeamConfigForMail(io.cwd, { home });
+  if (!isTalkyCarrierEnabled({ home, env: io.env, ...(loaded.ok ? { team: loaded.team, root: loaded.root } : {}) })) return null;
   const args = readArgs(argv, ['as', 'file', 'timeout'], ['wait', 'json']);
   if (args.error) {
     io.stderr(`team send: ${args.error}\n`);
@@ -112,8 +151,6 @@ export async function maybeRouteSendViaTalky(argv: string[], io: Io, home?: stri
   const target = args.rest[0];
   const text = args.rest.slice(1).join(' ');
   if (!target || text.trim() === '') return null;
-
-  const loaded = readTeamConfigForMail(io.cwd, { home });
   if (!loaded.ok) return null;
   const { team, root } = loaded;
   const session = team.session;
@@ -150,7 +187,8 @@ export async function maybeRouteSendViaTalky(argv: string[], io: Io, home?: stri
 }
 
 export async function maybeRouteReplyViaTalky(argv: string[], io: Io, home?: string): Promise<number | null> {
-  if (!isTalkyCarrierEnvEnabled(io.env)) return null;
+  const loaded = readTeamConfigForMail(io.cwd, { home });
+  if (!isTalkyCarrierEnabled({ home, env: io.env, ...(loaded.ok ? { team: loaded.team, root: loaded.root } : {}) })) return null;
   const args = readArgs(argv, [], ['close', 'json']);
   if (args.error) {
     io.stderr(`team reply: ${args.error}\n`);
@@ -159,8 +197,6 @@ export async function maybeRouteReplyViaTalky(argv: string[], io: Io, home?: str
   const id = args.rest[0];
   const text = args.rest.slice(1).join(' ');
   if (!id || text.trim() === '') return null;
-
-  const loaded = readTeamConfigForMail(io.cwd, { home });
   if (!loaded.ok) return null;
   const { team, root } = loaded;
   const session = team.session;
@@ -222,7 +258,8 @@ export async function maybeRouteReplyViaTalky(argv: string[], io: Io, home?: str
 }
 
 export async function maybeRouteAckViaTalky(argv: string[], io: Io, home?: string): Promise<number | null> {
-  if (!isTalkyCarrierEnvEnabled(io.env)) return null;
+  const loaded = readTeamConfigForMail(io.cwd, { home });
+  if (!isTalkyCarrierEnabled({ home, env: io.env, ...(loaded.ok ? { team: loaded.team, root: loaded.root } : {}) })) return null;
   const args = readArgs(argv, [], ['json']);
   if (args.error) {
     io.stderr(`team ack: ${args.error}\n`);
@@ -230,8 +267,6 @@ export async function maybeRouteAckViaTalky(argv: string[], io: Io, home?: strin
   }
   const id = args.rest[0];
   if (!id) return null;
-
-  const loaded = readTeamConfigForMail(io.cwd, { home });
   if (!loaded.ok) return null;
   const { team, root } = loaded;
   const session = team.session;
@@ -264,13 +299,13 @@ export async function maybeRouteAckViaTalky(argv: string[], io: Io, home?: strin
 }
 
 export async function maybeRouteDropsViaTalky(argv: string[], io: Io, home?: string): Promise<number | null> {
-  if (!isTalkyCarrierEnvEnabled(io.env)) return null;
+  const loaded = readTeamConfigForMail(io.cwd, { home });
+  if (!isTalkyCarrierEnabled({ home, env: io.env, ...(loaded.ok ? { team: loaded.team, root: loaded.root } : {}) })) return null;
   const args = readArgs(argv, ['seat', 'session', 'epoch', 'id'], ['follow', 'json', 'read', 'dry-run', 'unread', 'due']);
   if (args.error) {
     io.stderr(`team drops: ${args.error}\n`);
     return 2;
   }
-  const loaded = readTeamConfigForMail(io.cwd, { home });
   if (!loaded.ok) return null;
   const { team, root } = loaded;
   const session = team.session;

@@ -82,6 +82,7 @@ import { progressWriter, type Progress } from '../launch/progress.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
 import { logLine } from '../log.ts';
 import { isLite, noteLiteOnce } from '../lite.ts';
+import { isTalkyCarrierEnabled } from '../send/talky-route.ts';
 import { hasJsonFlag, planStepsOf, refuse, writeJson, type PlanStep } from '../output/index.ts';
 import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
@@ -1427,6 +1428,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
           session,
           sessionRunning: live === 'running',
           ...(dev.on || lite ? { freshUnresumable: true } : {}),
+          env: out.env,
           ...(planned.launcher !== undefined ? { launcherDiscovery: loadTeamLaunchers(root) } : {}),
           seats: [{
             ...planned,
@@ -1579,6 +1581,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       session,
       sessionRunning: live === 'running',
       ...(dev.on || lite ? { freshUnresumable: true } : {}),
+      env: out.env,
       seats: [copyTree !== undefined && !copyTree.reuse ? { ...seatForPlan, worktreeToCreate: true } : seatForPlan],
       startFolders: placedStartFolders(prepared.team.seats, recorded),
       team: prepared.team,
@@ -1869,7 +1872,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     if (plannedHooks[planSeat.name] !== undefined && installed[planSeat.name] === undefined) {
       logLine(dir, 'add', who, `${planSeat.name}: no state hook written; its launch line is the file's own`, sources.now());
     }
-    const plan = upPlan({ root, session, sessionRunning: live === 'running', ...(dev.on || lite ? { freshUnresumable: true } : {}), seats: [planSeat], ...(planSeat.launcher !== undefined ? { launcherDiscovery: loadTeamLaunchers(root) } : {}), startFolders: placedStartFolders(prepared.team.seats, recorded), watchAlive: true, teamFile: launchTeamFile(loaded), cliHooks: installed, briefEpochs: currentBriefEpochs(dir, session), watchLabel: watchLabel(prepared.team.project), home: sources.home, team: prepared.team, ...(sources.launch.codexEndpoint === undefined ? {} : { stateDir: dir }), ...(sources.launch.secretStore === undefined ? {} : { secretStore: sources.launch.secretStore }) });
+    const plan = upPlan({ root, session, sessionRunning: live === 'running', ...(dev.on || lite ? { freshUnresumable: true } : {}), env: out.env, seats: [planSeat], ...(planSeat.launcher !== undefined ? { launcherDiscovery: loadTeamLaunchers(root) } : {}), startFolders: placedStartFolders(prepared.team.seats, recorded), watchAlive: true, teamFile: launchTeamFile(loaded), cliHooks: installed, briefEpochs: currentBriefEpochs(dir, session), watchLabel: watchLabel(prepared.team.project), home: sources.home, team: prepared.team, ...(sources.launch.codexEndpoint === undefined ? {} : { stateDir: dir }), ...(sources.launch.secretStore === undefined ? {} : { secretStore: sources.launch.secretStore }) });
     // A new seat starts from no reading at all: nothing a previous run left says what it is doing.
     resetCliHookState(dir, session, [planSeat.name]);
     const outcome = { swallowed: false, unknown: false, launched: false };
@@ -1897,7 +1900,8 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       const lined = ensureSeatLine({ home: sources.home, team: prepared.team, root, by: who, session }, declared);
       if ('note' in lined) logLine(dir, 'add', who, lined.note, sources.now());
     }
-    const report = await executePlan(plan, session, host);
+    const addTalkyOn = isTalkyCarrierEnabled({ home: sources.home, root, team: prepared.team, env: out.env });
+    const report = await executePlan(plan, session, host, addTalkyOn ? { talkyCarrier: { root, team: prepared.team.project, lite, env: out.env } } : undefined);
     // A binding is minted for a launch this run is about to type. A refusal that leaves the
     // seat before its line runs never gave the new settings file to a process, so the seat
     // keeps the incarnation it had: the rotation is undone, and a seat the install itself

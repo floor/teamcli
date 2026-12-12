@@ -33,6 +33,8 @@ import { installSeatProgram, seatRunner } from '../launch/seat-program.ts';
 import { registeredRootOf, type RegisteredRoot } from '../registry/teams.ts';
 import { readState, updateState } from '../state.ts';
 import { hostedCommit } from '../host/request-scope.ts';
+import { seatTokenPath } from '../send/talky-carrier.ts';
+import { isTalkyCarrierEnabled } from '../send/talky-route.ts';
 
 /** A registration's outcome: made (with optional note), or refused with the reason the seat's line carries. */
 export type InboxRegistration = { ok: true; note?: string } | { ok: false; reason: string };
@@ -113,6 +115,8 @@ export function registerInbox(input: {
   /** The runtime epoch the launch delivered the seat's brief under, when the caller has it.
    *  Absent: read from the claim the launch's state holds for this seat. */
   epoch?: string;
+  /** Caller environment for feature-gated carrier env propagation (defaults to `process.env`). */
+  env?: Record<string, string | undefined>;
   /** Runs a command in the seat's folder; tests pass their own. Absent: the real one. */
   run?: (command: string, args: readonly string[], cwd: string) => InboxRun;
 }): InboxRegistration | null {
@@ -154,6 +158,7 @@ export function registerInbox(input: {
     }
   }
   const epoch = input.epoch ?? claimEpochOf(dirname(loaded.path), loaded.team.session, input.seat);
+  const carrierOn = isTalkyCarrierEnabled({ home, root: loaded.root, team: loaded.team, env: input.env ?? process.env });
   const place: InboxPlace = {
     seat: input.seat,
     session: loaded.team.session,
@@ -163,6 +168,13 @@ export function registerInbox(input: {
     // The runtime the seat's brief was delivered under: a server registered with it serves only
     // that delivery. Absent when the state holds no claim this run wrote.
     ...(epoch === undefined ? {} : { epoch }),
+    ...(carrierOn ? {
+      env: {
+        TALKYAI_CARRIER: '1',
+        TALKY_SEAT: input.seat,
+        TALKY_TOKEN_FILE: seatTokenPath(loaded.root, loaded.team.session, input.seat),
+      },
+    } : {}),
     ...seatRunner(home),
   };
   const target = block.file ?? block.target;
@@ -424,6 +436,7 @@ function writeConfigFile(folder: string, file: string, place: InboxPlace): Inbox
       [SERVER_NAME]: {
         command: place.command,
         args: [place.entry, ...inboxServeArgs(place.seat, place.session, place.file, place.epoch)],
+        ...(place.env !== undefined && Object.keys(place.env).length > 0 ? { env: place.env } : {}),
       },
     },
   };

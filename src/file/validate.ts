@@ -122,6 +122,7 @@ function readTeam(root: YamlNode, check: Check, home?: string, fs?: FsReader, ro
     ...(valueOf<boolean | null>(ctx, 'desktop_control') == null ? {} : { desktopControl: valueOf<boolean>(ctx, 'desktop_control') }),
     ...(valueOf<boolean | null>(ctx, 'test_world') === true ? { testWorld: true } : {}),
     ...(valueOf<boolean | null>(ctx, 'lite') === true ? { lite: true } : {}),
+    ...(valueOf<'talkyai' | 'legacy' | null>(ctx, 'carrier') !== null ? { carrier: valueOf<'talkyai' | 'legacy'>(ctx, 'carrier') } : {}),
     messaging: valueOf<TeamFile['messaging']>(ctx, 'messaging'),
     ...(policies !== null && policies !== undefined ? { policies } : {}),
     ...(bus !== null && bus !== undefined ? { bus } : {}),

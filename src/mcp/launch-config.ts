@@ -26,6 +26,8 @@ import { readStoreSessions, sessionsPath } from '../sessions/registry.ts';
 import { CHANNEL_FLAG, CHANNEL_SERVER } from './channel.ts';
 import { inboxServeArgs } from './register.ts';
 import { installSeatProgram, seatRunner } from '../launch/seat-program.ts';
+import { seatTokenPath } from '../send/talky-carrier.ts';
+import { isTalkyCarrierEnabled } from '../send/talky-route.ts';
 import { namesRuntimeCopy } from '../daemon/runtime-entry.ts';
 import { addJsonName, setJsonValue } from './json-text.ts';
 import { ownersPrivateGroup, systemAccountRecords, type AccountRecords } from './private-group.ts';
@@ -817,9 +819,17 @@ export function planChannelPair(input: ChannelPairScope, privateFolder = true): 
   // server it names refuses. The server binds the seat's current claim at its own start, and a
   // claim written after that start is never adopted. A lobby pair is written by each launch.
   const epoch = privateFolder ? input.epoch : undefined;
+  const carrierOn = isTalkyCarrierEnabled({ home: input.home, root: input.root });
   const entry = { command: runner.command,
     args: [runner.entry, ...inboxServeArgs(input.seat, input.session, undefined, epoch)],
-    env: { [OWNER_ENV]: owner } };
+    env: {
+      [OWNER_ENV]: owner,
+      ...(carrierOn ? {
+        TALKYAI_CARRIER: '1',
+        TALKY_SEAT: input.seat,
+        TALKY_TOKEN_FILE: seatTokenPath(input.root, input.session, input.seat),
+      } : {}),
+    } };
   const approval = channelDocument(join(approvalDir, 'settings.local.json'));
   approveChannel(approval.value); // Validate rejection switches and both approval lists first.
   return { cwd: input.cwd, ...(input.home === undefined ? {} : { home: input.home }), privateFolder, folder, approvalFolder, documents: [

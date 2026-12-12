@@ -380,7 +380,7 @@ export type SettingsBlock = { option: string; value: string };
  *  install's runner — the executable and its entry script — which reach the inbox server
  *  whether or not `team` is on the PATH. `file` is the team file the launch read, when it read
  *  one: the server resolves the team from it, whatever folder it starts in. */
-export type InboxPlace = { seat: string; session: string; command: string; entry: string; file?: string; epoch?: string };
+export type InboxPlace = { seat: string; session: string; command: string; entry: string; file?: string; epoch?: string; env?: Record<string, string> };
 
 /**
  * This seat's own entry name in a CLI's user-level MCP store:

@@ -54,7 +54,7 @@ import {
 } from '../send/talky-carrier.ts';
 import {
   bearerTokenForSeat,
-  isTalkyCarrierEnvEnabled,
+  isTalkyCarrierEnabled,
   seatEpochOf,
 } from '../send/talky-route.ts';
 
@@ -1255,7 +1255,7 @@ function callTool(params: unknown, serving: Serving): unknown {
   const named = params as Record<string, unknown>;
   const name = named.name;
   const args = named.arguments;
-  if (isTalkyCarrierEnvEnabled(serving.env ?? process.env) && typeof name === 'string') {
+  if (isTalkyCarrierEnabled({ home: serving.home, root: serving.root, team: serving.team, env: serving.env ?? process.env }) && typeof name === 'string') {
     return callToolTalky(name, args, serving);
   }
   if (name === 'inbox_check') {

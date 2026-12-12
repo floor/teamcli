@@ -38,6 +38,7 @@ import {
 } from '../caller.ts';
 import { devModeCallerGate, devModeExpiryNote, devModeMark, logDevMode, logDevModeState, resolveDevMode, type DevModeRun } from '../dev_mode.ts';
 import { isLite } from '../lite.ts';
+import { isTalkyCarrierEnabled } from '../send/talky-route.ts';
 import { gateVerdict } from '../permissions/who.ts';
 import { forgetLaunchedPane, launchedTeamFile, noteLaunchedPane } from '../file/launched-file.ts';
 import { launchTeamFile, placedProblems } from '../file/load.ts';
@@ -1601,6 +1602,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     // The home and the team let the plan read the seat's codex-daemon policy, as `team up` does.
     home,
     team,
+    env: out.env,
     // The state folder the launch below plans with, so the preview decides a managed Codex
     // endpoint exactly as the launch does (launcher resolution included) and its preconditions
     // can be read before the stop.
@@ -2247,6 +2249,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       // attached to its managed endpoint exactly as `team up` attaches it.
       home,
       team,
+      env: out.env,
       ...(sources.upLaunch.codexEndpoint === undefined ? {} : { stateDir: dir }),
       ...(sources.upLaunch.secretStore === undefined ? {} : { secretStore: sources.upLaunch.secretStore }),
       ...(resolveLaunch ? { resolveLaunch: true as const, launcherDiscovery } : {}),
@@ -2320,7 +2323,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     }
     // A self-restart resumes its conversation or fails: the executor never falls back to a fresh one.
     const resumeRefused = new Set<string>();
+    const restartTalkyOn = isTalkyCarrierEnabled({ home, root, team, env: out.env });
     const report = await executePlan(plan, session, host, {
+      ...(restartTalkyOn ? { talkyCarrier: { root, team: team.project, lite: liteMode, env: out.env } } : {}),
       restoreGuard: () => { const hold = quotaHoldOf(); return hold === undefined ? bindings.guard(name) : accountQuotaWords(hold); },
       ...(deadShell === undefined ? {} : { beforeLaunchLine: (_seat, pane) => {
         const latest = readState(dir).sessions[session]?.seats ?? {};

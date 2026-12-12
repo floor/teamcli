@@ -743,9 +743,9 @@ export type ExecuteOptions = {
   /** A fresh read of whether a seat has no recorded conversation at all (no registry binding, no
    *  state copy, nothing refused). An id-less worktree adoption is only for that case. */
   restoreBindingAbsent?(seat: string): boolean;
-  /** TalkyAI 0.0.2 carrier registration target. Gated on hub capabilities (`tokenAuth && secretGuard`);
-   *  when absent or when no 0.0.2 hub is listening, seat launches proceed unchanged. */
-  talkyCarrier?: { sockPath?: string; root: string; team: string };
+  /** TalkyAI carrier registration target. When set, registers each launched seat with the hub
+   *  and ensures TALKYAI_CARRIER=1, TALKY_SEAT, and TALKY_TOKEN_FILE are present on launch. */
+  talkyCarrier?: { sockPath?: string; root: string; team: string; lite?: boolean; env?: Record<string, string | undefined> };
 };
 
 /** Runs a plan. Steps carry the operation beside the command the dry run prints. */
@@ -2382,7 +2382,7 @@ export async function executePlan(
         const minted = withLaunchSession(op.cli ?? '', command);
         launch = { command: minted.command, sessionId: minted.sessionId, notice: minted.notice };
         if (options?.talkyCarrier !== undefined) {
-          const sockPath = options.talkyCarrier.sockPath ?? defaultTalkySocket(host.home);
+          const sockPath = options.talkyCarrier.sockPath ?? defaultTalkySocket(host.home, options.talkyCarrier.env);
           if (existsSync(sockPath)) {
             const reg = await registerSeatWithTalky({
               sockPath,
@@ -2392,9 +2392,16 @@ export async function executePlan(
               seat: op.seat,
               cli: op.cli ?? 'unknown',
               cwd: op.cwd ?? options.talkyCarrier.root,
+              ...(options.talkyCarrier.lite === undefined ? {} : { lite: options.talkyCarrier.lite }),
             });
             if (reg.kind === 'registered') {
-              launch = { ...launch, command: `TALKY_TOKEN_FILE=${shellQuote(reg.tokenPath)} ${launch.command}` };
+              const prefixParts: string[] = [];
+              if (!/\bTALKYAI_CARRIER=/.test(launch.command)) prefixParts.push('TALKYAI_CARRIER=1');
+              if (!/\bTALKY_SEAT=/.test(launch.command)) prefixParts.push(`TALKY_SEAT=${shellQuote(op.seat)}`);
+              if (!/\bTALKY_TOKEN_FILE=/.test(launch.command)) prefixParts.push(`TALKY_TOKEN_FILE=${shellQuote(reg.tokenPath)}`);
+              if (prefixParts.length > 0) {
+                launch = { ...launch, command: `${prefixParts.join(' ')} ${launch.command}` };
+              }
               const stage = host.seatStates?.(session)?.[op.seat]?.stage;
               recordSeat(op.seat, {
                 stage: stage === 'ready' || stage === 'named' ? stage : 'launched',

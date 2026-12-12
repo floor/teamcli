@@ -18,6 +18,8 @@ import { profileFor } from '../profiles/index.ts';
 import type { Discovery, ResolveContext } from '../launchers/resolve.ts';
 import { seatEffortLine, cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, standingRulesText, supportsCliHook, withoutResume } from '../profiles/profile.ts';
 import { isLite } from '../lite.ts';
+import { seatTokenPath } from '../send/talky-carrier.ts';
+import { isTalkyCarrierEnabled } from '../send/talky-route.ts';
 import { resolvedCommand } from './resolve-flag.ts';
 import type { LaunchedIdentity } from './identity.ts';
 import type { FinalRecord } from './progress.ts';
@@ -802,6 +804,10 @@ export interface UpInput {
    *  launch line that pins a different/dead conversation), strip the resume selection and start
    *  fresh with a note rather than skipping the seat. */
   freshUnresumable?: boolean;
+  /** Whether TalkyAI carrier is active for this team (overrides env/team.yaml detection). */
+  talkyCarrier?: boolean;
+  /** Caller environment for carrier detection (defaults to `process.env`). */
+  env?: Record<string, string | undefined>;
   /** Whether the herdr session is already running, empty. */
   sessionRunning: boolean;
   seats: readonly UpSeat[];
@@ -1167,6 +1173,12 @@ export function remoteCodexCommand(command: string): string {
 export function upPlan(input: UpInput): Step[] {
   const { session } = input;
   const steps: Step[] = [];
+  const carrierOn = input.talkyCarrier ?? isTalkyCarrierEnabled({
+    home: input.home,
+    root: input.root,
+    team: input.team,
+    env: input.env ?? process.env,
+  });
 
   // A seat's sidebar is painted from the record: line 1 its label, line 2 its display-agent.
   // The same step serves a ready seat and a restored one. Nothing is typed into the pane, and
@@ -2263,15 +2275,36 @@ export function upPlan(input: UpInput): Step[] {
       const launchNote = [said, channelFallback, resumeGap, said === undefined && channelFallback === undefined && resumeGap === undefined ? undefined : 'would launch', permissions, watched]
         .filter((part): part is string => part !== undefined)
         .join('; ');
+      let effectiveCommand = command;
+      let effectiveSubmitted = submitted;
+      // Generic Claude Code hook scope: a Claude seat whose worktree cwd is outside the project
+      // does not load <project>/.claude/settings.local.json automatically. Pass --settings when
+      // that file exists without inspecting or copying its contents.
+      if (profile.cli === 'claude-code') {
+        const absRoot = resolve(input.root);
+        const absCwd = resolve(cwd);
+        const outsideProject = absCwd !== absRoot && !absCwd.startsWith(`${absRoot}${sep}`);
+        const projectLocalSettings = join(absRoot, '.claude', 'settings.local.json');
+        if (outsideProject && existsSync(projectLocalSettings) && !setsSettings(effectiveCommand)) {
+          const settingsFlag = ` --settings ${shellQuote(projectLocalSettings)}`;
+          effectiveCommand = `${effectiveCommand}${settingsFlag}`;
+          if (effectiveSubmitted !== undefined) effectiveSubmitted = `${effectiveSubmitted}${settingsFlag}`;
+        }
+      }
+      if (carrierOn) {
+        const carrierPrefix = `TALKYAI_CARRIER=1 TALKY_SEAT=${shellQuote(seat.name)} TALKY_TOKEN_FILE=${shellQuote(seatTokenPath(input.root, session, seat.name))} `;
+        effectiveCommand = `${carrierPrefix}${effectiveCommand}`;
+        if (effectiveSubmitted !== undefined) effectiveSubmitted = `${carrierPrefix}${effectiveSubmitted}`;
+      }
       const seatTemp = input.home === undefined ? undefined : seatTempOf(input.home, input.root, session, seat.name);
-      const localLine = seatTemp === undefined ? command : withSeatTemp(command, seatTemp.path);
-      const previewLine = seatTemp === undefined ? submitted ?? command
+      const localLine = seatTemp === undefined ? effectiveCommand : withSeatTemp(effectiveCommand, seatTemp.path);
+      const previewLine = seatTemp === undefined ? effectiveSubmitted ?? effectiveCommand
         : gitIdentity === undefined ? localLine : withGitIdentity(localLine, gitIdentity) ?? localLine;
       steps.push({
         kind: 'run',
         argv: herdr(session, 'pane', 'run', pane, previewLine),
         note: launchNote,
-        do: { do: 'launch', seat: seat.name, label: seat.label, command, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(seatTemp === undefined ? {} : { seatTemp }), ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(desktopControl ? {} : { desktopControl: false as const }) },
+        do: { do: 'launch', seat: seat.name, label: seat.label, command: effectiveCommand, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(seatTemp === undefined ? {} : { seatTemp }), ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(desktopControl ? {} : { desktopControl: false as const }) },
       });
     }
     const rules = profile.rulesMode;
