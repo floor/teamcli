@@ -18,14 +18,42 @@ import { plainText } from './plain.ts';
 /** The primary prompt glyphs. `>` is the shell's continuation prompt and is never one. */
 const PRIMARY = new Set(['❯', '$', '%', '#']);
 
-const AGENT_LINE_MARKER = /(?:^[─━═]{10,}$|[╭╮╰╯]|bypass permissions|shift\+tab|always-approve|Run Everything|auto-approve|\bdone\s+\d{1,2}:\d{2}\s*(?:AM|PM)\b|\b(?:Claude\s+(?:Opus|Sonnet|Haiku)|GPT-\d|DeepSeek|Gemini\s+\w|Kimi\s+K\d|Grok\s+\d)\b)/iu;
+const AGENT_LINE_RULES: ReadonlyArray<{ label: string; pattern: RegExp }> = [
+  { label: 'box-rule', pattern: /^[─━═]{10,}$/u },
+  { label: 'box-corner', pattern: /[╭╮╰╯]/u },
+  { label: 'mode-footer', pattern: /(?:bypass permissions|shift\+tab|always-approve|Run Everything|auto-approve)/iu },
+  { label: 'done-stamp', pattern: /\bdone\s+\d{1,2}:\d{2}\s*(?:AM|PM)\b/iu },
+  { label: 'model-banner', pattern: /\b(?:Claude\s+(?:Opus|Sonnet|Haiku)|GPT-\d|DeepSeek(?:[\s-](?:V\d|R\d|Chat|Reasoner|Coder))|Gemini\s+\w|Kimi\s+K\d|Grok\s+\d)\b/iu },
+];
+
+function matchLineMarker(line: string): string | null {
+  for (const rule of AGENT_LINE_RULES) {
+    const m = line.match(rule.pattern);
+    if (m !== null) {
+      return rule.label === 'box-rule' || rule.label === 'box-corner'
+        ? rule.label
+        : `${rule.label}:${m[0]}`;
+    }
+  }
+  return null;
+}
+
+/** Returns which live agent UI marker matched the visible bottom of a pane (one short label,
+ *  never a pane dump), or null when none matched. */
+export function matchedAgentMarker(text: string | null | undefined): string | null {
+  if (typeof text !== 'string' || text === '') return null;
+  const lines = plainText(text).split('\n').map((line) => line.trim()).filter((line) => line !== '');
+  for (const line of lines.slice(-8)) {
+    const hit = matchLineMarker(line);
+    if (hit !== null) return hit;
+  }
+  return null;
+}
 
 /** Whether the visible bottom of a pane shows live agent UI markers (input box borders,
  *  model/mode footer, or a completed turn marker) rather than a bare interactive shell. */
 export function screenShowsAgentMarker(text: string | null | undefined): boolean {
-  if (typeof text !== 'string' || text === '') return false;
-  const lines = plainText(text).split('\n').map((line) => line.trim()).filter((line) => line !== '');
-  return lines.slice(-8).some((line) => AGENT_LINE_MARKER.test(line));
+  return matchedAgentMarker(text) !== null;
 }
 
 export function bareShellEmptyPrompt(text: string | null | undefined, host: string = hostname(), cwd: string | null = null, user: { name: string; home: string } = { name: userInfo().username, home: homedir() }): boolean {
@@ -46,7 +74,7 @@ export function bareShellEmptyPrompt(text: string | null | undefined, host: stri
   const prompt = lines[lines.length - 1]!.replace(/^\s+/u, '');
   const folder = lines[lines.length - 2]!;
   if (!PRIMARY.has(prompt)) return false;
-  if (AGENT_LINE_MARKER.test(folder)) return false;
+  if (matchLineMarker(folder) !== null) return false;
   // The line above names the folder the shell stands in.
   return /^(~|\/)/u.test(folder);
 }
