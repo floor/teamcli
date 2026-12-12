@@ -1885,8 +1885,9 @@ export async function executePlan(
           }
         }
         if (op.seat && op.channel !== undefined && !channelAside.has(op.seat)) {
+          const linkTarget = launches.get(op.seat)?.claudeSettingsLink?.targetPath;
           const configured = prepareChannelConfig(
-            { ...op.channel, seat: op.seat, session, cwd: op.cwd },
+            { ...op.channel, seat: op.seat, session, cwd: op.cwd, ...(linkTarget === undefined ? {} : { claudeSettingsTarget: linkTarget }) },
             { retry: host.trustFreshLobby === true },
           );
           if (!configured.ok) {
@@ -2174,10 +2175,11 @@ export async function executePlan(
         const heldChannel = preparedChannels.get(op.seat);
         let channel: { ok: true; lease: { check(): void; release(): void } } | undefined;
         if (op.channel !== undefined && !channelAside.has(op.seat)) {
+          const linkTarget = op.claudeSettingsLink?.targetPath;
           const prepared = heldChannel !== undefined ? heldChannel
             : op.cwd === undefined || !(created.has(op.seat) || reusedPanes.has(op.seat))
               ? { ok: false as const, reason: 'a Claude channel requires a fresh scoped workspace; restart the seat' }
-              : prepareChannelConfig({ ...op.channel, seat: op.seat, session, cwd: op.cwd });
+              : prepareChannelConfig({ ...op.channel, seat: op.seat, session, cwd: op.cwd, ...(linkTarget === undefined ? {} : { claudeSettingsTarget: linkTarget }) });
           if (!prepared.ok) {
             if (op.channel.bootstrapProject) {
               leftOut(op.seat, `its bootstrap channel could not be prepared: ${prepared.reason}`);
@@ -2193,6 +2195,15 @@ export async function executePlan(
               noteChannelAside(op.seat, error instanceof Error ? error.message : 'its channel lease was no longer current');
             }
           } else channel = prepared;
+        }
+        // Ensure the external Claude settings symlink is in place during preparation,
+        // before inbox registration, TalkyAI join, or sending the CLI launch line.
+        if (op.claudeSettingsLink !== undefined) {
+          ensureClaudeSettingsSymlink(
+            op.claudeSettingsLink.linkPath,
+            op.claudeSettingsLink.targetPath,
+            op.claudeSettingsLink.root,
+          );
         }
         try {
         // The seat's inbox is registered before its command runs, in the folder the command
@@ -2414,13 +2425,6 @@ export async function executePlan(
             seat: op.seat,
             writeFiles: true,
           });
-        }
-        if (op.claudeSettingsLink !== undefined) {
-          ensureClaudeSettingsSymlink(
-            op.claudeSettingsLink.linkPath,
-            op.claudeSettingsLink.targetPath,
-            op.claudeSettingsLink.root,
-          );
         }
         if (options?.talkyCarrier !== undefined) {
           const sockPath = options.talkyCarrier.sockPath ?? defaultTalkySocket(host.home, options.talkyCarrier.env);
@@ -3808,9 +3812,10 @@ export async function executePlan(
         // warn-once runtime fallback as a fresh launch; the restore proof above still governs input.
         const launchAfter = launches.get(op.seat);
         if (launchAfter?.channel !== undefined) {
+          const linkTarget = launchAfter.claudeSettingsLink?.targetPath;
           const prepared = launchAfter.cwd === undefined
             ? { ok: false as const, reason: 'a Claude channel requires a fresh scoped workspace; restart the seat' }
-            : prepareChannelConfig({ ...launchAfter.channel, seat: op.seat, session, cwd: launchAfter.cwd });
+            : prepareChannelConfig({ ...launchAfter.channel, seat: op.seat, session, cwd: launchAfter.cwd, ...(linkTarget === undefined ? {} : { claudeSettingsTarget: linkTarget }) });
           if (!prepared.ok) noteChannelAside(op.seat, prepared.reason);
           else preparedChannels.set(op.seat, prepared);
         }
