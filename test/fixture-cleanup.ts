@@ -1,10 +1,10 @@
 // Fixture folders are removed through the platform's own trash command when it is on PATH, the
 // way every suite here has always removed them. A machine without one — the hosted CI runners
 // carry no `trash` — moves each folder into the dated runtime trash beside its parent. A path
-// outside the temporary folder and the suite's declared scratch roots is refused. Nothing is
-// unlinked.
+// outside the temporary folder and the suite's declared scratch roots is refused. A private
+// staging home made by this helper is disposed in finally, including when a later path refuses.
 import { execFileSync } from 'node:child_process';
-import { lstatSync, mkdtempSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parkInRuntimeTrash } from '../src/file/runtime-trash.ts';
@@ -80,10 +80,16 @@ export function discardFixtures(
       throw failure;
     }
   }
-  for (const path of list) {
-    if (!allowed(path, options.roots ?? [])) {
-      throw new Error(`refusing to remove ${path}: it is not inside the temporary folder ${tmpdir()} or a declared fixture root`);
+  try {
+    for (const path of list) {
+      if (!allowed(path, options.roots ?? [])) {
+        throw new Error(`refusing to remove ${path}: it is not inside the temporary folder ${tmpdir()} or a declared fixture root`);
+      }
+      parkInRuntimeTrash(path, trashHomeFor(dirname(path)), new Date());
     }
-    parkInRuntimeTrash(path, trashHomeFor(dirname(path)), new Date());
+  } finally {
+    const staged = privateTrashHome;
+    privateTrashHome = null;
+    if (staged !== null) rmSync(staged, { recursive: true, force: true });
   }
 }

@@ -1,7 +1,7 @@
 // Independent command scenes. Neutral case names keep diagnostic fixtures out of reports.
-import { afterEach, expect, test } from 'bun:test';
+import { afterAll, afterEach, expect, test } from 'bun:test';
 import { createECDH, createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -21,6 +21,10 @@ function same(left: ReturnType<typeof snap>, right: ReturnType<typeof snap>): bo
  });
 }
 const original = snap();
+const made: string[] = [];
+afterAll(() => {
+ for (const base of made) rmSync(base, { recursive: true, force: true });
+});
 afterEach(() => {
  for (const key of Reflect.ownKeys(Object.prototype)) if (!Reflect.has(original,key)) Reflect.deleteProperty(Object.prototype,key);
  Object.defineProperties(Object.prototype, original);
@@ -34,6 +38,7 @@ function disk(root: string): string {
 }
 function fixture() {
  const base=mkdtempSync(join(tmpdir(),'gpt-config-boundary-')), root=join(base,'root'), home=join(base,'home');
+ made.push(base);
  mkdirSync(join(root,'.agents'),{recursive:true}); mkdirSync(join(home,'.config','team'),{recursive:true});
  const text=`format: 1
 project: fixture

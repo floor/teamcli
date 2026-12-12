@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import { runConfig } from '../../src/commands/config.ts';
 import { runTeamImport as run } from '../../src/commands/migrate.ts';
 import { OWNER_ACTION_TTL_MS } from '../../src/client/owner-action.ts';
@@ -45,9 +45,14 @@ seats:
 
 const OWNER = { kind: 'owner' as const };
 const NOW = () => new Date('2026-10-25T12:00:00.000Z');
+const made: string[] = [];
+afterAll(() => {
+  for (const base of made) rmSync(base, { recursive: true, force: true });
+});
 
 function scene(text = TEAM): { home: string; root: string } {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-config-registry-')));
+  made.push(base);
   const home = join(base, 'home');
   const root = join(base, 'acme');
   mkdirSync(home, { recursive: true });
