@@ -28,9 +28,10 @@ const AGENT_LINE_RULES: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   { label: 'model-banner', pattern: /\b(?:Claude\s+(?:Opus|Sonnet|Haiku)|GPT-\d|DeepSeek(?:[\s-](?:V\d|R\d|Chat|Reasoner|Coder))|Gemini\s+\w|Kimi\s+K\d|Grok\s+\d)\b/iu },
 ];
 
-/** A shell folder header line (`~/...`, `/...`, or `user@host:~/...$`) — never an agent model banner. */
+/** A plain shell folder header line (`~/...`, `/...`, or `user@host:~/...$`) with no agent
+ *  status separator (`·`) — never an agent model banner. */
 function isShellFolderLine(line: string): boolean {
-  return /^(?:~(?:\/|$)|\/|[^\s@]+@[^\s:]+:(?:~|\/))/u.test(line);
+  return !line.includes(' · ') && /^(?:~(?:\/|$)|\/|[^\s@]+@[^\s:]+:(?:~|\/))/u.test(line);
 }
 
 function matchLineMarker(line: string): string | null {
