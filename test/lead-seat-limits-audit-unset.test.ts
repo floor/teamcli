@@ -1,0 +1,177 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runConfig } from '../src/commands/config.ts';
+import type { RemoveSources } from '../src/commands/remove.ts';
+import { keyOf } from '../src/store/keys.ts';
+import { gitEnv, testIo } from './helpers.ts';
+
+const NOW = new Date('2026-12-12T23:00:00Z');
+const LEAD = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: 'acme' };
+const dirs: string[] = [];
+
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+function makeScene(opts: { workerRunning?: boolean; workerBusy?: boolean } = {}) {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'lead-limits-audit-')));
+  dirs.push(base);
+  const root = join(base, 'acme');
+  const home = join(base, 'home');
+  const lobby = join(home, '.config', 'team', 'lobby');
+  mkdirSync(join(root, '.agents'), { recursive: true });
+  mkdirSync(lobby, { recursive: true, mode: 0o700 });
+  const yaml = `format: 1
+project: acme
+entity: acme-ent
+session: acme
+coordinator: lead
+operator: lead
+lobby: ${lobby}
+trust:
+  - ${lobby}
+  - ${root}
+workspace:
+  mode: shared
+seats:
+  - role: coordinator
+    name: lead
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    launch: claude --model claude-opus-5-5
+    cwd: .
+  - role: builder
+    name: worker
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    launch: claude --model claude-opus-5-5
+    cwd: .
+`;
+  writeFileSync(join(root, '.agents', 'team.yaml'), yaml);
+  const seatsState: Record<string, unknown> = {
+    lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1' },
+  };
+  if (opts.workerRunning) {
+    seatsState.worker = { stage: 'ready', pane: 'w2:p1', workspace: 'w2' };
+  }
+  writeFileSync(
+    join(root, '.agents', 'team.state.json'),
+    `${JSON.stringify({
+      format: 1,
+      sessions: { acme: { seats: seatsState, worktrees: {} } },
+    }, null, 2)}\n`,
+  );
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root, env: gitEnv(), stdio: 'ignore' });
+  keyOf(home);
+
+  const closedWorkspaces: string[] = [];
+  const agentsList = [
+    { name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: root },
+    ...(opts.workerRunning
+      ? [{ name: 'worker', agent: 'claude', pane: 'w2:p1', workspace: 'w2', status: opts.workerBusy ? 'working' : 'idle', cwd: root }]
+      : []),
+  ];
+  const removeSources: RemoveSources = {
+    home,
+    now: () => NOW,
+    sessionRunning: () => true,
+    agents: () => agentsList,
+    workspacePanes: (_s, w) => [`${w}:p1`],
+    paneText: () => '❯ ',
+    screen: () => ({ kind: opts.workerBusy ? 'working' : 'idle', text: '❯ ' } as ReturnType<RemoveSources['screen']>),
+    foreground: () => ['claude'],
+    processes: () => [{ pid: 1001, ppid: 1000, name: 'claude' }],
+    sendKey: () => true,
+    sendText: () => true,
+    closeWorkspace: (_s, w) => { closedWorkspaces.push(w); return true; },
+    killSession: () => true,
+    sleep: async () => {},
+  };
+
+  return { root, home, agentsList, removeSources, closedWorkspaces };
+}
+
+describe('launch edit audit and lead whole-seat unset through remove', () => {
+  test('lead launch change on an ordinary seat is audited with old and new launch values', async () => {
+    const { root, home } = makeScene();
+    const io = testIo(root, LEAD);
+    const code = await runConfig(
+      ['set', 'seats.worker.launch', 'claude --model claude-sonnet-5-5'],
+      io,
+      { home, now: () => NOW, agents: () => [] },
+    );
+    expect(code, io.out + io.err).toBe(0);
+    const logPath = join(root, '.agents', 'team.log');
+    expect(existsSync(logPath)).toBe(true);
+    const log = readFileSync(logPath, 'utf8');
+    expect(log).toContain('config-launch');
+    expect(log).toContain('worker');
+    expect(log).toContain('claude --model claude-opus-5-5');
+    expect(log).toContain('claude --model claude-sonnet-5-5');
+  });
+
+  test('non-launch seat edit does not write a config-launch audit line', async () => {
+    const { root, home } = makeScene();
+    const io = testIo(root, LEAD);
+    const code = await runConfig(
+      ['set', 'seats.worker.label', 'worker-renamed'],
+      io,
+      { home, now: () => NOW, agents: () => [] },
+    );
+    expect(code, io.out + io.err).toBe(0);
+    const logPath = join(root, '.agents', 'team.log');
+    const log = existsSync(logPath) ? readFileSync(logPath, 'utf8') : '';
+    expect(log).not.toContain('config-launch');
+  });
+
+  test('lead whole-seat unset on a busy running seat is refused through remove and leaves team.yaml unchanged', async () => {
+    const { root, home, agentsList, removeSources } = makeScene({ workerRunning: true, workerBusy: true });
+    const before = readFileSync(join(root, '.agents', 'team.yaml'), 'utf8');
+    const io = testIo(root, LEAD);
+    const code = await runConfig(
+      ['unset', 'seats.worker'],
+      io,
+      { home, now: () => NOW, agents: () => agentsList, remove: removeSources },
+    );
+    expect(code).not.toBe(0);
+    expect(readFileSync(join(root, '.agents', 'team.yaml'), 'utf8')).toBe(before);
+  });
+
+  test('lead whole-seat unset by numeric index also routes through remove (never bare delete)', async () => {
+    const { root, home, agentsList, removeSources } = makeScene({ workerRunning: true, workerBusy: true });
+    const before = readFileSync(join(root, '.agents', 'team.yaml'), 'utf8');
+    const io = testIo(root, LEAD);
+    const code = await runConfig(
+      ['unset', 'seats.1'],
+      io,
+      { home, now: () => NOW, agents: () => agentsList, remove: removeSources },
+    );
+    expect(code).not.toBe(0);
+    expect(readFileSync(join(root, '.agents', 'team.yaml'), 'utf8')).toBe(before);
+  });
+
+  test('lead whole-seat unset on an idle seat routes through remove stop-and-audit path', async () => {
+    const { root, home, agentsList, removeSources } = makeScene({ workerRunning: false });
+    const io = testIo(root, LEAD);
+    const code = await runConfig(
+      ['unset', 'seats.worker'],
+      io,
+      { home, now: () => NOW, agents: () => agentsList, remove: removeSources },
+    );
+    expect(code, io.out + io.err).toBe(0);
+    const after = readFileSync(join(root, '.agents', 'team.yaml'), 'utf8');
+    expect(after).not.toContain('name: worker');
+    const logPath = join(root, '.agents', 'team.log');
+    expect(existsSync(logPath)).toBe(true);
+    const log = readFileSync(logPath, 'utf8');
+    expect(log).toContain('remove');
+    expect(log).toContain('worker');
+  });
+});

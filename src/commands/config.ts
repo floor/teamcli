@@ -24,6 +24,7 @@ import { sayApply, sayConfigValue } from '../config/text.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import type { HerdrAgent } from '../herdr.ts';
 import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
+import type { RemoveSources } from './remove.ts';
 import type { RestartSources } from './restart.ts';
 import { hasJsonFlag, refuse, renderTable, ttyStyle, writeJson, writeJsonError } from '../output/index.ts';
 
@@ -119,6 +120,8 @@ export type ConfigSources = {
   editor?: (path: string) => number;
   /** Live agents reader for staffing-limit checks on lead seat edits. Absent: herdr's agentList. */
   agents?: (session: string) => HerdrAgent[] | null;
+  /** Injected for tests: remove sources used when a lead runs `config unset seats.<seat>`. */
+  remove?: RemoveSources;
   /** Injected for tests: the ssh runner for `team config set <entity>.worktrees <folder> --machine <node>`. */
   remoteRun?: RemoteMainRun;
   /** Internal: server-side `remote-main entity-config-set` enforces entity-main folder-only bounds. */
