@@ -424,14 +424,14 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       auditRule = 'leads-own-team:clear-stopped';
     }
   }
-  // A lead's whole-seat unset (`config unset seats.<seat>`) goes through `team remove`'s
-  // stop-and-audit path; it is never a bare record delete.
+  // Any non-owner whole-seat unset (`config unset seats.<seat>`) goes through `team remove`'s
+  // stop-and-audit path (including dev-mode and dev-team-bootstrap admissions); it is never a bare delete.
   if (
     verb === 'unset'
     && path.length === 2
     && path[0] === 'seats'
     && typeof path[1] === 'string'
-    && auditRule.startsWith('leads-own-team:')
+    && !isOwner(callerOf(rawIo))
   ) {
     const current = validateTeamFile(text, { home, root });
     if (current.ok) {

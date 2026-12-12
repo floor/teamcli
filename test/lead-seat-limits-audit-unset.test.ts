@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runConfig } from '../src/commands/config.ts';
 import type { RemoveSources } from '../src/commands/remove.ts';
+import { writePolicySet } from '../src/policy/index.ts';
 import { keyOf } from '../src/store/keys.ts';
 import { gitEnv, testIo } from './helpers.ts';
 
@@ -186,5 +187,39 @@ describe('launch edit audit and lead whole-seat unset through remove', () => {
     const ioUnset = testIo(root, LEAD);
     expect(await runConfig(['unset', 'seats.worker'], ioUnset, { home, now: () => NOW, agents: () => agentsList, remove: removeSources })).toBe(1);
     expect(readFileSync(yamlPath, 'utf8')).toBe(before);
+  });
+
+  test('dev-mode whole-seat unset also routes through remove (refuses busy seat, audits idle removal)', async () => {
+    const busy = makeScene({ workerRunning: true, workerBusy: true });
+    expect(writePolicySet(busy.home, {
+      level: 'entity', target: 'acme-ent', name: 'leads.authority', value: 'owner-asks',
+    }, { now: NOW }).ok).toBe(true);
+    const beforeBusy = readFileSync(join(busy.root, '.agents', 'team.yaml'), 'utf8');
+    const ioBusy = testIo(busy.root, LEAD);
+    ioBusy.env = { TEAMCLI_DEV_MODE: '1' };
+    const busyCode = await runConfig(
+      ['unset', 'seats.worker'],
+      ioBusy,
+      { home: busy.home, now: () => NOW, env: ioBusy.env, agents: () => busy.agentsList, remove: busy.removeSources },
+    );
+    expect(busyCode).not.toBe(0);
+    expect(readFileSync(join(busy.root, '.agents', 'team.yaml'), 'utf8')).toBe(beforeBusy);
+
+    const idle = makeScene({ workerRunning: false });
+    expect(writePolicySet(idle.home, {
+      level: 'entity', target: 'acme-ent', name: 'leads.authority', value: 'owner-asks',
+    }, { now: NOW }).ok).toBe(true);
+    const ioIdle = testIo(idle.root, LEAD);
+    ioIdle.env = { TEAMCLI_DEV_MODE: '1' };
+    const idleCode = await runConfig(
+      ['unset', 'seats.worker'],
+      ioIdle,
+      { home: idle.home, now: () => NOW, env: ioIdle.env, agents: () => idle.agentsList, remove: idle.removeSources },
+    );
+    expect(idleCode, ioIdle.out + ioIdle.err).toBe(0);
+    expect(readFileSync(join(idle.root, '.agents', 'team.yaml'), 'utf8')).not.toContain('name: worker');
+    const log = readFileSync(join(idle.root, '.agents', 'team.log'), 'utf8');
+    expect(log).toContain('remove');
+    expect(log).toContain('worker');
   });
 });
