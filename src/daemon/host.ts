@@ -30,6 +30,7 @@ import type { TeamFile } from '../file/types.ts';
 import { paneProcessesAsync, sessionListAsync, sessionRunningAsync, startStoppedServer, type PaneProcesses } from '../herdr.ts';
 import { bootId, dropSessionsRunning, readBootQueue, readSessionsRunning, writeBootQueue, writeSessionsRunning, type StartFacts } from './restore/boot-sessions.ts';
 import { runBootWork, type BootRunDeps } from './restore/boot-run.ts';
+import { defaultRebootRestoreDeps, runRebootRestorePass } from './restore/reboot-restore.ts';
 import { eventThresholdsInForce, DAEMON_HEARTBEAT_SECONDS } from '../policy/index.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
 import type { RestoreSweepResult } from '../launch/restore-sweep.ts';
@@ -3635,7 +3636,15 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       // A machine restart: the registered sessions that ran when it went down come back first,
       // one at a time under the load guard, and the attach watch below restores each once it
       // reads running. The running-routes record is kept current for the next restart.
-      const bootRun = bootSessionsEnabled ? runBootWork(bootDeps()) : Promise.resolve();
+      const bootRun = bootSessionsEnabled
+        ? runBootWork(bootDeps()).then(async () => {
+            if (restoreAbort.signal.aborted) return;
+            await runRebootRestorePass(defaultRebootRestoreDeps(home, {
+              log: logLine,
+              wait: (ms) => waitAbortable(ms),
+            }));
+          })
+        : Promise.resolve();
       let pendingRoutes: HostedRoute[] = [];
       const holds = new Map<string, RestoreHold & { since: string }>();
       /** Routes whose pass refused a seat on a timeout: retried once on the retry schedule. */
