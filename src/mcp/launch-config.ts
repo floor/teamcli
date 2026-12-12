@@ -761,14 +761,30 @@ function approveChannel(settings: ObjectMap): ObjectMap {
 }
 
 const OWNER_ENV = 'TEAMCLI_CHANNEL_SCOPE';
+const CARRIER_ENV_KEYS = ['TALKYAI_CARRIER', 'TALKY_SEAT', 'TALKY_TOKEN_FILE'] as const;
+const OWNED_ENV_WITH_CARRIER = [OWNER_ENV, ...CARRIER_ENV_KEYS].sort().join(',');
 
 /** Ownership lives inside the generated server entry, in its standard MCP env map. Other
  *  entries and top-level keys are never claimed. An edited or unmarked entry is a conflict. */
-export function ownedEntry(value: unknown, owner: string, seat: string, session: string): boolean {
+export function ownedEntry(
+  value: unknown,
+  owner: string,
+  seat: string,
+  session: string,
+  options?: { carrierOn?: boolean },
+): boolean {
   if (!object(value) || Object.keys(value).sort().join(',') !== 'args,command,env'
     || typeof value.command !== 'string' || !isAbsolute(value.command) || !object(value.env)
-    || Object.keys(value.env).join(',') !== OWNER_ENV || value.env[OWNER_ENV] !== owner
+    || value.env[OWNER_ENV] !== owner
     || !Array.isArray(value.args) || value.args.some((word) => typeof word !== 'string')) return false;
+  const envKeys = Object.keys(value.env).sort().join(',');
+  const envOk = envKeys === OWNER_ENV
+    || (options?.carrierOn === true
+      && envKeys === OWNED_ENV_WITH_CARRIER
+      && value.env.TALKYAI_CARRIER === '1'
+      && typeof value.env.TALKY_SEAT === 'string' && value.env.TALKY_SEAT !== ''
+      && typeof value.env.TALKY_TOKEN_FILE === 'string' && value.env.TALKY_TOKEN_FILE !== '');
+  if (!envOk) return false;
   const args = value.args as string[];
   return (args.length === 7 || args.length === 9) && isAbsolute(args[0]!) && args[1] === 'mcp' && args[2] === 'serve'
     && args[3] === '--seat' && args[4] === seat && args[5] === '--session' && args[6] === session
@@ -806,12 +822,13 @@ export function planChannelPair(input: ChannelPairScope, privateFolder = true): 
   const mcp = channelDocument(join(input.cwd, '.mcp.json'));
   const servers = mcp.value.mcpServers === undefined ? {} : mcp.value.mcpServers;
   if (!object(servers)) throw new ConfigRefusal('the channel project config has invalid mcpServers');
+  const carrierOn = isTalkyCarrierEnabled({ home: input.home, root: input.root });
   const ownerOf = (session: string) => JSON.stringify({ v: 1, team: teamIdOf(input.root), seat: input.seat, session });
   const owner = ownerOf(input.session);
   const channel = servers[CHANNEL_SERVER];
   const previous = input.previousSession;
-  if (Object.hasOwn(servers, CHANNEL_SERVER) && !ownedEntry(channel, owner, input.seat, input.session)
-    && (previous === undefined || !ownedEntry(channel, ownerOf(previous), input.seat, previous))) {
+  if (Object.hasOwn(servers, CHANNEL_SERVER) && !ownedEntry(channel, owner, input.seat, input.session, { carrierOn })
+    && (previous === undefined || !ownedEntry(channel, ownerOf(previous), input.seat, previous, { carrierOn }))) {
     throw new ConfigRefusal('the channel server name is already owned by another configuration');
   }
   // A checkout pair outlives this run: it names the stable installed entry, never a retained
@@ -822,7 +839,6 @@ export function planChannelPair(input: ChannelPairScope, privateFolder = true): 
   // server it names refuses. The server binds the seat's current claim at its own start, and a
   // claim written after that start is never adopted. A lobby pair is written by each launch.
   const epoch = privateFolder ? input.epoch : undefined;
-  const carrierOn = isTalkyCarrierEnabled({ home: input.home, root: input.root });
   const loadedForSeat = carrierOn
     ? readTeamConfig(input.root, { ...(input.home === undefined ? {} : { home: input.home }) })
     : null;
