@@ -2010,6 +2010,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
           ...(stopObs.folderDialog === undefined ? {} : { notStarted: stopObs.folderDialog }),
           // The one-row draft copied above, exactly, stands for an empty box: the copy is pasted back.
           ...(draftText === undefined || draftCopy === undefined ? {} : { savedDraft: draftText }),
+          ...(stopObs.permissionPrompt === true ? { allowPermissionPrompt: true as const } : {}),
           unasked: `team ${input.command} ${name} --abandon closes it`,
         });
       }

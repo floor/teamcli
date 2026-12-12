@@ -2188,6 +2188,10 @@ export async function executePlan(
             final(op.seat, { kind: 'left out', reason: `the team inbox was not registered: ${inbox.reason}` });
             break;
           }
+          if (inbox?.ok && inbox.note !== undefined) {
+            hold(op.seat, `${op.seat}: ${inbox.note}\n`);
+            host.log(op.seat, inbox.note);
+          }
         }
         if (!guardStart(op)) break;
         const here = place(op.seat, op.pane, op.workspace);

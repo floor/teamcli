@@ -70,6 +70,10 @@ export type GuardReads = {
   owned?(): boolean;
   /** A failed swap can hold a proven Linux Grok even before herdr recognizes the pane. */
   grok?: GrokIdentity;
+  /** When true, a seat sitting at its CLI's own tool-permission prompt (`readScreen(...).kind === 'permission'`)
+   *  may be signalled with SIGTERM/SIGKILL even when herdr reports status `blocked`. Never admits `working`
+   *  or any other dialog (trust, login, question, unknown). */
+  allowPermissionPrompt?: true;
 };
 
 /** Whether the host's word lets a seat be taken for resting: idle or done, or any word for a
@@ -125,13 +129,17 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   if (shared !== null) return shared.why;
   if (reads.panes !== undefined && seat.workspace !== undefined && agents.some((agent) => agent.workspace === seat.workspace && agent.pane !== seat.pane)) return 'its workspace holds another pane';
   const status = reads.status === undefined ? entry?.status : reads.status();
-  if (entry?.status === 'working' || entry?.status === 'blocked') return `it is no longer free (${entry.status})`;
-  if (!restingStatus(status, seat.cli) && !(grok !== undefined && (status == null || status === 'unknown'))) {
-    return `it is no longer free (${status === 'working' ? 'working' : `herdr reports ${status ?? 'no status'}`})`;
-  }
   const cwd = reads.foregroundCwd === undefined ? entry?.cwd : reads.foregroundCwd();
   const frame = reads.screen();
+  const atPermissionPrompt = reads.allowPermissionPrompt === true
+    && typeof frame === 'string'
+    && readScreen(seat.cli, frame, { cwd, home: reads.home }).kind === 'permission';
+  if (entry?.status === 'working' || (entry?.status === 'blocked' && !atPermissionPrompt)) return `it is no longer free (${entry.status})`;
+  if (!restingStatus(status, seat.cli) && !(grok !== undefined && (status == null || status === 'unknown')) && !atPermissionPrompt) {
+    return `it is no longer free (${status === 'working' ? 'working' : `herdr reports ${status ?? 'no status'}`})`;
+  }
   if (grok !== undefined && (typeof frame !== 'string' || !grokLaunchFrame(frame, grok))) return 'its screen does not match the recorded Grok launch';
+  if (atPermissionPrompt) return null;
   if (signal === 'SIGTERM' && typeof frame === 'string' && reads.noComposer?.(frame) === true) return null;
   if (signal === 'SIGTERM' && typeof frame === 'string' && reads.savedDraft?.(frame) === true && stopReading(readScreen(seat.cli, frame, { cwd, home: reads.home })).kind === 'unsent') return null;
   const proof = frameProof(seat.cli, frame, { cwd, home: reads.home });
