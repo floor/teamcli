@@ -234,7 +234,7 @@ export const realSources: DownSources = {
 /** How long `--wait` gives a working seat, in seconds. */
 export const WAIT_SECONDS = 120;
 
-export const USAGE = 'Usage: team down [--dry-run] [--wait] [--abandon] [--stop-unlaunched] [--session <name>] [--file <path>] [--json]\n       team down --client <grant-file> --key <client-key> [--team <team>] [--dry-run] [--wait] [--abandon] [--json]\n       team down --request [--reason <text>] [--dry-run] [--wait] [--json]\n       team down --approval <request-id> [--dry-run] [--wait] [--abandon] [--json]\n\nThe owner-seat form needs no owner terminal: --request records this stop (repository, team, HEAD, arguments; fifteen minutes; --reason <text> is the short reason the card shows) and sends it to the owner seat, where the owner answers on the owner page with a passkey or Touch ID; --approval <request-id> then runs it, once, as signed. A signed always rule for team-down covering this folder admits the run with no request. A seat the team marks leads, on its own pane, may run it too.\n\nThe --client form is for a client with no terminal that the owner signed a down grant for (team grant --client <id> --entity <entity> --public-key <file> --team <team> --down --request): it stops that one team at that one folder, as signed, and nothing else. It never prompts. --abandon (seats holding unsent text, unrecognised screens, or not launched by team) takes --client only on a default bundle grant (--bundle default, formerly developer), still for that one team; --file and --session never take --client. --stop-unlaunched is an explicit non-owner opt-in for an inactive test world inside the entity checkout: it closes live agents TeamCLI did not launch cleanly with SIGTERM (never typing) and names each one in --dry-run.\n\nExits 0 when the session is down or the dry-run plan is printed, 1 when the stop is refused, 2 when the invocation, team file, or herdr can\'t be read.\n';
+export const USAGE = 'Usage: team down [--dry-run] [--wait] [--abandon] [--stop-unlaunched] [--session <name>] [--file <path>] [--json]\n       team down --client <grant-file> --key <client-key> [--team <team>] [--dry-run] [--wait] [--abandon] [--json]\n       team down --request [--reason <text>] [--dry-run] [--wait] [--json]\n       team down --approval <request-id> [--dry-run] [--wait] [--abandon] [--json]\n\nThe owner-seat form needs no owner terminal: --request records this stop (repository, team, HEAD, arguments; fifteen minutes; --reason <text> is the short reason the card shows) and sends it to the owner seat, where the owner answers on the owner page with a passkey or Touch ID; --approval <request-id> then runs it, once, as signed. A signed always rule for team-down covering this folder admits the run with no request. A seat the team marks leads, on its own pane, may run it too.\n\nThe --client form is for a client with no terminal that the owner signed a down grant for (team grant --client <id> --entity <entity> --public-key <file> --team <team> --down --request): it stops that one team at that one folder, as signed, and nothing else. It never prompts. --abandon (seats holding unsent text, unrecognised screens, or not launched by team) takes --client only on a default bundle grant (--bundle default, formerly developer), still for that one team; --file and --session never take --client. --stop-unlaunched is an explicit non-owner opt-in: it closes live agents TeamCLI did not launch cleanly with SIGTERM (never typing) and names each one in --dry-run.\n\nExits 0 when the session is down or the dry-run plan is printed, 1 when the stop is refused, 2 when the invocation, team file, or herdr can\'t be read.\n';
 
 export const down: Command = (argv, io) => runDown(argv, io, realSources);
 export default down;
@@ -1172,7 +1172,29 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     }
   }
 
+  const stopUnlaunched = args.flags.has('stop-unlaunched');
+  const cliOfHerdrAgent = (kind: string | null): string => {
+    switch (kind) {
+      case 'claude': return 'claude-code';
+      case 'agy': return 'antigravity';
+      default: return kind && kind !== '-' ? kind : 'unknown';
+    }
+  };
   const seats: DownSeat[] = [];
+  const unlaunchedSeats: DownSeat[] = [];
+  const unlaunchedByName = new Map<string, DownSeat>();
+  const addUnlaunched = (agent: HerdrAgent, claim: { name: string; close: boolean } | null): void => {
+    const kind = agent.agent && agent.agent !== '-' ? agent.agent : 'unknown';
+    const seat: DownSeat = {
+      name: claim ? `${claim.name} (${agent.pane}, ${kind})` : `${agent.pane} (${kind})`,
+      cli: claim ? cliFor(claim.name) : cliOfHerdrAgent(agent.agent),
+      pane: agent.pane,
+      workspace: agent.workspace,
+      state: 'free',
+    };
+    unlaunchedSeats.push(seat);
+    unlaunchedByName.set(seat.name, seat);
+  };
   const notes: string[] = [];
   let extra = 0;
   const named = new Map<string, HerdrAgent[]>();
@@ -1190,6 +1212,8 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
           ...(humanOf.has(claim.name) ? { human: true as const } : {}),
           unnamed: true,
         });
+      } else if (stopUnlaunched) {
+        addUnlaunched(agent, claim);
       } else {
         extra++;
         if (refusals.length === 0) notes.push(leftNote(claim, agent.pane, agent.agent));
@@ -1216,8 +1240,12 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
             title: name,
           });
         } else if (claim) {
-          extra++;
-          if (refusals.length === 0) notes.push(leftNote(claim, agent.pane));
+          if (stopUnlaunched) {
+            addUnlaunched(agent, claim);
+          } else {
+            extra++;
+            if (refusals.length === 0) notes.push(leftNote(claim, agent.pane));
+          }
         } else {
           foreign.push(agent);
         }
@@ -1315,32 +1343,11 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   }
   if (json) for (const line of notes) jsonNotes.push(line);
   else for (const line of notes) io.stdout(`${line}\n`);
-  const stopUnlaunched = args.flags.has('stop-unlaunched');
   const unlaunchedLive = inactiveTestWorld
     ? agents.filter((agent) =>
       !isBareShellAgent(agent, sources, session)
       && !isTeamLaunchedAgent(agent, state?.seats ?? {}, sources, session))
     : [];
-  const cliOfHerdrAgent = (kind: string | null): string => {
-    switch (kind) {
-      case 'claude': return 'claude-code';
-      case 'agy': return 'antigravity';
-      default: return kind && kind !== '-' ? kind : 'unknown';
-    }
-  };
-  const unlaunchedSeats: DownSeat[] = inactiveTestWorld && stopUnlaunched && unlaunchedLive.length > 0
-    ? unlaunchedLive.map((agent) => {
-      const kind = agent.agent && agent.agent !== '-' ? agent.agent : 'unknown';
-      return {
-        name: `${agent.pane} (${kind})`,
-        cli: cliOfHerdrAgent(agent.agent),
-        pane: agent.pane,
-        workspace: agent.workspace,
-        state: 'free',
-      };
-    })
-    : [];
-  const unlaunchedByName = new Map(unlaunchedSeats.map((s) => [s.name, s]));
   if (inactiveTestWorld && unlaunchedLive.length > 0 && !stopUnlaunched && refusals.length === 0) {
     const listed = unlaunchedLive.map((agent) => `${agent.pane} (${agent.agent && agent.agent !== '-' ? agent.agent : 'unknown'})`).join(', ');
     refusals.push({
@@ -1351,11 +1358,11 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   const hasTeamLaunchedSeat = Object.values(state?.seats ?? {}).some((s) => s?.launched !== undefined);
   const closeUnlaunchedTestWorld = inactiveTestWorld && !hasTeamLaunchedSeat && unlaunchedLive.length === 0;
   const planSeats = unlaunchedSeats.length > 0
-    ? unlaunchedSeats
+    ? [...seats, ...unlaunchedSeats]
     : (closeUnlaunchedTestWorld || (inactiveTestWorld && unlaunchedLive.length > 0) ? [] : seats);
-  const planExtra = closeUnlaunchedTestWorld || unlaunchedSeats.length > 0
+  const planExtra = closeUnlaunchedTestWorld
     ? 0
-    : (inactiveTestWorld && unlaunchedLive.length > 0 ? unlaunchedLive.length : extra);
+    : (unlaunchedSeats.length > 0 ? extra : (inactiveTestWorld && unlaunchedLive.length > 0 ? unlaunchedLive.length : extra));
   const plan = downPlan({
     session,
     seats: planSeats,
