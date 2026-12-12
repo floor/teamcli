@@ -18,7 +18,7 @@ import type { Io } from '../io.ts';
 import { charterGate, passCharterOwner } from '../charter/check.ts';
 import { loadTeamLaunchers } from '../launch/resolve-flag.ts';
 import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
-import { checkStaffingLimits, runningSummaryOf } from '../config/staffing-limits.ts';
+import { checkStaffingLimits, recordLeadChurn, runningSummaryOf } from '../config/staffing-limits.ts';
 import { launchRefusal, readEntityModelRule } from '../launch/model-guard.ts';
 import { plainText } from '../launch/plain.ts';
 import { resolveLaunch } from '../launchers/resolve.ts';
@@ -392,8 +392,10 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   }
   const declared = team.seats.find(s => s.name === name);
   if (!declared || declared.human || declared.stopped) return fail('swap.seat', 'the target must be a declared, active agent seat');
-  // A sub-team's own lead cannot swap its orchestrator; the owner or entity coordinator may swap a non-human sub-team lead.
-  if (!owner && !lite && coordinator === null && name === team.orchestrator) return fail('swap.caller', 'only the owner swaps the orchestrator seat');
+  // A sub-team's own lead cannot swap its orchestrator or operator; the owner or entity coordinator may swap a non-human sub-team lead.
+  if (!owner && !lite && coordinator === null && (name === team.orchestrator || name === team.operator)) {
+    return fail('swap.caller', 'only the owner swaps the orchestrator or operator seat');
+  }
   // A launcher TeamCLI ships is its own recipe; its model options apply to it alone.
   const choice: ShippedChoice = {
     ...(args.values.model === undefined ? {} : { model: args.values.model }),
@@ -427,7 +429,7 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
     const liveRunning = liveAgents === null
       ? null
       : runningSummaryOf(liveAgents, team, readState(dir).sessions[team.session] ?? emptySession(), root);
-    const limitProblem = checkStaffingLimits({ home, root, team, seat: nextBase, now, running: liveRunning, isAdd: false });
+    const limitProblem = checkStaffingLimits({ home, root, team, seat: nextBase, now, running: liveRunning, isAdd: false, churnDir: dir });
     if (limitProblem !== null) return fail('swap.target', limitProblem);
   }
   const policy = launchRefusal(nextBase, rule);
@@ -470,6 +472,7 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
     if (!written.ok) return fail('swap.run-failed', written.errors.map(p => p.message).join('; '));
     const notes = ['session is not running; the next team up will launch this preset'];
     logLine(dir, 'swap', describeCaller(judged.caller), `${name}: preset ${preset}; recorded (session not running)`, now);
+    if (!owner) recordLeadChurn(dir, 'swap', describeCaller(judged.caller), name, now);
     if (json) writeJson(io, 'team.swap', { format: 1, dry_run: false, project: team.project, session: team.session, seat: name, preset,
       status: 'swapped', action_summary: `swap: ${name} to ${preset} (recorded; session not running)`, changes, fresh: true, pane: null, notes });
     else io.stdout(`swapped: ${name} to ${preset} in record (session not running; run team up to launch)\n`);
@@ -519,6 +522,7 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
     );
   }
   logLine(dir, 'swap', describeCaller(judged.caller), `${name}: preset ${preset}; fresh conversation`, now);
+  if (!owner) recordLeadChurn(dir, 'swap', describeCaller(judged.caller), name, now);
   if (json) writeJson(io, 'team.swap', { format: 1, dry_run: false, project: team.project, session: team.session, seat: name, preset,
     status: 'swapped', action_summary: `swap: ${name} to ${preset}`, changes, fresh: true, pane: result.pane, notes });
   else io.stdout(`swapped: ${name} to ${preset} in ${result.pane} (fresh conversation)\n`);

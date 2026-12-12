@@ -37,7 +37,8 @@ import { envelopeMatchesStanding } from '../approve/approval.ts';
 import { leadsAuthorityOf, leadsOwnTeamAdmits } from '../leads-authority.ts';
 import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
 import { checkStaffingLimits, runningSummaryOf } from './staffing-limits.ts';
-import { agentList, sessionState } from '../herdr.ts';
+import { agentList, paneForeground, sessionState } from '../herdr.ts';
+import { logLine } from '../log.ts';
 import { emptySession, readState } from '../state.ts';
 import { approvalStanding } from '../store/store.ts';
 import { findRoot, placedProblems, TEAM_FILE, validateWithWorkspaceMode } from '../file/load.ts';
@@ -187,7 +188,9 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     }
     if (!isOwner(caller) && !isLite({ home, root, team: current.ok ? current.team : undefined, env: rawIo.env })) {
       if (current.ok && seatEdit.edits.some((edit) =>
-        edit.seat === current.team.orchestrator || current.team.seats.some((s) => s.name === edit.seat && s.human),
+        edit.seat === current.team.orchestrator
+        || edit.seat === current.team.operator
+        || current.team.seats.some((s) => s.name === edit.seat && s.human),
       )) {
         refuse(io, json, 'config', {
           id: 'config.orchestrator',
@@ -199,7 +202,16 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       }
     }
     return writeSeatSettings(seatEdit, rawIo, json, { root, file, home, text, source: target.kind, ...(binding.kind === 'bound' ? { binding: binding.team } : {}), ...(generalGrant === undefined ? {} : { generalGrant }) }, sources,
-      (seats) => { syncAgentLaunches(home, teamIdOf(root), text, seats, root); });
+      (seats) => {
+        auditLaunchChanges(join(root, '.agents'), text, seats, {
+          home,
+          root,
+          caller,
+          rule: isOwner(caller) ? 'owner' : 'seat-settings',
+          now: sources.now?.() ?? new Date(),
+        });
+        syncAgentLaunches(home, teamIdOf(root), text, seats, root);
+      });
   }
   const where = target.kind === 'registry' ? "the registry's record" : TEAM_FILE;
   // A reserved name is refused only where the path addresses it as a key the record does not
@@ -412,6 +424,35 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       auditRule = 'leads-own-team:clear-stopped';
     }
   }
+  // Any non-owner whole-seat unset (`config unset seats.<seat>`) goes through `team remove`'s
+  // stop-and-audit path (including dev-mode and dev-team-bootstrap admissions); it is never a bare delete.
+  if (
+    verb === 'unset'
+    && path.length === 2
+    && path[0] === 'seats'
+    && typeof path[1] === 'string'
+    && !isOwner(callerOf(rawIo))
+  ) {
+    const current = validateTeamFile(text, { home, root });
+    if (current.ok) {
+      const idx = resolveNamedListIndex(current.team.seats, path[1]);
+      if (idx >= 0) {
+        const targetSeat = current.team.seats[idx]!;
+        const [{ runRemove }, { realSources: downSources }] = await Promise.all([
+          import('../commands/remove.ts'),
+          import('../commands/down.ts'),
+        ]);
+        const removeSources = sources.remove ?? {
+          ...downSources,
+          foreground: paneForeground,
+          home,
+          ...(sources.now !== undefined ? { now: sources.now } : {}),
+          ...(sources.agents !== undefined ? { agents: sources.agents, sessionRunning: () => true } : {}),
+        };
+        return await runRemove([targetSeat.name, ...(json ? ['--json'] : [])], rawIo, removeSources);
+      }
+    }
+  }
   let next: string;
   let kept: string | null = null;
   // Whether the change was made line by line, keeping the record's comments. An `edit` keeps
@@ -591,7 +632,8 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     if (newEffortProblem) return { policyRefused: newEffortProblem };
     if (auditRule.startsWith('leads-own-team:') && namesAfter.ok) {
       if (path[0] === 'seats' && typeof path[1] === 'string') {
-        const editedSeat = namesAfter.team.seats.find((seat) => seat.name === path[1]);
+        const editedIdx = resolveNamedListIndex(namesAfter.team.seats, path[1]);
+        const editedSeat = editedIdx >= 0 ? namesAfter.team.seats[editedIdx] : undefined;
         if (editedSeat !== undefined) {
           const liveAgents = sources.agents !== undefined
             ? sources.agents(namesAfter.team.session)
@@ -694,6 +736,16 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   if (liftAudit !== null) liftAudit();
   if (kept !== null) rmSync(resolve(kept, '..'), { recursive: true, force: true });
   const checked = validateTeamFile(next, { home, root });
+  // Audit every launch change (ordinary seats or whole-seat edits) with both old and new values.
+  if (checked.ok) {
+    auditLaunchChanges(join(root, '.agents'), text, checked.team.seats, {
+      home,
+      root,
+      caller: auditCaller ?? callerOf(rawIo),
+      rule: auditRule,
+      now: sources.now?.() ?? new Date(),
+    });
+  }
   // A seat whose launch line this edit changed: its agent record's launch recipe follows, so the
   // next up or restart runs the line the team now declares, not the one the record kept.
   const synced = checked.ok ? syncAgentLaunches(home, teamIdOf(root), text, checked.team.seats, root) : [];
@@ -717,6 +769,31 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   }
   // exit: config.written
   return 0;
+}
+
+/** Writes one `config-launch` audit line per seat whose `launch` changed, recording both old and new values. */
+function auditLaunchChanges(
+  dir: string,
+  oldText: string,
+  seats: ReadonlyArray<{ name: string; launch: string }>,
+  opts: { home: string; root: string; caller: Caller; rule: string; now: Date },
+): void {
+  const before = new Map<string, string>();
+  try {
+    const old = validateTeamFile(oldText, { home: opts.home, root: opts.root });
+    if (old.ok) for (const seat of old.team.seats) before.set(seat.name, seat.launch);
+  } catch {}
+  for (const seat of seats) {
+    const prev = before.get(seat.name);
+    if (prev === seat.launch) continue;
+    logLine(
+      dir,
+      'config-launch',
+      `${describeCaller(opts.caller)} [${opts.rule}]`,
+      `${seat.name} old=${JSON.stringify(prev ?? null)} new=${JSON.stringify(seat.launch)}`,
+      opts.now,
+    );
+  }
 }
 
 /** The seats whose `launch` differs between the old record text and the new seats, with an agent
@@ -850,7 +927,7 @@ const OWNER_RESERVED_SEAT_FIELDS: ReadonlySet<string> = new Set([
  *    stay reserved). */
 export function isOwnerReservedConfigPath(
   path: RecordPath,
-  team: { orchestrator: string; seats: readonly { name: string; human?: boolean }[] },
+  team: { orchestrator: string; operator?: string; seats: readonly { name: string; human?: boolean }[] },
 ): boolean {
   if (path.length === 0) return true;
   const top = String(path[0]);
@@ -862,10 +939,12 @@ export function isOwnerReservedConfigPath(
     if (idx >= 0) {
       const targetSeat = team.seats[idx]!;
       if (targetSeat.name === team.orchestrator) return true;
+      if (team.operator !== undefined && targetSeat.name === team.operator) return true;
       if (targetSeat.human === true) return true;
     } else {
       if (/^\d+$/.test(path[1])) return true;
       if (path[1] === team.orchestrator) return true;
+      if (team.operator !== undefined && path[1] === team.operator) return true;
     }
     if (typeof path[2] === 'string' && OWNER_RESERVED_SEAT_FIELDS.has(path[2])) return true;
   }
@@ -873,7 +952,7 @@ export function isOwnerReservedConfigPath(
 }
 
 const OWNER_RESERVED_SEAT_ROLES: ReadonlySet<string> = new Set([
-  'orchestrator', 'coordinator',
+  'orchestrator', 'coordinator', 'operator',
 ]);
 
 /** Whether a whole-seat `config set seats.<seat> <block>` payload carries any owner-reserved

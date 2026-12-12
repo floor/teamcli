@@ -16,7 +16,7 @@ import { auditClientRefusal, authorizeClientRun, clientFormProblem, clientRoster
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
 import { editedRecordText, withValue } from '../config/team-record.ts';
 import { declarationModelId } from '../config/seat-limits.ts';
-import { checkStaffingLimits, isTemporaryEndMet, runningSummaryOf } from '../config/staffing-limits.ts';
+import { checkStaffingLimits, isTemporaryEndMet, recordLeadChurn, runningSummaryOf } from '../config/staffing-limits.ts';
 import { approvedFingerprints, budgetsInForceOf, ceilingsOf, envelopeMatchesStanding, notInForce, recordNamedSeatDigestsOf, recordSeatDigestOf } from '../approve/approval.ts';
 import { fingerprints } from '../approve/fingerprint.ts';
 import { readArgs } from '../args.ts';
@@ -409,8 +409,8 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     refuse(io, json, 'add', { id: 'add.invocation', message: '--model, --version, --vendor and --effort apply to --preset, not --recipe', repair: null });
     return 2;
   }
-  if (args.values.role !== undefined && ['orchestrator', 'coordinator', 'owner', 'lead', 'human'].includes(args.values.role.trim().toLowerCase())) {
-    refuse(io, json, 'add', { id: 'add.invocation', message: `invalid --role ${JSON.stringify(args.values.role)}: lead staffing cannot add an orchestrator or human role`, repair: null });
+  if (args.values.role !== undefined && ['orchestrator', 'coordinator', 'operator', 'owner', 'lead', 'human'].includes(args.values.role.trim().toLowerCase())) {
+    refuse(io, json, 'add', { id: 'add.invocation', message: `invalid --role ${JSON.stringify(args.values.role)}: lead staffing cannot add an orchestrator, operator, or human role`, repair: null });
     return 2;
   }
   if (args.values.access !== undefined && args.values.access !== 'read' && args.values.access !== 'write') {
@@ -525,14 +525,8 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     }
     return ownerFlagRefused(fileFlag !== undefined, flagRefusal);
   }
-  // An override to an existing declaration keeps the owner-only gate. A new copy can use
-  // the lead's admission after its proposed settings have been checked.
-  if (!temporary && !declaredCopy && !presetOrRecipeAdd && clientRun === null && !args.flags.has('request') && (args.values.model !== undefined || args.values.effort !== undefined)) {
-    const walked = flagWalk ?? walkCaller(io);
-    if (!isOwner(walked) && detachedRefusal(walked) === undefined && !isLite({ home: sources.home, root: io.cwd, env: io.env })) {
-      return overrideOwnerRefused();
-    }
-  }
+  // A placed lead may pass --model / --effort on a declared non-reserved seat subject to
+  // owner-signed staffing limits checked after the team file is loaded.
 
   // The owner-seat door (src/client/owner-action-step.ts) runs after the owner-only flags above.
   // `--request` asks the owner seat after every validation gate below has passed, so a command
@@ -922,7 +916,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       : args.values.recipe !== undefined
         ? recipeAddedSeat(asked, args.values, original, team, sources.home, sources.fs, place, root)
         : args.values.like !== undefined
-          ? copiedSeat(asked, args.values.like, original, team, sources.home, sources.fs, place, root)
+          ? copiedSeat(asked, args.values.like, original, team, sources.home, sources.fs, place, root, args.values.role)
           : declaredSeat(asked, original, team, sources.home, sources.fs, place, root);
   if ('error' in built) {
     // The builder names the row its refusal is (`add.no-seat`, `add.until`, `add.branch-missing`,
@@ -1028,7 +1022,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     if (!admitted && built.copiedFrom !== undefined && standing.kind === 'verified') {
       const beside = fingerprints(team).seats[built.copiedFrom];
       const held = approvedFingerprints(standing.record, sources.home).seats[built.copiedFrom];
-      admitted = held !== undefined && held === beside && copySeat(original, built.copiedFrom, built.name) === built.edited;
+      admitted = held !== undefined && held === beside && copySeat(original, built.copiedFrom, built.name, built.seat.role) === built.edited;
     }
     if (!admitted) {
       refuse(io, json, 'add', { id: 'add.delegate-edit', message: ADD_DELEGATE_EDIT.text, repair: null });
@@ -1052,9 +1046,16 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     const active = readTeamConfig(root, { home: sources.home });
     return active.ok && active.path === path && active.source === loaded.source;
   };
+  const seatReservedForOwner = built.seat.name === team.orchestrator
+    || built.seat.name === team.operator
+    || built.seat.human === true
+    || built.seat.role === 'orchestrator'
+    || built.seat.role === 'coordinator'
+    || built.seat.role === 'operator';
   const leadCopy = (declaredCopy || presetOrRecipeAdd) && ownTeam && ownTeam.role === 'lead' && io.general === undefined;
+  const leadOverride = !temporary && overrides && !seatReservedForOwner && Boolean(ownTeam && ownTeam.role === 'lead' && io.general === undefined);
   const ownerAnswered = seatStep.kind === 'admitted' && seatStep.admission.via === 'owner-seat';
-  if (!temporary && overrides && !ownerRun && !ownerAnswered && !requesting && !leadCopy && !lite) {
+  if (!temporary && overrides && !ownerRun && !ownerAnswered && !requesting && !leadCopy && !leadOverride && !lite) {
     return overrideOwnerRefused();
   }
   const resolvedModel = !presetOrRecipeAdd && args.values.model !== undefined
@@ -1137,6 +1138,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       home: sources.home, root, team, seat: built.seat,
       now: sources.now(), projectId: projectIdOfTeam(sources.home, team, root),
       running: liveRunning, isAdd: true, temporary: Boolean(built.temporary),
+      churnDir: dir,
     });
   };
   const refuseCopyLimit = (message: string): number => {
@@ -1147,7 +1149,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     });
     return 1; // exit: add.override-owner
   };
-  const checkCopyLimits = (declaredCopy || presetOrRecipeAdd) && !ownerRun && !ownerAnswered;
+  const checkCopyLimits = (declaredCopy || presetOrRecipeAdd || (leadOverride && !lite)) && !ownerRun && !ownerAnswered;
   const copyLimit = checkCopyLimits ? copyPolicyProblem() : null;
   if (copyLimit !== null && !requesting) return refuseCopyLimit(copyLimit);
 
@@ -1793,6 +1795,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     if (recordOnlyNotUp) {
       const who = clientText ?? describeCaller(caller);
       logLine(dir, 'add', who, `${built.name}: recorded in ${place} (session not running)`, sources.now());
+      if (!ownerRun && !ownerAnswered) recordLeadChurn(dir, 'add', who, built.name, sources.now());
       if (json) {
         writeJson(io, 'team.add', {
           format: 1,
@@ -1942,6 +1945,9 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     }
     if (launched && built.temporary) {
       recordLedger(storePath(team.project, root, sources.home), [built.seat]);
+    }
+    if (launched && !ownerRun && !ownerAnswered) {
+      recordLeadChurn(dir, 'add', who, built.name, sources.now());
     }
     // The new seat sits at the sidebar's end: the automatic order pass runs detached when
     // the tail is idle, or the answer carries its one hint line. Off under the sidebar
@@ -2133,7 +2139,7 @@ function resolveCrossTeamLike(
 }
 
 function copiedSeat(
-  name: string, like: string, current: string, team: TeamFile, home: string, fs: FsReader | undefined, place: string, root?: string,
+  name: string, like: string, current: string, team: TeamFile, home: string, fs: FsReader | undefined, place: string, root?: string, explicitRole?: string,
 ): Built | BuildRefusal {
   if (team.seats.some((item) => item.name === name)) {
     return { id: 'add.like-exists', error: `${place} already declares ${JSON.stringify(name)}; --like adds a copy under a new name` };
@@ -2142,9 +2148,11 @@ function copiedSeat(
     const resolved = resolveCrossTeamLike(like, team, home);
     if ('error' in resolved) return resolved;
     const { template } = resolved;
-    const role = template.role && template.role !== 'orchestrator' && template.role !== 'coordinator' && template.role !== 'operator'
-      ? template.role
-      : defaultRoleForName(name);
+    const role = explicitRole !== undefined && explicitRole.trim() !== ''
+      ? explicitRole.trim()
+      : template.role && template.role !== 'orchestrator' && template.role !== 'coordinator' && template.role !== 'operator'
+        ? template.role
+        : defaultRoleForName(name);
     const launch = template.cli === 'claude-code' ? withoutChannel(template.launch) : template.launch;
     const dummySeat = {
       name,
@@ -2179,8 +2187,8 @@ function copiedSeat(
     const copied = again.ok ? again.team.seats.find((item) => item.name === name) : undefined;
     return {
       name,
-      seat: copied ? { ...copied, stopped: false }
-        : { ...dummySeat, cwd: folder.cwd, cwdDefaulted: undefined, cwdOutside: undefined, stopped: false },
+      seat: copied ? { ...copied, nickname: undefined, stopped: false }
+        : { ...dummySeat, nickname: undefined, cwd: folder.cwd, cwdDefaulted: undefined, cwdOutside: undefined, stopped: false },
       edited,
       copiedFrom: like,
       temporary: undefined,
@@ -2192,7 +2200,8 @@ function copiedSeat(
   if (source.human) return { id: 'add.human', error: `${like} is a human's pane: nothing is typed into it or launched over it; left as it is` };
   const template = copyTemplate(team, source);
   if ('error' in template) return template;
-  const edited = copySeat(current, template.name, name);
+  const role = defaultRoleForName(name, explicitRole);
+  const edited = copySeat(current, template.name, name, role);
   if (edited === current || !hasSeat(edited, name)) {
     return { id: 'add.not-restored', error: `couldn't copy ${template.name} into ${place} as ${name}` };
   }
@@ -2201,8 +2210,8 @@ function copiedSeat(
   const copied = again.ok ? again.team.seats.find((item) => item.name === name) : undefined;
   return {
     name,
-    seat: copied ? { ...copied, stopped: false }
-      : { ...template, name, label: name, nickname: undefined, cwd: '.', cwdDefaulted: undefined, cwdOutside: undefined, stopped: false },
+    seat: copied ? { ...copied, role, nickname: undefined, stopped: false }
+      : { ...template, role, name, label: name, nickname: undefined, cwd: '.', cwdDefaulted: undefined, cwdOutside: undefined, stopped: false },
     edited,
     copiedFrom: template.name,
     temporary: undefined,
@@ -2214,6 +2223,10 @@ function defaultRoleForName(name: string, explicit?: string): string {
   const lower = name.toLowerCase();
   if (lower.startsWith('reviewer')) return 'reviewer';
   if (lower.startsWith('tester')) return 'tester';
+  if (lower.startsWith('architect')) return 'architect';
+  if (lower.startsWith('researcher')) return 'researcher';
+  if (lower.startsWith('implementer')) return 'implementer';
+  if (lower.startsWith('writer')) return 'writer';
   return 'builder';
 }
 
@@ -2538,12 +2551,17 @@ function temporarySeat(
   if (task && !worktree) return { id: 'add.worktree-missing', error: `no worktree named ${JSON.stringify(task)} is recorded` };
   if (worktree?.setup === 'failed') return { id: 'add.worktree-failed', error: `worktree ${task} has a failed setup; team worktree remove ${task}` };
   const name = temporaryName(like.name, approved, state, agents, seatNumberingInForce({ home, root, team: approved, now }));
+  const tempRole = values.role !== undefined && values.role.trim() !== ''
+    ? values.role.trim()
+    : like.role && like.role !== 'orchestrator' && like.role !== 'coordinator' && like.role !== 'operator'
+      ? like.role
+      : defaultRoleForName(name);
   return {
     name,
     edited: current,
     // A temporary seat is not declared and starts without this team's channel.
     seat: {
-      ...like, name, label: name, cwd: worktree?.path ?? '.', cwdDefaulted: undefined, cwdOutside: undefined, stopped: false,
+      ...like, name, role: tempRole, label: name, nickname: undefined, cwd: worktree?.path ?? '.', cwdDefaulted: undefined, cwdOutside: undefined, stopped: false,
       channelOff: true,
       launch: like.cli === 'claude-code' ? withoutChannel(like.launch) : like.launch,
     },

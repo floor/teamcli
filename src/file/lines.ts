@@ -217,7 +217,7 @@ export function takeOut(text: string, name: string): string {
  * It sits directly under the source's last field, so the source's trailing blank
  * lines and comments stay where they were and `takeOut(text, toName)` gives back `text`.
  */
-export function copySeat(text: string, fromName: string, toName: string): string {
+export function copySeat(text: string, fromName: string, toName: string, role?: string): string {
   const ready = prepared(text, fromName);
   if (!ready) return text;
   const lines = body(ready.text, ready.block);
@@ -230,9 +230,16 @@ export function copySeat(text: string, fromName: string, toName: string): string
     }
     if (/^\s*(?:-\s+)?name:/.test(line)) return [setValue(line, toName)];
     if (/^\s*(?:-\s+)?label:/.test(line)) return [setValue(line, toName)];
+    if (role !== undefined && /^\s*(?:-\s+)?role:/.test(line)) return [setValue(line, role)];
     if (/^\s*stopped:\s*(?:true|yes)\s*(?:#.*)?$/.test(line)) return [];
     return [line];
   });
+  if (role !== undefined && !copied.some((line) => /^\s*(?:-\s+)?role:/.test(line))) {
+    const nested = copied.find((line) => /^\s+[A-Za-z0-9_-]+:/.test(line));
+    const pad = ' '.repeat(nested ? indent(nested) : indent(copied[0] ?? '') + 2);
+    const at = copied.findIndex((line) => /^\s*(?:-\s+)?name:/.test(line));
+    copied.splice(at + 1, 0, `${pad}role: ${yamlWord(role)}`);
+  }
   if (!copied.some((line) => /^\s*(?:-\s+)?label:/.test(line))) {
     const nested = copied.find((line) => /^\s+[A-Za-z0-9_-]+:/.test(line));
     const pad = ' '.repeat(nested ? indent(nested) : indent(copied[0] ?? '') + 2);

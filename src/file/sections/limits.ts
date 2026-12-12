@@ -22,14 +22,16 @@ export const limits: Section = {
       seats: { type: 'integer', minimum: 1 },
       temporary: { type: 'integer', minimum: 0 },
       vendors: { type: 'object', additionalProperties: { type: 'integer', minimum: 0 } },
+      churn_per_hour: { type: 'integer', minimum: 1 },
     },
     $comment: 'seats defaults to the declared seats plus temporary',
   },
 };
 
 function readLimits(entry: YamlEntry | undefined, check: Check, declared: number): TeamFile['limits'] {
-  const fields = check.fields(entry?.value, 'limits', ['seats', 'temporary', 'vendors']);
+  const fields = check.fields(entry?.value, 'limits', ['seats', 'temporary', 'vendors', 'churn_per_hour']);
   const temporary = check.whole(fields.get('temporary'), 'limits.temporary', 0) ?? 2;
+  const churnPerHour = check.whole(fields.get('churn_per_hour'), 'limits.churn_per_hour', 1);
   const vendors: Record<string, number> = {};
   const vendorsEntry = fields.get('vendors');
   if (vendorsEntry) {
@@ -46,5 +48,6 @@ function readLimits(entry: YamlEntry | undefined, check: Check, declared: number
     seats: check.whole(fields.get('seats'), 'limits.seats', 1) ?? declared + temporary,
     temporary,
     vendors,
+    ...(churnPerHour !== undefined ? { churn_per_hour: churnPerHour } : {}),
   };
 }
