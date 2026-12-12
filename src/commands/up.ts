@@ -4322,6 +4322,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     const covered = seats.every((seat) => seat.launcher === undefined || isShippedLauncher(seat.launcher)) ? null : launcherCoverRefusal(
       root,
       standing.kind === 'verified' ? standing.record.approval.fingerprints.sections : undefined,
+      { home: sources.home, root, env: io.env, team },
     );
     if (covered !== null) refusals.push({ id: 'up.launcher-cover', message: covered });
     for (const seat of seats) {

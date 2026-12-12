@@ -6,6 +6,7 @@ import { closeSync, constants, lstatSync, readdirSync, readFileSync } from 'node
 import { openSync } from '../host/guarded-fs.ts';
 import { join } from 'node:path';
 import { canonical } from '../approve/fingerprint.ts';
+import { isLite, noteLiteOnce, type LiteContext } from '../lite.ts';
 
 export const LAUNCHER_UNAPPROVED =
   'the launcher files are not in the approval; re-sign the team file before --resolve-launch';
@@ -41,17 +42,37 @@ export function readLauncherCover(root: string): LauncherCover {
   return { ok: true, present: true, digest: digestOf(files) };
 }
 
+export type LauncherCoverDecision =
+  | { allowed: true; ruleId: 'approved' | 'lite' }
+  | { allowed: false; message: string };
+
+/** Evaluates the launcher-cover approval gate, admitting with `ruleId: 'lite'` under lite mode
+ *  while still refusing non-regular/symlink launcher files. */
+export function launcherCoverDecision(
+  root: string,
+  sections: Record<string, string> | undefined,
+  liteCtx?: LiteContext,
+): LauncherCoverDecision {
+  const cover = readLauncherCover(root);
+  if (!cover.ok) return { allowed: false, message: cover.message };
+  if (liteCtx !== undefined && isLite(liteCtx)) {
+    noteLiteOnce(liteCtx);
+    return { allowed: true, ruleId: 'lite' };
+  }
+  const approved = sections?.launchers;
+  if (approved === undefined) return { allowed: false, message: LAUNCHER_UNAPPROVED };
+  if (!cover.present || approved !== cover.digest) return { allowed: false, message: LAUNCHER_CHANGED };
+  return { allowed: true, ruleId: 'approved' };
+}
+
 /** The line a flag-on launch refuses on, or null when the stored digest is the live bytes. */
 export function launcherCoverRefusal(
   root: string,
   sections: Record<string, string> | undefined,
+  liteCtx?: LiteContext,
 ): string | null {
-  const cover = readLauncherCover(root);
-  if (!cover.ok) return cover.message;
-  const approved = sections?.launchers;
-  if (approved === undefined) return LAUNCHER_UNAPPROVED;
-  if (!cover.present || approved !== cover.digest) return LAUNCHER_CHANGED;
-  return null;
+  const decision = launcherCoverDecision(root, sections, liteCtx);
+  return decision.allowed ? null : decision.message;
 }
 
 /** The approval the owner is signing, with the launcher digest added when the directory

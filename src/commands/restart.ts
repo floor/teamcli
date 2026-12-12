@@ -1533,6 +1533,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const covered = launcherCoverRefusal(
       root,
       standing.kind === 'verified' ? standing.record.approval.fingerprints.sections : undefined,
+      { home, root, env: out.env, team },
     );
     if (covered !== null) return { kind: 'not-ready', message: covered };
   }
