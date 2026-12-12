@@ -61,6 +61,37 @@ Grok, Cursor and Muse use restart for effort changes.
     team config unset <path>
     team config edit
 
+A version correction may need its display corrected in the same write. Set both fields for
+one named seat together; validation sees the final pair, while its model and launch line stay
+as written:
+
+```sh
+team config set seats.reviewer.version=6 'seats.reviewer.display=GPT Astra 6' --dry-run
+team config set seats.reviewer.version=6 'seats.reviewer.display=GPT Astra 6'
+team config get seats.reviewer
+```
+
+The same pair can be read with `team config set --from changes.yaml`, optionally with
+`--dry-run`. Use dotted paths or a nested map of seat names:
+
+```yaml
+seats.reviewer.version: "6"
+seats.reviewer.display: GPT Astra 6
+```
+
+```yaml
+seats:
+  reviewer:
+    version: "6"
+    display: GPT Astra 6
+```
+
+An invalid pair writes nothing. Versions are identifiers: numeric-looking input keeps every
+digit, including `4.10`, and is stored as quoted text. Duplicate fields, different seats and
+unrelated fields in the same pair are refused. This is a direct set through the existing
+owner, grant or own-team lead admission; it takes no `--request`, `--approval`, `--when-idle`
+or `--live`. Use the separate model/version form for a checked launch-model change.
+
 `<path>` is dotted keys into the record. Under a list, a segment names the item by its `name`, or
 by its index: `project`, `watch.unread_after`, `seats.lead.model`, `seats.0.cli`. A `set` at the
 index one past the last item appends (`rules.<length>`); an index further on is refused. A

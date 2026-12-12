@@ -56,6 +56,7 @@ import type { ConfigSources } from '../commands/config.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { effortInput, launchEffortWord, planSeatEffort, seatEffortPolicyProblem, writeSeatSettings } from './seat-effort.ts';
 import { modelInput } from './seat-model.ts';
+import { versionDisplayInput } from './seat-version-display.ts';
 import { modelCatalogueFor, readModelCatalogue } from './model-catalogue.ts';
 import { loadAndResolvePolicyChain } from '../policy/sources.ts';
 import { checkBootstrapRecord, teamBootstrapOf } from './team-bootstrap.ts';
@@ -102,23 +103,31 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
   const args = readArgs(argv, ['approval', 'general', 'key', 'reason', 'from'], ['json', 'request', 'dry-run', 'when-idle', 'live']);
-  const [verb, rawPath, rawValue, extra] = args.rest;
+  const [verb, pathWord, rawValue, extra] = args.rest;
   const usage = (await import('../commands/config.ts')).USAGE;
   const dry = args.flags.has('dry-run');
   const idle = args.flags.has('when-idle');
   const live = args.flags.has('live');
-  const seatEdit = args.error === undefined
+  const identity = args.error === undefined ? versionDisplayInput(args.rest, args.values.from, io.cwd) : null;
+  if (typeof identity === 'string') return usageRefused(io, json, identity, usage);
+  const rawPath = identity?.edits[0]?.path.join('.') ?? pathWord;
+  const reportPath = identity === null ? rawPath : identity.edits.map(edit => edit.path.join('.')).join(', ');
+  if (identity !== null && (args.flags.has('request') || args.values.approval !== undefined || args.values.reason !== undefined)) {
+    return usageRefused(io, json, 'paired version/display settings take a direct set by an admitted caller', usage);
+  }
+  const seatEdit = args.error === undefined && identity === null
     ? modelInput(args.rest, dry, idle) ?? effortInput(args.rest, args.values.from, dry, idle, io.cwd, live) : null;
   if (typeof seatEdit === 'string') return usageRefused(io, json, seatEdit, usage);
   if (live && (idle || seatEdit?.kind !== 'effort')) return usageRefused(io, json, '--live takes only seat effort and cannot be combined with --when-idle', usage);
   if (seatEdit !== null && (args.flags.has('request') || args.values.approval !== undefined || args.values.reason !== undefined || (seatEdit.kind === 'model' && args.values.from !== undefined))) {
     return usageRefused(io, json, `seat ${seatEdit.kind} takes a direct set by an admitted caller`, usage);
   }
-  if (seatEdit === null && dry) return usageRefused(io, json, '--dry-run takes seat model and version assignments or seat effort settings', usage);
+  if (identity !== null && idle) return usageRefused(io, json, '--when-idle takes seat model or effort settings, not a version/display correction', usage);
+  if (seatEdit === null && identity === null && dry) return usageRefused(io, json, '--dry-run takes seat model and version assignments, a version/display pair, or seat effort settings', usage);
   const wants = verb === 'edit' ? 0 : verb === 'set' ? 2 : 1;
   const given = args.rest.length - 1;
   let why: string | null = args.error ?? null;
-  if (seatEdit === null && why === null && given !== wants) {
+  if (seatEdit === null && identity === null && why === null && given !== wants) {
     why = given > wants ? `unexpected "${args.rest[wants + 1] ?? extra}"` : verb === 'set' && given === 1 ? 'a value is required: team config set <path> <value>' : 'a path is required';
   }
   if (why === null && (args.flags.has('request') || args.values.approval !== undefined) && verb !== 'set' && verb !== 'unset') {
@@ -126,7 +135,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   }
   if (why === null && (args.values.general !== undefined) !== (args.values.key !== undefined)) why = '--general and --key go together';
   if (why === null && args.values.general !== undefined && verb !== 'set' && verb !== 'unset') why = '--general takes set or unset';
-  const path = seatEdit === null && why === null && rawPath !== undefined ? parsePath(rawPath) : [];
+  const path = identity?.edits[0]?.path ?? (seatEdit === null && why === null && rawPath !== undefined ? parsePath(rawPath) : []);
   if (why === null && typeof path === 'string') why = path;
   if (why !== null || typeof path === 'string') return usageRefused(io, json, why ?? 'invalid path', usage);
   const home = sources.home ?? homedir();
@@ -430,25 +439,26 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     } catch (error) {
       return unreadable(io, json, `${where} cannot be read: ${unreadableReason(error)}`);
     }
-    const value: YamlValue | undefined = verb === 'set' ? parseValue(rawValue as string) : undefined;
-    const changed = withValue(record, path, value);
-    if (!changed.ok) {
-      refuse(io, json, 'config', { id: 'config.path', message: `${rawPath}: ${changed.why}; nothing was written`, repair: null });
-      // exit: config.path
-      return 1;
-    }
-    if (!changed.changed) {
-      next = text;
-    } else {
-      const edited = editedRecordText(text, path, value, changed.root);
+    const edits = identity?.edits ?? [{ path, value: verb === 'set' ? parseValue(rawValue as string) : undefined }];
+    next = text;
+    for (const edit of edits) {
+      const changed = withValue(record, edit.path, edit.value);
+      if (!changed.ok) {
+        refuse(io, json, 'config', { id: 'config.path', message: `${edit.path.join('.')}: ${changed.why}; nothing was written`, repair: null });
+        // exit: config.path
+        return 1;
+      }
+      if (!changed.changed) continue;
+      const edited = editedRecordText(next, edit.path, edit.value, changed.root);
       next = edited.text;
-      commentsKept = edited.kept;
+      record = changed.root;
+      commentsKept = commentsKept && edited.kept;
       // A set on one of a seat's two names writes the other in the same edit, so the label's
       // persona and the record's nickname cannot be left apart by a config write.
-      const paired = syncSeatNames(next, path, changed.root, home, root);
+      const paired = syncSeatNames(next, edit.path, changed.root, home, root);
       next = paired.text;
       commentsKept = commentsKept && paired.kept;
-      pairedNames = paired.changed;
+      pairedNames.push(...paired.changed);
     }
   }
   const workspaceProblems = (): string | null => {
@@ -465,7 +475,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     }
   }
   if (next === text) {
-    if (json) writeJson(io, 'team.config-edit', { format: 1, verb, path: rawPath ?? null, changed: false, source: target.kind, comments_kept: true });
+    if (json) writeJson(io, 'team.config-edit', { format: 1, verb, path: rawPath ?? null, changed: false, source: target.kind, comments_kept: true, ...(identity === null ? {} : { dry_run: dry }) });
     else io.stdout(`nothing changed in ${where}\n`);
     // exit: config.unchanged
     return 0;
@@ -535,10 +545,14 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   }
   // A setup plan must pass this same owner/charter door before another surface writes.
   // Validation above is the write's preflight; the actual writer still validates again.
-  if (sources.planOnly) {
+  if (sources.planOnly || (identity !== null && dry)) {
     if (!namesAfter.ok) {
       refuse(io, json, 'config', { id: 'config.invalid', message: `the change does not validate, and nothing was written: ${namesAfter.errors.map((p) => (p.line ? `line ${p.line}: ` : '') + p.message).join('; ')}`, repair: null });
       return 1; // exit: config.plan-invalid
+    }
+    if (identity !== null && dry) {
+      if (json) writeJson(io, 'team.config-edit', { format: 1, verb, path: `seats.${path[1]}`, changed: true, source: target.kind, comments_kept: commentsKept, dry_run: true });
+      else io.stdout(`would set ${reportPath} in ${where}; validated\ndry run: nothing was written\n`);
     }
     return 0; // exit: config.planned
   }
@@ -697,7 +711,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   if (json) {
     writeJson(io, 'team.config-edit', { format: 1, verb, path: rawPath ?? null, changed: true, source: wrote.target, comments_kept: commentsKept });
   } else {
-    io.stdout(`${verb === 'edit' ? 'edited' : verb === 'set' ? `set ${rawPath}` : `unset ${rawPath}`} in ${where}; validated\n`);
+    io.stdout(`${verb === 'edit' ? 'edited' : verb === 'set' ? `set ${reportPath}` : `unset ${rawPath}`} in ${where}; validated\n`);
   }
   // exit: config.written
   return 0;

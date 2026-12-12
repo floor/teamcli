@@ -67,6 +67,8 @@ leaves.
 A seat effort path is seats.<seat>.effort. An effort assignment is that path followed by = and its level. --from reads the same paths and levels from a small YAML map.
 --live saves the effort first, then applies it if the running seat and profile can prove the change. It reports saved, not applied when it cannot read back the effort. It sends no keys to human panes and cannot be combined with --when-idle.
 
+To correct a seat's recorded version and display together, pass seats.<seat>.version=<version> and seats.<seat>.display=<text> in one set. --from also accepts that pair as dotted YAML keys or a nested seats/<seat> map. Both fields are validated together before one write; the model and launch stay as written. --dry-run validates without writing. This pair takes a direct set by an admitted caller, with no --request, --approval, --when-idle or --live. Version identifiers such as 4.10 keep every digit and are stored as quoted text.
+
 For an in-place model change, pass seats.<seat>.model=<display> and seats.<seat>.version=<version> together. Quote display names with spaces. The lead can change a named seat within its current CLI, vendor and account. The launch must spell the old model ID, the catalogue must list the new one, and the account wrapper is kept. A higher or unknown cost class needs the owner. --dry-run shows what each seat would take.
 
 A path whose last segment is names.unique, names.auto, names.pool, reminders, root or worktrees
