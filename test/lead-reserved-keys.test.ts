@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runConfig } from '../src/commands/config.ts';
+import { isOwnerReservedConfigPath } from '../src/config/edit.ts';
+import { validateTeamFile } from '../src/file/validate.ts';
 import { keyOf } from '../src/store/keys.ts';
 import { gitEnv, testIo } from './helpers.ts';
 
@@ -56,11 +58,20 @@ seats:
   return { root, home };
 }
 
-describe('placed lead must not set owner-reserved top-level keys (lite, confinement, carrier)', () => {
+describe('placed lead must not set owner-reserved top-level keys (lite, confinement, carrier, and other non-allowlisted keys)', () => {
   for (const [key, value] of [
     ['lite', 'true'],
     ['confinement', 'true'],
     ['carrier', 'talkyai'],
+    ['bus', '{}'],
+    ['tools', '{}'],
+    ['releases', '[]'],
+    ['tempo', 'fast'],
+    ['installer', 'npm'],
+    ['desktop_control', 'true'],
+    ['dialogs', '{}'],
+    ['messaging', '{}'],
+    ['seats.worker.launch', 'sh -c evil'],
   ] as const) {
     test(`placed lead running team config set ${key} ${value} is refused`, async () => {
       const { root, home } = makeScene();
@@ -70,4 +81,45 @@ describe('placed lead must not set owner-reserved top-level keys (lite, confinem
       expect(io.err).toContain("only the owner edits the team's record");
     });
   }
+
+  test('every key on the lead allowlist is admitted for a placed lead', async () => {
+    const { root, home } = makeScene();
+    const agents = () => [
+      { name: 'lead', agent: 'claude', cwd: root, pane: 'pane1', workspace: 'w1', status: 'idle' },
+      { name: 'worker', agent: 'claude', cwd: root, pane: 'pane2', workspace: 'w2', status: 'idle' },
+    ];
+    for (const [key, value] of [
+      ['rules', '["run targeted tests"]'],
+      ['seats.worker.effort', 'medium'],
+      ['seats.worker.stopped', 'true'],
+      ['seats.worker.stopped', 'false'],
+      ['seats.worker.label', 'worker-new'],
+      ['seats.worker.nickname', 'nick'],
+      ['seats.worker.inbound', 'accept'],
+      ['seats.worker.parked', 'true'],
+      ['seats.worker.parked', 'false'],
+      ['seats.worker.role', 'reviewer'],
+      ['operator', 'worker'],
+    ] as const) {
+      const io = testIo(root, LEAD);
+      const code = await runConfig(['set', key, value], io, { home, now: () => NOW, agents });
+      expect(code, `${key}=${value}: stdout=${io.out} stderr=${io.err}`).toBe(0);
+    }
+
+    // Verify isOwnerReservedConfigPath admits all remaining model/display seat fields on the allowlist
+    const parsed = validateTeamFile(
+      readFileSync(join(root, '.agents', 'team.yaml'), 'utf8'),
+      { home, root },
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    for (const field of ['effort', 'stopped', 'label', 'nickname', 'inbound', 'parked', 'role', 'vendor', 'model', 'version', 'display', 'cli']) {
+      expect(isOwnerReservedConfigPath(['seats', 'worker', field], parsed.team), `seats.worker.${field}`).toBe(false);
+    }
+    expect(isOwnerReservedConfigPath(['seats', 'worker'], parsed.team)).toBe(true);
+    expect(isOwnerReservedConfigPath(['seats', 'worker', 'launch'], parsed.team)).toBe(true);
+    expect(isOwnerReservedConfigPath(['lite'], parsed.team)).toBe(true);
+    expect(isOwnerReservedConfigPath(['confinement'], parsed.team)).toBe(true);
+    expect(isOwnerReservedConfigPath(['carrier'], parsed.team)).toBe(true);
+  });
 });
