@@ -2,10 +2,10 @@
 // shared lobby config or trust store is read or written here.
 import { socketSuppressed } from '../queue/floor.ts';
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, type Stats } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, type Stats } from 'node:fs';
 import { mkdirSync, openSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { readTeamConfig } from '../file/team-config.ts';
 import { isLegacyTrust } from '../file/paths.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
@@ -929,9 +929,28 @@ export function publishChannelPair(plan: ChannelPairPlan, validate: () => void, 
   }
 }
 
+function ensurePreparedClaudeSettingsSymlink(folder: string, targetPath: string, root: string): boolean {
+  const absRoot = resolve(root);
+  const absLink = resolve(join(folder, '.claude', 'settings.json'));
+  if (absLink === absRoot || absLink.startsWith(`${absRoot}${sep}`)) return false;
+  try {
+    const st = lstatSync(absLink);
+    return st.isSymbolicLink() && readlinkSync(absLink) === targetPath;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+  }
+  try {
+    mkdirSync(dirname(absLink), { recursive: true, mode: 0o700 });
+    symlinkSync(targetPath, absLink);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Launch admission stays stricter than setup: a trusted registered lobby and current claim. */
 export function prepareChannelConfig(
-  input: ChannelLaunchScope & { seat: string; session: string; cwd: string },
+  input: ChannelLaunchScope & { seat: string; session: string; cwd: string; claudeSettingsTarget?: string },
   preparation?: { retry: boolean; unused?: (folder: string) => boolean },
 ): PreparedChannel {
   let unpublished = false;
@@ -988,7 +1007,7 @@ export function prepareChannelConfig(
       }
       return publishChannelPair(planChannelPair(scope, false), stillCurrent);
     }
-    const gate = verifyLobby(home, { lobby, create: false });
+    const gate = verifyLobby(home, { lobby, create: false, projectRoot: loaded.root, lite: liteProject });
     if (!gate.ok || !('path' in gate)) throw new ConfigRefusal('the registered channel lobby is unsafe or missing');
     const lobbySeen = channelDirectory(lobby);
     const claimMatches = () => {
@@ -1038,6 +1057,9 @@ export function prepareChannelConfig(
       const stagedPair = publishChannelPair(planChannelPair({ ...scope, cwd: staged }, true), claimMatches);
       if (!stagedPair.ok) return { ...stagedPair, unpublished: true };
       stagedPair.lease.release();
+      if (liteProject && input.claudeSettingsTarget !== undefined) {
+        ensurePreparedClaudeSettingsSymlink(staged, input.claudeSettingsTarget, loaded.root);
+      }
       const proved = fingerprint(staged);
       if (proved === null) throw new ConfigRefusal('the prepared lobby folder is not intact');
       pending = proved;
@@ -1066,6 +1088,9 @@ export function prepareChannelConfig(
       prepared = publishChannelPair(planChannelPair(scope, privateFolder), claimMatches, [], () => {
         if (!same(channelDirectory(lobby), lobbySeen)) throw new ConfigRefusal('the channel lobby changed');
       });
+      if (prepared.ok && liteProject && input.claudeSettingsTarget !== undefined) {
+        ensurePreparedClaudeSettingsSymlink(at, input.claudeSettingsTarget, loaded.root);
+      }
     }
     if (!prepared.ok || born === undefined) return prepared;
     const saved = born;
@@ -1082,8 +1107,12 @@ export function prepareChannelConfig(
         claimMatches();
         if (!same(channelDirectory(at), saved)) return false;
         channelDirectory(join(at, '.claude'), false);
+        const claudeEntries = readdirSync(join(at, '.claude')).sort();
+        const claudeAllowed = claudeEntries.join('\0') === 'settings.local.json'
+          || (claudeEntries.join('\0') === 'settings.json\0settings.local.json'
+            && lstatSync(join(at, '.claude', 'settings.json')).isSymbolicLink());
         return readdirSync(at).sort().join('\0') === '.claude\0.mcp.json'
-          && readdirSync(join(at, '.claude')).join('\0') === 'settings.local.json'
+          && claudeAllowed
           && projectConfig.unchanged() && localSettings.unchanged();
       } catch { return false; }
     };
