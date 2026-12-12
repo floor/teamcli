@@ -607,8 +607,11 @@ function folderFingerprint(lobby: string, folder: string, team: string, session:
   const own = channelDirectory(folder);
   const settings = join(folder, '.claude');
   const approval = channelDirectory(settings);
-  if (readdirSync(folder).sort().join(',') !== '.claude,.mcp.json'
-    || readdirSync(settings).join(',') !== 'settings.local.json') return null;
+  const settingsEntries = readdirSync(settings).sort();
+  const settingsAllowed = settingsEntries.join(',') === 'settings.local.json'
+    || (settingsEntries.join(',') === 'settings.json,settings.local.json'
+      && lstatSync(join(settings, 'settings.json')).isSymbolicLink());
+  if (readdirSync(folder).sort().join(',') !== '.claude,.mcp.json' || !settingsAllowed) return null;
   const facts = (stat: Stats) => [stat.dev, stat.ino, stat.birthtimeMs, stat.mode, stat.uid];
   const files = [join(folder, '.mcp.json'), join(settings, 'settings.local.json')].map((path) => {
     const stat = lstatSync(path);

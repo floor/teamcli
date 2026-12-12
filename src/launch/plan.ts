@@ -2338,7 +2338,8 @@ export function upPlan(input: UpInput): Step[] {
       // only when absent or already our own link, never touching a real file or creating a link
       // inside the protected checkout. TeamCLI never reads or copies hook contents.
       let claudeSettingsLink: { linkPath: string; targetPath: string; root: string } | undefined;
-      if (profile.cli === 'claude-code') {
+      const lobbyAllowsLink = seat.lobby !== true || isLite({ home: input.home, root: input.root, team: input.team, env: input.env });
+      if (profile.cli === 'claude-code' && lobbyAllowsLink) {
         const absRoot = resolve(input.root);
         const absCwd = resolve(cwd);
         const outsideProject = absCwd !== absRoot && !absCwd.startsWith(`${absRoot}${sep}`);
