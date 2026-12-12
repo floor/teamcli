@@ -111,7 +111,7 @@ function sources(over: Partial<WatchSources> = {}): WatchSources {
 }
 
 describe('hosted watch leaves cleanup to explicit commands', () => {
-  test('a temporary seat whose result exists, and that has worked and is free, is left', async () => {
+  test('a temporary seat whose result exists, and that has worked and is free, is ended in one step', async () => {
     writeFileSync(join(dir, 'done.md'), 'done\n');
     updateState(join(dir, '.agents'), (state) => {
       const session = (state.sessions.acme ??= emptySession());
@@ -126,16 +126,8 @@ describe('hosted watch leaves cleanup to explicit commands', () => {
       live: () => scene([tmp]),
       stopSeat: async (_session, seat) => { stopped.push(seat.name); return true; },
     }));
-    expect(stopped).toEqual([]);
-    const cleanup = testIo(dir, { kind: 'owner' });
-    expect(await runRemove(['worker-tmp-1', '--file', file], cleanup, {
-      home: join(dir, 'home'), now: () => new Date('2026-10-03T14:00:00Z'),
-      sessionRunning: () => true, agents: () => [tmp], alive: () => false,
-      screen: () => ({ kind: 'idle' }), screenText: () => idle, status: () => 'idle', foreground: () => ['claude'],
-      standing: approved(),
-    })).toBe(1);
-    expect(cleanup.err).toContain('worker-tmp-1: its record is not a declared seat; left as it is (the owner cleans it: team remove worker-tmp-1 --abandon)');
-    expect(readState(join(dir, '.agents')).sessions.acme?.seats['worker-tmp-1']).toBeDefined();
+    expect(stopped).toEqual(['worker-tmp-1']);
+    expect(readState(join(dir, '.agents')).sessions.acme?.seats['worker-tmp-1']).toBeUndefined();
     expect(readFileSync(file, 'utf8')).not.toContain('tmp');
   });
 

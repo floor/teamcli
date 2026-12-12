@@ -6,7 +6,22 @@ import { readEntityModelRule } from '../launch/model-guard.ts';
 import { modelRuleAllows } from '../policy/model-rule.ts';
 import type { SessionState } from '../state.ts';
 import type { Ceilings } from '../store/store.ts';
+import { readEnd } from '../watch/end.ts';
 import { seatDeclarationPolicyProblem } from './seat-limits.ts';
+
+/** True when `name` is an undeclared temporary seat in `state` whose `--until` condition is
+ *  already met (`result:` file exists, or `merged:` branch is proven merged). */
+export function isTemporaryEndMet(root: string, team: TeamFile, state: SessionState, name: string): boolean {
+  if (team.seats.some((seat) => seat.name === name)) return false;
+  const recorded = state.seats[name];
+  const temporary = recorded?.temporary;
+  if (!temporary) return false;
+  const work = temporary.task ? state.worktrees[temporary.task] : undefined;
+  const ownBefore = work ? work.own_commits === true : temporary.own_commits === true;
+  const end = readEnd(root, temporary.until, team.workspace.base, ownBefore, name);
+  if (end.kind === 'result') return end.exists;
+  return ownBefore && end.verdict === 'merged';
+}
 
 export type RunningSeatSummary = {
   name: string;
@@ -14,11 +29,14 @@ export type RunningSeatSummary = {
   temporary: boolean;
 };
 
-/** Builds the live running-seat summary from herdr agents and session state. */
+/** Builds the live running-seat summary from herdr agents and session state. When `root` is
+ *  given, temporary seats whose `--until` condition is already met are excluded so they free
+ *  their slot immediately even before `watch` closes them. */
 export function runningSummaryOf(
   agents: readonly HerdrAgent[],
   team: TeamFile,
   state: SessionState,
+  root?: string,
 ): RunningSeatSummary[] {
   const seats = new Map(team.seats.map((seat) => [seat.name, seat]));
   const running: RunningSeatSummary[] = [];
@@ -26,6 +44,9 @@ export function runningSummaryOf(
     if (!agent.name) continue;
     const seat = seats.get(agent.name);
     const known = state.seats[agent.name];
+    if (root !== undefined && !seat && known?.temporary && isTemporaryEndMet(root, team, state, agent.name)) {
+      continue;
+    }
     const like = known?.temporary ? seats.get(known.temporary.like) : undefined;
     running.push({
       name: agent.name,

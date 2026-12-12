@@ -1081,18 +1081,12 @@ describe('team remove', () => {
     const rulesFile = rulesFilePathOf(standing, 'worker-tmp-1', dir, home) as string;
     expect(writeRulesFile(standing, 'worker-tmp-1', dir, home, 'Rules.\n', rulesFileHash('Rules.\n'))).toEqual({ ok: true });
     made.agents.push({ name: 'worker-tmp-1', agent: 'claude', pane: 'w2:p1', workspace: 'w2', status: 'idle', cwd: null });
-    const left = testIo(dir, owner);
-    expect(await runRemove(['worker-tmp-1', '--file', file], left, made.sources)).toBe(1);
-    expect(left.err).toContain('worker-tmp-1: its record is not a declared seat; left as it is (the owner cleans it: team remove worker-tmp-1 --abandon)');
-    expect(made.typed).toEqual([]);
-    expect(existsSync(rulesFile)).toBe(true);
-    expect(readFileSync(file, 'utf8')).not.toContain('tmp');
-    expect(readState(join(dir, '.agents')).sessions.acme?.seats['worker-tmp-1']).toBeDefined();
-    const abandoned = testIo(dir, owner);
-    expect(await runRemove(['worker-tmp-1', '--abandon', '--file', file], abandoned, made.sources)).toBe(0);
-    expect(abandoned.out).toContain('removed temporary worker-tmp-1');
+    const plain = testIo(dir, owner);
+    expect(await runRemove(['worker-tmp-1', '--file', file], plain, made.sources)).toBe(0);
+    expect(plain.out).toContain('removed temporary worker-tmp-1');
     expect(made.typed).toEqual([]);
     expect(existsSync(rulesFile)).toBe(false);
+    expect(readFileSync(file, 'utf8')).not.toContain('tmp');
     expect(readState(join(dir, '.agents')).sessions.acme?.seats['worker-tmp-1']).toBeUndefined();
     updateState(join(dir, '.agents'), (state) => {
       const session = (state.sessions.acme ??= emptySession());

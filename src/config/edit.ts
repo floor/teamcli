@@ -602,7 +602,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
               })();
           const liveRunning = liveAgents === null
             ? null
-            : runningSummaryOf(liveAgents, namesAfter.team, readState(join(root, '.agents')).sessions[namesAfter.team.session] ?? emptySession());
+            : runningSummaryOf(liveAgents, namesAfter.team, readState(join(root, '.agents')).sessions[namesAfter.team.session] ?? emptySession(), root);
           const limitProblem = checkStaffingLimits({
             home,
             root,

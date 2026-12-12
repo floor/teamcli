@@ -661,6 +661,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
   // The live file names the seat. A stored copy is not a second roster.
   const copySeat = team.seats.find((seat) => seat.name === name);
   const temporary = Boolean(recorded?.temporary) && copySeat === undefined;
+  const likeSeat = temporary ? team.seats.find((seat) => seat.name === recorded?.temporary?.like) : undefined;
   if (args.flags.has('keep') && temporary) {
     refuse(io, json, 'remove', { id: 'remove.keep-temporary', message: 'a temporary seat is not in the file; there is nothing to keep', repair: null });
     // exit: remove.keep-temporary
@@ -678,7 +679,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
   // Both busy refusals — a working leftover, and a seat this run will not take — print here,
   // so the exit marker has one site.
   let busy: string | undefined;
-  if (!copySeat && !abandon) {
+  if (!copySeat && !abandon && !(temporary && likeSeat !== undefined)) {
     const only = listed.length === 1 ? listed[0] : undefined;
     if (!temporary && declared === undefined && !ownerRun && only) {
       const liveCwd = sources.foregroundCwd ? sources.foregroundCwd(session, only.pane) : null;
@@ -710,7 +711,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     return 1;
   }
   const agent = staleLead ? undefined : listed[0];
-  const cli = copySeat?.cli ?? '';
+  const cli = copySeat?.cli ?? likeSeat?.cli ?? recorded?.cli ?? '';
   // A human's pane is never typed into: no exit line, no key, and no close. The removal takes
   // the seat out of the file and leaves the pane running, saying why in `down`'s words.
   const human = copySeat?.human === true;
@@ -1081,6 +1082,15 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     if (retireNote !== null) logLine(dir, 'remove', whoText, `${name}: ${retireNote}`, sources.now());
     const hadRetained = Boolean(readState(dir).sessions[session]?.retained_seats?.[name]);
     if ((recorded && (!agent || leave)) || (!args.flags.has('keep') && hadRetained)) {
+      if (!leave && sources.codexEndpoint !== undefined && recordedEndpointOf(dir, session, name)) {
+        const endpoint = sources.codexEndpoint.stop({ dir, session, seat: name });
+        if (!endpoint.stopped) {
+          const why = `${name}: ${endpoint.why ?? 'its managed Codex endpoint could not be stopped'}; left as it is`;
+          if (json) refuse(io, json, 'remove', { id: 'remove.stop-failed', message: why, repair: null });
+          else io.stderr(`team remove: ${why}\n`);
+          return 1;
+        }
+      }
       updateState(dir, (file) => {
         const current = file.sessions[session];
         if (!current) return;
