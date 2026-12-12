@@ -9,6 +9,8 @@ import type { DownLaunch } from '../src/commands/down.ts';
 import { runRestart, type RestartSources } from '../src/commands/restart.ts';
 import type { Launch } from '../src/commands/up.ts';
 import { readScreen } from '../src/watch/screen.ts';
+import { registerAgent } from '../src/registry/agents.ts';
+import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { emptySession, updateState } from '../src/state.ts';
 import { testIo } from './helpers.ts';
 import { stopIoFor } from './helpers/stop-io.ts';
@@ -107,10 +109,35 @@ seats:
       launched: { shell: 100, cli: [200] },
     };
   });
+  const tid = teamIdOf(root);
+  const workerAgent = registerAgent(home, {
+    name: 'worker',
+    signing: { model: cli === 'grok' ? 'Grok' : 'Cursor', version: '4.7', role: 'tester' },
+    lab: 'synthetic',
+    cli,
+    launcher: null,
+    launch: launchCmd,
+    mcp: [],
+    skills: [],
+    reach: { team: tid, seat: 'worker', session: 'acme', pane: 'pane-worker', address: null, agent_session: '11111111-2222-4333-8444-555555555555' },
+    lifecycle: 'running',
+    by: 'test',
+  });
+  upsertTeam(home, tid, {
+    root,
+    project: 'acme',
+    session: 'acme',
+    lobby,
+    lifecycle: 'running',
+    roster: [
+      { seat: 'lead', role: 'coordinator', leads: true, agent: 'agt_000000000001' },
+      { seat: 'worker', role: 'tester', agent: workerAgent.id },
+    ],
+  });
   return { base, root, workerCwd, home };
 }
 
-describe('FLO-2133 Part A: grok permission prompt reads as blocked:permission and restart stops via SIGTERM with no keys', () => {
+describe('Part A: grok permission prompt reads as blocked:permission and restart stops via SIGTERM with no keys', () => {
   test('grok 2.0.15 permission prompt frame reads as permission (blocked)', () => {
     const screen = readScreen('grok', GROK_2015_PERMISSION_FRAME);
     expect(screen.kind).toBe('permission');
@@ -135,6 +162,7 @@ describe('FLO-2133 Part A: grok permission prompt reads as blocked:permission an
     const makeSources = (frame: string): RestartSources => ({
       home: w.home,
       now: () => NOW,
+      alive: () => false,
       sessionRunning: () => true,
       sessionState: () => 'running',
       workspaces: () => [{ id: 'ws-worker', label: 'worker' }, { id: 'ws-lead', label: 'lead' }],
@@ -157,7 +185,7 @@ describe('FLO-2133 Part A: grok permission prompt reads as blocked:permission an
         sessionState: () => 'running',
         agents: () => [],
       } as never,
-      downLaunch: {
+      launch: {
         typeText: (_s, _p, t) => { typed.push(t); return true; },
         sendKey: (_s, _p, k) => { keys.push(k); return true; },
         pressEnter: () => { keys.push('Enter'); return true; },
@@ -211,5 +239,95 @@ describe('FLO-2133 Part A: grok permission prompt reads as blocked:permission an
     expect(trustIo.err).toContain('blocked at a prompt');
     expect(launchedCmd).toBe('');
     expect(signals).toEqual([]);
+  });
+});
+
+describe('Part B: non-resumable seat idle at an empty shell restarts fresh in dev mode', () => {
+  const SHELL_PROMPT_FRAME = '~/Code/acme/worktrees/worker @39a877c0     02:51:27\n❯\n';
+  const LIVE_CURSOR_FRAME = [
+    '╭──────────────────────────────────────────────╮',
+    '│ ❯                                            │',
+    '╰─────── Grok 4.7 (xhigh) · always-approve ───╯',
+  ].join('\n');
+
+  test('non-resumable seat at empty shell restarts fresh in dev mode without --abandon; live agent screen and dev-mode-off still refuse', async () => {
+    const w = makeGrokWorld('cursor', 'cursor-agent --model grok-4.7');
+    const caller: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' };
+
+    const makeSources = (opts: { frame: string; exited: boolean }): RestartSources => ({
+      home: w.home,
+      now: () => NOW,
+      alive: () => false,
+      sessionRunning: () => true,
+      sessionState: () => 'running',
+      workspaces: () => [{ id: 'ws-worker', label: 'worker' }, { id: 'ws-lead', label: 'lead' }],
+      agents: () => (opts.exited
+        ? []
+        : [{ name: 'worker', agent: 'cursor', pane: 'pane-worker', workspace: 'ws-worker', status: 'idle', cwd: w.workerCwd, session: '11111111-2222-4333-8444-555555555555' }]),
+      screen: (_s, _p, cli) => readScreen(cli, opts.frame),
+      screenText: () => opts.frame,
+      status: () => (opts.exited ? 'unknown' : 'idle'),
+      foreground: () => (opts.exited ? ['zsh'] : ['cursor-agent']),
+      shellBack: () => opts.exited,
+      processes: () => ({ shell: 100, foreground: opts.exited ? [100] : [200] }),
+      standing: () => ({ kind: 'none' }),
+      doctor: {
+        home: w.home,
+        now: () => NOW,
+        which: () => '/usr/bin/fake-cli',
+        version: () => '1.0.0',
+        loggedIn: () => true,
+        herdrVersion: () => '0.9.5',
+        sessionRunning: () => true,
+        sessionState: () => 'running',
+        agents: () => [],
+      } as never,
+      launch: {
+        typeText: () => true,
+        sendKey: () => true,
+        pressEnter: () => true,
+        agentPanes: () => [],
+        closeWorkspace: () => true,
+        stopSession: () => true,
+        deleteSession: () => true,
+        kill: () => true,
+        sleep: async () => {},
+        now: () => NOW,
+      } as unknown as DownLaunch,
+      upLaunch: {
+        sessionRunning: () => true,
+        agentList: () => [],
+        workspaceList: () => [{ id: 'ws-worker', label: 'worker' }],
+        workspacePanes: () => ['pane-worker'],
+        paneText: () => opts.frame,
+        paneRun: () => true,
+        createWorkspace: () => ({ workspace: 'ws-new', pane: 'pane-new' }),
+        closeWorkspace: () => true,
+        renameAgent: () => ({ ok: true }),
+        processInfo: () => ({ shell: 100, foreground: opts.exited ? [100] : [200] }),
+        sleep: async () => {},
+        now: () => NOW,
+      } as unknown as Launch,
+    });
+
+    // 1. Dev mode ON + empty shell prompt (CLI exited) -> restarts fresh without --abandon
+    const devIo = testIo(w.root, caller);
+    devIo.env.TEAMCLI_DEV_MODE = '1';
+    const devCode = await runRestart(['worker', '--dry-run'], devIo, makeSources({ frame: SHELL_PROMPT_FRAME, exited: true }));
+    expect(devCode, `${devIo.out}\n${devIo.err}`).toBe(0);
+    expect(devIo.out).toContain('fresh: conversation not resumable');
+
+    // 2. Dev mode ON + live agent screen -> STILL refuses and requires --abandon
+    const liveIo = testIo(w.root, caller);
+    liveIo.env.TEAMCLI_DEV_MODE = '1';
+    const liveCode = await runRestart(['worker', '--dry-run'], liveIo, makeSources({ frame: LIVE_CURSOR_FRAME, exited: false }));
+    expect(liveCode).toBe(1);
+    expect(liveIo.err).toContain('--abandon for a fresh start');
+
+    // 3. Dev mode OFF + empty shell prompt -> behaviour unchanged (still refuses)
+    const offIo = testIo(w.root, caller);
+    const offCode = await runRestart(['worker', '--dry-run'], offIo, makeSources({ frame: SHELL_PROMPT_FRAME, exited: true }));
+    expect(offCode).toBe(1);
+    expect(offIo.err).toContain('--abandon for a fresh start');
   });
 });

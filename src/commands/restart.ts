@@ -100,7 +100,7 @@ import { GENERAL_BRIEF_SHA256, currentBriefEpochs, deliverBriefForAttribution, w
 import { installCliHooks, plannedCliHooks, resetCliHookState } from '../launch/cli-hook.ts';
 import { bindPane, boxHoldsOwnExit, closeProblem, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
 import { cliExitedInRecordedShell, launchedIdentity, paneHoldsOnlyShell, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
-import { bareShellEmptyPrompt } from '../launch/bare-shell.ts';
+import { bareShellEmptyPrompt, screenShowsAgentMarker } from '../launch/bare-shell.ts';
 import { grokSandboxProfileName, grokSandboxUnapplied } from '../launch/grok-sandbox.ts';
 import { reportedAgentIsCli } from '../launch/agent.ts';
 import { priorPresence, provisionalBindings } from '../launch/provisional.ts';
@@ -154,7 +154,7 @@ import { endedOnError, readSeatCause } from '../status/state-reading.ts';
 import { classifyComposer, readScreen } from '../watch/screen.ts';
 import { placedStartFolders, seatCwdRefusal, seatStart } from '../worktree/place.ts';
 import { blocksLaunch, doctorFindings, realSources as doctorSources, type DoctorSources } from './doctor.ts';
-import { freshAgents as agentsNow, realSources as downSources, stateOfPane } from './down.ts';
+import { freshAgents as agentsNow, paneStillRunning, realSources as downSources, stateOfPane } from './down.ts';
 import { stopRunning, type RemoveSources } from './remove.ts';
 import { realSources as realUpSources, runUp, type Launch } from './up.ts';
 import { coldSessionHold, oldTeamSession } from '../launch/team-session-name.ts';
@@ -962,20 +962,40 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
         if (fresh && clearedLaunch !== undefined) resumeNote = 'started fresh by the caller';
         else if (carried.kind === 'refuse') noResume(carried.why);
       } else {
-        // No measured resume form on this CLI: stopping the seat would destroy a conversation
-        // nothing could put back. The fresh start is the caller's explicit choice.
-        return notReadyRefused(
-          out,
-          json,
-          `${name}: its recorded conversation cannot be resumed (${carried.why}); left as it is (team restart ${name} --abandon for a fresh start)`,
-        );
+        // In dev mode, a non-resumable seat whose CLI already exited and whose pane is proven
+        // idle at an empty shell prompt (last 1-2 lines, no agent markers) restarts fresh
+        // without --abandon. Any live agent screen or dev-mode-off run still refuses.
+        const freshAtShell = (() => {
+          if (!dev.on || recordedPane === undefined) return false;
+          const profile = profileFor(declared.cli);
+          const procInfo = sources.processes?.(session, recordedPane) ?? sources.upLaunch.processInfo?.(session, recordedPane) ?? null;
+          const cliExited = (listed === undefined && (procInfo === null || paneHoldsOnlyShell(procInfo)))
+            || (sources.shellBack?.(session, recordedPane) === true
+              && !paneStillRunning(sources.foreground(session, recordedPane), profile?.processNames ?? []));
+          if (!cliExited) return false;
+          const paneText = sources.upLaunch.paneText?.(session, recordedPane) ?? sources.screenText(session, recordedPane, declared.cli);
+          if (screenShowsAgentMarker(paneText)) return false;
+          const paneCwd = sources.foregroundCwd?.(session, recordedPane) ?? recordedSeat?.start_cwd ?? null;
+          return bareShellEmptyPrompt(paneText, undefined, paneCwd);
+        })();
+        if (freshAtShell) {
+          resumeNote = 'fresh: conversation not resumable';
+        } else {
+          // No measured resume form on this CLI: stopping the seat would destroy a conversation
+          // nothing could put back. The fresh start is the caller's explicit choice.
+          return notReadyRefused(
+            out,
+            json,
+            `${name}: its recorded conversation cannot be resumed (${carried.why}); left as it is (team restart ${name} --abandon for a fresh start)`,
+          );
+        }
       }
     }
   } else {
     // Neither record binds a conversation for this seat: the launch starts a fresh one.
     resumeNote = 'no recorded conversation';
   }
-  if (addressed !== null && dry) {
+  if ((addressed !== null || resumeNote === 'fresh: conversation not resumable') && dry) {
     const line = resume !== undefined ? `${name}: would resume conversation ${resume}` : `${name}: would start a fresh conversation (${resumeNote ?? 'no recorded conversation'})`;
     if (json) notes.push(line);
     else out.stdout(`! ${plainText(line)}\n`);
