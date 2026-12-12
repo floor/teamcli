@@ -498,7 +498,8 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   let newEffortCheck: (() => string | null) | undefined;
   if (namesAfter.ok) {
     const namesBefore = validateTeamFile(text, { home, root });
-    if (bootstrap === null && !isOwner(callerOf(rawIo)) && !seatApproved && namesBefore.ok) {
+    const effortEditLite = isLite({ home, root, env: rawIo.env, team: namesBefore.ok ? namesBefore.team : undefined });
+    if (bootstrap === null && !isOwner(callerOf(rawIo)) && !seatApproved && !effortEditLite && namesBefore.ok) {
       const prior = new Map(namesBefore.team.seats.map((seat) => [seat.name, seat]));
       const fresh = verb === 'set' && path[0] === 'seats' && path.length === 2 && typeof path[1] === 'string' && !prior.has(path[1])
         ? namesAfter.team.seats.find((seat) => seat.name === path[1] && seat.effort !== undefined) : undefined;
@@ -615,7 +616,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
         }
       }
       if (path.length === 1 && path[0] === 'operator') {
-        if (auditRule !== 'leads-own-team:lead') {
+        if (auditRule !== 'leads-own-team:lead' && !isLite({ home, root, env: rawIo.env, team: namesAfter.team })) {
           return { policyRefused: 'only the placed lead may set operator (the operator cannot reassign itself)' };
         }
         const targetSeat = namesAfter.team.seats.find((seat) => seat.name === namesAfter.team.operator);
