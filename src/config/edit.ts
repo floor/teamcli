@@ -347,7 +347,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     // owner door. This allowance is the team's own power, not dev mode's: it takes no warning
     // and leaves no audit line, and it reaches no further than the one key it names.
     const bootstrapPrivate = bootstrapManaged && ['grant', 'grants', 'delegates', 'trust', 'policies'].includes(path[0] ?? '');
-    const ownTeam = isOwner(caller) || bootstrapPrivate ? null : leadEditsOwnRecord(verb, path, rawIo, root, home, sources, bootstrapManaged);
+    const ownTeam = isOwner(caller) || bootstrapPrivate ? null : leadEditsOwnRecord(verb, path, rawIo, root, home, sources, bootstrapManaged, rawValue);
     if (ownTeam === null && bootstrapManaged && (verb === 'set' || verb === 'unset') && (path[0] === 'rules' || path[0] === 'seats')) {
       const current = validateTeamFile(text, { home, root });
       if (current.ok) {
@@ -834,16 +834,20 @@ const LEAD_ALLOWED_TOP_KEYS: ReadonlySet<string> = new Set([
   'rules', 'operator', 'seats',
 ]);
 
-const LEAD_ALLOWED_SEAT_FIELDS: ReadonlySet<string> = new Set([
-  'effort', 'stopped', 'label', 'nickname', 'inbound', 'parked', 'role',
-  'vendor', 'model', 'version', 'display', 'cli',
+const OWNER_RESERVED_SEAT_FIELDS: ReadonlySet<string> = new Set([
+  'human', 'reach', 'cwdOutside', 'cwd_outside', 'delegates',
 ]);
 
-/** Whether a `team config set`/`unset` path is owner-reserved (allowlist: only `rules`,
- *  `operator` (set-only by lead), and whitelisted fields of non-orchestrator/non-human
- *  `seats.<seat>.<field>` are lead-editable; every other key — including `lite`, `confinement`,
- *  `carrier`, `bus`, `tools`, `releases`, `tempo`, `installer`, `desktop_control`, `dialogs`,
- *  `messaging`, `watch`, and any unknown key — is reserved for the owner). */
+/** Whether a `team config set`/`unset` path is owner-reserved:
+ *  - Top-level allowlist: only `rules`, `operator` (set-only by lead, depth 1), and `seats`.
+ *    Every other top-level key (`lite`, `confinement`, `carrier`, `bus`, `tools`, `releases`,
+ *    `tempo`, `installer`, `desktop_control`, `dialogs`, `messaging`, `watch`, and any unknown
+ *    key) is reserved for the owner.
+ *  - Under `seats`: resolves `path[1]` with `resolveNamedListIndex` (name match first, then
+ *    decimal index) so protected seats (`team.orchestrator` or `human: true`) are reserved by
+ *    both name and index; ordinary seats keep `e2510d162` behavior (whole-seat set/unset and
+ *    non-reserved fields allowed; `human`, `reach`, `cwdOutside`, `cwd_outside`, `delegates`
+ *    stay reserved). */
 export function isOwnerReservedConfigPath(
   path: RecordPath,
   team: { orchestrator: string; seats: readonly { name: string; human?: boolean }[] },
@@ -853,14 +857,35 @@ export function isOwnerReservedConfigPath(
   if (!LEAD_ALLOWED_TOP_KEYS.has(top)) return true;
   if (top === 'operator') return path.length !== 1;
   if (top === 'seats') {
-    if (path.length < 3 || typeof path[1] !== 'string' || typeof path[2] !== 'string') return true;
+    if (path.length < 2 || typeof path[1] !== 'string') return true;
     const idx = resolveNamedListIndex(team.seats, path[1]);
-    if (idx < 0) return true;
-    const targetSeat = team.seats[idx]!;
-    if (targetSeat.name === team.orchestrator) return true;
-    if (targetSeat.human === true) return true;
-    if (!LEAD_ALLOWED_SEAT_FIELDS.has(path[2])) return true;
+    if (idx >= 0) {
+      const targetSeat = team.seats[idx]!;
+      if (targetSeat.name === team.orchestrator) return true;
+      if (targetSeat.human === true) return true;
+    } else {
+      if (/^\d+$/.test(path[1])) return true;
+      if (path[1] === team.orchestrator) return true;
+    }
+    if (typeof path[2] === 'string' && OWNER_RESERVED_SEAT_FIELDS.has(path[2])) return true;
   }
+  return false;
+}
+
+const OWNER_RESERVED_SEAT_ROLES: ReadonlySet<string> = new Set([
+  'orchestrator', 'coordinator',
+]);
+
+/** Whether a whole-seat `config set seats.<seat> <block>` payload carries any owner-reserved
+ *  seat field (`human`, `reach`, `cwdOutside`, `cwd_outside`, `delegates`) or a protected role
+ *  (`orchestrator`, `coordinator`). */
+export function wholeSeatPayloadIsReserved(value: YamlValue): boolean {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  for (const key of Object.keys(value)) {
+    if (OWNER_RESERVED_SEAT_FIELDS.has(key)) return true;
+  }
+  const role = value.role;
+  if (typeof role === 'string' && OWNER_RESERVED_SEAT_ROLES.has(role.trim().toLowerCase())) return true;
   return false;
 }
 
@@ -872,9 +897,13 @@ function leadEditsOwnRecord(
   home: string,
   sources: ConfigSources,
   leadOnly = false,
+  rawValue?: string,
 ): { role: 'lead' | 'operator'; caller: Caller } | null {
   if (verb !== 'set' && verb !== 'unset') return null;
   if (path.length === 0 || !LEAD_ALLOWED_TOP_KEYS.has(String(path[0]))) return null;
+  if (verb === 'set' && path.length === 2 && path[0] === 'seats' && rawValue !== undefined) {
+    if (wholeSeatPayloadIsReserved(parseValue(rawValue))) return null;
+  }
   const settingOperator = path.length === 1 && path[0] === 'operator';
   if (settingOperator && verb !== 'set') return null;
   const loaded = readTeamConfig(root, { home, ...(sources.env === undefined ? {} : { env: sources.env }) });
