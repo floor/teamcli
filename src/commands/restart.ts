@@ -1647,7 +1647,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     // The stop comes before the launch the plan prints; a seat that is not running is a skip.
     const stopPlan: PlanStep[] = inspected.agent
       ? [{ step: 'stop', seat: name, detail: `stop ${name} in ${inspected.agent.pane} (${inspected.where})${inspected.permissionPrompt === true ? ' — will cancel a pending permission prompt with SIGTERM, no keys sent' : inspected.resumePicker === true ? ' — will cancel session-not-found resume picker with SIGTERM, no keys sent' : inspected.liteUnknownIdle === true ? ' — lite mode will stop resting seat with unrecognised screen via SIGTERM, no keys sent' : ''}`, prefix: '+' }]
-      : [{ step: 'stop', seat: name, detail: 'not currently running', prefix: 'skip' }];
+      : inspected.clearGoneRecord !== undefined
+        ? [{ step: 'clear', seat: name, detail: `clear stale record for ${name} (pane ${inspected.clearGoneRecord} no longer listed by host); will launch fresh`, prefix: '+' }]
+        : [{ step: 'stop', seat: name, detail: 'not currently running', prefix: 'skip' }];
     return {
       kind: 'dry',
       text: `${stopStep}${permissionStep}${draftStep}${plainText(formatPlan(preview))}`,
@@ -2060,7 +2062,15 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       // is no path) on record, is closed and the seat starts in a fresh workspace, so the folder
       // its record keeps is always the one its process runs in.
       const plannedFolder = sameFolderOnDisk(root, recordedStartFolder(freshRecorded), planSeat.cwd);
-      if (keptPane !== undefined && atShell && plannedFolder) {
+      const keptFrame = keptPane === undefined ? undefined : sources.screenText(session, keptPane.pane, declared.cli);
+      const keptCwd = keptPane === undefined ? null : sources.foregroundCwd?.(session, keptPane.pane) ?? null;
+      const keptPromptClean = keptPane !== undefined && atShell && bareShellEmptyPrompt(keptFrame, undefined, keptCwd);
+      // Under lite, when SIGTERM returned a pane TeamCLI launched for this seat to its bare sole
+      // shell but left stale TUI residue on screen, close that stopped workspace instead of
+      // reusing it so the relaunch starts in a clean shell prompt (never closes an unlaunched pane).
+      const liteDirtyStoppedPane = liteMode && keptPane !== undefined && atShell
+        && freshRecorded?.pane === keptPane.pane && !keptPromptClean;
+      if (keptPane !== undefined && atShell && plannedFolder && !liteDirtyStoppedPane) {
         planSeat.repair = { pane: keptPane.pane, workspace: keptPane.workspace, launched: { shell: keptShell!.shell, cli: [] }, cli: next.cli, reuse: true };
         // The in-place launch checks the folder the reused pane really starts in: the record's,
         // which the line above proved is the planned one. Without it the plan refuses the reused
@@ -2069,7 +2079,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         if (recordedFolder !== undefined) planSeat.startCwd = recordedFolder;
       } else if (keptPane !== undefined) {
         // Its CLI has exited, and the shell it left may be somebody's by now.
-        const why = await closeRefused(keptPane);
+        const why = liteDirtyStoppedPane ? null : await closeRefused(keptPane);
         if (why !== null) return leftOpen(keptPane.workspace, why);
         if (!sources.upLaunch.closeWorkspace(session, keptPane.workspace)) {
           return { kind: 'busy', message: `${name} did not close its old pane; left as it is${keptAt(draftCopy)}` };
@@ -2101,6 +2111,22 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       const ended = registerEnd({ home, team, root, by: who, session }, name, 'stopped', input.endReason, handoverPath ?? handoverAsked);
       if (ended) logLine(dir, input.command, who, ended.note, sources.now());
     } else {
+      if (rechecked.clearGoneRecord !== undefined && freshRecorded !== undefined) {
+        updateState(dir, (file) => {
+          const current = file.sessions[session];
+          if (!current) return;
+          const prior = current.seats[name] ?? freshRecorded;
+          if (prior?.id && !prior.temporary) {
+            (current.retained_seats ??= {})[name] = {
+              id: prior.id,
+              ...(prior.last_active ? { last_active: prior.last_active } : {}),
+            };
+          }
+          if (prior !== undefined && prior.start_cwd !== undefined) (current.retained_start_cwd ??= {})[name] = prior.start_cwd;
+          delete current.seats[name];
+        });
+        if (freshRecorded.pane) forgetLaunchedPane(sources.home, freshRecorded.pane, session);
+      }
       // Nothing was stopped in this run, so the launch's one machine decision is taken here,
       // before the declaration lands and the plan is built.
       const machineProblemNow = machineRefusal();
@@ -2862,6 +2888,7 @@ type InspectedSeat =
       resumePicker?: true;
       /** A lite-mode restart of a resting seat with an unrecognised screen (e.g. a Codex error above an idle prompt) is stopped with SIGTERM (never keys). */
       liteUnknownIdle?: true;
+      clearGoneRecord?: string;
       /** A proven settings dialog is closed directly, without typing an exit or a choice. */
       settingsDialog?: true;
       folderDialog?: (frame: string) => boolean;
@@ -2941,7 +2968,21 @@ export function inspectSeat(
           liteWhy = `another agent "${otherAgent.name}" is named on pane ${recorded.pane}`;
         } else {
           const paneAgent = agents.find((a) => a.pane === recorded.pane && (a.name === name || a.name === null));
-          const paneProc = sources.upLaunch.processInfo?.(session, recorded.pane, true)
+          const hostPanes = sources.upLaunch?.agentPanes?.(session) ?? null;
+          if (paneAgent === undefined && hostPanes !== null && !hostPanes.includes(recorded.pane)) {
+            // Under lite, a pane recorded for this seat that the host no longer lists is treated
+            // as gone: clear the stale record and launch fresh in a new pane without --abandon.
+            return {
+              kind: 'ok',
+              agent: undefined,
+              where: 'free',
+              exitInBox: false,
+              atExitQuestion: false,
+              brokenScreen: false,
+              clearGoneRecord: recorded.pane,
+            };
+          }
+          const paneProc = sources.upLaunch?.processInfo?.(session, recorded.pane, true)
             ?? sources.processes?.(session, recorded.pane)
             ?? null;
           if (paneProc === null) {
