@@ -330,10 +330,37 @@ function claimRecorded(
   return { name, close: verdict === 'same' || verdict === 'gone' };
 }
 
-function leftNote(claim: { name: string; close: boolean } | null, pane: string): string {
+function leftNote(claim: { name: string; close: boolean } | null, pane: string, agentKind?: string | null): string {
+  const kind = agentKind && agentKind !== '-' ? ` (${agentKind})` : '';
   return claim
-    ? `${claim.name}: pane ${pane} is not the process this team launched; left as it is`
-    : `pane ${pane}: not recorded for a seat of this team; left as it is`;
+    ? `${claim.name}: pane ${pane}${kind} is not the process this team launched; left as it is`
+    : `pane ${pane}${kind}: not recorded for a seat of this team; left as it is`;
+}
+
+/** Whether a terminal-host agent row represents a bare shell (no live agent process). */
+function isBareShellAgent(agent: HerdrAgent, sources: DownSources, session: string): boolean {
+  const kind = agent.agent && agent.agent !== '-' ? agent.agent : null;
+  if (kind === null) return agent.status === 'unknown';
+  const profile = profileFor(kind);
+  if (profile !== null && sources.shellBack?.(session, agent.pane) === true
+    && !paneStillRunning(sources.foreground(session, agent.pane), profile.processNames)) {
+    return true;
+  }
+  return false;
+}
+
+/** Whether a live agent row is proven to be a process launched by TeamCLI for a seat in state. */
+function isTeamLaunchedAgent(
+  agent: HerdrAgent,
+  stateSeats: Record<string, SeatState>,
+  sources: DownSources,
+  session: string,
+): boolean {
+  const matches = Object.values(stateSeats).filter((seat) => seat.pane === agent.pane && seat.workspace === agent.workspace);
+  if (matches.length !== 1) return false;
+  const seat = matches[0] as SeatState;
+  if (!seat.launched) return false;
+  return seatProcessVerdict(seat.launched, sources.processes?.(session, agent.pane) ?? null) === 'same';
 }
 
 export async function runDown(argv: string[], io: Io, sources: DownSources): Promise<number> {
@@ -1151,6 +1178,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   const named = new Map<string, HerdrAgent[]>();
   for (const agent of agents) {
     if (!agent.name) {
+      if (isBareShellAgent(agent, sources, session)) continue;
       const claim = claimRecorded(state?.seats ?? {}, agent, sources.processes?.(session, agent.pane) ?? null);
       if (claim?.close) {
         seats.push({
@@ -1164,7 +1192,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
         });
       } else {
         extra++;
-        if (refusals.length === 0) notes.push(leftNote(claim, agent.pane));
+        if (refusals.length === 0) notes.push(leftNote(claim, agent.pane, agent.agent));
       }
       continue;
     }
@@ -1287,12 +1315,24 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   }
   if (json) for (const line of notes) jsonNotes.push(line);
   else for (const line of notes) io.stdout(`${line}\n`);
+  const unlaunchedLive = inactiveTestWorld
+    ? agents.filter((agent) =>
+      !isBareShellAgent(agent, sources, session)
+      && !isTeamLaunchedAgent(agent, state?.seats ?? {}, sources, session))
+    : [];
+  if (inactiveTestWorld && unlaunchedLive.length > 0 && refusals.length === 0) {
+    const listed = unlaunchedLive.map((agent) => `${agent.pane} (${agent.agent && agent.agent !== '-' ? agent.agent : 'unknown'})`).join(', ');
+    refusals.push({
+      id: 'down.unlaunched-agents',
+      message: `session ${session} holds ${unlaunchedLive.length} live agent${unlaunchedLive.length === 1 ? '' : 's'} not launched by TeamCLI: ${listed}; refusing to stop the session`,
+    });
+  }
   const hasTeamLaunchedSeat = Object.values(state?.seats ?? {}).some((s) => s?.launched !== undefined);
-  const closeUnlaunchedTestWorld = inactiveTestWorld && !hasTeamLaunchedSeat;
+  const closeUnlaunchedTestWorld = inactiveTestWorld && !hasTeamLaunchedSeat && unlaunchedLive.length === 0;
   const plan = downPlan({
     session,
-    seats: closeUnlaunchedTestWorld ? [] : seats,
-    extra: inactiveTestWorld ? 0 : extra,
+    seats: closeUnlaunchedTestWorld || (inactiveTestWorld && unlaunchedLive.length > 0) ? [] : seats,
+    extra: closeUnlaunchedTestWorld ? 0 : (inactiveTestWorld && unlaunchedLive.length > 0 ? unlaunchedLive.length : extra),
     watchPid,
     // The bus `team up` started goes with the team, as the watch does; one the owner runs in a
     // terminal of their own is not in the state and is left running. The plan carries this close
