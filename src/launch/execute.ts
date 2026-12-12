@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { basename, dirname } from 'node:path';
 import { existsSync, realpathSync } from 'node:fs';
 import { defaultTalkySocket, registerSeatWithTalky } from '../send/talky-carrier.ts';
+import { applyConfinementToLaunch } from './confinement.ts';
 import { verifySeatLobbyFolder } from '../lobby/launch-gate.ts';
 import { ownedCodexFolder, type CodexFolderProof, type FolderStamp } from './codex-folder.ts';
 import { PANE_RUN_PROMPT_WAIT_MS, SIDEBAR_TTL_CAP_MS, type AgentRenameResult, type ConfigReload, type HerdrAgent, type PaneProcesses, type SidebarApply } from '../herdr.ts';
@@ -2382,6 +2383,17 @@ export async function executePlan(
         // not be placed where the CLI reads it is not recorded, and the run says so.
         const minted = withLaunchSession(op.cli ?? '', command);
         launch = { command: minted.command, sessionId: minted.sessionId, notice: minted.notice };
+        if (op.confinement !== undefined) {
+          applyConfinementToLaunch({
+            cli: op.cli ?? '',
+            command: launch.command,
+            cwd: op.confinement.cwd,
+            root: op.confinement.root,
+            session,
+            seat: op.seat,
+            writeFiles: true,
+          });
+        }
         if (options?.talkyCarrier !== undefined) {
           const sockPath = options.talkyCarrier.sockPath ?? defaultTalkySocket(host.home, options.talkyCarrier.env);
           if (existsSync(sockPath)) {

@@ -18,6 +18,7 @@ import { profileFor } from '../profiles/index.ts';
 import type { Discovery, ResolveContext } from '../launchers/resolve.ts';
 import { seatEffortLine, cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, standingRulesText, supportsCliHook, withoutResume } from '../profiles/profile.ts';
 import { isLite } from '../lite.ts';
+import { applyConfinementToLaunch, isConfinementEnabled } from './confinement.ts';
 import { seatTokenPath } from '../send/talky-carrier.ts';
 import { isTalkyCarrierEnabled } from '../send/talky-route.ts';
 import { resolvedCommand } from './resolve-flag.ts';
@@ -159,6 +160,8 @@ export type Op =
       grokSandbox?: GrokSandbox;
       /** Verified team policy, regenerated and checked before each Cursor/Grok launch. */
       cursorCommandDeny?: Exclude<GrokCommandDeny, 'off'>;
+      /** When set, materialize per-seat worktree confinement files before launching. */
+      confinement?: { root: string; cwd: string };
       /** The seat may not control the computer: its managed app-server starts with the
        *  profile's computer, browser and connector pins. Absent: on, the default, and the server
        *  carries none of them. */
@@ -806,6 +809,8 @@ export interface UpInput {
   freshUnresumable?: boolean;
   /** Whether TalkyAI carrier is active for this team (overrides env/team.yaml detection). */
   talkyCarrier?: boolean;
+  /** Whether per-CLI worktree confinement is active (under lite; overrides env/team.yaml). */
+  confinement?: boolean;
   /** Caller environment for carrier detection (defaults to `process.env`). */
   env?: Record<string, string | undefined>;
   /** Whether the herdr session is already running, empty. */
@@ -1174,6 +1179,12 @@ export function upPlan(input: UpInput): Step[] {
   const { session } = input;
   const steps: Step[] = [];
   const carrierOn = input.talkyCarrier ?? isTalkyCarrierEnabled({
+    home: input.home,
+    root: input.root,
+    team: input.team,
+    env: input.env ?? process.env,
+  });
+  const confinementOn = input.confinement ?? isConfinementEnabled({
     home: input.home,
     root: input.root,
     team: input.team,
@@ -2277,6 +2288,33 @@ export function upPlan(input: UpInput): Step[] {
         .join('; ');
       let effectiveCommand = command;
       let effectiveSubmitted = submitted;
+      let confinementMeta: { root: string; cwd: string } | undefined;
+      if (confinementOn) {
+        const confined = applyConfinementToLaunch({
+          cli: profile.cli,
+          command: effectiveCommand,
+          cwd,
+          root: input.root,
+          session,
+          seat: seat.name,
+          writeFiles: false,
+        });
+        if (confined.applied) {
+          effectiveCommand = confined.command;
+          confinementMeta = { root: input.root, cwd };
+          if (effectiveSubmitted !== undefined) {
+            effectiveSubmitted = applyConfinementToLaunch({
+              cli: profile.cli,
+              command: effectiveSubmitted,
+              cwd,
+              root: input.root,
+              session,
+              seat: seat.name,
+              writeFiles: false,
+            }).command;
+          }
+        }
+      }
       // Generic Claude Code hook scope: a Claude seat whose worktree cwd is outside the project
       // does not load <project>/.claude/settings.local.json automatically. Pass --settings when
       // that file exists without inspecting or copying its contents.
@@ -2304,7 +2342,7 @@ export function upPlan(input: UpInput): Step[] {
         kind: 'run',
         argv: herdr(session, 'pane', 'run', pane, previewLine),
         note: launchNote,
-        do: { do: 'launch', seat: seat.name, label: seat.label, command: effectiveCommand, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(seatTemp === undefined ? {} : { seatTemp }), ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(desktopControl ? {} : { desktopControl: false as const }) },
+        do: { do: 'launch', seat: seat.name, label: seat.label, command: effectiveCommand, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(seatTemp === undefined ? {} : { seatTemp }), ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(confinementMeta === undefined ? {} : { confinement: confinementMeta }), ...(desktopControl ? {} : { desktopControl: false as const }) },
       });
     }
     const rules = profile.rulesMode;

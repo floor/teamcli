@@ -349,6 +349,8 @@ export type TeamFile = {
   lite?: boolean;
   /** Optional messaging carrier (`carrier: talkyai` or `carrier: legacy`). */
   carrier?: 'talkyai' | 'legacy';
+  /** Whether per-CLI worktree confinement settings are written at launch (under lite). */
+  confinement?: boolean;
   /**
    * The file's own word on the store a send leaves for its seats, when the file writes one:
    * `first`, `parallel` or `none`, read for a seat whose chain says nothing nearer. Non-owner and
