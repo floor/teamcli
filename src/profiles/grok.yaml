@@ -221,6 +221,13 @@ screen:
         - '^\s*┃\s*4 \([○●]\)\s+No, reject \(type to add feedback\)\s*$'
         - '^\s*┃\s*5 \([○●]\)\s+Never allow:'
         - '^\s*[1-5]/5:select\s*│\s*Tab:next option'
+    # 2.0.15 [unified] scoped command approval (captured 2026-12-12): row 1 may be absent,
+    # with numbered choices 2 Yes, proceed / 3 No, reject / 4 Never allow and select footer.
+    - all:
+        - '^\s*┃\s*2 \([○●]\)\s+Yes, proceed\s*$'
+        - '^\s*┃\s*3 \([○●]\)\s+No, reject \(type to add feedback\)\s*$'
+        - '^\s*┃\s*4 \([○●]\)\s+Never allow:'
+        - '^\s*[0-9]+/[0-9]+:select\s*│\s*Tab:next option'
   # The answer widget, from the 1.0.52 capture. A choice and a write approval draw the same
   # chrome: `Waiting on answers`, the ┃ frame, `↑/↓ navigate`, `Enter:submit`, and
   # `Tab:next answer`. A fresh directory drew no trust dialog, and a shell command in the

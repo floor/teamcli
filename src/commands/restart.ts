@@ -1589,6 +1589,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const stopStep = inspected.agent
       ? `stop ${plainLine(name)} in ${plainLine(inspected.agent.pane)} (${inspected.where})\n`
       : `${plainLine(name)}: not currently running\n`;
+    const permissionStep = inspected.permissionPrompt === true
+      ? `${plainLine(name)}: will cancel a pending permission prompt (stopping CLI with SIGTERM, no keys sent)\n`
+      : '';
     // An unsent box the run would move: the dry answer names where its text waits and when it
     // goes back, so the plan never reads as a close that drops it.
     const draftStep = inspected.draftScreen === undefined
@@ -1596,11 +1599,11 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       : `${plainLine(name)}: input box: holds unsent text; it is copied to ${restartDraftPath(dir, session, name)} before the close and pasted back once the new pane is ready\n`;
     // The stop comes before the launch the plan prints; a seat that is not running is a skip.
     const stopPlan: PlanStep[] = inspected.agent
-      ? [{ step: 'stop', seat: name, detail: `stop ${name} in ${inspected.agent.pane} (${inspected.where})`, prefix: '+' }]
+      ? [{ step: 'stop', seat: name, detail: `stop ${name} in ${inspected.agent.pane} (${inspected.where})${inspected.permissionPrompt === true ? ' — will cancel a pending permission prompt with SIGTERM, no keys sent' : ''}`, prefix: '+' }]
       : [{ step: 'stop', seat: name, detail: 'not currently running', prefix: 'skip' }];
     return {
       kind: 'dry',
-      text: `${stopStep}${draftStep}${plainText(formatPlan(preview))}`,
+      text: `${stopStep}${permissionStep}${draftStep}${plainText(formatPlan(preview))}`,
       plan: [...stopPlan, ...planStepsOf(preview)],
     };
   }
@@ -1962,7 +1965,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
             cli: declared.cli,
             pane: stopObs.agent.pane,
             workspace: stopObs.agent.workspace,
-            state: closesDialog ? 'exited' : !abandon && (stopObs.brokenScreen || draftCopy !== undefined) ? 'free' : stopObs.where,
+            state: closesDialog ? 'exited' : !abandon && (stopObs.brokenScreen || stopObs.permissionPrompt === true || draftCopy !== undefined) ? 'free' : stopObs.where,
             ...(closesDialog ? { notStarted: true as const } : {}),
             ...(stopObs.exitInBox ? { exitInBox: true } : {}),
             ...(stopObs.atExitQuestion ? { atExitQuestion: true } : {}),
@@ -2777,6 +2780,8 @@ type InspectedSeat =
        *  it or the CLI is back at its own empty prompt under it (`endedOnError`): nothing there
        *  waits for an answer, so the pane is closed without typing and never refused as busy. */
       brokenScreen: boolean;
+      /** A seat blocked at its CLI's own tool-permission prompt is stopped with SIGTERM (never keys). */
+      permissionPrompt?: true;
       /** A proven settings dialog is closed directly, without typing an exit or a choice. */
       settingsDialog?: true;
       folderDialog?: (frame: string) => boolean;
@@ -2980,6 +2985,10 @@ function inspectSeat(
     : null;
   const ended = cause !== null && agent.status !== 'working' && endedOnError(cause);
   const brokenScreen = (broken && errorScreen) || ended;
+  // A seat blocked at its CLI's own tool-permission prompt is stopped via SIGTERM (never keys,
+  // never answering the prompt) and relaunched with resume. Trust, login, question, and unknown
+  // screens still refuse.
+  const permissionPrompt = draftCapture && screen.kind === 'permission';
 
   if (abandon && !owner && where === 'working') {
     return { kind: 'abandon-working' };
@@ -3018,7 +3027,7 @@ function inspectSeat(
     // old word stands below.
   }
 
-  if (where !== 'free' && where !== 'exited' && !abandon && !clearable && !brokenScreen) {
+  if (where !== 'free' && where !== 'exited' && !abandon && !clearable && !brokenScreen && !permissionPrompt) {
     const way = where !== 'unknown'
       ? ''
       : owner
@@ -3041,6 +3050,7 @@ function inspectSeat(
     exitInBox: clearable,
     atExitQuestion: screen.kind === 'exit question',
     brokenScreen,
+    ...(permissionPrompt ? { permissionPrompt: true as const } : {}),
     taken: takeable,
   };
 }
@@ -3908,7 +3918,7 @@ function deferredOf(why: string, request?: SelfRequest): { kind: 'deferred'; mes
 
 function selfStrictProblem(name: string, request: SelfRequest, seen: InspectedSeat): { kind: 'deferred'; message: string } | null {
   if (seen.kind === 'ok' && seen.agent?.pane === request.pane && seen.where === 'free' && seen.draftScreen === undefined
-    && seen.settingsDialog !== true && !seen.exitInBox && !seen.atExitQuestion && seen.taken !== true
+    && seen.settingsDialog !== true && seen.permissionPrompt !== true && !seen.exitInBox && !seen.atExitQuestion && seen.taken !== true
     && (!request.restoreChannel || (seen.agent.session === request.conversation && !seen.brokenScreen
       && (seen.agent.status === 'idle' || seen.agent.status === 'done')))) return null;
   const context = request.restoreChannel ? ' in its recorded conversation' : '';
