@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadTeamText } from '../src/file/load.ts';
@@ -223,5 +223,31 @@ describe('registry-record lite detection and Claude seat allow list', () => {
     const h2 = installCliHooks(join(root, '.agents'), 'demo', seats, { project: 'demo', home, root }, root, '/bin/echo');
     expect(readFileSync(h2['s-kimi']!, 'utf8')).toBe(kimi1);
     expect(readFileSync(h2['s-claude']!, 'utf8')).toBe(claude1);
+  });
+
+  test('tampered registry record (mismatched text_sha256, wrong id, or malformed record_sha256) reads as unset and never turns lite on', () => {
+    delete process.env.TEAMCLI_LITE;
+    process.env.TEAM_CONFIG_SOURCE = 'registry';
+    const { root, home } = makeRegistryTeamFixture(false);
+    process.env.HOME = home;
+
+    const id = teamIdOf(root);
+    const recordPath = join(home, '.config', 'team', 'team-config', `${id}.json`);
+    const original = JSON.parse(readFileSync(recordPath, 'utf8')) as Record<string, unknown>;
+
+    // 1. Tamper text to inject lite: true without updating text_sha256 -> must read as unset (false)
+    const tamperedText = String(original.text).replace('lite: false', 'lite: true');
+    writeFileSync(recordPath, JSON.stringify({ ...original, text: tamperedText }, null, 2));
+    expect(readLite({ home, root, env: {} })).toEqual({ on: false, source: 'default', reason: null });
+    expect(isLite({ home, root, env: {} })).toBe(false);
+
+    // 2. Valid text_sha256 but wrong id -> must read as unset (false)
+    const validTamperedDigest = createHash('sha256').update(tamperedText, 'utf8').digest('hex');
+    writeFileSync(recordPath, JSON.stringify({ ...original, id: 'deadbeef0000', text: tamperedText, text_sha256: validTamperedDigest }, null, 2));
+    expect(isLite({ home, root, env: {} })).toBe(false);
+
+    // 3. Valid text_sha256 and id but malformed record_sha256 -> must read as unset (false)
+    writeFileSync(recordPath, JSON.stringify({ ...original, text: tamperedText, text_sha256: validTamperedDigest, record_sha256: 'not-a-sha256' }, null, 2));
+    expect(isLite({ home, root, env: {} })).toBe(false);
   });
 });

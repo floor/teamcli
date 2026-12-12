@@ -14,7 +14,7 @@
 //   4. Machine config: `<home>/.config/team/config.yaml` or `config.json` (`lite: true`).
 //   5. Default: OFF (`false`).
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -62,7 +62,9 @@ function readLiteFlagFromFile(path: string): boolean | null {
 }
 
 /** Reads top-level `lite:` from the team's registry config record
- *  (`<home>/.config/team/team-config/<teamId>.json` -> `.text`) without circular imports. */
+ *  (`<home>/.config/team/team-config/<teamId>.json` -> `.text`) without circular imports.
+ *  Verifies record shape, `id`, and `text_sha256` (matching `readStoredTeamConfig`); any
+ *  mismatched or malformed record reads as unset (`null`), never as lite. */
 function readLiteFlagFromRegistryRecord(home: string, root: string): boolean | null {
   try {
     let realRoot: string;
@@ -73,9 +75,31 @@ function readLiteFlagFromRegistryRecord(home: string, root: string): boolean | n
     }
     const id = createHash('sha256').update(realRoot).digest('hex').slice(0, 12);
     const recordPath = join(home, '.config', 'team', 'team-config', `${id}.json`);
-    if (!existsSync(recordPath)) return null;
-    const parsed = JSON.parse(readFileSync(recordPath, 'utf8')) as { text?: unknown };
-    return typeof parsed?.text === 'string' ? readLiteFlagFromYamlText(parsed.text) : null;
+    if (!existsSync(recordPath) || lstatSync(recordPath).isSymbolicLink()) return null;
+    const record = JSON.parse(readFileSync(recordPath, 'utf8')) as {
+      format?: unknown;
+      id?: unknown;
+      root?: unknown;
+      text?: unknown;
+      text_sha256?: unknown;
+      record_sha256?: unknown;
+    } | null;
+    if (
+      record === null || typeof record !== 'object'
+      || record.format !== 1
+      || record.id !== id
+      || typeof record.root !== 'string'
+      || typeof record.text !== 'string'
+      || typeof record.text_sha256 !== 'string'
+    ) {
+      return null;
+    }
+    if (record.record_sha256 !== undefined && (typeof record.record_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(record.record_sha256))) {
+      return null;
+    }
+    const actualDigest = createHash('sha256').update(record.text, 'utf8').digest('hex');
+    if (actualDigest !== record.text_sha256) return null;
+    return readLiteFlagFromYamlText(record.text);
   } catch {
     return null;
   }
