@@ -817,7 +817,7 @@ function syncSeatNames(
 const OWNER_RESERVED_TOP_KEYS: ReadonlySet<string> = new Set([
   'trust', 'orchestrator', 'coordinator', 'limits', 'budgets', 'delegates',
   'entity', 'project', 'session', 'lobby', 'workspace', 'machine', 'grant', 'clients',
-  'identity', 'policies', 'visibility', 'in_project', 'format',
+  'identity', 'policies', 'visibility', 'in_project', 'format', 'test_world',
 ]);
 
 const OWNER_RESERVED_SEAT_FIELDS: ReadonlySet<string> = new Set([

@@ -599,6 +599,17 @@ describe('entity main forgets inactive test teams and stops unlaunched test worl
       },
     } as unknown as DownSources;
 
+    // Without test_world: true, --stop-unlaunched refuses even for the owner on an active team
+    const refusedIo = makeIo(w.mainRoot, w.home, ownerCaller);
+    expect(await runDown(['--team', 'test-world', '--stop-unlaunched', '--dry-run'], refusedIo, sources)).toBe(1);
+    expect(refusedIo.err).toContain('declared test world');
+
+    // Declare test_world: true on the active test team
+    writeFileSync(
+      join(w.targetRoot, '.agents', 'team.yaml'),
+      `test_world: true\n${existingYaml}  - name: sim-grok\n    role: reviewer\n    cli: grok\n    vendor: xai\n    model: Grok\n    version: "4.7"\n    cwd: .\n    launch: grok\n`,
+    );
+
     // Without --stop-unlaunched: leaves the 2 unlaunched agents alone and skips session stop
     const noFlagIo = makeIo(w.mainRoot, w.home, ownerCaller);
     expect(await runDown(['--team', 'test-world', '--dry-run'], noFlagIo, sources), `${noFlagIo.out}\n${noFlagIo.err}`).toBe(0);

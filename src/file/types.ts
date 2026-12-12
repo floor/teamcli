@@ -343,6 +343,8 @@ export type TeamFile = {
    * `sender_name` is: a file written before it keeps its digests.
    */
   desktopControl?: boolean | null;
+  /** Whether this team is a declared test world (`test_world: true`). Off when omitted. */
+  testWorld?: boolean;
   /**
    * The file's own word on the store a send leaves for its seats, when the file writes one:
    * `first`, `parallel` or `none`, read for a seat whose chain says nothing nearer. Non-owner and
