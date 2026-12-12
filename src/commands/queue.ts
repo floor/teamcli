@@ -7,6 +7,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readArgs } from '../args.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { version } from '../version.ts';
 import {
   anotherPaneRefusal,
@@ -347,6 +348,10 @@ function sliceArgs(
 /** The caller rule the map's row names: the owner, or a declared seat of this team on the pane
  *  the state records for it. Another team's seat and a run the state cannot place are refused. */
 function addCaller(team: TeamFile, root: string, io: Io): { kind: 'ok' } | { kind: 'refused'; message: string } {
+  if (isLite({ root, env: io.env, team })) {
+    noteLiteOnce({ root, env: io.env, team }, io);
+    return { kind: 'ok' };
+  }
   const { caller, shown } = judgeCallerOf(io, team.session);
   if (caller.kind === 'owner') return { kind: 'ok' };
   const named = caller.kind === 'seat' && team.seats.some((seat) => seat.name === caller.name) ? caller : null;

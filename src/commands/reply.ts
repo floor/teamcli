@@ -57,6 +57,7 @@ import type { TeamFile } from '../file/types.ts';
 import type { Command, Io } from '../io.ts';
 import { acquireSeatLock, holderText } from '../launch/seat-lock.ts';
 import { logLine } from '../log.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { contextLine, hasJsonFlag, refuse, writeJson } from '../output/index.ts';
 import { eventThresholdsInForce, type EventThresholds } from '../policy/index.ts';
 import { resolveOwnerReplyTo } from '../policy/owner-reply.ts';
@@ -331,7 +332,7 @@ export function recordHits(root: string, session: string, id: string): { seat: s
  * folder, is refused for the same reason `team messages` shows it as a difference — a copy is
  * not the message.
  */
-export function findRecord(hits: { seat: string; path: string }[], root: string, session: string, id: string, me: string, key: KeyObject): Lookup {
+export function findRecord(hits: { seat: string; path: string }[], root: string, session: string, id: string, me: string, key: KeyObject, liteAnyRecipient = false): Lookup {
   const verified: Found[] = [];
   for (const hit of hits) {
     const hitId = basename(hit.path);
@@ -356,11 +357,11 @@ export function findRecord(hits: { seat: string; path: string }[], root: string,
       why: `record prefix "${id}" is shorter than ${String(MIN_ID_PREFIX_LEN)} characters; pass at least ${String(MIN_ID_PREFIX_LEN)} characters`,
     };
   }
-  const mine = verified.filter((found) => found.record.payload.to === me);
+  const mine = liteAnyRecipient ? verified : verified.filter((found) => found.record.payload.to === me);
   if (mine.length === 0) {
     return { kind: 'refused', why: `record ${verified[0]?.record.payload.id ?? id} is addressed to ${verified[0]?.record.payload.to ?? 'nobody'}, not to ${me}` };
   }
-  const seated = mine.filter((found) => inOwnMailbox(recordDir(root, session, me), dirname(found.path)));
+  const seated = mine.filter((found) => inOwnMailbox(recordDir(root, session, liteAnyRecipient ? found.record.payload.to : me), dirname(found.path)));
   if (seated.length === 0) {
     return { kind: 'refused', why: `record ${mine[0]?.record.payload.id ?? id} is addressed to ${me}, and it waits in another seat's folder` };
   }
@@ -558,7 +559,10 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
   // and not "a caller of another session". A caller a test hands in is itself; its session is
   // the one the scenes pin.
   const placed = judged.caller;
-  if (placed.kind !== 'owner' && placed.kind !== 'seat') {
+  const liteReply = isLite({ home: host.home, root, env: io.env, team });
+  if (liteReply) noteLiteOnce({ home: host.home, root, env: io.env, team }, io);
+  const liteUnplaced = liteReply && placed.kind !== 'owner' && placed.kind !== 'seat';
+  if (placed.kind !== 'owner' && placed.kind !== 'seat' && !liteReply) {
     return refused(io, json, `only the owner or a seat of this team replies; this call is ${describeCaller(placed)}`);
   }
   const me = placed.kind === 'seat' ? placed.name : 'owner';
@@ -581,7 +585,7 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
   if (keyState.kind !== 'key') return refused(io, json, 'no message key; nothing was written');
   const key = keyState.key;
 
-  const lookup = findRecord(hits, root, session, id, me, key);
+  const lookup = findRecord(hits, root, session, id, me, key, liteUnplaced);
   if (lookup.kind === 'none') {
     return refused(io, json, `no record named ${id} waits in this project's session "${session}"`);
   }

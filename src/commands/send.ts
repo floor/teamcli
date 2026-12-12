@@ -28,6 +28,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { relayDeliver } from '../send/relay-stage.ts';
 import { relayStage } from '../send/relay-stage.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { readArgs, type Args } from '../args.ts';
 import { raiseRefusalEvent } from '../bus/refusals.ts';
 import { nudgeBusNoWait, type BusNudgeSent } from '../bus/server.ts';
@@ -1117,7 +1118,9 @@ export function selfAddressed(caller: Caller, seatName: string, to: { seat: stri
  */
 function homeless(io: Io, host: SendHost, seatName: string, first?: ResolvedTarget): Prologue | Ended {
   const caller = callerOf(io);
-  if (caller.kind !== 'owner') {
+  const liteHomeless = isLite({ home: host.home, root: io.cwd, env: io.env });
+  if (liteHomeless) noteLiteOnce({ home: host.home, root: io.cwd, env: io.env }, io);
+  if (caller.kind !== 'owner' && !liteHomeless) {
     // An unplaced caller is most often a seat team could not place by its pane (no folder of its
     // own team to fall back on): the placement's reason is the cause to name, not the folder.
     const reason = caller.kind === 'unplaced'

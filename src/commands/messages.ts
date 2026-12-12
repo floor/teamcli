@@ -24,6 +24,7 @@ import { mkdirSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { readArgs } from '../args.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { raiseRefusalEvent } from '../bus/refusals.ts';
 import { describeCaller, judgeCallerIn, type Caller } from '../caller.ts';
 import { runClientMessages } from '../client/inbox.ts';
@@ -980,7 +981,9 @@ export async function runMessages(argv: string[], io: Io, sources: MessagesSourc
   // cannot resolve reads no mailbox — no body shown, no receipt published — so one seat's run
   // can never spend another seat's mail.
   const placed = judgeCallerIn(io, dirname(loaded.path), loaded.team).caller;
-  const mailbox = mailboxOf(placed);
+  const liteMessages = isLite({ home: sources.home, root, env: io.env, team: loaded.team });
+  if (liteMessages) noteLiteOnce({ home: sources.home, root, env: io.env, team: loaded.team }, io);
+  const mailbox = mailboxOf(placed) ?? (liteMessages ? 'owner' : null);
   if (mailbox === null) {
     const why = `only the owner or a seat of this session reads a mailbox; this call is ${describeCaller(placed)}`;
     if (json) {
@@ -993,7 +996,7 @@ export async function runMessages(argv: string[], io: Io, sources: MessagesSourc
   }
   // The owner's reading is the whole session's: its waiting rows carry the verified body of
   // another mailbox (read-only, with no receipt). A seat's reading carries only its own bodies.
-  const ownerView = placed.kind === 'owner';
+  const ownerView = placed.kind === 'owner' || (liteMessages && mailboxOf(placed) === null);
   // The table's FROM cell is the readable name the project's `sender_name` asks for; the row's
   // `from` stays the record's own value, which is what `--json` carries.
   const naming = namingFor({ home: sources.home, root, viewerTeam: teamIdOf(root), file: loaded.team });
