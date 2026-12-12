@@ -525,14 +525,8 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     }
     return ownerFlagRefused(fileFlag !== undefined, flagRefusal);
   }
-  // An override to an existing declaration keeps the owner-only gate. A new copy can use
-  // the lead's admission after its proposed settings have been checked.
-  if (!temporary && !declaredCopy && !presetOrRecipeAdd && clientRun === null && !args.flags.has('request') && (args.values.model !== undefined || args.values.effort !== undefined)) {
-    const walked = flagWalk ?? walkCaller(io);
-    if (!isOwner(walked) && detachedRefusal(walked) === undefined && !isLite({ home: sources.home, root: io.cwd, env: io.env })) {
-      return overrideOwnerRefused();
-    }
-  }
+  // A placed lead may pass --model / --effort on a declared non-reserved seat subject to
+  // owner-signed staffing limits checked after the team file is loaded.
 
   // The owner-seat door (src/client/owner-action-step.ts) runs after the owner-only flags above.
   // `--request` asks the owner seat after every validation gate below has passed, so a command
@@ -1052,9 +1046,16 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     const active = readTeamConfig(root, { home: sources.home });
     return active.ok && active.path === path && active.source === loaded.source;
   };
+  const seatReservedForOwner = built.seat.name === team.orchestrator
+    || built.seat.name === team.operator
+    || built.seat.human === true
+    || built.seat.role === 'orchestrator'
+    || built.seat.role === 'coordinator'
+    || built.seat.role === 'operator';
   const leadCopy = (declaredCopy || presetOrRecipeAdd) && ownTeam && ownTeam.role === 'lead' && io.general === undefined;
+  const leadOverride = !temporary && overrides && !seatReservedForOwner && Boolean(ownTeam && ownTeam.role === 'lead' && io.general === undefined);
   const ownerAnswered = seatStep.kind === 'admitted' && seatStep.admission.via === 'owner-seat';
-  if (!temporary && overrides && !ownerRun && !ownerAnswered && !requesting && !leadCopy && !lite) {
+  if (!temporary && overrides && !ownerRun && !ownerAnswered && !requesting && !leadCopy && !leadOverride && !lite) {
     return overrideOwnerRefused();
   }
   const resolvedModel = !presetOrRecipeAdd && args.values.model !== undefined
@@ -1147,7 +1148,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     });
     return 1; // exit: add.override-owner
   };
-  const checkCopyLimits = (declaredCopy || presetOrRecipeAdd) && !ownerRun && !ownerAnswered;
+  const checkCopyLimits = (declaredCopy || presetOrRecipeAdd || (leadOverride && !lite)) && !ownerRun && !ownerAnswered;
   const copyLimit = checkCopyLimits ? copyPolicyProblem() : null;
   if (copyLimit !== null && !requesting) return refuseCopyLimit(copyLimit);
 
