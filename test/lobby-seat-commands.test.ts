@@ -229,11 +229,7 @@ describe('lobby seat cwd resolution and lite Claude settings allow list', () => 
     const onReviewer = JSON.parse(readFileSync(on['s-reviewer']!, 'utf8')) as { permissions?: { allow?: string[]; deny?: string[] } };
 
     for (const parsed of [onKimi, onTester, onReviewer]) {
-      expect(parsed.permissions?.allow).toContain('Bash(team reply *)');
-      expect(parsed.permissions?.allow).toContain('Bash(team ack *)');
-      expect(parsed.permissions?.allow).toContain('Bash(team drops *)');
-      expect(parsed.permissions?.allow).toContain('Bash(team drops)');
-      expect(parsed.permissions?.allow).toContain('Bash(team send *)');
+      expect(parsed.permissions?.allow).toEqual(['Bash(team *)']);
     }
     expect(onKimi.permissions?.deny).toBeUndefined();
     expect(onTester.permissions?.deny).toEqual(['Edit(**)']);

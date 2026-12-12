@@ -95,6 +95,9 @@ function writeMode0600(path: string, content: string): void {
   try { chmodSync(path, 0o600); } catch { /* best effort */ }
 }
 
+/** Single source of truth for the Claude Code `team` Bash allow rule shared by confinement and lite. */
+export const CLAUDE_TEAM_ALLOW = ['Bash(team *)'] as const;
+
 /** Builds the per-seat Claude Code confinement settings JSON (dontAsk + allow/deny). */
 export function buildClaudeConfinementSettings(roots: ConfinementRoots): Record<string, unknown> {
   const allow: string[] = [];
@@ -103,7 +106,7 @@ export function buildClaudeConfinementSettings(roots: ConfinementRoots): Record<
   }
   allow.push(
     'Bash(git *)',
-    'Bash(team *)',
+    ...CLAUDE_TEAM_ALLOW,
     'Bash(bun *)',
     'Bash(npm *)',
     'Bash(node *)',
