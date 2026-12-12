@@ -119,7 +119,7 @@ function claudeCode(options: ShippedOptions): LauncherDefinition {
 
 /** The Codex model id for a seat's model and version: `GPT Sol` + `6.1` is `gpt-6.1-sol`, and a
  *  plain `GPT` + `6` is `gpt-6` (the ids the floor seats' lines name, 2026-11-12). */
-function codexModelId(model: string | undefined, version: string | undefined): string | null {
+export function codexModelId(model: string | undefined, version: string | undefined): string | null {
   const family = /^GPT(?: ([A-Za-z]+))?$/.exec(model ?? '');
   if (family === null || version === undefined || !/^\d+(\.\d+)*$/.test(version)) return null;
   return family[1] === undefined ? `gpt-${version}` : `gpt-${version}-${family[1].toLowerCase()}`;
