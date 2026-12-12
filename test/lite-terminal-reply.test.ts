@@ -163,10 +163,13 @@ describe('lite terminal reply drop folder and inspectSeat diagnostic reasons', (
     expect(missing.kind).toBe('busy');
     if (missing.kind === 'busy') expect(missing.message).toContain('recorded pane w2:p1 is missing or its process info is unreadable');
 
-    // Shell pid mismatch
-    const wrongShell = inspectSeat('/tmp', 'demo', 's-deepseek', seat, recorded, [], false, false, makeSources({ shell: 9999, foreground: [9999] }), false, true, undefined, { 's-deepseek': recorded }, undefined, undefined, false, true);
-    expect(wrongShell.kind).toBe('busy');
-    if (wrongShell.kind === 'busy') expect(wrongShell.message).toContain('pane w2:p1 shell pid 9999 is not recorded shell 4242');
+    // Shell pid differs from recorded: under lite, adopts pane's current shell for SIGTERM recovery
+    const newShell = inspectSeat('/tmp', 'demo', 's-deepseek', seat, recorded, [], false, false, makeSources({ shell: 9999, foreground: [9999] }), false, true, undefined, { 's-deepseek': recorded }, undefined, undefined, false, true);
+    expect(newShell.kind).toBe('ok');
+    if (newShell.kind === 'ok') {
+      expect(newShell.liteUnknownIdle).toBe(true);
+      expect(newShell.proven?.shell).toBe(9999);
+    }
 
     // Another agent named on the pane
     const otherAgent = inspectSeat('/tmp', 'demo', 's-deepseek', seat, recorded, [{ pane: 'w2:p1', workspace: 'w2', name: 'other-seat', agent: 'claude-code', status: 'idle', cwd: '/tmp/other' }], false, false, makeSources({ shell: 4242, foreground: [4300] }), false, true, undefined, { 's-deepseek': recorded }, undefined, undefined, false, true);
