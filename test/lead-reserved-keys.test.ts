@@ -71,7 +71,6 @@ describe('placed lead must not set owner-reserved top-level keys (lite, confinem
     ['desktop_control', 'true'],
     ['dialogs', '{}'],
     ['messaging', '{}'],
-    ['seats.worker.launch', 'sh -c evil'],
   ] as const) {
     test(`placed lead running team config set ${key} ${value} is refused`, async () => {
       const { root, home } = makeScene();
@@ -116,8 +115,11 @@ describe('placed lead must not set owner-reserved top-level keys (lite, confinem
     for (const field of ['effort', 'stopped', 'label', 'nickname', 'inbound', 'parked', 'role', 'vendor', 'model', 'version', 'display', 'cli']) {
       expect(isOwnerReservedConfigPath(['seats', 'worker', field], parsed.team), `seats.worker.${field}`).toBe(false);
     }
-    expect(isOwnerReservedConfigPath(['seats', 'worker'], parsed.team)).toBe(true);
-    expect(isOwnerReservedConfigPath(['seats', 'worker', 'launch'], parsed.team)).toBe(true);
+    expect(isOwnerReservedConfigPath(['seats', 'worker'], parsed.team)).toBe(false);
+    expect(isOwnerReservedConfigPath(['seats', 'worker', 'launch'], parsed.team)).toBe(false);
+    expect(isOwnerReservedConfigPath(['seats', 'worker', 'human'], parsed.team)).toBe(true);
+    expect(isOwnerReservedConfigPath(['seats', 'worker', 'reach'], parsed.team)).toBe(true);
+    expect(isOwnerReservedConfigPath(['seats', 'lead', 'launch'], parsed.team)).toBe(true);
     expect(isOwnerReservedConfigPath(['lite'], parsed.team)).toBe(true);
     expect(isOwnerReservedConfigPath(['confinement'], parsed.team)).toBe(true);
     expect(isOwnerReservedConfigPath(['carrier'], parsed.team)).toBe(true);

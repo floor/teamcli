@@ -834,16 +834,20 @@ const LEAD_ALLOWED_TOP_KEYS: ReadonlySet<string> = new Set([
   'rules', 'operator', 'seats',
 ]);
 
-const LEAD_ALLOWED_SEAT_FIELDS: ReadonlySet<string> = new Set([
-  'effort', 'stopped', 'label', 'nickname', 'inbound', 'parked', 'role',
-  'vendor', 'model', 'version', 'display', 'cli',
+const OWNER_RESERVED_SEAT_FIELDS: ReadonlySet<string> = new Set([
+  'human', 'reach', 'cwdOutside', 'cwd_outside', 'delegates',
 ]);
 
-/** Whether a `team config set`/`unset` path is owner-reserved (allowlist: only `rules`,
- *  `operator` (set-only by lead), and whitelisted fields of non-orchestrator/non-human
- *  `seats.<seat>.<field>` are lead-editable; every other key — including `lite`, `confinement`,
- *  `carrier`, `bus`, `tools`, `releases`, `tempo`, `installer`, `desktop_control`, `dialogs`,
- *  `messaging`, `watch`, and any unknown key — is reserved for the owner). */
+/** Whether a `team config set`/`unset` path is owner-reserved:
+ *  - Top-level allowlist: only `rules`, `operator` (set-only by lead, depth 1), and `seats`.
+ *    Every other top-level key (`lite`, `confinement`, `carrier`, `bus`, `tools`, `releases`,
+ *    `tempo`, `installer`, `desktop_control`, `dialogs`, `messaging`, `watch`, and any unknown
+ *    key) is reserved for the owner.
+ *  - Under `seats`: resolves `path[1]` with `resolveNamedListIndex` (name match first, then
+ *    decimal index) so protected seats (`team.orchestrator` or `human: true`) are reserved by
+ *    both name and index; ordinary seats keep `e2510d162` behavior (whole-seat set/unset and
+ *    non-reserved fields allowed; `human`, `reach`, `cwdOutside`, `cwd_outside`, `delegates`
+ *    stay reserved). */
 export function isOwnerReservedConfigPath(
   path: RecordPath,
   team: { orchestrator: string; seats: readonly { name: string; human?: boolean }[] },
@@ -853,13 +857,17 @@ export function isOwnerReservedConfigPath(
   if (!LEAD_ALLOWED_TOP_KEYS.has(top)) return true;
   if (top === 'operator') return path.length !== 1;
   if (top === 'seats') {
-    if (path.length < 3 || typeof path[1] !== 'string' || typeof path[2] !== 'string') return true;
+    if (path.length < 2 || typeof path[1] !== 'string') return true;
     const idx = resolveNamedListIndex(team.seats, path[1]);
-    if (idx < 0) return true;
-    const targetSeat = team.seats[idx]!;
-    if (targetSeat.name === team.orchestrator) return true;
-    if (targetSeat.human === true) return true;
-    if (!LEAD_ALLOWED_SEAT_FIELDS.has(path[2])) return true;
+    if (idx >= 0) {
+      const targetSeat = team.seats[idx]!;
+      if (targetSeat.name === team.orchestrator) return true;
+      if (targetSeat.human === true) return true;
+    } else {
+      if (/^\d+$/.test(path[1])) return true;
+      if (path[1] === team.orchestrator) return true;
+    }
+    if (typeof path[2] === 'string' && OWNER_RESERVED_SEAT_FIELDS.has(path[2])) return true;
   }
   return false;
 }
