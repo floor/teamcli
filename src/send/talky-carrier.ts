@@ -12,6 +12,22 @@ import { isLite } from '../lite.ts';
 
 export const TALKY_PROTOCOL = 0;
 
+/** Generates an RFC 9562 UUIDv7 (48-bit ms timestamp + version 7 + variant 10xx + 74 random bits). */
+export function randomUUIDv7(nowMs: number = Date.now()): string {
+  const bytes = randomBytes(16);
+  const ts = BigInt(Math.max(0, Math.floor(nowMs)));
+  bytes[0] = Number((ts >> 40n) & 0xffn);
+  bytes[1] = Number((ts >> 32n) & 0xffn);
+  bytes[2] = Number((ts >> 24n) & 0xffn);
+  bytes[3] = Number((ts >> 16n) & 0xffn);
+  bytes[4] = Number((ts >> 8n) & 0xffn);
+  bytes[5] = Number(ts & 0xffn);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x70;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
 const ADDR1_PART = /^[a-z]([a-z0-9-]{0,30}[a-z0-9])?$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 
