@@ -3,7 +3,7 @@
 // registration or the CLI launch line is sent — never after.
 import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readTeamConfig } from '../src/file/team-config.ts';
@@ -124,6 +124,66 @@ describe('Claude settings symlink creation order', () => {
     expect(readlinkSync(linkPath)).toBe(targetPath);
     // Lease check must succeed (the fingerprint already included the link)
     expect(() => prepared.lease.check()).not.toThrow();
+    expect(prepared.freshFolder?.intact()).toBe(true);
+
+    // Replacing settings.json with a stray symlink to another file must fail intact()
+    const stray = join(root, 'stray.json');
+    writeFileSync(stray, '{}\n');
+    unlinkSync(linkPath);
+    symlinkSync(stray, linkPath);
+    expect(prepared.freshFolder?.intact()).toBe(false);
+
+    // A relative symlink must also fail intact()
+    unlinkSync(linkPath);
+    symlinkSync('settings.local.json', linkPath);
+    expect(prepared.freshFolder?.intact()).toBe(false);
+
+    // Restoring the exact absolute pinned symlink restores intact()
+    unlinkSync(linkPath);
+    symlinkSync(targetPath, linkPath);
+    expect(prepared.freshFolder?.intact()).toBe(true);
+
+    prepared.lease.release();
+  });
+
+  test('intact() refuses a settings.json symlink when TeamCLI did not plan the link', () => {
+    const { root, home, lobby, seatDir, targetPath } = makeFixture();
+    process.env.TEAMCLI_LITE = '1';
+
+    const id = teamIdOf(root);
+    upsertTeam(home, id, {
+      project: 'demo',
+      session: 'demo',
+      root,
+      lobby,
+      at: new Date('2026-12-12T14:30:00Z').toISOString(),
+    });
+    setRoster(home, id, [{ agent: 'agt_111111111111', seat: 's-claude', role: 'builder' }]);
+    const epoch = mintBriefEpoch();
+    updateState(join(root, '.agents'), (state) => {
+      const sess = (state.sessions.demo ??= emptySession());
+      sess.briefs = {
+        's-claude': {
+          id: '01950000-0000-7000-8000-000000000002',
+          incarnation: mintBriefIncarnation(),
+          epoch,
+          sha256: 'b'.repeat(64),
+          at: '2026-12-12T14:30:00Z',
+        },
+      };
+    });
+
+    const prepared = prepareChannelConfig(
+      { root, home, seat: 's-claude', session: 'demo', cwd: seatDir, epoch },
+      { retry: false },
+    );
+    expect(prepared.ok, prepared.ok ? '' : prepared.reason).toBe(true);
+    if (!prepared.ok) return;
+    expect(prepared.freshFolder?.intact()).toBe(true);
+
+    // Inserting even a symlink to <root>/.claude/settings.local.json when unplanned must fail
+    symlinkSync(targetPath, join(seatDir, '.claude', 'settings.json'));
+    expect(prepared.freshFolder?.intact()).toBe(false);
     prepared.lease.release();
   });
 

@@ -566,7 +566,7 @@ export type FreshChannelFolder = {
 type PreparedChannel =
   { ok: true; lease: ChannelConfigLease; freshFolder?: FreshChannelFolder } | { ok: false; reason: string; unpublished?: true };
 
-export type ChannelLaunchScope = { root: string; home?: string; epoch?: string; bootstrapProject?: true };
+export type ChannelLaunchScope = { root: string; home?: string; epoch?: string; bootstrapProject?: true; env?: Record<string, string | undefined> };
 export type ChannelConfigLease = { check(): void; release(): void };
 export type ObjectMap = Record<string, unknown>;
 type Seen = Stats;
@@ -602,7 +602,31 @@ export function channelDirectory(path: string, privateMode = true, records: Acco
   return stat;
 }
 
-function folderFingerprint(lobby: string, folder: string, team: string, session: string, seat: string, destination = folder): string | null {
+/** Exact pin matching `lobby/gate.ts:isOwnClaudeSettingsSymlink`: only accept `.claude/settings.json`
+ *  as a symlink when TeamCLI planned it (lite), its target is absolute and equals
+ *  `<projectRoot>/.claude/settings.local.json`, and the target itself is not a symlink. */
+function isOwnSettingsSymlink(linkPath: string, projectRoot: string | undefined, allowed: boolean): boolean {
+  if (!allowed || projectRoot === undefined) return false;
+  try {
+    if (!lstatSync(linkPath).isSymbolicLink()) return false;
+    const target = readlinkSync(linkPath);
+    if (!isAbsolute(target)) return false;
+    if (resolve(target) !== join(resolve(projectRoot), '.claude', 'settings.local.json')) return false;
+    return !lstatSync(target).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function folderFingerprint(
+  lobby: string,
+  folder: string,
+  team: string,
+  session: string,
+  seat: string,
+  destination = folder,
+  claudeLink?: { allowed: boolean; projectRoot: string },
+): string | null {
   const parent = channelDirectory(lobby);
   const own = channelDirectory(folder);
   const settings = join(folder, '.claude');
@@ -610,7 +634,7 @@ function folderFingerprint(lobby: string, folder: string, team: string, session:
   const settingsEntries = readdirSync(settings).sort();
   const settingsAllowed = settingsEntries.join(',') === 'settings.local.json'
     || (settingsEntries.join(',') === 'settings.json,settings.local.json'
-      && lstatSync(join(settings, 'settings.json')).isSymbolicLink());
+      && isOwnSettingsSymlink(join(settings, 'settings.json'), claudeLink?.projectRoot, claudeLink?.allowed === true));
   if (readdirSync(folder).sort().join(',') !== '.claude,.mcp.json' || !settingsAllowed) return null;
   const facts = (stat: Stats) => [stat.dev, stat.ino, stat.birthtimeMs, stat.mode, stat.uid];
   const files = [join(folder, '.mcp.json'), join(settings, 'settings.local.json')].map((path) => {
@@ -692,7 +716,8 @@ export function retireClosedChannelFolder(input: {
     if (agents === null || !history.ok || agents.some((agent) => agent.reach.team === teamId && agent.reach.seat === seat
       && (agent.reach.pane !== null || agent.reach.agent_session != null))
       || history.sessions.some((item) => item.team === team.project && item.seat === seat && item.id !== proof.attempt)) return `${kept} (its launch history is present or unreadable)`;
-    const expected = () => folderFingerprint(lobby, folder, teamId, session, seat) === proof.fingerprint;
+    const retireClaudeLink = { allowed: isLite({ home, root, team }), projectRoot: root };
+    const expected = () => folderFingerprint(lobby, folder, teamId, session, seat, folder, retireClaudeLink) === proof.fingerprint;
     const stillUnused = () => unused(folder, proof.shell, proof.processes);
     if (!expected()) return `${kept} (it changed after the failed launch)`;
     if (!stillUnused()) return `${kept} (no proof that the folder is unused)`;
@@ -805,6 +830,8 @@ export type ChannelPairScope = {
   root: string; seat: string; session: string; cwd: string; epoch?: string; previousSession?: string;
   /** The account that owns the stable seat program. */
   home?: string;
+  /** Caller environment for carrier/lite detection (defaults to process.env when omitted). */
+  env?: Record<string, string | undefined>;
 };
 
 /** The stable CLI entry a checkout pair names (the Claude adapter §5): this run's own, unless it is
@@ -822,7 +849,7 @@ export function planChannelPair(input: ChannelPairScope, privateFolder = true): 
   const mcp = channelDocument(join(input.cwd, '.mcp.json'));
   const servers = mcp.value.mcpServers === undefined ? {} : mcp.value.mcpServers;
   if (!object(servers)) throw new ConfigRefusal('the channel project config has invalid mcpServers');
-  const carrierOn = isTalkyCarrierEnabled({ home: input.home, root: input.root });
+  const carrierOn = isTalkyCarrierEnabled({ home: input.home, root: input.root, ...(input.env === undefined ? {} : { env: input.env }) });
   const ownerOf = (session: string) => JSON.stringify({ v: 1, team: teamIdOf(input.root), seat: input.seat, session });
   const owner = ownerOf(input.session);
   const channel = servers[CHANNEL_SERVER];
@@ -964,7 +991,7 @@ export function prepareChannelConfig(
     if (!loaded.ok || loaded.team.session !== input.session || record === null) throw new ConfigRefusal('the registered channel team cannot be read for this session');
     const declared = loaded.team.seats.find((seat) => seat.name === input.seat);
     if (declared === undefined || declared.stopped || declared.human || !claudeChannelSeat(declared)) throw new ConfigRefusal('the registered seat does not declare a Claude channel launch');
-    const liteProject = isLite({ home, root: loaded.root, team: loaded.team });
+    const liteProject = isLite({ home, root: loaded.root, team: loaded.team, ...(input.env === undefined ? {} : { env: input.env }) });
     const lobby = lobbyOf(home, loaded.root, loaded.team);
     if (record.lobbies[input.session] !== lobby || (!liteProject && !loaded.team.trust?.some((path) => resolve(path.replace(/^~(?=$|\/)/, home)) === resolve(lobby)))) throw new ConfigRefusal('the channel lobby must already be registered and trusted by the team');
     const start = channelStart(declared, loaded.root, lobby, isLeadSeat(loaded.team, declared.name));
@@ -1007,7 +1034,7 @@ export function prepareChannelConfig(
       }
       return publishChannelPair(planChannelPair(scope, false), stillCurrent);
     }
-    const gate = verifyLobby(home, { lobby, create: false, projectRoot: loaded.root, lite: liteProject });
+    const gate = verifyLobby(home, { lobby, create: false, projectRoot: loaded.root, lite: liteProject, ...(input.env === undefined ? {} : { env: input.env }) });
     if (!gate.ok || !('path' in gate)) throw new ConfigRefusal('the registered channel lobby is unsafe or missing');
     const lobbySeen = channelDirectory(lobby);
     const claimMatches = () => {
@@ -1019,7 +1046,9 @@ export function prepareChannelConfig(
     const privateFolder = start.lobby;
     const dir = dirname(loaded.path);
     const teamId = teamIdOf(loaded.root);
-    const fingerprint = (folder = at) => folderFingerprint(lobby, folder, teamId, input.session, input.seat, at);
+    const plannedClaudeLink = liteProject && input.claudeSettingsTarget !== undefined;
+    const claudeLinkPin = { allowed: plannedClaudeLink, projectRoot: loaded.root };
+    const fingerprint = (folder = at) => folderFingerprint(lobby, folder, teamId, input.session, input.seat, at, claudeLinkPin);
     if (privateFolder && preparation?.retry && present(at) !== null) {
       const state = readState(dir).sessions;
       const expected = state[input.session]?.prepared_lobby_folders?.[input.seat];
@@ -1110,7 +1139,7 @@ export function prepareChannelConfig(
         const claudeEntries = readdirSync(join(at, '.claude')).sort();
         const claudeAllowed = claudeEntries.join('\0') === 'settings.local.json'
           || (claudeEntries.join('\0') === 'settings.json\0settings.local.json'
-            && lstatSync(join(at, '.claude', 'settings.json')).isSymbolicLink());
+            && isOwnSettingsSymlink(join(at, '.claude', 'settings.json'), loaded.root, plannedClaudeLink));
         return readdirSync(at).sort().join('\0') === '.claude\0.mcp.json'
           && claudeAllowed
           && projectConfig.unchanged() && localSettings.unchanged();
@@ -1133,7 +1162,7 @@ export function prepareChannelConfig(
         try {
           if (identity === undefined || !usablePid(identity.shell) || identity.cli.length === 0
             || !identity.cli.every(usablePid) || !intact()) return;
-          const fingerprint = folderFingerprint(lobby, at, teamIdOf(loaded.root), input.session, input.seat);
+          const fingerprint = folderFingerprint(lobby, at, teamIdOf(loaded.root), input.session, input.seat, at, claudeLinkPin);
           if (fingerprint === null) return;
           const history = readStoreSessions(sessionsPath(loaded.team, loaded.root, home), home);
           if (!history.ok) return;

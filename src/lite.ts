@@ -3,8 +3,9 @@
 // When lite is ON, every security-layer enforcement point (grants, delegation, owner cards /
 // owner page, owner-approval gates, trust levels, first-run admission, policy engine refusals,
 // and signature verify refusals) returns "allowed" with reason "lite", and logs one line per
-// process. Vendor CLI permission modes/sandboxes, credential-store rules, and root/cleanup
-// guards are never touched.
+// process. Credential-store rules and root/cleanup guards are never touched. Vendor CLI launch
+// flags are adjusted only for Grok always-approve under lite and when the confinement switch
+// is also enabled (worktree confinement flags).
 //
 // Precedence (highest wins):
 //   1. Environment `TEAMCLI_LITE`: `1` / `true` => ON; `0` / `false` => OFF (explicit override).
@@ -46,7 +47,7 @@ function readLiteFlagFromFile(path: string): boolean | null {
       const parsed = JSON.parse(raw) as { lite?: unknown };
       return typeof parsed?.lite === 'boolean' ? parsed.lite : null;
     }
-    const m = raw.match(/^\s*lite\s*:\s*(true|false)\s*(?:#.*)?$/m);
+    const m = raw.match(/^lite\s*:\s*(true|false)\s*(?:#.*)?$/m);
     if (m?.[1] === 'true') return true;
     if (m?.[1] === 'false') return false;
     return null;
@@ -68,6 +69,7 @@ export function readLite(ctx: LiteContext = {}): LiteReading {
   if (ctx.root) {
     const teamFlag = readLiteFlagFromFile(join(ctx.root, '.agents', 'team.yaml'));
     if (teamFlag === true) return { on: true, source: 'team', reason: 'lite' };
+    if (teamFlag === false) return { on: false, source: 'default', reason: null };
   }
 
   const home = ctx.home ?? homedir();

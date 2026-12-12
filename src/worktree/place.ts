@@ -186,11 +186,14 @@ export function liteSameRepoWorktreeUnderHome(cwd: string, root: string, home: s
   if (target === projectRoot || inside(projectRoot, target)) return false;
   if (inside(target, lobbyReal) || inside(lobbyReal, target)
     || inside(target, teamConfig) || inside(teamConfig, target)) return false;
+  // Same 3000 ms bound as src/launch/confinement.ts:65 (decision: cap local git rev-parse).
+  const GIT_REV_PARSE_TIMEOUT_MS = 3000;
   const commonGitDir = (dir: string): string | null => {
     try {
       const out = execFileSync('git', ['-C', dir, 'rev-parse', '--git-common-dir'], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: GIT_REV_PARSE_TIMEOUT_MS,
       }).trim();
       if (out === '') return null;
       return realpathSync(resolve(dir, out));
@@ -205,6 +208,7 @@ export function liteSameRepoWorktreeUnderHome(cwd: string, root: string, home: s
     const top = execFileSync('git', ['-C', target, 'rev-parse', '--show-toplevel'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: GIT_REV_PARSE_TIMEOUT_MS,
     }).trim();
     if (top === '' || realpathSync(top) === projectRoot) return false;
   } catch {

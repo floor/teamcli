@@ -378,15 +378,15 @@ export function paneShellBack(pane: string, session?: string): boolean | null {
 }
 
 // A pane's process identity as `pane process-info` reports it: the pane's own shell process and
-// the foreground processes herdr lists, as pids plus optional process names (comm / argv0 basename
-// only: never arguments or environments, which can hold secrets).
+// the foreground processes herdr lists, as pids plus optional process names (kernel comm only:
+// never argv0, arguments, or environments).
 export type PaneProcesses = { shell: number; foreground: number[]; foregroundNames?: string[] };
 
-/** A `pane process-info` result as process pids (and process names when herdr reports them), or
+/** A `pane process-info` result as process pids (and kernel comm names when herdr reports them), or
  *  null when herdr can't say: no `shell_pid` (an older herdr), no foreground list, an entry
  *  without a pid, an empty list. */
 export function paneProcessesOf(result: unknown): PaneProcesses | null {
-  const info = (result as { process_info?: { shell_pid?: unknown; foreground_processes?: { pid?: unknown; name?: unknown; argv0?: unknown }[] } } | null)
+  const info = (result as { process_info?: { shell_pid?: unknown; foreground_processes?: { pid?: unknown; name?: unknown }[] } } | null)
     ?.process_info;
   if (!info || typeof info.shell_pid !== 'number') return null;
   const list = info.foreground_processes;
@@ -394,12 +394,7 @@ export function paneProcessesOf(result: unknown): PaneProcesses | null {
   const pids = list.map((proc) => (typeof proc?.pid === 'number' ? proc.pid : null));
   if (pids.some((pid) => pid === null)) return null;
   const names = list
-    .map((proc) => {
-      const raw = typeof proc?.name === 'string' && proc.name !== ''
-        ? proc.name
-        : (typeof proc?.argv0 === 'string' && proc.argv0 !== '' ? proc.argv0 : '');
-      return raw.includes('/') ? basename(raw) : raw;
-    })
+    .map((proc) => (typeof proc?.name === 'string' && proc.name !== '' ? proc.name : ''))
     .filter((name) => name !== '');
   return {
     shell: info.shell_pid,
