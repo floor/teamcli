@@ -127,7 +127,7 @@ describe('slice 1 per-seat launch bearer token', () => {
     expect(hub.logs().join('\n')).not.toContain(regA.tokenHash);
   });
 
-  test('executePlan mints mode-0600 token, registers via /v0/join, passes TALKY_TOKEN_FILE (never raw token), and stays gated off without 0.0.2 hub', async () => {
+  test('executePlan mints mode-0600 token, passes TALKY_TOKEN_FILE (never raw token), and makes no /v0/join; registerSeatWithTalky stays gated off without 0.0.2 hub', async () => {
     const base = mkdtempSync(join(tmpdir(), 'slice1-launch-'));
     dirs.push(base);
     const sock = join(base, 'hub.sock');
@@ -172,26 +172,27 @@ describe('slice 1 per-seat launch bearer token', () => {
     expect(typedCommands).toHaveLength(1);
     const cmd = typedCommands[0]!;
     expect(cmd).toContain('TALKY_TOKEN_FILE=');
-    const stateTalky = recorded.worker?.talky;
-    expect(stateTalky).toBeDefined();
-    expect(stateTalky?.address).toBe('worker@acme');
-    expect(stateTalky?.epoch).toBe(1);
+    expect(cmd).toContain('TALKY_SEAT=worker@acme');
+    // Launch does not pre-register the seat on the hub (SessionStart hook owns /v0/join).
+    expect((recorded.worker as Partial<SeatState> | undefined)?.talky).toBeUndefined();
+    expect(hub.logs().filter((line) => line.includes('/v0/join'))).toHaveLength(0);
     const rawToken = readSeatToken(base, 'acme', 'worker');
     expect(rawToken).not.toBeNull();
     expect(cmd).not.toContain(rawToken!);
-    expect(statSync(stateTalky!.tokenFile).mode & 0o777).toBe(0o600);
 
-    // Gated off when pointed at an older hub without 0.0.2 capabilities
+    // registerSeatWithTalky stays gated off when pointed at an older hub without 0.0.2 capabilities
     const oldSock = join(base, 'old-hub.sock');
     const oldHub = startFakeTalkyHub(oldSock, { capabilities: { tokenAuth: false, secretGuard: false } });
     hubs.push(oldHub);
-    typedCommands.length = 0;
-    delete recorded.worker;
-    await executePlan([launchStep], 'acme', makeHost(), {
-      talkyCarrier: { sockPath: oldSock, root: base, team: 'acme' },
+    const gated = await registerSeatWithTalky({
+      sockPath: oldSock,
+      root: base,
+      session: 'acme',
+      team: 'acme',
+      seat: 'terminal',
+      cli: 'terminal',
+      cwd: base,
     });
-    expect(typedCommands).toHaveLength(1);
-    expect(typedCommands[0]).not.toContain('TALKY_TOKEN_FILE=');
-    expect((recorded.worker as Partial<SeatState> | undefined)?.talky).toBeUndefined();
+    expect(gated.kind).toBe('gated-off');
   });
 });

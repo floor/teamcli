@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { basename, dirname, resolve, sep } from 'node:path';
 import { existsSync, lstatSync, readlinkSync, realpathSync, symlinkSync } from 'node:fs';
-import { defaultTalkySocket, registerSeatWithTalky } from '../send/talky-carrier.ts';
+import { mintSeatToken, readSeatToken, seatTokenPath, talkySeatAddress } from '../send/talky-carrier.ts';
 import { applyConfinementToLaunch } from './confinement.ts';
 import { verifySeatLobbyFolder } from '../lobby/launch-gate.ts';
 import { ownedCodexFolder, type CodexFolderProof, type FolderStamp } from './codex-folder.ts';
@@ -2428,35 +2428,21 @@ export async function executePlan(
             writeFiles: true,
           });
         }
+        // Under the TalkyAI carrier, TalkyAI's own SessionStart hook owns the seat's hub
+        // registration (/v0/join). TeamCLI must never pre-register the seat with its own
+        // launcher PID (which stays alive while waiting for ready and causes HTTP 409
+        // seat_in_use). Ensure only the mode-0600 token file and launch env prefix are present.
         if (options?.talkyCarrier !== undefined) {
-          const sockPath = options.talkyCarrier.sockPath ?? defaultTalkySocket(host.home, options.talkyCarrier.env);
-          if (existsSync(sockPath)) {
-            const reg = await registerSeatWithTalky({
-              sockPath,
-              root: options.talkyCarrier.root,
-              session,
-              team: options.talkyCarrier.team,
-              seat: op.seat,
-              cli: op.cli ?? 'unknown',
-              cwd: op.cwd ?? options.talkyCarrier.root,
-              ...(options.talkyCarrier.lite === undefined ? {} : { lite: options.talkyCarrier.lite }),
-            });
-            if (reg.kind === 'registered') {
-              const prefixParts: string[] = [];
-              if (!/\bTALKYAI_CARRIER=/.test(launch.command)) prefixParts.push('TALKYAI_CARRIER=1');
-              if (!/\bTALKY_SEAT=/.test(launch.command)) prefixParts.push(`TALKY_SEAT=${shellQuote(reg.address)}`);
-              if (!/\bTALKY_TOKEN_FILE=/.test(launch.command)) prefixParts.push(`TALKY_TOKEN_FILE=${shellQuote(reg.tokenPath)}`);
-              if (prefixParts.length > 0) {
-                launch = { ...launch, command: `${prefixParts.join(' ')} ${launch.command}` };
-              }
-              const stage = host.seatStates?.(session)?.[op.seat]?.stage;
-              recordSeat(op.seat, {
-                stage: stage === 'ready' || stage === 'named' ? stage : 'launched',
-                talky: { address: reg.address, epoch: reg.epoch, tokenFile: reg.tokenPath },
-              });
-            } else if (reg.kind === 'failed') {
-              host.log(op.seat, `talky carrier join failed: ${reg.why}`);
-            }
+          const address = talkySeatAddress(op.seat, options.talkyCarrier.team);
+          const tokenPath = readSeatToken(options.talkyCarrier.root, session, op.seat) === null
+            ? mintSeatToken(options.talkyCarrier.root, session, op.seat).path
+            : seatTokenPath(options.talkyCarrier.root, session, op.seat);
+          const prefixParts: string[] = [];
+          if (!/\bTALKYAI_CARRIER=/.test(launch.command)) prefixParts.push('TALKYAI_CARRIER=1');
+          if (!/\bTALKY_SEAT=/.test(launch.command)) prefixParts.push(`TALKY_SEAT=${shellQuote(address)}`);
+          if (!/\bTALKY_TOKEN_FILE=/.test(launch.command)) prefixParts.push(`TALKY_TOKEN_FILE=${shellQuote(tokenPath)}`);
+          if (prefixParts.length > 0) {
+            launch = { ...launch, command: `${prefixParts.join(' ')} ${launch.command}` };
           }
         }
         if (launch.notice !== undefined) {
