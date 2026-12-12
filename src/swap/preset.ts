@@ -443,7 +443,12 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   }
   const result = launch.performed;
   if (result.kind !== 'ready') return fail('swap.run-failed', launch.declared && 'message' in result ? `${name}: ${result.message}` : ('message' in result ? result.message : `restart ${result.kind}`) + rollback());
-  if (result.readBack.kind === 'mismatch') return fail('swap.run-failed', 'the new screen does not match the preset model');
+  if (result.readBack.kind === 'mismatch') {
+    return fail(
+      'swap.run-failed',
+      `the new screen does not match the preset model (expected ${result.readBack.expected}, screen showed ${result.readBack.shown})`,
+    );
+  }
   logLine(dir, 'swap', describeCaller(judged.caller), `${name}: preset ${preset}; fresh conversation`, now);
   if (json) writeJson(io, 'team.swap', { format: 1, dry_run: false, project: team.project, session: team.session, seat: name, preset,
     status: 'swapped', action_summary: `swap: ${name} to ${preset}`, changes, fresh: true, pane: result.pane, notes });

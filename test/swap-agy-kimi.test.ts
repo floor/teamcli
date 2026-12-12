@@ -129,8 +129,22 @@ describe('agy preset swap with seat worktree cwd and kimi K3 read-back', () => {
       readBackOf(sampleSeat({ launch: 'kimi-wrapper' }), bannerScreen),
     ).toEqual({ kind: 'match', model: 'k3-256k' });
 
+    // Explicit --model kimi-k3 or ANTHROPIC_MODEL=kimi-k3 with banner k3-256k
+    expect(
+      readBackOf(sampleSeat({ launch: 'claude --model kimi-k3' }), bannerScreen),
+    ).toEqual({ kind: 'match', model: 'k3-256k' });
+
+    // Seat declaring model: 'Kimi', version: 'K3' with banner k3-256k
+    expect(
+      readBackOf(sampleSeat({ model: 'Kimi', version: 'K3', launch: 'claude' }), bannerScreen),
+    ).toEqual({ kind: 'match', model: 'k3-256k' });
+
     // Mismatch when screen still shows K2.5 while seat declares Kimi K3
     const mismatch = readBackOf(sampleSeat({ launch: 'kimi-wrapper' }), oldBannerScreen);
     expect(mismatch.kind).toBe('mismatch');
+    if (mismatch.kind === 'mismatch') {
+      expect(mismatch.expected).toBe('Kimi K3');
+      expect(mismatch.shown).toBe('kimi-k2.5');
+    }
   });
 });
