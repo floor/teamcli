@@ -8,6 +8,7 @@ import { keychainLookupCommand } from '../secrets/store-darwin.ts';
 import { NO_SECRET_STORE, type SecretLookup, type SecretStore } from '../secrets/store.ts';
 import type { Seat } from '../file/types.ts';
 import { profileFor, resolveModelOverride } from '../profiles/profile.ts';
+import { isLite } from '../lite.ts';
 import { PROVIDER_SWITCHES } from '../settings/claude-auth.ts';
 
 /** What a seat may ask of a shipped launcher. `keyCommand` is the machine store's own command
@@ -39,7 +40,7 @@ export function readsOnly(role: string | undefined, access?: 'read' | 'write'): 
  *  because 1.0.77's welcome screen asks for it to be selected otherwise. */
 function grokBuild(options: ShippedOptions): LauncherDefinition {
   const readOnly = readsOnly(options.role, options.access);
-  const permission = readOnly
+  const permission = readOnly && !isLite()
     ? ['--permission-mode', 'dontAsk', '--allow', 'Read', '--allow', 'Bash(team *)',
        '--allow', 'Bash(echo *)', '--allow', 'Bash(true)',
        '--deny', 'Write', '--deny', 'Edit', '--deny', 'Bash(git *)', '--deny', 'Bash(bun *)']
