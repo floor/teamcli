@@ -15,6 +15,7 @@ import { newClientKeyPair } from '../src/client/records.ts';
 import { writeBootQueue } from '../src/daemon/restore/boot-sessions.ts';
 import {
   readRebootRestoreState,
+  rebootRestoreOwnsBoot,
   runRebootRestorePass,
   type RebootRestoreDeps,
 } from '../src/daemon/restore/reboot-restore.ts';
@@ -332,5 +333,8 @@ describe('post-reboot team restore pass', () => {
     expect(logs.some((l) => l.includes('exceeds limit 3'))).toBe(true);
     expect(logs.some((l) => l.includes('skipped (team is paused)'))).toBe(true);
     expect(existsSync(join(w.home, '.config', 'team', 'reboot-restore-state.json'))).toBe(true);
+    expect(rebootRestoreOwnsBoot(w.home, BOOT)).toBe(true);
+    expect(rebootRestoreOwnsBoot(w.home, 'OTHER-BOOT')).toBe(false);
+    expect(rebootRestoreOwnsBoot(w.home, null)).toBe(false);
   });
 });

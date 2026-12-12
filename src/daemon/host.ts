@@ -30,7 +30,7 @@ import type { TeamFile } from '../file/types.ts';
 import { paneProcessesAsync, sessionListAsync, sessionRunningAsync, startStoppedServer, type PaneProcesses } from '../herdr.ts';
 import { bootId, dropSessionsRunning, readBootQueue, readSessionsRunning, writeBootQueue, writeSessionsRunning, type StartFacts } from './restore/boot-sessions.ts';
 import { runBootWork, type BootRunDeps } from './restore/boot-run.ts';
-import { defaultRebootRestoreDeps, runRebootRestorePass } from './restore/reboot-restore.ts';
+import { defaultRebootRestoreDeps, rebootRestoreOwnsBoot, runRebootRestorePass } from './restore/reboot-restore.ts';
 import { eventThresholdsInForce, DAEMON_HEARTBEAT_SECONDS } from '../policy/index.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
 import type { RestoreSweepResult } from '../launch/restore-sweep.ts';
@@ -3676,6 +3676,17 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         timeoutRetry.add(route.root);
         return true;
       };
+      let rebootStandDownLogged = false;
+      const legacySweepStandsDown = async (): Promise<boolean> => {
+        if (!bootSessionsEnabled) return false;
+        const currentBoot = await bootId();
+        if (!rebootRestoreOwnsBoot(home, currentBoot)) return false;
+        if (!rebootStandDownLogged) {
+          rebootStandDownLogged = true;
+          logLine(`restore: legacy restore-sweep standing down; reboot-restore owns boot ${currentBoot}`);
+        }
+        return true;
+      };
       const watch = createRestoreAttachWatch({
         pollMs: Math.max(1, input.restoreAttachPollMs ?? 30_000),
         loadBudgetMs: Math.max(0, input.restoreRetryBudgetMs ?? RESTORE_RETRY_BUDGET_MS),
@@ -3686,6 +3697,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
             return route === undefined ? [] : [[route.session, true] as const];
           }))),
         attempt: async (route) => {
+          if (await legacySweepStandsDown()) return 'done';
           const entry = routeTeams.get(route.root);
           if (entry === undefined) return 'done';
           // A late attach may come long after the route was watched: the pass runs only while the
@@ -3746,6 +3758,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
 
       /** One pass at a route; true when the route stays on the retry schedule. */
       const passOnce = async (route: HostedRoute, retrying: boolean): Promise<boolean> => {
+        if (await legacySweepStandsDown()) return false;
         const entry = routeTeams.get(route.root);
         if (entry === undefined) return false;
         let lifecycleProblem = restoreLifecycleProblem(home, route.root, route.team);
