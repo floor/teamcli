@@ -2522,7 +2522,9 @@ function launchModelId(cli: string, launch: string): string | null {
   const words = cliWordList(cli, launch);
   const text = words === null ? launch : words.join(' ');
   const match = /(?:^|\s)--model(?:=|\s+)([A-Za-z0-9._/-]+)/.exec(text);
-  return match?.[1] ?? null;
+  if (match?.[1]) return match[1];
+  const envMatch = /(?:^|\s)ANTHROPIC_MODEL=(?:'([^']+)'|"([^"]+)"|([A-Za-z0-9._:/\[\]-]+))/.exec(launch);
+  return envMatch?.[1] ?? envMatch?.[2] ?? envMatch?.[3] ?? null;
 }
 
 /**
@@ -2543,11 +2545,21 @@ export function readBackOf(seat: Seat, screen: string | undefined): ReadBack {
   }
   const banner = bannerModel(screen);
   if (banner !== null) {
-    const expected = launchModelId(seat.cli, seat.launch) ?? seat.model;
+    const fromLaunch = launchModelId(seat.cli, seat.launch);
+    const expected = fromLaunch ?? seat.model;
     const wanted = modelIdWords(expected);
     const got = modelIdWords(banner);
-    const same = wanted.length === got.length && wanted.every((word) => got.includes(word));
-    return same ? { kind: 'match', model: banner } : { kind: 'mismatch', expected, shown: banner };
+    const exactSame = wanted.length === got.length && wanted.every((word) => got.includes(word));
+    // When the launch carries no explicit model id, a banner id like `k3-256k` may carry a
+    // trailing context-window suffix (`-256k`, `-1m`) and omit the leading vendor family (`Kimi`).
+    const bannerBase = banner.replace(/-[0-9]+[km]$/i, '');
+    const gotBase = modelIdWords(bannerBase);
+    const suffixSame = fromLaunch === null
+      && gotBase.length >= 1
+      && gotBase.some((word) => /[0-9]/.test(word))
+      && gotBase.length <= wanted.length
+      && gotBase.every((word, idx) => wanted[wanted.length - gotBase.length + idx] === word);
+    return exactSame || suffixSame ? { kind: 'match', model: banner } : { kind: 'mismatch', expected, shown: banner };
   }
   return { kind: 'unread' };
 }
