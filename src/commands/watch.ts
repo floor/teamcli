@@ -1,6 +1,6 @@
 import { currentClaimIn, sealRecoveredRead } from '../mcp/inbox.ts';
 import { guardProblemsOf } from '../launch/guard-check.ts';
-import { cliHookLegacySettingsPath as guardLegacySettingsPath, cliHookSettingsPath as guardSettingsPath } from '../launch/cli-hook.ts';
+import { cliHookLegacySettingsPath as guardLegacySettingsPath, cliHookSettingsPath as guardSettingsPath, resetCliHookState } from '../launch/cli-hook.ts';
 import { SOCKET_OFF_ON_ACTIVE, socketSuppressed } from '../queue/floor.ts';
 import { realHost as realAckHost, runAck } from './ack.ts';
 import { runDrops } from './drops.ts';
@@ -52,7 +52,10 @@ import { watchReadLimits, type ReadLimits } from '../watch/read-limits.ts';
 import { beatWatch, ownWatchPane, placedWatch, watchRunning } from '../watch/pane.ts';
 import { watchPushWork } from '../watch/direct-send.ts';
 import { watchCommand } from './up.ts';
-import { processStartOf } from '../launch/codex-endpoint.ts';
+import { processStartOf, seatRecordsCodexEndpoint, stopSeatCodexEndpoint, type EndpointStopRead } from '../launch/codex-endpoint.ts';
+import { removeRulesFile } from '../launch/rules-file.ts';
+import { registerEnd } from '../registry/sync.ts';
+import { realSources as realRemoveSources, stopRunning } from './remove.ts';
 import { permittedEventLegs, realHost, redeliverChannelOnSocket, resendStampedRecord, runSend, type SendHost } from './send.ts';
 import { namesRuntimeCopy, readInstalledProgram } from '../daemon/runtime-entry.ts';
 import { packedBuildIdentity, type BuildIdentity } from '../version.ts';
@@ -249,6 +252,8 @@ export type WatchSources = {
   readEnd?(root: string, until: string, base: string | null, ownBefore: boolean, seat?: string): EndView;
   /** Stops one free seat. The real watch uses the same steps as `remove`. */
   stopSeat?(session: string, seat: DownSeat): Promise<boolean>;
+  /** Stops a managed Codex endpoint when an ended temporary seat drops its state. */
+  codexEndpoint?: { stop(input: { dir: string; session: string; seat: string }): EndpointStopRead };
   /** Removes one merged worktree. The real watch calls `worktree remove`. */
   removeWorktree?(task: string): number;
   /** Sidebar line 1. False is one line and the next pass tries the same title again. */
@@ -2342,10 +2347,10 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         }
         if (result.mailboxNote) tell(result.mailboxNote, true);
         await yieldBeat();
-        // A hosted watch closes no seat, removes no worktree and runs no swap: those are
-        // destructive actions, and the quiet foundation leaves them to a watch whose effects
-        // are open. The reads that decide an end still happen where a caller asks for them.
-        if (hosted === undefined) await closeEnded({ team, root, dir, session, live, sources, say, io, told });
+        // Temporary seats whose `--until` condition is met end themselves on every watch pass
+        // (pane closed, endpoint stopped, state dropped). Merged worktree removal remains
+        // explicit when hosted.
+        await closeEnded({ team, root, dir, session, live, sources, say, io, told, closeWorktrees: hosted === undefined });
         // The queue is carried out here, after the pass typed everything it had to type, so a
         // run inspects the boundary it will act on. `--no-nudge` is the watch that types
         // nothing, and a run types (the exit, the launch): such a watch queues the rule's seats
@@ -2823,8 +2828,9 @@ async function closeEnded(input: {
   say: (text: string, desktop: boolean) => void;
   io: Io;
   told: Set<string>;
+  closeWorktrees?: boolean;
 }): Promise<void> {
-  const { team, root, dir, session, live, sources, say, io, told } = input;
+  const { team, root, dir, session, live, sources, say, io, told, closeWorktrees = true } = input;
   const endOf = sources.readEnd ?? readEnd;
   const state = readState(dir).sessions[session] ?? emptySession();
   for (const [name, recorded] of Object.entries(state.seats)) {
@@ -2835,7 +2841,8 @@ async function closeEnded(input: {
     const ownBefore = work ? work.own_commits === true : temporary.own_commits === true;
     const end = endOf(root, temporary.until, team.workspace.base, ownBefore, name);
     const agent = live.agents.find((item) => item.name === name);
-    const cli = team.seats.find((seat) => seat.name === temporary.like)?.cli ?? '';
+    const likeSeat = team.seats.find((seat) => seat.name === temporary.like);
+    const cli = likeSeat?.cli ?? recorded.cli ?? '';
     const free = agent
       ? stateOf(sources.status(agent.pane, session) ?? agent.status, readScreen(cli, sources.screen(agent.pane, session) ?? undefined), cli) === 'free'
       : false;
@@ -2854,14 +2861,63 @@ async function closeEnded(input: {
     }
     sayOnce(told, `end:${name}`, decision.report, say);
     if (!decision.close || !agent) continue;
-    // A temporary seat is not in the approved copy. The watch leaves it; the owner removes it.
-    sayOnce(
-      told,
-      `unverified:${name}`,
-      `${name}: its record is not an approved seat; left as it is (the owner cleans it: team remove ${name} --abandon)`,
-      say,
-    );
+    if (!likeSeat) {
+      sayOnce(
+        told,
+        `unverified:${name}`,
+        `${name}: its record is not an approved seat; left as it is (the owner cleans it: team remove ${name} --abandon)`,
+        say,
+      );
+      continue;
+    }
+    const downSeat: DownSeat = { name, cli, pane: agent.pane, workspace: agent.workspace, state: 'free' };
+    const stopped = sources.stopSeat
+      ? await sources.stopSeat(session, downSeat)
+      : await stopRunning({
+          io,
+          dir,
+          session,
+          sources: {
+            ...realRemoveSources,
+            ...(sources.home === undefined ? {} : { home: sources.home }),
+            now: sources.now,
+            sleep: sources.sleep,
+            ...(sources.codexEndpoint === undefined ? {} : { codexEndpoint: sources.codexEndpoint }),
+          },
+          logCommand: 'watch',
+          caller: 'watch',
+          seat: downSeat,
+          keep: false,
+          abandon: false,
+          closeUnasked: false,
+          unasked: `team remove ${name} --abandon closes it`,
+        });
+    if (!stopped) {
+      sayOnce(told, `end-failed:${name}`, `${name}: could not be stopped after --until was met; left as it is`, say);
+      continue;
+    }
+    if (seatRecordsCodexEndpoint({ dir, session, seat: name })) {
+      const stopEp = sources.codexEndpoint?.stop ?? ((ep: { dir: string; session: string; seat: string }) => stopSeatCodexEndpoint(ep));
+      const ep = stopEp({ dir, session, seat: name });
+      if (!ep.stopped) {
+        sayOnce(told, `end-endpoint:${name}`, `${name}: ${ep.why ?? 'its managed Codex endpoint could not be stopped'}; left as it is`, say);
+        continue;
+      }
+    }
+    updateState(dir, (file) => {
+      const current = file.sessions[session];
+      if (current?.seats[name]) delete current.seats[name];
+    });
+    resetCliHookState(dir, session, [name]);
+    if (sources.home) {
+      removeRulesFile(sources.standing(root), name, root, sources.home, team.project);
+      registerEnd({ home: sources.home, team, root, by: 'watch', session }, name, 'retired');
+    }
+    logLine(dir, 'watch', 'watch', `ended temporary ${name} (${temporary.until})`, sources.now());
+    say(`ended temporary ${name} (${temporary.until})`, true);
   }
+
+  if (!closeWorktrees) return;
 
   const again = readState(dir);
   const here = again.sessions[session] ?? emptySession();

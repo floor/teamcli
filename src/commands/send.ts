@@ -7982,7 +7982,7 @@ export function admissionOf(
   if (caller.kind === 'unplaced' && isLite({ home, team }) && (target === null || target.agent.reach.team === fileTeamId)) {
     return { ok: true, rule: 'the terminal under lite', sender: 'terminal' };
   }
-  if (caller.kind === 'watch') return watchAdmissionOf(caller, team, target, seatName, watch);
+  if (caller.kind === 'watch') return watchAdmissionOf(caller, team, target, seatName, watch, stateDir);
   if (caller.kind === 'daemon') return daemonAdmissionOf(team, target, seatName, daemon);
   if (caller.kind === 'remote-main') return remoteMainAdmissionOf(caller, team, target, seatName, stateDir);
   const record = recordFor(home, team.session, caller.kind === 'seat' ? caller.name : '');
@@ -8076,6 +8076,7 @@ function watchAdmissionOf(
   target: Pick<Target, 'team' | 'agent'> | null,
   seatName: string,
   watch: { principal: WatchSendPrincipal; root: string } | undefined,
+  stateDir?: string,
 ): Admission {
   if (watch === undefined) {
     return { ok: false, why: 'the watch sends only through its own verified direct-work entry; no principal stands behind this run' };
@@ -8099,7 +8100,8 @@ function watchAdmissionOf(
     }
   }
   const seat = target === null ? seatName : target.agent.reach.seat;
-  const declared = team.seats.find((entry) => entry.name === seat);
+  const declared = team.seats.find((entry) => entry.name === seat)
+    ?? (stateDir !== undefined ? temporarySeatOf(stateDir, team, seat) : undefined);
   if (declared === undefined) {
     return { ok: false, why: `${seat}: it is not a declared seat; the watch wakes a seat of its own team file only` };
   }
