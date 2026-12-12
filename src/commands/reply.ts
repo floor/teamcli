@@ -1059,6 +1059,8 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
     }
     endpoint = resolved;
     targetSeat = resolved.agent.reach.seat;
+  } else if (liteReply && (answered.from === 'terminal' || answered.from === 'unplaced') && answered.from_id === null) {
+    targetSeat = 'terminal';
   } else {
     targetSeat = answered.from;
     if (answered.from_id !== null) {
@@ -1276,7 +1278,7 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
         ? getAgent(host.home, answered.from_id)?.reach ?? null
         : null;
   const localTargetRow = (namingFile ?? team).seats.find((seat) => seat.name === targetSeat);
-  const walk = host.send === undefined
+  const walk = host.send === undefined || targetSeat === 'terminal'
     ? null
     : await walkReplyDelivery({
         io,

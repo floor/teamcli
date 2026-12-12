@@ -729,8 +729,10 @@ export async function runDrops(argv: string[], io: Io, sources: DropsSources = r
   const read = args.flags.has('read');
   const due = args.flags.has('due');
   // A launch option names a seat without the reading that serves one: no `--read` uses it, so it
-  // is an invocation error rather than a silent no-op.
-  const stray = !read && args.values.seat !== undefined
+  // is an invocation error rather than a silent no-op. Under lite, `--seat <name>` is also
+  // admitted on the plain listing so a terminal can list its own `terminal` drop folder.
+  const liteArgSeat = !read && args.values.seat !== undefined && isLite({ home: sources.home, root: io.cwd, env: io.env });
+  const stray = !read && args.values.seat !== undefined && !liteArgSeat
     ? 'seat'
     : !read && args.values.session !== undefined
       ? 'session'
@@ -801,7 +803,8 @@ export async function runDrops(argv: string[], io: Io, sources: DropsSources = r
     }
     const seatName = args.values.seat as string;
     const seatNames = loaded.team.seats.map((one) => one.name);
-    if (!seatNames.includes(seatName)) {
+    const liteRead = isLite({ home: sources.home, root: loaded.root, env: io.env, team: loaded.team });
+    if (!seatNames.includes(seatName) && !(liteRead && seatName === 'terminal')) {
       return refuse(io, json, `the team file declares no seat ${JSON.stringify(seatName)}`);
     }
     const { caller, shown } = judgeCallerOf(io, readSession);
@@ -809,7 +812,6 @@ export async function runDrops(argv: string[], io: Io, sources: DropsSources = r
     // owner and a lead are served as a peek: the body, no receipt, so a lead's look can never
     // hide mail from the seat that must answer it.
     const peek = !(caller.kind === 'seat' && caller.name === seatName);
-    const liteRead = isLite({ home: sources.home, root: loaded.root, env: io.env, team: loaded.team });
     if (liteRead) noteLiteOnce({ home: sources.home, root: loaded.root, env: io.env, team: loaded.team }, io);
     const verdict = liteRead ? { kind: 'ok' as const } : readVerdict(caller, loaded.team, dir, readSession, seatName);
     if (verdict.kind !== 'ok') {
@@ -1042,17 +1044,28 @@ export async function runDrops(argv: string[], io: Io, sources: DropsSources = r
     return readOk();
   }
   const { caller, shown } = judgeCallerOf(io, session);
-  const named = caller.kind === 'seat' && loaded.team.seats.some((seat) => seat.name === caller.name) ? caller : null;
-  if (named === null) {
-    return refuse(io, json, `only a seat of this team reads its own drops; this call is ${describeCaller(shown)}`);
+  const liteList = isLite({ home: sources.home, root: loaded.root, env: io.env, team: loaded.team });
+  let seat: string;
+  if (liteList && args.values.seat !== undefined) {
+    noteLiteOnce({ home: sources.home, root: loaded.root, env: io.env, team: loaded.team }, io);
+    const requested = args.values.seat;
+    if (!loaded.team.seats.some((s) => s.name === requested) && requested !== 'terminal') {
+      return refuse(io, json, `the team file declares no seat ${JSON.stringify(requested)}`);
+    }
+    seat = requested;
+  } else {
+    const named = caller.kind === 'seat' && loaded.team.seats.some((seat) => seat.name === caller.name) ? caller : null;
+    if (named === null) {
+      return refuse(io, json, `only a seat of this team reads its own drops; this call is ${describeCaller(shown)}`);
+    }
+    const verdict = callerVerdict(named, named.name, standingOf(dir, session, named));
+    if (verdict.kind === 'no-pane') return refuse(io, json, noPaneRefusal(verdict.name));
+    if (verdict.kind === 'another-pane') return refuse(io, json, anotherPaneRefusal(verdict.name, verdict.recordedPane));
+    if (verdict.kind !== 'ok') {
+      return refuse(io, json, `only a seat of this team reads its own drops; this call is ${describeCaller(shown)}`);
+    }
+    seat = named.name;
   }
-  const verdict = callerVerdict(named, named.name, standingOf(dir, session, named));
-  if (verdict.kind === 'no-pane') return refuse(io, json, noPaneRefusal(verdict.name));
-  if (verdict.kind === 'another-pane') return refuse(io, json, anotherPaneRefusal(verdict.name, verdict.recordedPane));
-  if (verdict.kind !== 'ok') {
-    return refuse(io, json, `only a seat of this team reads its own drops; this call is ${describeCaller(shown)}`);
-  }
-  const seat = named.name;
   const dropDir = seatMailDirIn(dir, session, seat);
   const keyState = messageKeyState(sources.home);
   const key = keyState.kind === 'key' ? keyState.key : undefined;

@@ -2917,50 +2917,67 @@ export function inspectSeat(
     // (including herdr_status: unreliable CLIs like vibe or unnamed launched seats not listed in
     // herdr's agent list), stop it via SIGTERM (no keys), wait for the shell, and relaunch — still
     // refusing working or unsent text.
-    if (liteMode && !declared.human) {
-      const otherSeatOwns = Object.entries(records).some(([seatName, rec]) => seatName !== name && rec.pane === recorded.pane);
-      const otherNamedOnPane = agents.some((a) => a.pane === recorded.pane && a.name !== null && a.name !== name);
-      if (!otherSeatOwns && !otherNamedOnPane) {
-        const paneAgent = agents.find((a) => a.pane === recorded.pane && (a.name === name || a.name === null));
-        const paneProc = sources.upLaunch.processInfo?.(session, recorded.pane, true)
-          ?? sources.processes?.(session, recorded.pane)
-          ?? null;
-        const sameRecordedShell = paneProc !== null && paneProc.shell === recorded.pane_shell;
-        if (sameRecordedShell) {
-          const liveCwd = sources.foregroundCwd?.(session, recorded.pane) ?? paneAgent?.cwd ?? null;
-          const raw = sources.screenText(session, recorded.pane, declared.cli);
-          const screen = sources.screen(session, recorded.pane, declared.cli);
-          const composerKind = raw === undefined
-            ? undefined
-            : classifyComposer(declared.cli, raw.split('\n'), { cwd: liveCwd ?? undefined, home: sources.home }).kind;
-          if (paneAgent?.status === 'working' || screen.kind === 'working') {
-            return { kind: 'busy', message: `${name} is working; left as it is` };
+    let liteWhy: string | null = null;
+    if (liteMode) {
+      if (declared.human) {
+        liteWhy = 'seat is marked human';
+      } else {
+        const otherSeat = Object.entries(records).find(([seatName, rec]) => seatName !== name && rec.pane === recorded.pane);
+        const otherAgent = agents.find((a) => a.pane === recorded.pane && a.name !== null && a.name !== name);
+        if (otherSeat !== undefined) {
+          liteWhy = `other seat "${otherSeat[0]}" also records pane ${recorded.pane}`;
+        } else if (otherAgent !== undefined) {
+          liteWhy = `another agent "${otherAgent.name}" is named on pane ${recorded.pane}`;
+        } else {
+          const paneAgent = agents.find((a) => a.pane === recorded.pane && (a.name === name || a.name === null));
+          const paneProc = sources.upLaunch.processInfo?.(session, recorded.pane, true)
+            ?? sources.processes?.(session, recorded.pane)
+            ?? null;
+          if (paneProc === null) {
+            liteWhy = `recorded pane ${recorded.pane} is missing or its process info is unreadable`;
+          } else if (paneProc.shell !== recorded.pane_shell) {
+            liteWhy = `pane ${recorded.pane} shell pid ${paneProc.shell} is not recorded shell ${recorded.pane_shell}`;
+          } else {
+            const liveCwd = sources.foregroundCwd?.(session, recorded.pane) ?? paneAgent?.cwd ?? null;
+            const raw = sources.screenText(session, recorded.pane, declared.cli);
+            const screen = sources.screen(session, recorded.pane, declared.cli);
+            const composerKind = raw === undefined
+              ? undefined
+              : classifyComposer(declared.cli, raw.split('\n'), { cwd: liveCwd ?? undefined, home: sources.home }).kind;
+            if (paneAgent?.status === 'working' || screen.kind === 'working') {
+              return { kind: 'busy', message: `${name} is working; left as it is` };
+            }
+            if (screen.kind === 'unsent' || composerKind === 'unsent') {
+              return { kind: 'busy', message: `${name} holds unsent text in its input box; left as it is` };
+            }
+            const agentRow: HerdrAgent = paneAgent ?? {
+              pane: recorded.pane,
+              workspace: recorded.workspace ?? '',
+              name: null,
+              agent: declared.cli,
+              status: 'unknown',
+              cwd: liveCwd ?? declared.cwd,
+            };
+            return {
+              kind: 'ok',
+              agent: agentRow,
+              where: 'unknown',
+              exitInBox: false,
+              atExitQuestion: false,
+              brokenScreen: false,
+              liteUnknownIdle: true,
+              proven: paneProc,
+            };
           }
-          if (screen.kind === 'unsent' || composerKind === 'unsent') {
-            return { kind: 'busy', message: `${name} holds unsent text in its input box; left as it is` };
-          }
-          const agentRow: HerdrAgent = paneAgent ?? {
-            pane: recorded.pane,
-            workspace: recorded.workspace ?? '',
-            name: null,
-            agent: declared.cli,
-            status: 'unknown',
-            cwd: liveCwd ?? declared.cwd,
-          };
-          return {
-            kind: 'ok',
-            agent: agentRow,
-            where: 'unknown',
-            exitInBox: false,
-            atExitQuestion: false,
-            brokenScreen: false,
-            liteUnknownIdle: true,
-            proven: paneProc,
-          };
         }
       }
     }
-    return { kind: 'busy', message: `${name}: its recorded launch shell or a competing pane could not be proven safe; left as it is` };
+    return {
+      kind: 'busy',
+      message: liteWhy === null
+        ? `${name}: its recorded launch shell or a competing pane could not be proven safe; left as it is`
+        : `${name}: its recorded launch shell or a competing pane could not be proven safe (${liteWhy}); left as it is`,
+    };
   }
   const proc = recorded?.launched && recorded.pane && sources.upLaunch.processInfo
     ? sources.upLaunch.processInfo(session, recorded.pane)
