@@ -195,11 +195,36 @@ function antigravity(options: ShippedOptions): LauncherDefinition {
   };
 }
 
-/** The alias Vibe 3.1.4 selects a model by, for the two Mistral coding models it ships. */
-function vibeModelAlias(model: string | undefined, version: string | undefined): string | null {
-  if (model === 'Mistral Large' && version === '4') return 'mistral-large-4-0';
-  if (model === 'Mistral Medium' && version === '3.5') return 'mistral-medium-3.5';
+/** The alias and provider model id Vibe 3.1.4 uses for the two Mistral coding models it ships,
+ *  measured via Vibe 3.1.4's `build_default_orchestrator()` in a throwaway HOME. */
+export function vibeModelSpec(model: string | undefined, version: string | undefined): { alias: string; name: string; provider: string } | null {
+  if (model === 'Mistral Large' && version === '4') {
+    return { alias: 'mistral-large-4-0', name: 'mistral-large-4-0', provider: 'mistral' };
+  }
+  if (model === 'Mistral Medium' && version === '3.5') {
+    return { alias: 'mistral-medium-3.5', name: 'mistral-vibe-cli-latest', provider: 'mistral' };
+  }
   return null;
+}
+
+/** Valid Vibe 3.1.4 `ThinkingLevel` values (`vibe config schema`). */
+export const VIBE_EFFORT_LEVELS = /^(?:off|low|medium|high|xhigh|max)$/;
+
+/** The `VIBE_MODELS` environment override that sets `models.<alias>.thinking` per seat without
+ *  touching the owner's `~/.vibe/config.toml` or redirecting `VIBE_HOME` (which would lose
+ *  provider/API credentials). Measured on Vibe 3.1.4 via `EnvironmentLayer` (`env_prefix="VIBE_"`). */
+export function vibeEffortEnv(model: string | undefined, version: string | undefined, effort: string | undefined): string | null {
+  if (effort === undefined || !VIBE_EFFORT_LEVELS.test(effort)) return null;
+  const spec = vibeModelSpec(model, version);
+  if (spec === null) return null;
+  const payload = JSON.stringify({
+    [spec.alias]: { name: spec.name, provider: spec.provider, alias: spec.alias, thinking: effort },
+  });
+  return `VIBE_MODELS='${payload}'`;
+}
+
+function vibeModelAlias(model: string | undefined, version: string | undefined): string | null {
+  return vibeModelSpec(model, version)?.alias ?? null;
 }
 
 /** Vibe's smart approval still stops on compound Bash calls. Unattended seats use its
@@ -246,9 +271,11 @@ export function vibeRulesGrant(path: string | undefined): string | null {
  *  message tells it to read that file: the read tool alone is granted exactly that one path. */
 function vibeEnv(options: ShippedOptions): string[] {
   const model = vibeModelAlias(options.model, options.version);
+  const effortEnv = vibeEffortEnv(options.model, options.version, options.effort);
   const rulesGrant = vibeRulesGrant(options.rulesFile);
   return [
     ...(model === null ? [] : [`VIBE_ACTIVE_MODEL=${model}`]),
+    ...(effortEnv === null ? [] : [effortEnv]),
     'VIBE_OUTSIDE_WORKDIR=deny',
     ...(rulesGrant === null ? [] : [rulesGrant]),
     'VIBE_TOOLS__BASH__PERMISSION=always',

@@ -153,7 +153,7 @@ describe('the shipped launcher', () => {
     expect('effort' in recipe).toBe(false);
     expect(shippedRecipe('vibe', { model: 'Mistral Medium', version: '3.5' }, seat)).toMatchObject({ display: 'Mistral Medium 3.5' });
     expect('why' in shippedRecipe('vibe', { vendor: 'openai' }, seat)).toBe(true);
-    expect('why' in shippedRecipe('vibe', { effort: 'high' }, seat)).toBe(true);
+    expect(shippedRecipe('vibe', { effort: 'high' }, seat)).toMatchObject({ cli: 'vibe', effort: 'high' });
   });
 
   test('the line a seat runs compiles from the launcher, with no GitHub login of the owner\'s', () => {
