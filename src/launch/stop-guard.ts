@@ -144,12 +144,13 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   const atResumePicker = reads.allowResumePicker === true && screenKind === 'resume picker';
   const admittedBlocked = atPermissionPrompt || atResumePicker;
   const atLiteUnknownIdle = reads.allowLiteUnknownIdle === true
-    && screenKind === 'unknown'
+    && screenKind !== 'working'
+    && screenKind !== 'unsent'
     && entry?.status !== 'working'
-    && restingStatus(status, seat.cli)
+    && (restingStatus(status, seat.cli) || status === 'unknown' || status == null)
     && (typeof frame !== 'string' || classifyComposer(seat.cli, frame.split('\n'), { cwd, home: reads.home }).kind !== 'unsent');
   if (entry?.status === 'working' || (entry?.status === 'blocked' && !admittedBlocked)) return `it is no longer free (${entry.status})`;
-  if (!restingStatus(status, seat.cli) && !(grok !== undefined && (status == null || status === 'unknown')) && !admittedBlocked) {
+  if (!restingStatus(status, seat.cli) && !(grok !== undefined && (status == null || status === 'unknown')) && !admittedBlocked && !atLiteUnknownIdle) {
     return `it is no longer free (${status === 'working' ? 'working' : `herdr reports ${status ?? 'no status'}`})`;
   }
   if (grok !== undefined && (typeof frame !== 'string' || !grokLaunchFrame(frame, grok))) return 'its screen does not match the recorded Grok launch';

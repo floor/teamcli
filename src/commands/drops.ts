@@ -28,6 +28,7 @@ import { lstatSync, readdirSync, readFileSync, watch, type FSWatcher } from 'nod
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { readArgs } from '../args.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { raiseRefusalEvent } from '../bus/refusals.ts';
 import {
   anotherPaneRefusal,
@@ -806,7 +807,9 @@ export async function runDrops(argv: string[], io: Io, sources: DropsSources = r
     // owner and a lead are served as a peek: the body, no receipt, so a lead's look can never
     // hide mail from the seat that must answer it.
     const peek = !(caller.kind === 'seat' && caller.name === seatName);
-    const verdict = readVerdict(caller, loaded.team, dir, readSession, seatName);
+    const liteRead = isLite({ home: sources.home, root: loaded.root, env: io.env, team: loaded.team });
+    if (liteRead) noteLiteOnce({ home: sources.home, root: loaded.root, env: io.env, team: loaded.team }, io);
+    const verdict = liteRead ? { kind: 'ok' as const } : readVerdict(caller, loaded.team, dir, readSession, seatName);
     if (verdict.kind !== 'ok') {
       raiseRefusalEvent({
         project: loaded.team.project,

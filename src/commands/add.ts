@@ -1272,7 +1272,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   };
   const cwdRefusal = (dry || requesting) && built.presetWorktree !== undefined
     ? null
-    : seatCwdRefusal(built.seat, recorded.worktrees, root);
+    : seatCwdRefusal(built.seat, recorded.worktrees, root, { home: sources.home, env: io.env });
   if (cwdRefusal !== null) {
     refuse(io, json, 'add', { id: 'add.cwd', message: cwdRefusal, repair: null });
     // exit: add.cwd

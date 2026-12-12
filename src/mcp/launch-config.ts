@@ -9,6 +9,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { readTeamConfig } from '../file/team-config.ts';
 import { isLegacyTrust } from '../file/paths.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
+import { isLite } from '../lite.ts';
 import { legacyDefaultSession } from '../file/sections/session.ts';
 import type { TeamFile } from '../file/types.ts';
 import { SEAT_NAME } from '../file/sections/seats.ts';
@@ -544,10 +545,11 @@ export function channelLaunchFallback(
   if (opaqueReason !== null) {
     return `its legacy provider wrapper does not prove that the Claude channel flag reaches Claude (${opaqueReason}). Launching without the channel; ${fallback}. Use the shipped Claude Code provider launcher to enable the channel.`;
   }
-  if (isLegacyTrust(team.trust)) {
+  const liteCreate = createsProjectPair || isLite({ home, root });
+  if (!liteCreate && isLegacyTrust(team.trust)) {
     return `its channel needs the current trust form. Launching without the channel; ${fallback}. Move trust to the current absolute-path form, or set channel: off to silence this warning.`;
   }
-  if (!createsProjectPair && isLeadSeat(team, seat.name) && samePlace(resolve(root, seat.cwd), root) && !channelPairPresent(root, seat.name)) {
+  if (!liteCreate && isLeadSeat(team, seat.name) && samePlace(resolve(root, seat.cwd), root) && !channelPairPresent(root, seat.name)) {
     return `its project folder has no channel pair for this seat. Launching without the channel; ${fallback}. Add the seat's channel pair in this folder, or move the lead's cwd to opt in.`;
   }
   return undefined;
@@ -910,8 +912,9 @@ export function prepareChannelConfig(
     if (!loaded.ok || loaded.team.session !== input.session || record === null) throw new ConfigRefusal('the registered channel team cannot be read for this session');
     const declared = loaded.team.seats.find((seat) => seat.name === input.seat);
     if (declared === undefined || declared.stopped || declared.human || !claudeChannelSeat(declared)) throw new ConfigRefusal('the registered seat does not declare a Claude channel launch');
+    const liteProject = isLite({ home, root: loaded.root, team: loaded.team });
     const lobby = lobbyOf(home, loaded.root, loaded.team);
-    if (record.lobbies[input.session] !== lobby || !loaded.team.trust?.some((path) => resolve(path.replace(/^~(?=$|\/)/, home)) === resolve(lobby))) throw new ConfigRefusal('the channel lobby must already be registered and trusted by the team');
+    if (record.lobbies[input.session] !== lobby || (!liteProject && !loaded.team.trust?.some((path) => resolve(path.replace(/^~(?=$|\/)/, home)) === resolve(lobby)))) throw new ConfigRefusal('the channel lobby must already be registered and trusted by the team');
     const start = channelStart(declared, loaded.root, lobby, isLeadSeat(loaded.team, declared.name));
     if (start === null) throw new ConfigRefusal('the registered seat does not declare a Claude channel launch');
     const at = resolve(input.cwd);
@@ -923,12 +926,13 @@ export function prepareChannelConfig(
       && (prior === legacyDefaultSession(teamName, entity, inProject) || (entity !== null && prior === `${entity}-${teamName}`))
       ? prior : undefined;
     const scope = { ...input, epoch, ...(previousSession === undefined ? {} : { previousSession }) };
-    if (input.bootstrapProject && (!project || record.bootstrap === undefined || record.bootstrap.complete === true
+    if (input.bootstrapProject && !liteProject && (!project || record.bootstrap === undefined || record.bootstrap.complete === true
       || loaded.team.orchestrator !== declared.name || isLegacyTrust(loaded.team.trust))) {
       throw new ConfigRefusal('the project channel is outside the current team bootstrap');
     }
     if (project) {
-      if (!input.bootstrapProject && !channelPairPresent(at, declared.name)) {
+      const canCreateProjectPair = input.bootstrapProject === true || liteProject;
+      if (!canCreateProjectPair && !channelPairPresent(at, declared.name)) {
         throw new ConfigRefusal('the project folder has no channel pair for this seat');
       }
       // A pair an earlier build wrote pins the epoch of the launch it was written for. It is
@@ -945,7 +949,7 @@ export function prepareChannelConfig(
       const existing = object(currentPair) ? currentPair[CHANNEL_SERVER] : undefined;
       const stablePair = runner.command !== '/bin/sh' || (object(existing) && existing.command === runner.command
         && Array.isArray(existing.args) && existing.args[0] === runner.entry);
-      if (!input.bootstrapProject && previousSession === undefined && !channelPairPinsEpoch(at) && stablePair) {
+      if (!input.bootstrapProject && channelPairPresent(at, declared.name) && previousSession === undefined && !channelPairPinsEpoch(at) && stablePair) {
         if (!installSeatProgram(home)) throw new ConfigRefusal('the stable seat program could not be installed');
         return { ok: true, lease: { check: stillCurrent, release() {} } };
       }

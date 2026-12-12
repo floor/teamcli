@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
@@ -6,6 +7,7 @@ import { migrationText } from '../file/migrate.ts';
 import { insideTrust, isLegacyTrust, isMigratedTrust, protectedBy } from '../file/paths.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
+import { isLite } from '../lite.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { channelStart, claudeChannelSeat } from '../mcp/launch-config.ts';
 import { recordedStartFolder, worktreeOf, type SessionState } from '../state.ts';
@@ -164,6 +166,53 @@ export function ownStartFolderProblem(input: OwnStartFolderInput, beforeWorktree
 /** Where a seat starts: the folder it waits in, or why it can't start. */
 export type SeatStart = { cwd: string; lobby?: true } | { problem: string; once?: true };
 
+/** Under lite mode, admits a seat cwd outside the project when it is a git worktree of the same
+ *  repo located under the same user home — while keeping the protected-checkout guard (never the
+ *  project checkout itself) and the never-inside-lobby / team-config rule intact. */
+function liteSameRepoWorktreeUnderHome(cwd: string, root: string, home: string, lobby?: string): boolean {
+  const inside = (folder: string, parent: string): boolean => {
+    const tail = relative(parent, folder);
+    return tail === '' || (!isAbsolute(tail) && tail !== '..' && !tail.startsWith(`..${sep}`));
+  };
+  const target = realLanding(root, cwd).real;
+  if (!existsSync(target)) return false;
+  const projectRoot = realLanding(root, '.').real;
+  const userHome = realLanding(root, home).real;
+  const lobbyReal = realLanding(root, lobby ?? join(home, '.config', 'team', 'lobby')).real;
+  const teamConfig = realLanding(root, join(home, '.config', 'team')).real;
+  // Must stay strictly inside the user's home, never the project checkout itself, and never inside
+  // the lobby or team config folder.
+  if (target === userHome || !inside(target, userHome)) return false;
+  if (target === projectRoot || inside(projectRoot, target)) return false;
+  if (inside(target, lobbyReal) || inside(lobbyReal, target)
+    || inside(target, teamConfig) || inside(teamConfig, target)) return false;
+  const commonGitDir = (dir: string): string | null => {
+    try {
+      const out = execFileSync('git', ['-C', dir, 'rev-parse', '--git-common-dir'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      if (out === '') return null;
+      return realpathSync(resolve(dir, out));
+    } catch {
+      return null;
+    }
+  };
+  const targetCommon = commonGitDir(target);
+  const rootCommon = commonGitDir(projectRoot);
+  if (targetCommon === null || rootCommon === null || targetCommon !== rootCommon) return false;
+  try {
+    const top = execFileSync('git', ['-C', target, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (top === '' || realpathSync(top) === projectRoot) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 /** The sentence a cwd outside the project and outside trust used to fail the whole file with.
  *  The file now loads; up, add and check refuse this seat with it, unless a session worktree
  *  record names this seat, carries a branch, and its path is the cwd. */
@@ -171,9 +220,15 @@ export function seatCwdRefusal(
   seat: Pick<Seat, 'name' | 'cwd' | 'cwdOutside'>,
   worktrees: SessionState['worktrees'] | undefined,
   root: string,
+  opts?: { home?: string; env?: NodeJS.ProcessEnv; lobby?: string },
 ): string | null {
   if (seat.cwdOutside !== true) return null;
   if (recordedForSeat(worktrees, seat.name, seat.cwd, root)) return null;
+  const home = opts?.home ?? homedir();
+  const env = opts?.env ?? process.env;
+  if (isLite({ home, root, env }) && liteSameRepoWorktreeUnderHome(seat.cwd, root, home, opts?.lobby)) {
+    return null;
+  }
   return `seat "${seat.name}": cwd "${seat.cwd}" is outside the project and matches no trust path`;
 }
 
