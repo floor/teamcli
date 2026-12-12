@@ -46,7 +46,7 @@ function readLiteFlagFromFile(path: string): boolean | null {
       const parsed = JSON.parse(raw) as { lite?: unknown };
       return typeof parsed?.lite === 'boolean' ? parsed.lite : null;
     }
-    const m = raw.match(/^\s*lite\s*:\s*(true|false)\s*(?:#.*)?$/m);
+    const m = raw.match(/^lite\s*:\s*(true|false)\s*(?:#.*)?$/m);
     if (m?.[1] === 'true') return true;
     if (m?.[1] === 'false') return false;
     return null;
@@ -68,6 +68,7 @@ export function readLite(ctx: LiteContext = {}): LiteReading {
   if (ctx.root) {
     const teamFlag = readLiteFlagFromFile(join(ctx.root, '.agents', 'team.yaml'));
     if (teamFlag === true) return { on: true, source: 'team', reason: 'lite' };
+    if (teamFlag === false) return { on: false, source: 'default', reason: null };
   }
 
   const home = ctx.home ?? homedir();
