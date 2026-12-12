@@ -66,7 +66,7 @@ import { abandonAnswerKeys, clearPresses, isNotStartedScreen } from '../profiles
 import { logLine } from '../log.ts';
 import { paneHoldsOnlyShell, seatProcessVerdict } from '../launch/identity.ts';
 import { emptySession, readState, updateState, type SeatState } from '../state.ts';
-import { liveStopIo, type StopIo } from '../launch/stop-signal.ts';
+import { liveStopIo, stopSeatProcess, type StopIo } from '../launch/stop-signal.ts';
 import { bindPane, boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
 import { forgetLaunchedPane } from '../file/launched-file.ts';
 import { readBox, readScreen, stopReading, type Screen, type ScreenOptions } from '../watch/screen.ts';
@@ -234,7 +234,7 @@ export const realSources: DownSources = {
 /** How long `--wait` gives a working seat, in seconds. */
 export const WAIT_SECONDS = 120;
 
-export const USAGE = 'Usage: team down [--dry-run] [--wait] [--abandon] [--session <name>] [--file <path>] [--json]\n       team down --client <grant-file> --key <client-key> [--team <team>] [--dry-run] [--wait] [--abandon] [--json]\n       team down --request [--reason <text>] [--dry-run] [--wait] [--json]\n       team down --approval <request-id> [--dry-run] [--wait] [--abandon] [--json]\n\nThe owner-seat form needs no owner terminal: --request records this stop (repository, team, HEAD, arguments; fifteen minutes; --reason <text> is the short reason the card shows) and sends it to the owner seat, where the owner answers on the owner page with a passkey or Touch ID; --approval <request-id> then runs it, once, as signed. A signed always rule for team-down covering this folder admits the run with no request. A seat the team marks leads, on its own pane, may run it too.\n\nThe --client form is for a client with no terminal that the owner signed a down grant for (team grant --client <id> --entity <entity> --public-key <file> --team <team> --down --request): it stops that one team at that one folder, as signed, and nothing else. It never prompts. --abandon (seats holding unsent text, unrecognised screens, or not launched by team) takes --client only on a default bundle grant (--bundle default, formerly developer), still for that one team; --file and --session never take --client.\n\nExits 0 when the session is down or the dry-run plan is printed, 1 when the stop is refused, 2 when the invocation, team file, or herdr can\'t be read.\n';
+export const USAGE = 'Usage: team down [--dry-run] [--wait] [--abandon] [--stop-unlaunched] [--session <name>] [--file <path>] [--json]\n       team down --client <grant-file> --key <client-key> [--team <team>] [--dry-run] [--wait] [--abandon] [--json]\n       team down --request [--reason <text>] [--dry-run] [--wait] [--json]\n       team down --approval <request-id> [--dry-run] [--wait] [--abandon] [--json]\n\nThe owner-seat form needs no owner terminal: --request records this stop (repository, team, HEAD, arguments; fifteen minutes; --reason <text> is the short reason the card shows) and sends it to the owner seat, where the owner answers on the owner page with a passkey or Touch ID; --approval <request-id> then runs it, once, as signed. A signed always rule for team-down covering this folder admits the run with no request. A seat the team marks leads, on its own pane, may run it too.\n\nThe --client form is for a client with no terminal that the owner signed a down grant for (team grant --client <id> --entity <entity> --public-key <file> --team <team> --down --request): it stops that one team at that one folder, as signed, and nothing else. It never prompts. --abandon (seats holding unsent text, unrecognised screens, or not launched by team) takes --client only on a default bundle grant (--bundle default, formerly developer), still for that one team; --file and --session never take --client. --stop-unlaunched is an explicit non-owner opt-in for an inactive test world inside the entity checkout: it closes live agents TeamCLI did not launch cleanly with SIGTERM (never typing) and names each one in --dry-run.\n\nExits 0 when the session is down or the dry-run plan is printed, 1 when the stop is refused, 2 when the invocation, team file, or herdr can\'t be read.\n';
 
 export const down: Command = (argv, io) => runDown(argv, io, realSources);
 export default down;
@@ -410,7 +410,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgs, '');
     return reportRemote(io, 'down', found.node, ran);
   }
-  const args = readArgs(argv, ['session', 'file', 'client', 'key', 'team', 'approval', 'reason'], ['dry-run', 'wait', 'abandon', 'json', 'request']);
+  const args = readArgs(argv, ['session', 'file', 'client', 'key', 'team', 'approval', 'reason'], ['dry-run', 'wait', 'abandon', 'stop-unlaunched', 'json', 'request']);
   // The lines plain output writes while it works ride on the document as notes under `--json`.
   const jsonNotes: string[] = [];
   const collect = (text: string): void => {
@@ -1315,24 +1315,51 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   }
   if (json) for (const line of notes) jsonNotes.push(line);
   else for (const line of notes) io.stdout(`${line}\n`);
+  const stopUnlaunched = args.flags.has('stop-unlaunched');
   const unlaunchedLive = inactiveTestWorld
     ? agents.filter((agent) =>
       !isBareShellAgent(agent, sources, session)
       && !isTeamLaunchedAgent(agent, state?.seats ?? {}, sources, session))
     : [];
-  if (inactiveTestWorld && unlaunchedLive.length > 0 && refusals.length === 0) {
+  const cliOfHerdrAgent = (kind: string | null): string => {
+    switch (kind) {
+      case 'claude': return 'claude-code';
+      case 'agy': return 'antigravity';
+      default: return kind && kind !== '-' ? kind : 'unknown';
+    }
+  };
+  const unlaunchedSeats: DownSeat[] = inactiveTestWorld && stopUnlaunched && unlaunchedLive.length > 0
+    ? unlaunchedLive.map((agent) => {
+      const kind = agent.agent && agent.agent !== '-' ? agent.agent : 'unknown';
+      return {
+        name: `${agent.pane} (${kind})`,
+        cli: cliOfHerdrAgent(agent.agent),
+        pane: agent.pane,
+        workspace: agent.workspace,
+        state: 'free',
+      };
+    })
+    : [];
+  const unlaunchedByName = new Map(unlaunchedSeats.map((s) => [s.name, s]));
+  if (inactiveTestWorld && unlaunchedLive.length > 0 && !stopUnlaunched && refusals.length === 0) {
     const listed = unlaunchedLive.map((agent) => `${agent.pane} (${agent.agent && agent.agent !== '-' ? agent.agent : 'unknown'})`).join(', ');
     refusals.push({
       id: 'down.unlaunched-agents',
-      message: `session ${session} holds ${unlaunchedLive.length} live agent${unlaunchedLive.length === 1 ? '' : 's'} not launched by TeamCLI: ${listed}; refusing to stop the session`,
+      message: `session ${session} holds ${unlaunchedLive.length} live agent${unlaunchedLive.length === 1 ? '' : 's'} not launched by TeamCLI: ${listed}; refusing to stop the session (pass --stop-unlaunched to stop them cleanly with SIGTERM)`,
     });
   }
   const hasTeamLaunchedSeat = Object.values(state?.seats ?? {}).some((s) => s?.launched !== undefined);
   const closeUnlaunchedTestWorld = inactiveTestWorld && !hasTeamLaunchedSeat && unlaunchedLive.length === 0;
+  const planSeats = unlaunchedSeats.length > 0
+    ? unlaunchedSeats
+    : (closeUnlaunchedTestWorld || (inactiveTestWorld && unlaunchedLive.length > 0) ? [] : seats);
+  const planExtra = closeUnlaunchedTestWorld || unlaunchedSeats.length > 0
+    ? 0
+    : (inactiveTestWorld && unlaunchedLive.length > 0 ? unlaunchedLive.length : extra);
   const plan = downPlan({
     session,
-    seats: closeUnlaunchedTestWorld || (inactiveTestWorld && unlaunchedLive.length > 0) ? [] : seats,
-    extra: closeUnlaunchedTestWorld ? 0 : (inactiveTestWorld && unlaunchedLive.length > 0 ? unlaunchedLive.length : extra),
+    seats: planSeats,
+    extra: planExtra,
     watchPid,
     // The bus `team up` started goes with the team, as the watch does; one the owner runs in a
     // terminal of their own is not in the state and is left running. The plan carries this close
@@ -1477,8 +1504,14 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
       paneRun: () => false,
       typeLine: () => false,
       async endCli(sessionName, pane, seat, cli, seconds, proven) {
-        // Nothing is typed: the seat's own CLI process, proven against its record, is signalled.
+        // Nothing is typed: the seat's own CLI process, proven against its record (or verified
+        // live process for an explicit --stop-unlaunched opt-in), is signalled with SIGTERM.
         const stop = launch.stopIo?.(sessionName, pane, seat);
+        if (unlaunchedByName.has(seat)) {
+          if (stop === undefined) return { ok: false, why: 'this call has no way to signal the CLI process; nothing was signalled' };
+          const liveProc = stop.processes();
+          return stopSeatProcess(undefined, profileFor(cli)?.processNames ?? [], seconds, stop, liveProc);
+        }
         const binding = bindingOf(seat, pane, stop);
         if (binding.kind === 'no') return { ok: false, why: `${binding.why}; nothing was signalled` };
         const shell = binding.kind === 'proven' ? stop?.processes()?.shell : undefined;
@@ -1501,6 +1534,9 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
       },
       closeProblem: async (sessionName, seat, at) => {
         const stop = launch.stopIo?.(sessionName, at.pane, seat);
+        if (unlaunchedByName.has(seat)) {
+          return paneHoldsOnlyShell(stop?.processes() ?? null) ? null : 'its CLI did not return to its shell';
+        }
         const binding = bindingOf(seat, at.pane, stop);
         if (binding.kind === 'no') return binding.why;
         return closeProblem(
@@ -1546,7 +1582,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
         // closes. The wait keeps an unreadable list (`paneStillRunning`); the watch's quota read
         // asks the other way — `reportedLiveAgent`, a figure only where the CLI was seen.
         return listed.filter((pane) => {
-          const cli = seats.find((seat) => seat.pane === pane)?.cli;
+          const cli = planSeats.find((seat) => seat.pane === pane)?.cli;
           const names = cli ? profileFor(cli)?.processNames : undefined;
           if (!names) return true;
           return paneStillRunning(sources.foreground(sessionName, pane), names);

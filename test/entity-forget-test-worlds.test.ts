@@ -391,4 +391,107 @@ describe('entity main forgets inactive test teams and stops unlaunched test worl
     expect(typed).toEqual([]);
     expect(keys).toEqual([]);
   });
+
+  test('down --stop-unlaunched names each unlaunched agent in dry-run and stops each cleanly with SIGTERM (zero typing)', async () => {
+    const w = makeWorld({ withGeneralGrant: true, targetActivity: OLD, targetEntity: null, noRemote: true });
+
+    const stoppedSessions: string[] = [];
+    const deletedSessions: string[] = [];
+    const closedWorkspaces: string[] = [];
+    const signals: string[] = [];
+    const typed: string[] = [];
+    const keys: string[] = [];
+    const exited = new Set<string>();
+    let running = true;
+
+    const procByPane: Record<string, { shell: number; cli: number; name: string }> = {
+      'pane-a': { shell: 101, cli: 201, name: 'claude' },
+      'pane-b': { shell: 102, cli: 202, name: 'codex' },
+      'pane-c': { shell: 103, cli: 203, name: 'grok' },
+    };
+
+    const sources: DownSources = {
+      home: w.home,
+      now: () => NOW,
+      alive: () => false,
+      sessionRunning: () => running,
+      sessionState: () => (running ? 'running' : 'stopped'),
+      agents: () => [
+        ...(!exited.has('pane-a') ? [{ name: null, agent: 'claude', pane: 'pane-a', workspace: 'ws-a', status: 'idle', cwd: w.targetRoot }] : []),
+        ...(!exited.has('pane-b') ? [{ name: null, agent: 'codex', pane: 'pane-b', workspace: 'ws-b', status: 'done', cwd: w.targetRoot }] : []),
+        { name: null, agent: null, pane: 'pane-s1', workspace: 'ws-s1', status: 'unknown', cwd: w.targetRoot },
+        ...(!exited.has('pane-c') ? [{ name: null, agent: 'grok', pane: 'pane-c', workspace: 'ws-c', status: 'done', cwd: w.targetRoot }] : []),
+      ],
+      screen: () => ({ kind: 'unknown' }),
+      screenText: () => '',
+      status: (_s: string, pane: string) => (exited.has(pane) || pane === 'pane-s1' ? 'unknown' : 'idle'),
+      foreground: (_s: string, pane: string) => {
+        const info = procByPane[pane];
+        if (!info || exited.has(pane)) return ['zsh'];
+        return [info.name];
+      },
+      shellBack: (_s: string, pane: string) => pane === 'pane-s1' || exited.has(pane),
+      processes: (_s: string, pane: string) => {
+        const info = procByPane[pane];
+        if (!info) return { shell: 199, foreground: [199] };
+        return { shell: info.shell, foreground: exited.has(pane) ? [info.shell] : [info.shell, info.cli] };
+      },
+      launch: {
+        stopSession: (name: string) => { stoppedSessions.push(name); running = false; return true; },
+        deleteSession: (name: string) => { deletedSessions.push(name); return true; },
+        closeWorkspace: (_s: string, ws: string) => { closedWorkspaces.push(ws); return true; },
+        kill: () => true,
+        typeText: (_s: string, _p: string, text: string) => { typed.push(text); return true; },
+        sendKey: (_s: string, _p: string, key: string) => { keys.push(key); return true; },
+        pressEnter: () => { keys.push('Enter'); return true; },
+        agentPanes: () => Object.keys(procByPane).filter((p) => !exited.has(p)),
+        stopIo: (_s: string, pane: string) => {
+          const info = procByPane[pane]!;
+          return {
+            processes: () => ({ shell: info.shell, foreground: exited.has(pane) ? [info.shell] : [info.shell, info.cli] }),
+            readProcess: (pid: number) => (pid === info.cli ? { name: info.name, ppid: info.shell } : { name: 'zsh', ppid: 1 }),
+            namedHere: () => false,
+            startOf: (pid: number) => (pid === info.shell ? 1000 : 2000),
+            signal: (pid: number, sig: 'SIGTERM' | 'SIGKILL') => {
+              signals.push(`${pane}:${pid}:${sig}`);
+              if (sig === 'SIGTERM' && pid === info.cli) exited.add(pane);
+              return true;
+            },
+            paneText: () => '',
+            sleep: async () => {},
+            now: () => NOW.getTime(),
+          };
+        },
+        sleep: async () => {},
+        now: () => NOW,
+      },
+    } as unknown as DownSources;
+
+    // 1. Dry run names each unlaunched agent with SIGTERM and plans session stop
+    const dryIo = makeIo(w.mainRoot, w.home, w.mainCaller);
+    const dryCode = await runDown(['--team', 'test-world', '--stop-unlaunched', '--dry-run'], dryIo, sources);
+    expect(dryCode, `${dryIo.out}\n${dryIo.err}`).toBe(0);
+    expect(dryIo.out).toContain('pane-a (claude)');
+    expect(dryIo.out).toContain('pane-b (codex)');
+    expect(dryIo.out).toContain('pane-c (grok)');
+    expect(dryIo.out).toContain('kill -TERM');
+    expect(dryIo.out).toContain('session stop');
+    expect(signals).toEqual([]);
+    expect(stoppedSessions).toEqual([]);
+
+    // 2. Real run sends clean SIGTERM to each of the 3 agents (zero typing) and stops the session
+    const realIo = makeIo(w.mainRoot, w.home, w.mainCaller);
+    const realCode = await runDown(['--team', 'test-world', '--stop-unlaunched'], realIo, sources);
+    expect(realCode, `${realIo.out}\n${realIo.err}`).toBe(0);
+    expect(signals).toEqual([
+      'pane-a:201:SIGTERM',
+      'pane-b:202:SIGTERM',
+      'pane-c:203:SIGTERM',
+    ]);
+    expect(closedWorkspaces).toEqual(['ws-a', 'ws-b', 'ws-c']);
+    expect(stoppedSessions).toEqual(['test-world']);
+    expect(deletedSessions).toEqual(['test-world']);
+    expect(typed).toEqual([]);
+    expect(keys).toEqual([]);
+  });
 });
