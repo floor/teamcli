@@ -1657,7 +1657,10 @@ export function upPlan(input: UpInput): Step[] {
     // The id a proven conversation writes into the launch line: the state-agreeing record's
     // first, then the one the pane itself proved (`seat.resume`). A CLI with no measured resume
     // form cannot carry either; the plan says so on the launch rather than losing it silently.
-    if (channelFallback === undefined && claudeChannelSeat(asChannel) && !channelLaunchEnabled(seat.launch)) {
+    // Under the TalkyAI carrier, TalkyAI's own hook owns the wake leg rather than Claude's
+    // development channel, so `--dangerously-load-development-channels` is omitted while
+    // `team-inbox` remains configured in `.mcp.json` for inbox_check / inbox_read.
+    if (!carrierOn && channelFallback === undefined && claudeChannelSeat(asChannel) && !channelLaunchEnabled(seat.launch)) {
       try {
         seat.launch = channelOnLaunch(seat.launch);
       } catch (error) {
@@ -1995,7 +1998,7 @@ export function upPlan(input: UpInput): Step[] {
       // line above never reaches it: a Claude Code seat on a launcher (a shipped one, on another
       // provider's endpoint included) takes the flag on the resolved line itself, under the same
       // rule and the same refusal as a plain line.
-      if (channelFallback === undefined && claudeChannelSeat(asChannel) && !channelLaunchEnabled(baseLine)) {
+      if (!carrierOn && channelFallback === undefined && claudeChannelSeat(asChannel) && !channelLaunchEnabled(baseLine)) {
         try {
           baseLine = channelOnLaunch(baseLine);
         } catch (error) {
@@ -2238,7 +2241,7 @@ export function upPlan(input: UpInput): Step[] {
     if (seat.freshStart !== undefined) notice = seat.freshStart;
     // A launch line whose shape this version cannot prove keeps 0.5.10's placement of the
     // options after it; the seat says so on the launch step rather than losing the words.
-    if (channelFallback !== undefined) command = withoutChannel(command);
+    if (channelFallback !== undefined || carrierOn) command = withoutChannel(command);
     for (const text of launchWarnings) notice = notice ? `${notice}; ${text}` : text;
     // The launch carries the line exactly when the CLI's own decoded words end with it: a
     // message-mode CLI reads its initial prompt as its last positional word, and a line this
