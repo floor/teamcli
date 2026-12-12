@@ -3,13 +3,16 @@
 // team that is not running" and is not repeated until the team is up again. A running team is
 // unchanged. Synthetic fixtures only.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TeamFile } from '../src/file/types.ts';
 import { createSeatStatusEngine, seatHasAssignedWorkOnDisk, type StatusClimb } from '../src/watch/status-events.ts';
-import { listUnread, probeUnreadWork } from '../src/mcp/inbox.ts';
-import { RECORD_KIND, signRecord, signReceiptPayload, ackedFile, writeReceipt } from '../src/send/record.ts';
+import { inboxLive, listUnread, listenerRuntime, probeUnreadWork, writeListener } from '../src/mcp/inbox.ts';
+import { missingRouteEpisodesPath, reportUnreadDrops, type MissingRouteReports } from '../src/watch/unread.ts';
+import type { RetryScene } from '../src/watch/retry.ts';
+import { messageKeyOf } from '../src/store/keys.ts';
+import { RECORD_KIND, signRecord, signReceiptPayload, ackedFile, recordFile, writeReceipt } from '../src/send/record.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 
 const CLAUDE_IDLE = '────────────────────\n❯ \n────────────────────\n? for shortcuts';
@@ -309,5 +312,129 @@ describe('stopped-session idle suppression and once-only stale mail notice', () 
     })).toBe(true);
     engine.tickSync(t0 + 1_500_000);
     expect(climbs.filter((c) => c.id.startsWith('evt-team-idle'))).toHaveLength(1);
+  });
+
+  test('same-version listener on another build is a live route and raises no notice', () => {
+    const w = makeWorld();
+    const dropDir = join(w.teamRoot, '.agents', 'send-drops', 'acme-alpha', 'orchestrator');
+    mkdirSync(dropDir, { recursive: true });
+    writeListener(dropDir, {
+      v: 1,
+      seat: 'orchestrator',
+      session: 'acme-alpha',
+      root: w.teamRoot,
+      cli: 'claude-code',
+      pid: process.pid,
+      ts: '2026-12-12T02:00:00.000Z',
+      version: '0.5.26',
+      build: 'aaaa1111bbbb2222',
+      head: '1111111111111111111111111111111111111111',
+    });
+
+    const newerSameVersion = {
+      version: '0.5.26',
+      build: 'cccc3333dddd4444',
+      head: '2222222222222222222222222222222222222222',
+      builtAt: Date.parse('2026-12-12T04:00:00.000Z'),
+    };
+    expect(inboxLive(dropDir, w.teamRoot, 'acme-alpha', 'orchestrator', newerSameVersion).live).toBe(true);
+    expect(listenerRuntime({
+      v: 1, seat: 'orchestrator', session: 'acme-alpha', root: w.teamRoot, cli: 'claude-code',
+      pid: process.pid, ts: '2026-12-12T02:00:00.000Z', version: '0.5.26', build: 'aaaa', head: '1111',
+    }, newerSameVersion)).toEqual({ kind: 'current' });
+
+    // A different version is still stale
+    expect(inboxLive(dropDir, w.teamRoot, 'acme-alpha', 'orchestrator', {
+      ...newerSameVersion, version: '0.5.27',
+    }).live).toBe(false);
+  });
+
+  test('dead-route notice for the lead climbs to entity main once per persisted episode (never into own inbox) and names the team', () => {
+    const w = makeWorld();
+    messageKeyOf(w.home);
+    const session = 'acme-alpha';
+    const leadDropDir = join(w.teamRoot, '.agents', 'send-drops', session, 'orchestrator');
+    const mainDropDir = join(w.mainRoot, '.agents', 'send-drops', 'acme', 'chief');
+    mkdirSync(leadDropDir, { recursive: true });
+    mkdirSync(mainDropDir, { recursive: true });
+
+    // Seed one real unread message for the lead
+    const msgId = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1';
+    const rec = signRecord({
+      kind: RECORD_KIND,
+      id: msgId,
+      to: 'orchestrator',
+      to_id: 'agt_alpha_lead',
+      root: w.teamRoot,
+      session,
+      at: '2026-12-12T04:00:00.000Z',
+      body: 'please check status',
+      from: 'worker',
+      from_id: 'agt_alpha_worker',
+      rule: 'any seat to the team orchestrator',
+      thread: msgId,
+    }, w.home);
+    writeFileSync(recordFile(leadDropDir, msgId), `${JSON.stringify(rec)}\n`);
+
+    const ownerNotices: string[] = [];
+    const reason = 'the inbox listener runs 0.5.24, this build is 0.5.26; restart the seat\'s CLI host so its MCP server reloads this build';
+    let routeDead = true;
+
+    const runPass = (atIso: string, freshReports = false, existing?: MissingRouteReports): MissingRouteReports => {
+      const reports: MissingRouteReports = freshReports || existing === undefined
+        ? { episodes: new Map(), notifyOwner: (text) => ownerNotices.push(text) }
+        : existing;
+      const scene: RetryScene = {
+        team: w.team,
+        root: w.teamRoot,
+        dir: join(w.teamRoot, '.agents'),
+        session,
+        home: w.home,
+        now: new Date(atIso),
+        live: { running: true, agents: [] },
+        eventLegs: (seat: string) => seat === 'orchestrator' && routeDead
+          ? { noLiveRoute: reason }
+          : {},
+        say: () => {},
+      } as unknown as RetryScene;
+      reportUnreadDrops(scene, { unreadAfter: 300 }, undefined, reports);
+      return reports;
+    };
+
+    // Pass 1 at 04:06Z: emits once to entity main (chief@acme), never into orchestrator's own inbox
+    const r1 = runPass('2026-12-12T04:06:00.000Z');
+    expect(ownerNotices).toHaveLength(1);
+    expect(ownerNotices[0]?.startsWith('acme-alpha: orchestrator has no live message route')).toBe(true);
+    expect(existsSync(missingRouteEpisodesPath(join(w.teamRoot, '.agents')))).toBe(true);
+
+    const leadDeadRouteNotices = () => readdirSync(leadDropDir)
+      .filter((f) => !f.startsWith('.') && !f.endsWith('.json') && !f.endsWith('.reported'))
+      .filter((f) => readFileSync(join(leadDropDir, f), 'utf8').includes('has no live message route'));
+
+    // Lead's own inbox has ZERO dead-route notices dropped into it!
+    expect(leadDeadRouteNotices()).toEqual([]);
+
+    // Entity main (chief@acme) received exactly 1 runtime notice naming the team acme-alpha
+    const mainFiles1 = readdirSync(mainDropDir).filter((f) => !f.startsWith('.') && !f.endsWith('.json'));
+    expect(mainFiles1).toHaveLength(1);
+    const mainBody = readFileSync(join(mainDropDir, mainFiles1[0]!), 'utf8');
+    expect(mainBody).toContain('acme-alpha: orchestrator has no live message route');
+
+    // Pass 2 (+8 min, same in-memory reports) and Pass 3 (+16 min, fresh reports simulating restart/child):
+    // ZERO additional dead-route notices emitted!
+    runPass('2026-12-12T04:14:00.000Z', false, r1);
+    runPass('2026-12-12T04:22:00.000Z', true);
+    expect(ownerNotices).toHaveLength(1);
+    expect(leadDeadRouteNotices()).toEqual([]);
+    expect(readdirSync(mainDropDir).filter((f) => !f.startsWith('.') && !f.endsWith('.json'))).toHaveLength(1);
+
+    // Route recovers -> clears persisted episode; subsequent outage starts one new episode
+    routeDead = false;
+    runPass('2026-12-12T04:25:00.000Z', true);
+    routeDead = true;
+    runPass('2026-12-12T04:33:00.000Z', true);
+    expect(ownerNotices).toHaveLength(2);
+    expect(leadDeadRouteNotices()).toEqual([]);
+    expect(readdirSync(mainDropDir).filter((f) => !f.startsWith('.') && !f.endsWith('.json'))).toHaveLength(2);
   });
 });

@@ -165,17 +165,16 @@ describe('the listener identity', () => {
       const newer = listenerRuntime(read as InboxListener, NEW);
       expect(newer.kind).toBe('stale');
 
-      // The same version from another packed commit is another install: the version alone does
-      // not vouch for the parsers in memory.
+      // Same version on another packed commit or build shares the same message wire protocol,
+      // so it stays a live route and raises no stale notice.
       const sameVersion = listenerRuntime(read as InboxListener, { ...NEW, version: OLD.version });
-      expect(sameVersion.kind).toBe('stale');
-      if (sameVersion.kind === 'stale') expect(sameVersion.reason).toContain('another install');
+      expect(sameVersion).toEqual({ kind: 'current' });
 
-      // A marker written before the commit was recorded cannot vouch for its install either.
+      // Same version without head also stays current; missing version identity stays stale.
       const { head: _head, ...withoutHead } = read as InboxListener;
-      expect(listenerRuntime(withoutHead, { ...NEW, version: OLD.version }).kind).toBe('stale');
-      // Two markers that both record no head are compared as they were: the entry digest decides.
-      expect(listenerRuntime(withoutHead, { ...OLD, head: null })).toEqual({ kind: 'current' });
+      expect(listenerRuntime(withoutHead, { ...NEW, version: OLD.version })).toEqual({ kind: 'current' });
+      const { version: _version, ...withoutVersion } = read as InboxListener;
+      expect(listenerRuntime(withoutVersion, NEW).kind).toBe('stale');
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
