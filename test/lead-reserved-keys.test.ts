@@ -176,4 +176,58 @@ seats:
       expect(readFileSync(join(root, '.agents', 'team.yaml'), 'utf8')).toBe(yaml);
     }
   });
+
+  test('whole-seat set (append and replace) refuses OWNER_RESERVED_SEAT_FIELDS and orchestrator/coordinator roles while admitting ordinary blocks with launch', async () => {
+    const baseSeat = {
+      role: 'builder',
+      cli: 'claude-code',
+      vendor: 'anthropic',
+      model: 'Claude Opus',
+      version: '5.5',
+      launch: 'claude --model claude-opus-5-5',
+    };
+    const badBlocks: Array<[string, Record<string, unknown>]> = [
+      ['human: true', { ...baseSeat, human: true }],
+      ['reach', { ...baseSeat, reach: 'all' }],
+      ['cwd_outside', { ...baseSeat, cwd_outside: '/tmp' }],
+      ['cwdOutside', { ...baseSeat, cwdOutside: '/tmp' }],
+      ['delegates', { ...baseSeat, delegates: ['add'] }],
+      ['role: orchestrator', { ...baseSeat, role: 'orchestrator' }],
+      ['role: coordinator', { ...baseSeat, role: 'coordinator' }],
+    ];
+    for (const target of ['seats.new-seat', 'seats.worker'] as const) {
+      for (const [label, block] of badBlocks) {
+        const { root, home } = makeScene();
+        const before = readFileSync(join(root, '.agents', 'team.yaml'), 'utf8');
+        const io = testIo(root, LEAD);
+        const name = target.slice('seats.'.length);
+        const code = await runConfig(['set', target, JSON.stringify({ ...block, name })], io, { home, now: () => NOW });
+        expect(code, `${target} (${label}): stdout=${io.out} stderr=${io.err}`).toBe(1);
+        expect(io.err).toContain("only the owner edits the team's record");
+        expect(readFileSync(join(root, '.agents', 'team.yaml'), 'utf8')).toBe(before);
+      }
+    }
+
+    // Ordinary whole-seat append and replace WITH launch stay admitted
+    const { root, home } = makeScene();
+    const agents = () => [
+      { name: 'lead', agent: 'claude', cwd: root, pane: 'pane1', workspace: 'w1', status: 'idle' },
+      { name: 'worker', agent: 'claude', cwd: root, pane: 'pane2', workspace: 'w2', status: 'idle' },
+    ];
+    const appendIo = testIo(root, LEAD);
+    const appendCode = await runConfig(
+      ['set', 'seats.builder-2', JSON.stringify({ ...baseSeat, name: 'builder-2' })],
+      appendIo,
+      { home, now: () => NOW, agents },
+    );
+    expect(appendCode, appendIo.out + appendIo.err).toBe(0);
+
+    const replaceIo = testIo(root, LEAD);
+    const replaceCode = await runConfig(
+      ['set', 'seats.worker', JSON.stringify({ ...baseSeat, name: 'worker', role: 'reviewer' })],
+      replaceIo,
+      { home, now: () => NOW, agents },
+    );
+    expect(replaceCode, replaceIo.out + replaceIo.err).toBe(0);
+  });
 });

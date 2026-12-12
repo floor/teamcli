@@ -347,7 +347,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     // owner door. This allowance is the team's own power, not dev mode's: it takes no warning
     // and leaves no audit line, and it reaches no further than the one key it names.
     const bootstrapPrivate = bootstrapManaged && ['grant', 'grants', 'delegates', 'trust', 'policies'].includes(path[0] ?? '');
-    const ownTeam = isOwner(caller) || bootstrapPrivate ? null : leadEditsOwnRecord(verb, path, rawIo, root, home, sources, bootstrapManaged);
+    const ownTeam = isOwner(caller) || bootstrapPrivate ? null : leadEditsOwnRecord(verb, path, rawIo, root, home, sources, bootstrapManaged, rawValue);
     if (ownTeam === null && bootstrapManaged && (verb === 'set' || verb === 'unset') && (path[0] === 'rules' || path[0] === 'seats')) {
       const current = validateTeamFile(text, { home, root });
       if (current.ok) {
@@ -872,6 +872,23 @@ export function isOwnerReservedConfigPath(
   return false;
 }
 
+const OWNER_RESERVED_SEAT_ROLES: ReadonlySet<string> = new Set([
+  'orchestrator', 'coordinator',
+]);
+
+/** Whether a whole-seat `config set seats.<seat> <block>` payload carries any owner-reserved
+ *  seat field (`human`, `reach`, `cwdOutside`, `cwd_outside`, `delegates`) or a protected role
+ *  (`orchestrator`, `coordinator`). */
+export function wholeSeatPayloadIsReserved(value: YamlValue): boolean {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  for (const key of Object.keys(value)) {
+    if (OWNER_RESERVED_SEAT_FIELDS.has(key)) return true;
+  }
+  const role = value.role;
+  if (typeof role === 'string' && OWNER_RESERVED_SEAT_ROLES.has(role.trim().toLowerCase())) return true;
+  return false;
+}
+
 function leadEditsOwnRecord(
   verb: string | undefined,
   path: RecordPath,
@@ -880,9 +897,13 @@ function leadEditsOwnRecord(
   home: string,
   sources: ConfigSources,
   leadOnly = false,
+  rawValue?: string,
 ): { role: 'lead' | 'operator'; caller: Caller } | null {
   if (verb !== 'set' && verb !== 'unset') return null;
   if (path.length === 0 || !LEAD_ALLOWED_TOP_KEYS.has(String(path[0]))) return null;
+  if (verb === 'set' && path.length === 2 && path[0] === 'seats' && rawValue !== undefined) {
+    if (wholeSeatPayloadIsReserved(parseValue(rawValue))) return null;
+  }
   const settingOperator = path.length === 1 && path[0] === 'operator';
   if (settingOperator && verb !== 'set') return null;
   const loaded = readTeamConfig(root, { home, ...(sources.env === undefined ? {} : { env: sources.env }) });
