@@ -40,11 +40,14 @@ export function readsOnly(role: string | undefined, access?: 'read' | 'write'): 
  *  because 1.0.77's welcome screen asks for it to be selected otherwise. */
 function grokBuild(options: ShippedOptions): LauncherDefinition {
   const readOnly = readsOnly(options.role, options.access);
-  const permission = readOnly && !isLite()
+  const permission = readOnly
     ? ['--permission-mode', 'dontAsk', '--allow', 'Read', '--allow', 'Bash(team *)',
        '--allow', 'Bash(echo *)', '--allow', 'Bash(true)',
        '--deny', 'Write', '--deny', 'Edit', '--deny', 'Bash(git *)', '--deny', 'Bash(bun *)']
-    : ['--always-approve'];
+    : isLite()
+      ? ['--permission-mode', 'dontAsk', '--allow', 'Read', '--allow', 'Edit', '--allow', 'Write',
+         '--allow', 'Bash(team *)', '--allow', 'Bash(echo *)', '--allow', 'Bash(true)']
+      : ['--always-approve'];
   const effort = options.effort === undefined || options.effort === '' ? [] : ['--effort', options.effort];
   // The model is the seat's own: `grok-<version>` from its record (`version: "4.7"`), the id
   // `grok models` lists on 1.0.77. A seat that names no version gets 4.7, the account default

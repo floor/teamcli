@@ -448,6 +448,19 @@ export function fillInboxPlace(text: string, place: InboxPlace): string {
  *  read as its shells split it, at every layer — a quoted script included — so a flag inside a
  *  prompt or config value is one word with the value and does not suppress a default, and a
  *  flag whose name is quoted (`"--sandbox"`) is still the flag the CLI reads. */
+const LITE_GROK_ALLOW_RULES = ['Read', 'Edit', 'Write', 'Bash(team *)', 'Bash(echo *)', 'Bash(true)'] as const;
+
+/** Non-bypass permission flags for a lite Grok seat: `--permission-mode dontAsk` with an
+ *  explicit `--allow` list (from `grok 2.0.15 --help`: `--permission-mode <MODE>` possible
+ *  values include `dontAsk`, paired with repeatable `--allow <RULE>`). Never `--always-approve`. */
+function liteGrokPermissionArgs(existing: ReadonlySet<string>): string[] {
+  const args: string[] = ['--permission-mode', 'dontAsk'];
+  for (const rule of LITE_GROK_ALLOW_RULES) {
+    if (!existing.has(rule)) args.push('--allow', rule);
+  }
+  return args;
+}
+
 export function unattendedOptions(profile: Profile, launch: string, cliPermissions = false): string[] {
   // A wrapper's CLI is read inside its trailing quoted script: a `zsh -lc "codex --sandbox
   // read-only"` line set its own sandbox, and adding the profile's default would widen it. The
@@ -469,7 +482,16 @@ export function unattendedOptions(profile: Profile, launch: string, cliPermissio
     const permission = key === '--ask-for-approval' || key === '--sandbox' || key === '--permission-mode' || key === '--yolo';
     if ((!cliPermissions || !permission) && !flags.has(key)) {
       if (liteGrok && key === '--permission-mode') {
-        options.push('--always-approve');
+        const existingAllow = new Set<string>();
+        for (const ws of launchWordScopes(launch)) {
+          for (let j = 0; j < ws.length; j++) {
+            const w = ws[j]!;
+            if (w === '--') break;
+            if (w === '--allow' && ws[j + 1] !== undefined) { existingAllow.add(ws[j + 1]!); j++; }
+            else if (w.startsWith('--allow=')) existingAllow.add(w.slice('--allow='.length));
+          }
+        }
+        options.push(...liteGrokPermissionArgs(existingAllow));
       } else {
         options.push(flag);
         if (value !== undefined) options.push(value);
@@ -611,7 +633,26 @@ export function launchCommandOrRefusal(
   // whole line instead: a flag it plainly sets is still seen, and one only a quoted flag name
   // appears to set is not.
   if (profile.cli === 'grok' && isLite()) {
-    launch = launch.replace(/(^|\s)--permission-mode(?:=|\s+)(?:auto|default)(?=\s|$)/g, '$1--always-approve');
+    const hadAutoOrDefault = /(^|\s)--permission-mode(?:=|\s+)(?:auto|default)(?=\s|$)/.test(launch);
+    if (hadAutoOrDefault) {
+      const existingAllow = new Set<string>();
+      for (const ws of launchWordScopes(launch)) {
+        for (let j = 0; j < ws.length; j++) {
+          const w = ws[j]!;
+          if (w === '--') break;
+          if (w === '--allow' && ws[j + 1] !== undefined) { existingAllow.add(ws[j + 1]!); j++; }
+          else if (w.startsWith('--allow=')) existingAllow.add(w.slice('--allow='.length));
+        }
+      }
+      const allowSuffix = liteGrokPermissionArgs(existingAllow)
+        .slice(2)
+        .map((w) => (w.startsWith('--') ? w : shellQuote(w)))
+        .join(' ');
+      launch = launch.replace(
+        /(^|\s)--permission-mode(?:=|\s+)(?:auto|default)(?=\s|$)/g,
+        `$1--permission-mode dontAsk${allowSuffix ? ` ${allowSuffix}` : ''}`,
+      );
+    }
   }
   const words = cliWordList(profile.cli, launch);
   const sets = (flags: readonly string[], plain: RegExp): boolean =>
