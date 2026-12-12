@@ -21,6 +21,7 @@
 // hand in the few seconds between its last sample and the power-off: that window is the sample
 // interval, and it is stated, not hidden.
 import { readFileSync } from 'node:fs';
+import { uptime } from 'node:os';
 import { join } from 'node:path';
 import { execText } from '../../child.ts';
 import { renameSync, unlinkSync, writeFileSync } from '../../host/guarded-fs.ts';
@@ -29,8 +30,9 @@ import { machineConfigDir } from '../paths.ts';
 export const SESSIONS_RUNNING_FILE = 'sessions-running.json';
 export const BOOT_RESTORE_FILE = 'boot-restore.json';
 
-/** One hosted, registered team route, as the daemon routes it. */
-export type BootRoute = { root: string; team: string; session: string };
+/** One hosted, registered team route, as the daemon routes it. `liveSeats` (optional) records
+ *  the seat names whose TeamCLI-launched CLI was proven live at the last observation before reboot. */
+export type BootRoute = { root: string; team: string; session: string; liveSeats?: string[] };
 /** The observation: this boot's id, when, and the routes whose session read running. */
 export type SessionsRunning = { boot: string; at: number; running: BootRoute[] };
 /** One queued route, with the record of its last refused or failed attempt (retryable). */
@@ -57,7 +59,19 @@ function isRoute(value: unknown): value is BootRoute {
 
 function uniqueRoutes(routes: readonly BootRoute[]): BootRoute[] {
   const out: BootRoute[] = [];
-  for (const route of routes) if (!out.some((one) => sameRoute(one, route))) out.push({ root: route.root, team: route.team, session: route.session });
+  for (const route of routes) {
+    if (!out.some((one) => sameRoute(one, route))) {
+      const liveSeats = Array.isArray(route.liveSeats)
+        ? [...new Set(route.liveSeats.filter((s): s is string => typeof s === 'string' && s !== ''))]
+        : undefined;
+      out.push({
+        root: route.root,
+        team: route.team,
+        session: route.session,
+        ...(liveSeats !== undefined ? { liveSeats } : {}),
+      });
+    }
+  }
   return out;
 }
 
@@ -79,6 +93,31 @@ function writeJson(path: string, value: unknown): boolean {
   } catch {
     return false;
   }
+}
+
+/** Epoch milliseconds when the current OS boot started: macOS `sysctl -n kern.boottime`,
+ *  Linux `/proc/stat` `btime`, falling back to `Date.now() - Math.floor(os.uptime() * 1000)`. */
+export async function bootTimeMs(): Promise<number> {
+  if (process.platform === 'darwin') {
+    const raw = await execText('sysctl', ['-n', 'kern.boottime']).catch(() => null);
+    const match = raw?.match(/\bsec\s*=\s*(\d+)/);
+    if (match?.[1] !== undefined) {
+      const sec = Number.parseInt(match[1], 10);
+      if (Number.isFinite(sec) && sec > 0) return sec * 1000;
+    }
+  } else if (process.platform === 'linux') {
+    try {
+      const stat = readFileSync('/proc/stat', 'utf8');
+      const match = stat.match(/^btime\s+(\d+)/m);
+      if (match?.[1] !== undefined) {
+        const sec = Number.parseInt(match[1], 10);
+        if (Number.isFinite(sec) && sec > 0) return sec * 1000;
+      }
+    } catch {
+      // fall through to uptime
+    }
+  }
+  return Date.now() - Math.floor(uptime() * 1000);
 }
 
 export const sessionsRunningPath = (home: string): string => join(machineConfigDir(home), SESSIONS_RUNNING_FILE);

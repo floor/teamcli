@@ -30,7 +30,7 @@ import { writeRuntimeNotice } from '../../send/endpoint-notice.ts';
 import { readState, type SeatState } from '../../state.ts';
 import { deliverStreamAlarm } from '../../watch/state-stream.ts';
 import { machineConfigDir } from '../paths.ts';
-import { bootId, readBootQueue, readSessionsRunning, type BootRoute } from './boot-sessions.ts';
+import { bootId, bootTimeMs, readBootQueue, readSessionsRunning, type BootRoute } from './boot-sessions.ts';
 
 /** Load guard bound (per core): sourced from `BOOT_SESSION_LOAD_PER_CORE` in `src/daemon/host.ts`. */
 export const REBOOT_RESTORE_LOAD_MAX_PER_CORE = 3;
@@ -40,6 +40,12 @@ export const REBOOT_RESTORE_GAP_MS = 20_000;
 export const REBOOT_RESTORE_RETRY_MS = 15_000;
 /** Total wait bound for a load-held restore pass: sourced from `RESTORE_RETRY_BUDGET_MS` in `src/daemon/host.ts`. */
 export const REBOOT_RESTORE_BUDGET_MS = 15 * 60_000;
+
+/** Fallback pre-reboot liveness window when `BootRoute.liveSeats` is absent (older daemon):
+ *  a non-lead seat counts as live before the reboot only if its last pre-reboot heartbeat
+ *  (`presence_applied.applied_at` or `last_active`) fell within 2 hours of `bootTimeMs`.
+ *  Placeholder bound; once `sessions-running.json` records `liveSeats`, that exact list wins. */
+export const PRE_REBOOT_LIVE_WINDOW_MS = 2 * 3_600_000;
 
 export const REBOOT_RESTORE_STATE_FILE = 'reboot-restore-state.json';
 
@@ -118,6 +124,8 @@ export type TeamRestoreResult = {
 export type RebootRestoreDeps = {
   home: string;
   bootId: () => Promise<string | null>;
+  /** Epoch ms when the current OS boot started (`kern.boottime` / `/proc/stat btime`). */
+  bootTimeMs?: () => Promise<number>;
   agents: (session: string) => HerdrAgent[] | null;
   processes: (session: string, pane: string) => PaneProcesses | null;
   loadPerCore: () => number;
@@ -145,10 +153,41 @@ function isBareShellRow(agent: HerdrAgent, procs: PaneProcesses | null): boolean
   return paneHoldsOnlyShell(procs);
 }
 
-/** Whether persisted state in `<teamRoot>/.agents/team.state.json` records this seat as live before reboot. */
-function wasLiveBeforeReboot(record: SeatState | undefined): boolean {
+/** Whether persisted state proves this non-lead seat's CLI was live when the previous boot ended.
+ *  Primary source: `route.liveSeats` (captured in `sessions-running.json` -> `boot-restore.json`
+ *  before shutdown). Fallback (when `liveSeats` is absent): `team.state.json` must record
+ *  `stage === 'ready'`, a `launched.cli_start`, and a pre-reboot heartbeat
+ *  (`presence_applied.applied_at` or `last_active`) within `PRE_REBOOT_LIVE_WINDOW_MS` of `bootMs`. */
+function wasLiveBeforeReboot(
+  seatName: string,
+  route: BootRoute,
+  record: SeatState | undefined,
+  bootMs: number,
+): boolean {
+  if (route.liveSeats !== undefined) {
+    return route.liveSeats.includes(seatName);
+  }
   if (record === undefined) return false;
-  return record.pane !== undefined || record.launched !== undefined || record.stage !== undefined;
+  if (record.stage !== 'ready') return false;
+  const starts = record.launched?.cli_start;
+  if (!Array.isArray(starts) || starts.length === 0) return false;
+  const appliedAt = record.presence_applied?.applied_at !== undefined
+    ? Date.parse(record.presence_applied.applied_at)
+    : Number.NaN;
+  const lastActive = record.last_active !== undefined
+    ? Date.parse(record.last_active)
+    : Number.NaN;
+  const preBootHeartbeat = Number.isFinite(appliedAt) && appliedAt < bootMs
+    ? appliedAt
+    : Number.isFinite(lastActive) && lastActive < bootMs
+      ? lastActive
+      : Number.NaN;
+  const cutoff = bootMs - PRE_REBOOT_LIVE_WINDOW_MS;
+  if (Number.isFinite(preBootHeartbeat)) {
+    return preBootHeartbeat >= cutoff;
+  }
+  const latestStart = Math.max(...starts);
+  return latestStart >= cutoff && latestStart < bootMs;
 }
 
 function freshAdmissionOf(home: string, root: string, team: TeamFile, now: Date, io?: Io): 'dev-mode' | 'general-grant' | null {
@@ -191,6 +230,7 @@ function resumableConversationOf(home: string, root: string, session: string, se
 export function planTeamRebootRestore(
   route: BootRoute,
   deps: Pick<RebootRestoreDeps, 'home' | 'agents' | 'processes' | 'now' | 'io'>,
+  bootMs: number = deps.now().getTime(),
 ): TeamRestorePlan {
   const base: TeamRestorePlan = { root: route.root, team: route.team, session: route.session, seats: [] };
   let loaded: ReturnType<typeof readTeamConfig>;
@@ -240,8 +280,8 @@ export function planTeamRebootRestore(
       continue;
     }
     const record = stateSeats[seat.name];
-    // For non-lead seats, only restore seats that were live before the reboot in team.state.json.
-    if (role === 'seat' && !wasLiveBeforeReboot(record)) {
+    // For non-lead seats, only restore seats proven live when the previous boot ended.
+    if (role === 'seat' && !wasLiveBeforeReboot(seat.name, route, record, bootMs)) {
       continue;
     }
 
@@ -447,9 +487,11 @@ export async function runRebootRestorePass(
     return { ran: false, boot: currentBoot, plans: [], results: [] };
   }
 
+  const bootMs = deps.bootTimeMs ? await deps.bootTimeMs() : deps.now().getTime();
+
   // Dry-run is strictly read-only: plan every route and return without writing state or notices.
   if (dryRun) {
-    const plans = routes.map((route) => planTeamRebootRestore(route, deps));
+    const plans = routes.map((route) => planTeamRebootRestore(route, deps, bootMs));
     return { ran: true, boot: currentBoot, plans, results: [] };
   }
 
@@ -500,7 +542,7 @@ export async function runRebootRestorePass(
       }
     }
 
-    const plan = planTeamRebootRestore(route, deps);
+    const plan = planTeamRebootRestore(route, deps, bootMs);
     plans.push(plan);
     if (plan.skippedTeam !== undefined) {
       const line = formatTeamDryRunLine(plan);
@@ -643,6 +685,7 @@ export function defaultRebootRestoreDeps(
   return {
     home,
     bootId,
+    bootTimeMs,
     agents: (session) => agentList(session),
     processes: (session, pane) => paneProcesses(pane, session),
     loadPerCore: () => (loadavg()[0] ?? 0) / Math.max(1, cpus().length),

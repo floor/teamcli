@@ -30,6 +30,8 @@ afterEach(() => {
 });
 
 const NOW = new Date('2026-12-12T06:30:00.000Z');
+const BOOT_MS = Date.parse('2026-12-12T01:41:34.000Z');
+const PRE_BOOT_RECENT = '2026-12-12T01:30:00.000Z';
 
 function makeWorld(opts: { withGeneralGrant?: boolean; pausedTeam?: boolean } = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'reboot-restore-')));
@@ -130,6 +132,22 @@ function makeWorld(opts: { withGeneralGrant?: boolean; pausedTeam?: boolean } = 
     '    version: "1"',
     '    cwd: .',
     '    launch: codex',
+    '  - name: builder-stale-ghost',
+    '    role: implementer',
+    '    cli: codex',
+    '    vendor: synthetic',
+    '    model: Codex',
+    '    version: "1"',
+    '    cwd: .',
+    '    launch: codex',
+    '  - name: builder-exited-yesterday',
+    '    role: implementer',
+    '    cli: claude-code',
+    '    vendor: synthetic',
+    '    model: Claude',
+    '    version: "1"',
+    '    cwd: .',
+    '    launch: claude',
     '',
   ].join('\n'));
 
@@ -153,6 +171,8 @@ function makeWorld(opts: { withGeneralGrant?: boolean; pausedTeam?: boolean } = 
       { agent: 'agt_alpha_b3', seat: 'builder-unlaunched', role: 'implementer' },
       { agent: 'agt_alpha_b4', seat: 'builder-stopped', role: 'implementer' },
       { agent: 'agt_alpha_b5', seat: 'builder-never-live', role: 'implementer' },
+      { agent: 'agt_alpha_b6', seat: 'builder-stale-ghost', role: 'implementer' },
+      { agent: 'agt_alpha_b7', seat: 'builder-exited-yesterday', role: 'implementer' },
     ],
     lifecycle: 'running',
   });
@@ -167,31 +187,53 @@ function makeWorld(opts: { withGeneralGrant?: boolean; pausedTeam?: boolean } = 
       pane: 'pane-lead',
       workspace: 'ws-lead',
       agent_session: 'conv-lead-123',
-      launched: { shell: 100, cli: [200], cli_start: [1000] },
+      last_active: PRE_BOOT_RECENT,
+      launched: { shell: 100, cli: [200], cli_start: [BOOT_MS - 3_600_000] },
     };
     sess.seats['builder-resumable'] = {
       stage: 'ready',
       pane: 'pane-b1',
       workspace: 'ws-b1',
       agent_session: 'conv-b1-456',
-      launched: { shell: 101, cli: [201], cli_start: [1000] },
+      last_active: PRE_BOOT_RECENT,
+      launched: { shell: 101, cli: [201], cli_start: [BOOT_MS - 3_600_000] },
     };
     sess.seats['builder-fresh'] = {
       stage: 'ready',
       pane: 'pane-b2',
       workspace: 'ws-b2',
-      launched: { shell: 102, cli: [202], cli_start: [1000] },
+      last_active: PRE_BOOT_RECENT,
+      launched: { shell: 102, cli: [202], cli_start: [BOOT_MS - 3_600_000] },
     };
     sess.seats['builder-unlaunched'] = {
       stage: 'ready',
       pane: 'pane-b3',
       workspace: 'ws-b3',
-      launched: { shell: 103, cli: [9993], cli_start: [1000] },
+      last_active: PRE_BOOT_RECENT,
+      launched: { shell: 103, cli: [9993], cli_start: [BOOT_MS - 3_600_000] },
     };
     sess.seats['builder-stopped'] = {
       stage: 'ready',
       pane: 'pane-b4',
       workspace: 'ws-b4',
+      last_active: PRE_BOOT_RECENT,
+    };
+    // builder-stale-ghost: stage=launched, no cli_start, 20 days old (like builder-1 / operator-1)
+    sess.seats['builder-stale-ghost'] = {
+      stage: 'launched',
+      pane: 'pane-b6',
+      workspace: 'ws-b6',
+      last_active: '2026-11-22T07:56:03.292Z',
+    };
+    // builder-exited-yesterday: exited 5h before reboot on quota (presence_applied 20:44Z < boot - 2h)
+    sess.seats['builder-exited-yesterday'] = {
+      stage: 'ready',
+      pane: 'pane-b7',
+      workspace: 'ws-b7',
+      agent_session: 'conv-b7-old',
+      last_active: NOW.toISOString(),
+      launched: { shell: 107, cli: [207], cli_start: [Date.parse('2026-12-08T22:48:28.000Z')] },
+      presence_applied: { seat_id: 'seat_b7', binding: 'prs_b7', seq: 1, applied_at: '2026-12-11T20:44:52.140Z' },
     };
     // builder-never-live has NO entry in team.state.json
   });
@@ -244,6 +286,7 @@ describe('post-reboot team restore pass', () => {
     const deps: RebootRestoreDeps = {
       home: w.home,
       bootId: async () => BOOT,
+      bootTimeMs: async () => BOOT_MS,
       agents: () => agents,
       processes: (_s, pane) => procs[pane] ?? null,
       loadPerCore: () => 0.5,
