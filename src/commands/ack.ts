@@ -34,6 +34,7 @@ import {
 } from '../caller.ts';
 import { withoutFileOffer } from '../file/load.ts';
 import { readTeamConfigForMail } from '../file/team-config.ts';
+import { maybeRouteAckViaTalky } from '../send/talky-route.ts';
 import { isGeneralBriefRecord } from '../launch/general-brief.ts';
 import type { Command, Io } from '../io.ts';
 import { contextLine, hasJsonFlag, refuse, writeJson } from '../output/index.ts';
@@ -150,6 +151,8 @@ function receiptPath(session: string, seat: string, id: string, status: 'read' |
 }
 
 export async function runAck(argv: string[], io: Io, host: AckHost): Promise<number> {
+  const talkyResult = await maybeRouteAckViaTalky(argv, io, host.home);
+  if (talkyResult !== null) return talkyResult;
   // Raw argv, before the parser: `--nope --json` must still answer with the structured document.
   const json = hasJsonFlag(argv);
   if (io.general !== undefined && scopedAck(argv)) return refused(io, json, 'a client acknowledgement needs an exact UUID; scoped acknowledgement is for seats and the owner');

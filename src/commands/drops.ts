@@ -49,6 +49,7 @@ import { isBriefEpoch } from '../launch/brief-id.ts';
 import { briefBindingOf, currentBriefClaim, GENERAL_BRIEF_FROM, GENERAL_BRIEF_RULE } from '../launch/general-brief.ts';
 import { heldAt } from '../launch/rules-file.ts';
 import { logLine } from '../log.ts';
+import { maybeRouteDropsViaTalky } from '../send/talky-route.ts';
 import { currentClaimIn, listUnread, peekMessage, readMessage, type BriefRead } from '../mcp/inbox.ts';
 import { teamIdOf } from '../registry/teams.ts';
 import { attributeSenderClaim, senderReading, type SenderAttribution } from '../send/sender-claim.ts';
@@ -707,6 +708,8 @@ function listUnreadArchive(io: Io, json: boolean, root: string, session: string,
 }
 
 export async function runDrops(argv: string[], io: Io, sources: DropsSources = realSources): Promise<number> {
+  const talkyResult = await maybeRouteDropsViaTalky(argv, io, sources.home);
+  if (talkyResult !== null) return talkyResult;
   const args = readArgs(argv, ['seat', 'session', 'epoch', 'id'], ['follow', 'json', 'read', 'dry-run', 'unread', 'due']);
   // `--read` writes the read receipts beside the records: a seat its sandbox confines hands it to
   // its watch, which reads for it as that seat (rfc-event-comms E5, src/send/confined-outbox.ts).

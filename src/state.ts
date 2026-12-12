@@ -101,6 +101,8 @@ export type SeatState = {
   workspace?: string;
   /** Private ownership marker for a replacement pane still reaching readiness. */
   launch_attempt?: { token: string; file: string; prior?: { pane: string; file: string } };
+  /** TalkyAI 0.0.2 carrier registration (address, epoch, mode-0600 token file path); absent when gated off. */
+  talky?: { address: string; epoch: number; tokenFile: string };
   /**
    * The folder the seat's launch line was run in, when the state records it. A resumed seat's
    * pane keeps that folder, so its launch line is checked there, never against the file's.

@@ -1,3 +1,4 @@
+import { maybeRouteSendViaTalky } from '../send/talky-route.ts';
 import { attemptLedger, copyHistory, deliveryHeader, EXPOSURES, MAX_RESEND_ATTEMPTS, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
 import { SOCKET_OFF_ON_ACTIVE, socketSuppressed } from '../queue/floor.ts';
 import { withSignedIdentity } from '../comms/identity.ts';
@@ -1633,6 +1634,8 @@ function snapshotSendIo(io: Io): Io {
 }
 
 export async function runSend(argv: string[], rawIo: Io, rawHost: SendHost): Promise<number> {
+  const talkyResult = await maybeRouteSendViaTalky(argv, rawIo, rawHost.home);
+  if (talkyResult !== null) return talkyResult;
   const snapshotId = beginHerdrSnapshot();
   const io = snapshotSendIo(rawIo);
   const host = snapshotSendHost(rawHost);
