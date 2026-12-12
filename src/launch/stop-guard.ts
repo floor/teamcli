@@ -151,7 +151,8 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
     && status !== 'working'
     && (restingStatus(status, seat.cli) || status === 'unknown' || status == null)
     && (typeof frame !== 'string' || classifyComposer(seat.cli, frame.split('\n'), { cwd, home: reads.home }).kind !== 'unsent');
-  if (entry?.status === 'working' || status === 'working' || (entry?.status === 'blocked' && !admittedBlocked)) return `it is no longer free (${entry?.status ?? status})`;
+  if (entry?.status === 'working' || status === 'working') return 'it is no longer free (working)';
+  if (entry?.status === 'blocked' && !admittedBlocked) return `it is no longer free (${entry.status})`;
   if (!restingStatus(status, seat.cli) && !(grok !== undefined && (status == null || status === 'unknown')) && !admittedBlocked && !atLiteUnknownIdle) {
     return `it is no longer free (${status === 'working' ? 'working' : `herdr reports ${status ?? 'no status'}`})`;
   }
