@@ -1,7 +1,8 @@
-import { lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isLite } from '../lite.ts';
 
 /** The machine-global lobby path for a given user home: `<home>/.config/team/lobby`. This is the
  *  lobby a team that sets neither `entity` nor `lobby` uses, the shape every team used before
@@ -101,6 +102,8 @@ export interface FileIdentity {
 
 export interface FsReader {
   lstat(path: string): FsStats;
+  /** Optional symlink target reader (defaults to `readlinkSync`). */
+  readlink?(path: string): string;
   /** A declared file's identity fields, at full resolution. Still only an `lstat`: the gate
    *  never opens a declared file. */
   lstatIdentity(path: string): FileIdentity;
@@ -182,6 +185,40 @@ export interface VerifyLobbyOptions {
    *  is used — the backward-compatible default for a team that sets neither `entity` nor
    *  `lobby`. The ancestor chain the gate verifies runs from the home down to this path. */
   lobby?: string;
+  /** Explicit lite override (defaults to `isLite({ home, env })`). */
+  lite?: boolean;
+  /** Optional caller environment for lite detection (defaults to `process.env`). */
+  env?: Record<string, string | undefined>;
+  /** Optional project root to pin the allowed `<project>/.claude/settings.local.json` symlink target. */
+  projectRoot?: string;
+}
+
+function isOwnClaudeSettingsSymlink(
+  childRel: string,
+  full: string,
+  home: string,
+  fs: FsReader,
+  options?: VerifyLobbyOptions,
+): boolean {
+  const liteOn = options?.lite ?? isLite({ home, env: options?.env ?? process.env });
+  if (!liteOn) return false;
+  if (!childRel.endsWith('/.claude/settings.json') || childRel.includes('..')) return false;
+  let target: string;
+  try {
+    target = (fs.readlink ?? readlinkSync)(full);
+  } catch {
+    return false;
+  }
+  if (!isAbsolute(target) || !target.endsWith(`${sep}.claude${sep}settings.local.json`)) return false;
+  if (options?.projectRoot !== undefined) {
+    return resolve(target) === join(resolve(options.projectRoot), '.claude', 'settings.local.json');
+  }
+  const projectDir = dirname(dirname(target));
+  try {
+    return existsSync(join(projectDir, '.agents', 'team.yaml')) && !fs.lstat(target).isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
 
 type CompCheck = { ok: true; stat: FsStats } | { ok: false; problem: string; text: string; words: string; component?: string };
@@ -218,7 +255,7 @@ function readBy(rel: string, reads: readonly LobbyRead[]): readonly string[] {
  *  wherever it sits. A path a shipped CLI reads at start is refused at any depth, naming
  *  the file and those CLIs. Everything else passes. The gate only ever lists and stats:
  *  it opens none of these files, and never follows a name that might be a link. */
-function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReader, myUid: number, checkout?: VerifyLobbyOptions['checkout']): TreeCheck {
+function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReader, myUid: number, checkout?: VerifyLobbyOptions['checkout'], home: string = homedir(), options?: VerifyLobbyOptions): TreeCheck {
   const refuseRead = (rel: string, clis: readonly string[]): TreeCheck => ({
     ok: false, problem: 'startup-read',
     text: `the lobby ${lobby}: ${rel} is read at start by ${cliList(clis)}`,
@@ -250,6 +287,7 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
         };
       }
       if (stat.isSymbolicLink()) {
+        if (isOwnClaudeSettingsSymlink(childRel, full, home, fs, options)) continue;
         return {
           ok: false, problem: 'symlink',
           text: `the lobby ${lobby}: ${full} is a symbolic link`,
@@ -502,7 +540,7 @@ export function verifyLobby(home: string, options?: VerifyLobbyOptions): LobbyGa
     };
   }
 
-  const tree = checkClosedTree(lobby, options?.reads ?? [], fs, myUid, options?.checkout);
+  const tree = checkClosedTree(lobby, options?.reads ?? [], fs, myUid, options?.checkout, home, options);
   if (!tree.ok) return tree;
 
   const logicalRepo = searchRepo(lobby, fs);
