@@ -3026,7 +3026,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     }
     return { verdict, delegated, grantedSeat, grantRefusal, approval, approvalDir };
   };
-  if (!mayLaunchSeats(walked) && aimed) {
+  if (!mayLaunchSeats(walked) && aimed && !isLite({ home: sources.home, root: io.cwd, env: io.env })) {
     const gates = judgeGates();
     if (gates.grantedSeat !== null) {
       const flag = args.values.session !== undefined ? 'session' : 'file';

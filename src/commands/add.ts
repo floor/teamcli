@@ -492,7 +492,9 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   // Every other non-owner is the owner-only sentence, decided before that door places anyone.
   const flagIsDetached = flagWalk !== undefined && detachedRefusal(flagWalk) !== undefined;
   let fileFlag = flagIsDetached ? undefined : fileOwnerRefusal(io, args.values.file);
-  let sessionFlag = flagWalk !== undefined && !flagIsDetached && args.values.session !== undefined && !isOwner(flagWalk) ? sessionOwnerRefusal(flagWalk) : undefined;
+  let sessionFlag = flagWalk !== undefined && !flagIsDetached && args.values.session !== undefined && !isOwner(flagWalk)
+    && !isLite({ home: sources.home, root: io.cwd, env: io.env })
+    ? sessionOwnerRefusal(flagWalk) : undefined;
   if (fileFlag !== undefined || sessionFlag !== undefined) {
     const bounds = ownTeamFlagBounds(io, sources, args.values.file, args.values.session);
     if (bounds !== null) {
@@ -526,7 +528,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   // the lead's admission after its proposed settings have been checked.
   if (!temporary && !declaredCopy && !presetOrRecipeAdd && clientRun === null && !args.flags.has('request') && (args.values.model !== undefined || args.values.effort !== undefined)) {
     const walked = flagWalk ?? walkCaller(io);
-    if (!isOwner(walked) && detachedRefusal(walked) === undefined) {
+    if (!isOwner(walked) && detachedRefusal(walked) === undefined && !isLite({ home: sources.home, root: io.cwd, env: io.env })) {
       return overrideOwnerRefused();
     }
   }
@@ -1051,7 +1053,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   };
   const leadCopy = (declaredCopy || presetOrRecipeAdd) && ownTeam && ownTeam.role === 'lead' && io.general === undefined;
   const ownerAnswered = seatStep.kind === 'admitted' && seatStep.admission.via === 'owner-seat';
-  if (!temporary && overrides && !ownerRun && !ownerAnswered && !requesting && !leadCopy) {
+  if (!temporary && overrides && !ownerRun && !ownerAnswered && !requesting && !leadCopy && !lite) {
     return overrideOwnerRefused();
   }
   const resolvedModel = !presetOrRecipeAdd && args.values.model !== undefined

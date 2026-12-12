@@ -11,6 +11,7 @@
 import { homedir } from 'node:os';
 import { readArgs } from '../args.ts';
 import { callerOf, describeCaller, detachedRefusal, isOwner, type Caller } from '../caller.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { readGeneralGrant } from '../client/general-grant.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
@@ -195,7 +196,11 @@ export function classify(
 }
 
 /** Why `--apply` cannot run for this caller, or null when it can: the owner, at a terminal. */
-function applyProblem(caller: Caller): string | null {
+function applyProblem(caller: Caller, io: Io, home?: string): string | null {
+  if (isLite({ home, root: io.cwd, env: io.env })) {
+    noteLiteOnce({ home, root: io.cwd, env: io.env }, io);
+    return null;
+  }
   const detached = detachedRefusal(caller);
   if (detached !== undefined) return detached;
   if (!isOwner(caller)) return `--apply is the owner's; ${describeCaller(caller)} is not the owner`;
@@ -268,7 +273,7 @@ export async function runAgents(argv: string[], io: Io, sources: AgentsSources =
   let failed = 0;
   if (registryProblem === null && teams !== null) {
     const scopeRead = scopeOf(out, sources.home, sources.now);
-    const denied = apply ? applyProblem(callerOf(out)) : null;
+    const denied = apply ? applyProblem(callerOf(out), out, sources.home) : null;
     const refusal = denied ?? (scopeRead.kind === 'refused' ? scopeRead.why : null);
     if (refusal !== null) {
       refuse(out, json, 'agents', { id: 'agents.owner', message: refusal, repair: null });

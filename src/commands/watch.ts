@@ -16,6 +16,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readArgs } from '../args.ts';
 import { budgetsInForceOf } from '../approve/approval.ts';
 import { callerOf, describeCaller, fileOwnerRefusal, isOwner, type Caller } from '../caller.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { loadReadings, overlayReadings, saveSpendReadings, updateReadings, type Seen, type SpendReading } from '../budgets/readings.ts';
 import { runChecksOf, runChecksOfAsync, type CheckOutcome } from '../budgets/run.ts';
 import type { ChildOptions } from '../child.ts';
@@ -1034,7 +1035,9 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
   // or the operator's desktop notices. The owner's own `--no-notify` still cannot silence a
   // report addressed to the owner: those are routed below.
   if (args.flags.has('no-nudge') || args.flags.has('no-notify')) {
-    if (!isOwner(placed)) {
+    const lite = isLite({ home: sources.home, root: first.root, env: io.env, team: first.team });
+    if (lite) noteLiteOnce({ home: sources.home, root: first.root, env: io.env, team: first.team }, io);
+    if (!isOwner(placed) && !lite) {
       const message = `--no-nudge and --no-notify are the owner's, from a terminal outside herdr; this call is ${describeCaller(placed)}`;
       refuse(args.flags.has('no-nudge') ? 'watch.no-nudge' : 'watch.no-notify', message);
       // exit: watch.no-nudge

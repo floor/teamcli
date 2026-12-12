@@ -18,6 +18,7 @@ import { readTeamConfig } from '../file/team-config.ts';
 import type { LoadResult } from '../file/types.ts';
 import type { Command, Io } from '../io.ts';
 import { logLine } from '../log.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { gateVerdict } from '../permissions/who.ts';
 import { ensureFoldersBelow } from '../send/history.ts';
 import { manifestPath, moveFamily, parseDuration, scanArchiveSeat, scanLegacySeat, seatClearTargetStatus, writeManifest, type MovedFile } from '../send/message-archive.ts';
@@ -299,7 +300,9 @@ export async function runArchive(argv: string[], io: Io, sources: DownSources = 
   }
   // The default folder is the user's own store; anywhere else the archive could be written into a
   // checkout, so `--out` is the owner's, like `--file` above.
-  if (!scoped && args.values.out !== undefined && !isOwner(walked)) {
+  const archiveLite = isLite({ home, root: io.cwd, env: io.env });
+  if (archiveLite) noteLiteOnce({ home, root: io.cwd, env: io.env }, io);
+  if (!scoped && args.values.out !== undefined && !isOwner(walked) && !archiveLite) {
     io.stderr(`team archive: --out is the owner's, from a terminal outside herdr; this call is ${describeCaller(walked)}\n`);
     // exit: archive.out-owner
     return 1;
