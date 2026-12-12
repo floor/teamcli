@@ -43,6 +43,7 @@ import {
 import { daemonHealth } from '../daemon/health.ts';
 import { choresPhrase, failureAge, firstPassPhrases } from '../daemon/health_display.ts';
 import { appendDaemonLog, startMachineDaemon, type MachineRootStatus, type StartMachineDaemonResult } from '../daemon/host.ts';
+import { defaultRebootRestoreDeps, formatTeamDryRunLine, runRebootRestorePass } from '../daemon/restore/reboot-restore.ts';
 import { daemonReaperAtStart, type ReaperRecord } from '../orphan-reaper.ts';
 import { DAEMON_LABEL, daemonLabel } from '../daemon/paths.ts';
 import { readInstalledProgram, recordInstalledProgram } from '../daemon/runtime-entry.ts';
@@ -89,6 +90,7 @@ export const USAGE = `Usage: team daemon status [--json]
        team daemon refresh --machine <node> [--dry-run] [--json]
        team daemon uninstall [--home <folder>] [--request] [--reason <text>] [--approval <request-id>] [--json]
        team daemon fault-watch --root <folder> --route <routeId> [--dry-run] [--json]
+       team daemon restore [--team <name>] [--dry-run] [--json]
 
 One machine-wide daemon serves every team and clone on this machine. It answers its own
 protocol on the one machine socket, and for now it also hosts each checkout's existing send
@@ -223,7 +225,7 @@ type Parsed = {
 };
 
 function parse(argv: string[]): Parsed {
-  const args = readArgs(argv, ['home', 'root', 'started-by', 'route', 'inherited', 'approval', 'reason', 'machine'], ['json', 'dry-run', 'presence', 'watch', 'send-server', 'no-presence', 'no-watch', 'no-send-server', 'request']);
+  const args = readArgs(argv, ['home', 'root', 'started-by', 'route', 'inherited', 'approval', 'reason', 'machine', 'team'], ['json', 'dry-run', 'presence', 'watch', 'send-server', 'no-presence', 'no-watch', 'no-send-server', 'request']);
   const verb = args.rest[0];
   // The command contract reads these comparisons as the subcommand list. The parse itself
   // uses `known`; the flags and values come from `readArgs`. `chores` is the daemon's own child
@@ -235,8 +237,9 @@ function parse(argv: string[]): Parsed {
   const isRefresh = verb === 'refresh';
   const isUninstall = verb === 'uninstall';
   const isFaultWatch = verb === 'fault-watch';
+  const isRestore = verb === 'restore';
   const isChores = verb === 'chores';
-  const known = isStatus || isRun || isInstall || isRestart || isRefresh || isUninstall || isFaultWatch || isChores;
+  const known = isStatus || isRun || isInstall || isRestart || isRefresh || isUninstall || isFaultWatch || isRestore || isChores;
   // `--root` is repeatable; `readArgs` keeps one value per option, so a second pass collects
   // every occurrence for the daemon to host.
   const roots: string[] = [];
@@ -1837,6 +1840,22 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
     return 0;
   }
 
+  if (parsed.verb === 'restore' && parsed.dryRun) {
+    const teamFilter = readArgs(argv, ['home', 'root', 'started-by', 'route', 'inherited', 'approval', 'reason', 'machine', 'team'], ['json', 'dry-run', 'presence', 'watch', 'send-server', 'no-presence', 'no-watch', 'no-send-server', 'request']).values['team'];
+    const deps = defaultRebootRestoreDeps(home, { io });
+    const out = await runRebootRestorePass(deps, {
+      dryRun: true,
+      ...(teamFilter ? { teamFilter } : {}),
+    });
+    if (parsed.json) {
+      writeJson(io, 'daemon', { ok: true, command: 'restore', dryRun: true, boot: out.boot, plans: out.plans, results: [] });
+      return 0;
+    }
+    for (const plan of out.plans) io.stdout(`${formatTeamDryRunLine(plan)}\n`);
+    io.stdout('dry run: nothing was run\n');
+    return 0;
+  }
+
   // The four verbs left here are owner-gated: install, restart, uninstall and fault-watch. Two
   // admissions widen the gate through `ownerAllows`: the owner's dev-mode lift admits a placed
   // orchestrator, and install and restart also admit a verified general grant
@@ -1857,6 +1876,30 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
 
   if (parsed.verb === 'fault-watch') {
     return await faultWatch(parsed, io, sources, home);
+  }
+
+  if (parsed.verb === 'restore') {
+    const teamFilter = readArgs(argv, ['home', 'root', 'started-by', 'route', 'inherited', 'approval', 'reason', 'machine', 'team'], ['json', 'dry-run', 'presence', 'watch', 'send-server', 'no-presence', 'no-watch', 'no-send-server', 'request']).values['team'];
+    const deps = defaultRebootRestoreDeps(home, {
+      io,
+      log: (line) => { if (!parsed.json) io.stdout(`${line}\n`); },
+    });
+    const out = await runRebootRestorePass(deps, {
+      dryRun: parsed.dryRun,
+      ...(teamFilter ? { teamFilter } : {}),
+      forceBoot: true,
+    });
+    if (parsed.json) {
+      writeJson(io, 'daemon', { ok: true, command: 'restore', dryRun: parsed.dryRun, boot: out.boot, plans: out.plans, results: out.results });
+      return 0;
+    }
+    if (parsed.dryRun) {
+      for (const plan of out.plans) io.stdout(`${formatTeamDryRunLine(plan)}\n`);
+      io.stdout('dry run: nothing was run\n');
+      return 0;
+    }
+    if (!out.ran) io.stdout('reboot-restore: no teams to restore\n');
+    return 0;
   }
 
   const manager =
