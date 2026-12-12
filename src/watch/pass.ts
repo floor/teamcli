@@ -584,7 +584,7 @@ export function pass({
     // status says.
     const working = agent.status === 'working' || screen.kind === 'working';
     const backgroundWork = hasBackgroundWork(cli, pane);
-    const prompt = screen.kind === 'permission' || screen.kind === 'plan approval' || screen.kind === 'confirmation' || screen.kind === 'login' || screen.kind === 'trust' || screen.kind === 'question' || screen.kind === 'exit question' || screen.kind === 'vendor notice' || screen.kind === 'provider error' || screen.kind === 'rate limit';
+    const prompt = screen.kind === 'permission' || screen.kind === 'plan approval' || screen.kind === 'confirmation' || screen.kind === 'login' || screen.kind === 'resume picker' || screen.kind === 'trust' || screen.kind === 'question' || screen.kind === 'exit question' || screen.kind === 'vendor notice' || screen.kind === 'provider error' || screen.kind === 'rate limit';
     const ownBox = screen.kind === 'unsent' ? ownBoxText(cli, name, pane) : null;
     const holding = quiet && !working && !prompt && screen.kind === 'unsent' && ownBox === null;
     const box = holding && !readFoldMark(cli, pane) ? readBox(cli, pane) : null;

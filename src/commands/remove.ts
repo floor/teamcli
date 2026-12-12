@@ -1249,6 +1249,9 @@ export async function stopRunning(input: {
   /** The restart observed a pending tool-permission prompt; allow SIGTERM/SIGKILL while the
    *  live screen still classifies as `permission`. */
   allowPermissionPrompt?: true;
+  /** The dev-mode restart observed a session-not-found resume picker; allow SIGTERM/SIGKILL
+   *  while the live screen still classifies as `resume picker`. */
+  allowResumePicker?: true;
 }): Promise<boolean> {
   const launch = input.sources.launch;
   if (!launch) {
@@ -1292,6 +1295,7 @@ export async function stopRunning(input: {
         home: sources.home,
         ...(input.unnamed === undefined ? {} : { owned: input.unnamed }),
         ...(input.allowPermissionPrompt === true ? { allowPermissionPrompt: true as const } : {}),
+        ...(input.allowResumePicker === true ? { allowResumePicker: true as const } : {}),
         ...(input.savedDraft === undefined ? {} : { savedDraft: (text: string) => { const held = captureDraft(cli, text); return 'text' in held && held.text === input.savedDraft; } }),
       }, input.binding?.record ?? record, seconds, proven);
     },

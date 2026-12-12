@@ -83,6 +83,7 @@ export type ScreenKind =
   | 'plan approval'
   | 'confirmation'
   | 'login'
+  | 'resume picker'
   | 'trust'
   | 'question'
   | 'exit question'

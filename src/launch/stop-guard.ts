@@ -74,6 +74,10 @@ export type GuardReads = {
    *  may be signalled with SIGTERM/SIGKILL even when herdr reports status `blocked`. Never admits `working`
    *  or any other dialog (trust, login, question, unknown). */
   allowPermissionPrompt?: true;
+  /** When true (dev-mode restart of a seat stuck on its CLI's session-not-found resume picker),
+   *  a seat whose live screen still reads `resume picker` may be signalled with SIGTERM/SIGKILL
+   *  without typing keys. Never admits `working` or any other dialog. */
+  allowResumePicker?: true;
 };
 
 /** Whether the host's word lets a seat be taken for resting: idle or done, or any word for a
@@ -131,15 +135,16 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   const status = reads.status === undefined ? entry?.status : reads.status();
   const cwd = reads.foregroundCwd === undefined ? entry?.cwd : reads.foregroundCwd();
   const frame = reads.screen();
-  const atPermissionPrompt = reads.allowPermissionPrompt === true
-    && typeof frame === 'string'
-    && readScreen(seat.cli, frame, { cwd, home: reads.home }).kind === 'permission';
-  if (entry?.status === 'working' || (entry?.status === 'blocked' && !atPermissionPrompt)) return `it is no longer free (${entry.status})`;
-  if (!restingStatus(status, seat.cli) && !(grok !== undefined && (status == null || status === 'unknown')) && !atPermissionPrompt) {
+  const screenKind = typeof frame === 'string' ? readScreen(seat.cli, frame, { cwd, home: reads.home }).kind : undefined;
+  const atPermissionPrompt = reads.allowPermissionPrompt === true && screenKind === 'permission';
+  const atResumePicker = reads.allowResumePicker === true && screenKind === 'resume picker';
+  const admittedBlocked = atPermissionPrompt || atResumePicker;
+  if (entry?.status === 'working' || (entry?.status === 'blocked' && !admittedBlocked)) return `it is no longer free (${entry.status})`;
+  if (!restingStatus(status, seat.cli) && !(grok !== undefined && (status == null || status === 'unknown')) && !admittedBlocked) {
     return `it is no longer free (${status === 'working' ? 'working' : `herdr reports ${status ?? 'no status'}`})`;
   }
   if (grok !== undefined && (typeof frame !== 'string' || !grokLaunchFrame(frame, grok))) return 'its screen does not match the recorded Grok launch';
-  if (atPermissionPrompt) return null;
+  if (admittedBlocked) return null;
   if (signal === 'SIGTERM' && typeof frame === 'string' && reads.noComposer?.(frame) === true) return null;
   if (signal === 'SIGTERM' && typeof frame === 'string' && reads.savedDraft?.(frame) === true && stopReading(readScreen(seat.cli, frame, { cwd, home: reads.home })).kind === 'unsent') return null;
   const proof = frameProof(seat.cli, frame, { cwd, home: reads.home });

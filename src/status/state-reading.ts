@@ -50,7 +50,7 @@ export function rowGone(state: string): boolean {
 
 /** The screens that wait on a person or a key: the reason a blocked row names. */
 const DIALOG_KINDS: ReadonlySet<Screen['kind']> = new Set<Screen['kind']>([
-  'permission', 'plan approval', 'confirmation', 'login', 'trust', 'question', 'exit question', 'vendor notice', 'feedback survey',
+  'permission', 'plan approval', 'confirmation', 'login', 'resume picker', 'trust', 'question', 'exit question', 'vendor notice', 'feedback survey',
 ]);
 
 /**

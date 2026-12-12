@@ -426,7 +426,7 @@ export function refusalReport(why: Refusal): string {
  *  whose rows do not read back is cleared with the profile's one key when the box is still the
  *  unsent composer. */
 /** Screens a typed line is never waited past: each asks the seat something, and Enter would answer it. */
-const DIALOGS: ReadonlySet<string> = new Set(['trust', 'permission', 'plan approval', 'confirmation', 'login', 'question', 'exit question', 'vendor notice', 'provider error', 'rate limit']);
+const DIALOGS: ReadonlySet<string> = new Set(['trust', 'permission', 'plan approval', 'confirmation', 'login', 'resume picker', 'question', 'exit question', 'vendor notice', 'provider error', 'rate limit']);
 
 export async function deliverRules(cli: string, line: string, seconds: number, io: Delivery): Promise<boolean | 'no-agent'> {
   const names = profileFor(cli)?.processNames ?? [];

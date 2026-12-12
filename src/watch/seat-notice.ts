@@ -86,6 +86,8 @@ export function seatReadingOf(
     }
     case 'login':
       return { kind: 'stuck', cause: 'login', text: 'a login screen is up' };
+    case 'resume picker':
+      return { kind: 'stuck', cause: 'dialog', text: 'a session-not-found resume picker is up' };
     default:
       break;
   }

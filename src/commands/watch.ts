@@ -429,6 +429,7 @@ function idleBlockOf(screen: Screen): string | null {
   switch (screen.kind) {
     case 'rate limit': return screen.reason === CODEX_MODEL_SWITCH ? 'rate-limit choice' : null;
     case 'login': return 'sign-in prompt';
+    case 'resume picker': return 'resume picker';
     case 'permission': case 'trust': case 'question': case 'exit question': case 'plan approval':
     case 'confirmation': case 'vendor notice': case 'feedback survey':
       return `${screen.kind} prompt`;

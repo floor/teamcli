@@ -904,12 +904,20 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
     const listed = recordedPane === undefined
       ? undefined
       : agents.find((agent) => agent.name === name && agent.pane === recordedPane);
-    // The recorded launcher's own selection, read before anything is stopped. `--fresh` clears a
-    // resume this version can strip from the agent record's launch line, and clears the pinned
-    // conversation with it, in one write. `--abandon` does not rewrite that line. A resume this
-    // version cannot strip is still refused: nothing pretends the line it would run is fresh.
+    const paneForScreen = listed?.pane ?? recordedPane;
+    const atResumePicker = paneForScreen !== undefined && (() => {
+      const raw = sources.screenText(session, paneForScreen, declared.cli);
+      const liveCwd = listed?.cwd ?? (sources.foregroundCwd ? sources.foregroundCwd(session, paneForScreen) : null) ?? recordedSeat?.start_cwd ?? undefined;
+      return readScreen(declared.cli, raw, { cwd: liveCwd ?? undefined, home: sources.home }).kind === 'resume picker';
+    })();
+    const freshFromResumePicker = atResumePicker && dev.on && !abandon && !fresh;
+    // The recorded launcher's own selection, read before anything is stopped. `--fresh` (and a
+    // dev-mode fresh restart off a session-not-found resume picker) clears a resume this version
+    // can strip from the agent record's launch line, and clears the pinned conversation with it,
+    // in one write. `--abandon` does not rewrite that line. A resume this version cannot strip is
+    // still refused: nothing pretends the line it would run is fresh.
     const pinned = namedResumeTarget(declared.cli, resumeCandidate.launch) !== null;
-    if (pinned && fresh) {
+    if (pinned && (fresh || freshFromResumePicker)) {
       const stripped = withoutResume(declared.cli, resumeCandidate.launch);
       const agentId = ownSession.kind === 'bound'
         ? ownSession.recorded.agentId
@@ -924,7 +932,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
         clearedLaunch = stripped;
       }
     }
-    if (pinned && (abandon || fresh) && clearedLaunch === undefined) {
+    if (pinned && (abandon || fresh || freshFromResumePicker) && clearedLaunch === undefined) {
       return notReadyRefused(
         out,
         json,
@@ -939,7 +947,20 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
       noResume('its live agent session is not the recorded one');
     } else {
       const carried = resumeCarry(declared.cli, resumeCandidate.launch, resumeCandidate.id);
-      if (carried.kind === 'line') {
+      if (atResumePicker && !abandon && !fresh) {
+        // The CLI itself rejected the recorded session id ("No session found" resume picker),
+        // so that conversation is not resumable: in dev mode start fresh without --abandon;
+        // with dev mode off refuse cleanly rather than silently dropping the conversation.
+        if (dev.on) {
+          resumeNote = 'fresh: conversation not resumable';
+        } else {
+          return notReadyRefused(
+            out,
+            json,
+            `${name}: its recorded conversation cannot be resumed (CLI reports no session found); left as it is (team restart ${name} --fresh or --abandon for a fresh start)`,
+          );
+        }
+      } else if (carried.kind === 'line') {
         // The line selects the recorded id, or names none and takes it appended — never under
         // the caller's `--abandon` or `--fresh`, which both start a new conversation.
         if (!abandon && !fresh) resume = resumeCandidate.id;
@@ -1356,7 +1377,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   const inspect = (held: SeatState | undefined, listed: readonly HerdrAgent[],
     records: Readonly<Record<string, SeatState>>) =>
     inspectSeat(root, session, name, declared, held, listed, abandon, owner, sources, input.broken === true,
-      input.command === 'restart', continuitySession, records, codexTrustRetry, vibeRules);
+      input.command === 'restart', continuitySession, records, codexTrustRetry, vibeRules, input.dev.on);
   const inspected = inspect(recordedSeat, agents, readState(dir).sessions[session]?.seats ?? {});
   if (inspected.kind === 'replaced') return { kind: 'replaced', takeable: inspected.takeable };
   if (inspected.kind === 'abandon-working') return { kind: 'abandon-working' };
@@ -1611,7 +1632,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       : `${plainLine(name)}: not currently running\n`;
     const permissionStep = inspected.permissionPrompt === true
       ? `${plainLine(name)}: will cancel a pending permission prompt (stopping CLI with SIGTERM, no keys sent)\n`
-      : '';
+      : inspected.resumePicker === true
+        ? `${plainLine(name)}: will cancel session-not-found resume picker (stopping CLI with SIGTERM, no keys sent)\n`
+        : '';
     // An unsent box the run would move: the dry answer names where its text waits and when it
     // goes back, so the plan never reads as a close that drops it.
     const draftStep = inspected.draftScreen === undefined
@@ -1619,7 +1642,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       : `${plainLine(name)}: input box: holds unsent text; it is copied to ${restartDraftPath(dir, session, name)} before the close and pasted back once the new pane is ready\n`;
     // The stop comes before the launch the plan prints; a seat that is not running is a skip.
     const stopPlan: PlanStep[] = inspected.agent
-      ? [{ step: 'stop', seat: name, detail: `stop ${name} in ${inspected.agent.pane} (${inspected.where})${inspected.permissionPrompt === true ? ' — will cancel a pending permission prompt with SIGTERM, no keys sent' : ''}`, prefix: '+' }]
+      ? [{ step: 'stop', seat: name, detail: `stop ${name} in ${inspected.agent.pane} (${inspected.where})${inspected.permissionPrompt === true ? ' — will cancel a pending permission prompt with SIGTERM, no keys sent' : inspected.resumePicker === true ? ' — will cancel session-not-found resume picker with SIGTERM, no keys sent' : ''}`, prefix: '+' }]
       : [{ step: 'stop', seat: name, detail: 'not currently running', prefix: 'skip' }];
     return {
       kind: 'dry',
@@ -1985,7 +2008,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
             cli: declared.cli,
             pane: stopObs.agent.pane,
             workspace: stopObs.agent.workspace,
-            state: closesDialog ? 'exited' : !abandon && (stopObs.brokenScreen || stopObs.permissionPrompt === true || draftCopy !== undefined) ? 'free' : stopObs.where,
+            state: closesDialog ? 'exited' : !abandon && (stopObs.brokenScreen || stopObs.permissionPrompt === true || stopObs.resumePicker === true || draftCopy !== undefined) ? 'free' : stopObs.where,
             ...(closesDialog ? { notStarted: true as const } : {}),
             ...(stopObs.exitInBox ? { exitInBox: true } : {}),
             ...(stopObs.atExitQuestion ? { atExitQuestion: true } : {}),
@@ -2011,6 +2034,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
           // The one-row draft copied above, exactly, stands for an empty box: the copy is pasted back.
           ...(draftText === undefined || draftCopy === undefined ? {} : { savedDraft: draftText }),
           ...(stopObs.permissionPrompt === true ? { allowPermissionPrompt: true as const } : {}),
+          ...(stopObs.resumePicker === true ? { allowResumePicker: true as const } : {}),
           unasked: `team ${input.command} ${name} --abandon closes it`,
         });
       }
@@ -2803,6 +2827,8 @@ type InspectedSeat =
       brokenScreen: boolean;
       /** A seat blocked at its CLI's own tool-permission prompt is stopped with SIGTERM (never keys). */
       permissionPrompt?: true;
+      /** A dev-mode restart of a seat stuck on its CLI's session-not-found resume picker is stopped with SIGTERM (never keys) and launched fresh. */
+      resumePicker?: true;
       /** A proven settings dialog is closed directly, without typing an exit or a choice. */
       settingsDialog?: true;
       folderDialog?: (frame: string) => boolean;
@@ -2852,6 +2878,7 @@ function inspectSeat(
   records: Readonly<Record<string, SeatState>> = {},
   codexTrustRetry?: (cwd: string, frame: string) => boolean,
   vibeRules?: string,
+  devMode = false,
 ): InspectedSeat {
   if (draftCapture && !abandon && recorded?.stage === 'launched'
     && recorded.waiting === undefined && recorded.pane !== undefined && recorded.pane_shell !== undefined && recorded.pane_shell_start !== undefined
@@ -3010,6 +3037,9 @@ function inspectSeat(
   // never answering the prompt) and relaunched with resume. Trust, login, question, and unknown
   // screens still refuse.
   const permissionPrompt = draftCapture && screen.kind === 'permission';
+  // Under dev mode, a seat stuck on its CLI's "No session found" resume picker is non-resumable:
+  // stop via SIGTERM (never keys, never --abandon) and launch fresh.
+  const resumePicker = draftCapture && devMode && screen.kind === 'resume picker';
 
   if (abandon && !owner && where === 'working') {
     return { kind: 'abandon-working' };
@@ -3048,7 +3078,7 @@ function inspectSeat(
     // old word stands below.
   }
 
-  if (where !== 'free' && where !== 'exited' && !abandon && !clearable && !brokenScreen && !permissionPrompt) {
+  if (where !== 'free' && where !== 'exited' && !abandon && !clearable && !brokenScreen && !permissionPrompt && !resumePicker) {
     const way = where !== 'unknown'
       ? ''
       : owner
@@ -3072,6 +3102,7 @@ function inspectSeat(
     atExitQuestion: screen.kind === 'exit question',
     brokenScreen,
     ...(permissionPrompt ? { permissionPrompt: true as const } : {}),
+    ...(resumePicker ? { resumePicker: true as const } : {}),
     taken: takeable,
   };
 }
@@ -3939,7 +3970,7 @@ function deferredOf(why: string, request?: SelfRequest): { kind: 'deferred'; mes
 
 function selfStrictProblem(name: string, request: SelfRequest, seen: InspectedSeat): { kind: 'deferred'; message: string } | null {
   if (seen.kind === 'ok' && seen.agent?.pane === request.pane && seen.where === 'free' && seen.draftScreen === undefined
-    && seen.settingsDialog !== true && seen.permissionPrompt !== true && !seen.exitInBox && !seen.atExitQuestion && seen.taken !== true
+    && seen.settingsDialog !== true && seen.permissionPrompt !== true && seen.resumePicker !== true && !seen.exitInBox && !seen.atExitQuestion && seen.taken !== true
     && (!request.restoreChannel || (seen.agent.session === request.conversation && !seen.brokenScreen
       && (seen.agent.status === 'idle' || seen.agent.status === 'done')))) return null;
   const context = request.restoreChannel ? ' in its recorded conversation' : '';

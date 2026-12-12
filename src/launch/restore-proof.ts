@@ -225,6 +225,7 @@ const RESTORE_DIALOGS = new Set([
   'question',
   'trust',
   'login',
+  'resume picker',
   'exit question',
 ]);
 
