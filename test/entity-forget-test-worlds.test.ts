@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Caller } from '../src/caller.ts';
@@ -263,7 +263,7 @@ describe('entity main forgets inactive test teams and stops unlaunched test worl
         { name: null, agent: null, pane: 'pane-s2', workspace: 'ws-s2', status: 'unknown', cwd: w.targetRoot },
       ],
       screen: () => ({ kind: 'unknown' }),
-      screenText: () => '',
+      screenText: () => '  ╭────────────────────────────────────────────╮\n  │ ❯                                          │\n  ╰────────────── Grok 4.7 (xhigh) ────────────╯\n',
       status: () => 'unknown',
       foreground: () => ['zsh'],
       shellBack: () => true,
@@ -350,7 +350,7 @@ describe('entity main forgets inactive test teams and stops unlaunched test worl
         { name: null, agent: null, pane: 'pane-s3', workspace: 'ws-s3', status: 'unknown', cwd: w.targetRoot },
       ],
       screen: () => ({ kind: 'unknown' }),
-      screenText: () => '',
+      screenText: () => '  ╭────────────────────────────────────────────╮\n  │ ❯                                          │\n  ╰────────────── Grok 4.7 (xhigh) ────────────╯\n',
       status: (_s: string, pane: string) => (pane === 'pane-a' ? 'idle' : pane === 'pane-b' || pane === 'pane-c' ? 'done' : 'unknown'),
       foreground: (_s: string, pane: string) => (pane === 'pane-a' ? ['claude'] : pane === 'pane-b' ? ['codex'] : pane === 'pane-c' ? ['grok'] : ['zsh']),
       shellBack: (_s: string, pane: string) => pane === 'pane-s1' || pane === 'pane-s2' || pane === 'pane-s3',
@@ -423,7 +423,7 @@ describe('entity main forgets inactive test teams and stops unlaunched test worl
         ...(!exited.has('pane-c') ? [{ name: null, agent: 'grok', pane: 'pane-c', workspace: 'ws-c', status: 'done', cwd: w.targetRoot }] : []),
       ],
       screen: () => ({ kind: 'unknown' }),
-      screenText: () => '',
+      screenText: () => '  ╭────────────────────────────────────────────╮\n  │ ❯                                          │\n  ╰────────────── Grok 4.7 (xhigh) ────────────╯\n',
       status: (_s: string, pane: string) => (exited.has(pane) || pane === 'pane-s1' ? 'unknown' : 'idle'),
       foreground: (_s: string, pane: string) => {
         const info = procByPane[pane];
@@ -434,7 +434,7 @@ describe('entity main forgets inactive test teams and stops unlaunched test worl
       processes: (_s: string, pane: string) => {
         const info = procByPane[pane];
         if (!info) return { shell: 199, foreground: [199] };
-        return { shell: info.shell, foreground: exited.has(pane) ? [info.shell] : [info.shell, info.cli] };
+        return { shell: info.shell, foreground: exited.has(pane) ? [info.shell] : [info.cli] };
       },
       launch: {
         stopSession: (name: string) => { stoppedSessions.push(name); running = false; return true; },
@@ -457,7 +457,7 @@ describe('entity main forgets inactive test teams and stops unlaunched test worl
               if (sig === 'SIGTERM' && pid === info.cli) exited.add(pane);
               return true;
             },
-            paneText: () => '',
+            paneText: () => '  ╭────────────────────────────────────────────╮\n  │ ❯                                          │\n  ╰────────────── Grok 4.7 (xhigh) ────────────╯\n',
             sleep: async () => {},
             now: () => NOW.getTime(),
           };
@@ -489,6 +489,141 @@ describe('entity main forgets inactive test teams and stops unlaunched test worl
       'pane-c:203:SIGTERM',
     ]);
     expect(closedWorkspaces).toEqual(['ws-a', 'ws-b', 'ws-c']);
+    expect(stoppedSessions).toEqual(['test-world']);
+    expect(deletedSessions).toEqual(['test-world']);
+    expect(typed).toEqual([]);
+    expect(keys).toEqual([]);
+  });
+
+  test('down --stop-unlaunched stops both launched seats and unlaunched agents on an active mixed team', async () => {
+    // Active team (recent activity, so inactiveTestWorld is false), authorized by general grant:
+    // one TeamCLI-launched seat (sim-grok) plus two unnamed unlaunched live agents on recorded seat
+    // panes whose live processes do not match seat.launched.
+    const w = makeWorld({ withGeneralGrant: true, targetActivity: RECENT, targetEntity: null });
+    const existingYaml = readFileSync(join(w.targetRoot, '.agents', 'team.yaml'), 'utf8');
+    writeFileSync(
+      join(w.targetRoot, '.agents', 'team.yaml'),
+      `${existingYaml}  - name: sim-grok\n    role: reviewer\n    cli: grok\n    vendor: xai\n    model: Grok\n    version: "4.7"\n    cwd: .\n    launch: grok\n`,
+    );
+    updateState(join(w.targetRoot, '.agents'), (s) => {
+      const sess = (s.sessions['test-world'] ??= emptySession());
+      sess.seats.orchestrator = {
+        stage: 'ready',
+        pane: 'pane-a',
+        workspace: 'ws-a',
+        launched: { shell: 901, cli: [9991], cli_start: [1000] },
+      };
+      sess.seats['worker-codex'] = {
+        stage: 'ready',
+        pane: 'pane-b',
+        workspace: 'ws-b',
+        launched: { shell: 902, cli: [9992], cli_start: [1000] },
+      };
+      sess.seats['sim-grok'] = {
+        stage: 'ready',
+        pane: 'pane-c',
+        workspace: 'ws-c',
+        launched: { shell: 103, cli: [203], cli_start: [2000] },
+      };
+    });
+    const ownerCaller: Caller = { kind: 'owner' };
+
+    const exited = new Set<string>();
+    const signals: string[] = [];
+    const closedWorkspaces: string[] = [];
+    const stoppedSessions: string[] = [];
+    const deletedSessions: string[] = [];
+    const typed: string[] = [];
+    const keys: string[] = [];
+    let running = true;
+
+    const procByPane: Record<string, { shell: number; cli: number; name: string }> = {
+      'pane-a': { shell: 101, cli: 201, name: 'claude' },
+      'pane-b': { shell: 102, cli: 202, name: 'codex' },
+      'pane-c': { shell: 103, cli: 203, name: 'grok' },
+    };
+
+    const sources: DownSources = {
+      home: w.home,
+      now: () => NOW,
+      sessionRunning: () => running,
+      sessionState: () => (running ? 'running' : 'stopped'),
+      agents: () => [
+        ...(!exited.has('pane-a') ? [{ name: null, agent: 'claude', pane: 'pane-a', workspace: 'ws-a', status: 'idle', cwd: w.targetRoot }] : []),
+        ...(!exited.has('pane-b') ? [{ name: null, agent: 'codex', pane: 'pane-b', workspace: 'ws-b', status: 'done', cwd: w.targetRoot }] : []),
+        ...(!exited.has('pane-c') ? [{ name: 'sim-grok', agent: 'grok', pane: 'pane-c', workspace: 'ws-c', status: 'done', cwd: w.targetRoot }] : []),
+      ],
+      screen: () => ({ kind: 'idle' }),
+      screenText: () => '  ╭────────────────────────────────────────────╮\n  │ ❯                                          │\n  ╰────────────── Grok 4.7 (xhigh) ────────────╯\n',
+      status: (_s: string, pane: string) => (exited.has(pane) ? 'unknown' : 'idle'),
+      foreground: (_s: string, pane: string) => {
+        const info = procByPane[pane];
+        if (!info || exited.has(pane)) return ['zsh'];
+        return [info.name];
+      },
+      shellBack: (_s: string, pane: string) => exited.has(pane),
+      processes: (_s: string, pane: string) => {
+        const info = procByPane[pane]!;
+        return { shell: info.shell, foreground: exited.has(pane) ? [info.shell] : [info.cli] };
+      },
+      launch: {
+        stopSession: (name: string) => { stoppedSessions.push(name); running = false; return true; },
+        deleteSession: (name: string) => { deletedSessions.push(name); return true; },
+        closeWorkspace: (_s: string, ws: string) => { closedWorkspaces.push(ws); return true; },
+        kill: () => true,
+        typeText: (_s: string, _p: string, text: string) => { typed.push(text); return true; },
+        sendKey: (_s: string, _p: string, key: string) => { keys.push(key); return true; },
+        pressEnter: () => { keys.push('Enter'); return true; },
+        agentPanes: () => Object.keys(procByPane).filter((p) => !exited.has(p)),
+        stopIo: (_s: string, pane: string) => {
+          const info = procByPane[pane]!;
+          return {
+            processes: () => ({ shell: info.shell, foreground: exited.has(pane) ? [info.shell] : [info.shell, info.cli] }),
+            readProcess: (pid: number) => (pid === info.cli ? { name: info.name, ppid: info.shell } : { name: 'zsh', ppid: 1 }),
+            namedHere: () => pane === 'pane-c',
+            panesOf: () => [pane],
+            shellText: () => '~/work @abc123\n❯\n',
+            startOf: (pid: number) => (pid === info.shell ? 1000 : 2000),
+            signal: (pid: number, sig: 'SIGTERM' | 'SIGKILL') => {
+              signals.push(`${pane}:${pid}:${sig}`);
+              if (sig === 'SIGTERM' && pid === info.cli) exited.add(pane);
+              return true;
+            },
+            paneText: () => '  ╭────────────────────────────────────────────╮\n  │ ❯                                          │\n  ╰────────────── Grok 4.7 (xhigh) ────────────╯\n',
+            sleep: async () => {},
+            now: () => NOW.getTime(),
+          };
+        },
+        sleep: async () => {},
+        now: () => NOW,
+      },
+    } as unknown as DownSources;
+
+    // Without --stop-unlaunched: leaves the 2 unlaunched agents alone and skips session stop
+    const noFlagIo = makeIo(w.mainRoot, w.home, ownerCaller);
+    expect(await runDown(['--team', 'test-world', '--dry-run'], noFlagIo, sources), `${noFlagIo.out}\n${noFlagIo.err}`).toBe(0);
+    expect(noFlagIo.out).toContain('orchestrator: pane pane-a (claude) is not the process this team launched; left as it is');
+    expect(noFlagIo.out).toContain('worker-codex: pane pane-b (codex) is not the process this team launched; left as it is');
+    expect(noFlagIo.out).toContain('skip session test-world: not stopped, 2 agents left in it');
+
+    // With --stop-unlaunched: dry run names sim-grok and both unlaunched agents, and plans session stop
+    const dryIo = makeIo(w.mainRoot, w.home, ownerCaller);
+    expect(await runDown(['--team', 'test-world', '--stop-unlaunched', '--dry-run'], dryIo, sources), `${dryIo.out}\n${dryIo.err}`).toBe(0);
+    expect(dryIo.out).toContain('<sim-grok CLI pid>');
+    expect(dryIo.out).toContain('orchestrator (pane-a, claude)');
+    expect(dryIo.out).toContain('worker-codex (pane-b, codex)');
+    expect(dryIo.out).toContain('herdr session stop test-world');
+    expect(signals).toEqual([]);
+
+    // Real run stops all 3 via clean SIGTERM (zero typing) and stops the session
+    const realIo = makeIo(w.mainRoot, w.home, ownerCaller);
+    expect(await runDown(['--team', 'test-world', '--stop-unlaunched'], realIo, sources), `${realIo.out}\n${realIo.err}`).toBe(0);
+    expect(signals).toEqual([
+      'pane-c:203:SIGTERM',
+      'pane-a:201:SIGTERM',
+      'pane-b:202:SIGTERM',
+    ]);
+    expect(closedWorkspaces).toEqual(['ws-c', 'ws-a', 'ws-b']);
     expect(stoppedSessions).toEqual(['test-world']);
     expect(deletedSessions).toEqual(['test-world']);
     expect(typed).toEqual([]);
