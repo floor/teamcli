@@ -401,6 +401,12 @@ function dropReadCommand(seat: string, session: string, runner: string, epoch?: 
  *  line, and a CLI keeps the LAST `--settings` it is given: a wrapper's earlier accept is
  *  overridden by this file, so the receiver's word must be carried here as well or the CLI reads
  *  it as unset and holds every cross-session frame. The wrapper's word is merged, not guessed. */
+/** Explicit timeout (seconds) on generated Claude Stop hook entries.
+ *  Engineering decision: 6x below Claude Code's 60 s default command-hook timeout so a slow
+ *  turn-end hook never stalls a session for a minute, while leaving headroom for cold Node/Bun
+ *  startup under heavy host load. */
+export const STOP_HOOK_TIMEOUT_SECONDS = 10;
+
 export function cliHookSettings(
   statePath: string,
   drops?: { seat: string; session: string; epoch?: string },
@@ -413,8 +419,8 @@ export function cliHookSettings(
   runner?: string | null,
 ): string {
   const cli = runner === undefined ? cliRunner() : runner;
-  const hook = (state: 'working' | 'idle'): unknown => ({
-    hooks: [{ type: 'command', command: hookCommand(statePath, state) }],
+  const hook = (state: 'working' | 'idle', timeout?: number): unknown => ({
+    hooks: [{ type: 'command', command: hookCommand(statePath, state), ...(timeout === undefined ? {} : { timeout }) }],
   });
   const start: unknown[] = [hook('working')];
   if (presence !== undefined && cli !== null) {
@@ -423,9 +429,9 @@ export function cliHookSettings(
   if (drops !== undefined && cli !== null) {
     start.push({ hooks: [{ type: 'command', command: dropReadCommand(drops.seat, drops.session, cli, drops.epoch) }] });
   }
-  const stop: unknown[] = [hook('idle')];
+  const stop: unknown[] = [hook('idle', STOP_HOOK_TIMEOUT_SECONDS)];
   if (presence !== undefined && cli !== null) {
-    stop.push({ hooks: [{ type: 'command', command: presenceHookCommand(presence, 'turn-end', cli) }] });
+    stop.push({ hooks: [{ type: 'command', command: presenceHookCommand(presence, 'turn-end', cli), timeout: STOP_HOOK_TIMEOUT_SECONDS }] });
   }
   const hooks: Record<string, unknown> = {};
   if (guard !== undefined) hooks.PreToolUse = [commandGuardEntry(guard)];
