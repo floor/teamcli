@@ -566,7 +566,7 @@ export type FreshChannelFolder = {
 type PreparedChannel =
   { ok: true; lease: ChannelConfigLease; freshFolder?: FreshChannelFolder } | { ok: false; reason: string; unpublished?: true };
 
-export type ChannelLaunchScope = { root: string; home?: string; epoch?: string; bootstrapProject?: true };
+export type ChannelLaunchScope = { root: string; home?: string; epoch?: string; bootstrapProject?: true; env?: Record<string, string | undefined> };
 export type ChannelConfigLease = { check(): void; release(): void };
 export type ObjectMap = Record<string, unknown>;
 type Seen = Stats;
@@ -830,6 +830,8 @@ export type ChannelPairScope = {
   root: string; seat: string; session: string; cwd: string; epoch?: string; previousSession?: string;
   /** The account that owns the stable seat program. */
   home?: string;
+  /** Caller environment for carrier/lite detection (defaults to process.env when omitted). */
+  env?: Record<string, string | undefined>;
 };
 
 /** The stable CLI entry a checkout pair names (the Claude adapter §5): this run's own, unless it is
@@ -847,7 +849,7 @@ export function planChannelPair(input: ChannelPairScope, privateFolder = true): 
   const mcp = channelDocument(join(input.cwd, '.mcp.json'));
   const servers = mcp.value.mcpServers === undefined ? {} : mcp.value.mcpServers;
   if (!object(servers)) throw new ConfigRefusal('the channel project config has invalid mcpServers');
-  const carrierOn = isTalkyCarrierEnabled({ home: input.home, root: input.root });
+  const carrierOn = isTalkyCarrierEnabled({ home: input.home, root: input.root, ...(input.env === undefined ? {} : { env: input.env }) });
   const ownerOf = (session: string) => JSON.stringify({ v: 1, team: teamIdOf(input.root), seat: input.seat, session });
   const owner = ownerOf(input.session);
   const channel = servers[CHANNEL_SERVER];
@@ -989,7 +991,7 @@ export function prepareChannelConfig(
     if (!loaded.ok || loaded.team.session !== input.session || record === null) throw new ConfigRefusal('the registered channel team cannot be read for this session');
     const declared = loaded.team.seats.find((seat) => seat.name === input.seat);
     if (declared === undefined || declared.stopped || declared.human || !claudeChannelSeat(declared)) throw new ConfigRefusal('the registered seat does not declare a Claude channel launch');
-    const liteProject = isLite({ home, root: loaded.root, team: loaded.team });
+    const liteProject = isLite({ home, root: loaded.root, team: loaded.team, ...(input.env === undefined ? {} : { env: input.env }) });
     const lobby = lobbyOf(home, loaded.root, loaded.team);
     if (record.lobbies[input.session] !== lobby || (!liteProject && !loaded.team.trust?.some((path) => resolve(path.replace(/^~(?=$|\/)/, home)) === resolve(lobby)))) throw new ConfigRefusal('the channel lobby must already be registered and trusted by the team');
     const start = channelStart(declared, loaded.root, lobby, isLeadSeat(loaded.team, declared.name));
@@ -1032,7 +1034,7 @@ export function prepareChannelConfig(
       }
       return publishChannelPair(planChannelPair(scope, false), stillCurrent);
     }
-    const gate = verifyLobby(home, { lobby, create: false, projectRoot: loaded.root, lite: liteProject });
+    const gate = verifyLobby(home, { lobby, create: false, projectRoot: loaded.root, lite: liteProject, ...(input.env === undefined ? {} : { env: input.env }) });
     if (!gate.ok || !('path' in gate)) throw new ConfigRefusal('the registered channel lobby is unsafe or missing');
     const lobbySeen = channelDirectory(lobby);
     const claimMatches = () => {

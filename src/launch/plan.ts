@@ -1568,7 +1568,8 @@ export function upPlan(input: UpInput): Step[] {
     }
     const channel = channelFallback === undefined && claudeChannelSeat(asChannel)
       ? { root: input.root, ...(bootstrapProject ? { bootstrapProject: true as const } : {}), ...(input.home === undefined ? {} : { home: input.home }),
-          ...(input.briefEpochs?.[seat.name] === undefined ? {} : { epoch: input.briefEpochs[seat.name] }) }
+          ...(input.briefEpochs?.[seat.name] === undefined ? {} : { epoch: input.briefEpochs[seat.name] }),
+          ...(input.env === undefined ? {} : { env: input.env }) }
       : undefined;
     // A seat recorded waiting is never launched again: its recorded pane is reused, and the
     // idle step below reads it fresh and asks its owner (§5).

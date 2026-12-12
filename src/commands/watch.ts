@@ -1705,7 +1705,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           ? new MailPass({ dir, root, session, home: sources.home, lead: team.orchestrator },
             startupMail?.active === true ? { order: startupMail, now } : undefined)
           : undefined;
-        const talkyCarrierActive = isTalkyCarrierEnabled({ home: sources.home, root, team, env: process.env });
+        const talkyCarrierActive = isTalkyCarrierEnabled({ home: sources.home, root, team, env: io.env });
         if (mail !== undefined && talkyCarrierActive) {
           await prefetchTalkyUnread(mail, {
             home: sources.home!,
@@ -1713,7 +1713,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             session,
             project: team.project,
             seats: team.seats.map((s) => s.name),
-            env: process.env,
+            env: io.env,
           });
         }
         const scanMail = function* (): Generator<void, { mailbox: MailboxWaiting[]; queued: Set<string> }, void> {
