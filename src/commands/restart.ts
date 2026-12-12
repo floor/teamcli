@@ -100,7 +100,7 @@ import { GENERAL_BRIEF_SHA256, currentBriefEpochs, deliverBriefForAttribution, w
 import { installCliHooks, plannedCliHooks, resetCliHookState } from '../launch/cli-hook.ts';
 import { bindPane, boxHoldsOwnExit, closeProblem, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
 import { cliExitedInRecordedShell, launchedIdentity, paneHoldsOnlyShell, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
-import { bareShellEmptyPrompt } from '../launch/bare-shell.ts';
+import { bareShellEmptyPrompt, screenShowsAgentMarker } from '../launch/bare-shell.ts';
 import { grokSandboxProfileName, grokSandboxUnapplied } from '../launch/grok-sandbox.ts';
 import { reportedAgentIsCli } from '../launch/agent.ts';
 import { priorPresence, provisionalBindings } from '../launch/provisional.ts';
@@ -154,7 +154,7 @@ import { endedOnError, readSeatCause } from '../status/state-reading.ts';
 import { classifyComposer, readScreen } from '../watch/screen.ts';
 import { placedStartFolders, seatCwdRefusal, seatStart } from '../worktree/place.ts';
 import { blocksLaunch, doctorFindings, realSources as doctorSources, type DoctorSources } from './doctor.ts';
-import { freshAgents as agentsNow, realSources as downSources, stateOfPane } from './down.ts';
+import { freshAgents as agentsNow, paneStillRunning, realSources as downSources, stateOfPane } from './down.ts';
 import { stopRunning, type RemoveSources } from './remove.ts';
 import { realSources as realUpSources, runUp, type Launch } from './up.ts';
 import { coldSessionHold, oldTeamSession } from '../launch/team-session-name.ts';
@@ -962,20 +962,40 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
         if (fresh && clearedLaunch !== undefined) resumeNote = 'started fresh by the caller';
         else if (carried.kind === 'refuse') noResume(carried.why);
       } else {
-        // No measured resume form on this CLI: stopping the seat would destroy a conversation
-        // nothing could put back. The fresh start is the caller's explicit choice.
-        return notReadyRefused(
-          out,
-          json,
-          `${name}: its recorded conversation cannot be resumed (${carried.why}); left as it is (team restart ${name} --abandon for a fresh start)`,
-        );
+        // In dev mode, a non-resumable seat whose CLI already exited and whose pane is proven
+        // idle at an empty shell prompt (last 1-2 lines, no agent markers) restarts fresh
+        // without --abandon. Any live agent screen or dev-mode-off run still refuses.
+        const freshAtShell = (() => {
+          if (!dev.on || recordedPane === undefined) return false;
+          const profile = profileFor(declared.cli);
+          const procInfo = sources.processes?.(session, recordedPane) ?? sources.upLaunch.processInfo?.(session, recordedPane) ?? null;
+          const cliExited = (listed === undefined && (procInfo === null || paneHoldsOnlyShell(procInfo)))
+            || (sources.shellBack?.(session, recordedPane) === true
+              && !paneStillRunning(sources.foreground(session, recordedPane), profile?.processNames ?? []));
+          if (!cliExited) return false;
+          const paneText = sources.upLaunch.paneText?.(session, recordedPane) ?? sources.screenText(session, recordedPane, declared.cli);
+          if (screenShowsAgentMarker(paneText)) return false;
+          const paneCwd = sources.foregroundCwd?.(session, recordedPane) ?? recordedSeat?.start_cwd ?? null;
+          return bareShellEmptyPrompt(paneText, undefined, paneCwd);
+        })();
+        if (freshAtShell) {
+          resumeNote = 'fresh: conversation not resumable';
+        } else {
+          // No measured resume form on this CLI: stopping the seat would destroy a conversation
+          // nothing could put back. The fresh start is the caller's explicit choice.
+          return notReadyRefused(
+            out,
+            json,
+            `${name}: its recorded conversation cannot be resumed (${carried.why}); left as it is (team restart ${name} --abandon for a fresh start)`,
+          );
+        }
       }
     }
   } else {
     // Neither record binds a conversation for this seat: the launch starts a fresh one.
     resumeNote = 'no recorded conversation';
   }
-  if (addressed !== null && dry) {
+  if ((addressed !== null || resumeNote === 'fresh: conversation not resumable') && dry) {
     const line = resume !== undefined ? `${name}: would resume conversation ${resume}` : `${name}: would start a fresh conversation (${resumeNote ?? 'no recorded conversation'})`;
     if (json) notes.push(line);
     else out.stdout(`! ${plainText(line)}\n`);
@@ -1589,6 +1609,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const stopStep = inspected.agent
       ? `stop ${plainLine(name)} in ${plainLine(inspected.agent.pane)} (${inspected.where})\n`
       : `${plainLine(name)}: not currently running\n`;
+    const permissionStep = inspected.permissionPrompt === true
+      ? `${plainLine(name)}: will cancel a pending permission prompt (stopping CLI with SIGTERM, no keys sent)\n`
+      : '';
     // An unsent box the run would move: the dry answer names where its text waits and when it
     // goes back, so the plan never reads as a close that drops it.
     const draftStep = inspected.draftScreen === undefined
@@ -1596,11 +1619,11 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       : `${plainLine(name)}: input box: holds unsent text; it is copied to ${restartDraftPath(dir, session, name)} before the close and pasted back once the new pane is ready\n`;
     // The stop comes before the launch the plan prints; a seat that is not running is a skip.
     const stopPlan: PlanStep[] = inspected.agent
-      ? [{ step: 'stop', seat: name, detail: `stop ${name} in ${inspected.agent.pane} (${inspected.where})`, prefix: '+' }]
+      ? [{ step: 'stop', seat: name, detail: `stop ${name} in ${inspected.agent.pane} (${inspected.where})${inspected.permissionPrompt === true ? ' — will cancel a pending permission prompt with SIGTERM, no keys sent' : ''}`, prefix: '+' }]
       : [{ step: 'stop', seat: name, detail: 'not currently running', prefix: 'skip' }];
     return {
       kind: 'dry',
-      text: `${stopStep}${draftStep}${plainText(formatPlan(preview))}`,
+      text: `${stopStep}${permissionStep}${draftStep}${plainText(formatPlan(preview))}`,
       plan: [...stopPlan, ...planStepsOf(preview)],
     };
   }
@@ -1962,7 +1985,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
             cli: declared.cli,
             pane: stopObs.agent.pane,
             workspace: stopObs.agent.workspace,
-            state: closesDialog ? 'exited' : !abandon && (stopObs.brokenScreen || draftCopy !== undefined) ? 'free' : stopObs.where,
+            state: closesDialog ? 'exited' : !abandon && (stopObs.brokenScreen || stopObs.permissionPrompt === true || draftCopy !== undefined) ? 'free' : stopObs.where,
             ...(closesDialog ? { notStarted: true as const } : {}),
             ...(stopObs.exitInBox ? { exitInBox: true } : {}),
             ...(stopObs.atExitQuestion ? { atExitQuestion: true } : {}),
@@ -2777,6 +2800,8 @@ type InspectedSeat =
        *  it or the CLI is back at its own empty prompt under it (`endedOnError`): nothing there
        *  waits for an answer, so the pane is closed without typing and never refused as busy. */
       brokenScreen: boolean;
+      /** A seat blocked at its CLI's own tool-permission prompt is stopped with SIGTERM (never keys). */
+      permissionPrompt?: true;
       /** A proven settings dialog is closed directly, without typing an exit or a choice. */
       settingsDialog?: true;
       folderDialog?: (frame: string) => boolean;
@@ -2980,6 +3005,10 @@ function inspectSeat(
     : null;
   const ended = cause !== null && agent.status !== 'working' && endedOnError(cause);
   const brokenScreen = (broken && errorScreen) || ended;
+  // A seat blocked at its CLI's own tool-permission prompt is stopped via SIGTERM (never keys,
+  // never answering the prompt) and relaunched with resume. Trust, login, question, and unknown
+  // screens still refuse.
+  const permissionPrompt = draftCapture && screen.kind === 'permission';
 
   if (abandon && !owner && where === 'working') {
     return { kind: 'abandon-working' };
@@ -3018,7 +3047,7 @@ function inspectSeat(
     // old word stands below.
   }
 
-  if (where !== 'free' && where !== 'exited' && !abandon && !clearable && !brokenScreen) {
+  if (where !== 'free' && where !== 'exited' && !abandon && !clearable && !brokenScreen && !permissionPrompt) {
     const way = where !== 'unknown'
       ? ''
       : owner
@@ -3041,6 +3070,7 @@ function inspectSeat(
     exitInBox: clearable,
     atExitQuestion: screen.kind === 'exit question',
     brokenScreen,
+    ...(permissionPrompt ? { permissionPrompt: true as const } : {}),
     taken: takeable,
   };
 }
@@ -3908,7 +3938,7 @@ function deferredOf(why: string, request?: SelfRequest): { kind: 'deferred'; mes
 
 function selfStrictProblem(name: string, request: SelfRequest, seen: InspectedSeat): { kind: 'deferred'; message: string } | null {
   if (seen.kind === 'ok' && seen.agent?.pane === request.pane && seen.where === 'free' && seen.draftScreen === undefined
-    && seen.settingsDialog !== true && !seen.exitInBox && !seen.atExitQuestion && seen.taken !== true
+    && seen.settingsDialog !== true && seen.permissionPrompt !== true && !seen.exitInBox && !seen.atExitQuestion && seen.taken !== true
     && (!request.restoreChannel || (seen.agent.session === request.conversation && !seen.brokenScreen
       && (seen.agent.status === 'idle' || seen.agent.status === 'done')))) return null;
   const context = request.restoreChannel ? ' in its recorded conversation' : '';
