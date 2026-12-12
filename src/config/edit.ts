@@ -853,8 +853,19 @@ export function isOwnerReservedConfigPath(
   if (!LEAD_ALLOWED_TOP_KEYS.has(top)) return true;
   if (top === 'operator') return path.length !== 1;
   if (top === 'seats') {
-    if (path.length < 3 || typeof path[1] !== 'string' || typeof path[2] !== 'string') return true;
-    const seatName = path[1];
+    if (path.length < 3 || typeof path[2] !== 'string') return true;
+    const rawSeat = path[1];
+    let seatName: string;
+    if (typeof rawSeat === 'number' || (typeof rawSeat === 'string' && /^\d+$/.test(rawSeat))) {
+      const idx = typeof rawSeat === 'number' ? rawSeat : Number(rawSeat);
+      const indexed = Number.isInteger(idx) && idx >= 0 && idx < team.seats.length ? team.seats[idx] : undefined;
+      if (indexed === undefined) return true;
+      seatName = indexed.name;
+    } else if (typeof rawSeat === 'string') {
+      seatName = rawSeat;
+    } else {
+      return true;
+    }
     if (seatName === team.orchestrator) return true;
     if (team.seats.some((seat) => seat.name === seatName && seat.human)) return true;
     if (!LEAD_ALLOWED_SEAT_FIELDS.has(path[2])) return true;
