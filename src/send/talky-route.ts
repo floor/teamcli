@@ -25,6 +25,7 @@ import {
   tryTalkyCarrierAck,
   tryTalkyCarrierDrops,
   tryTalkyCarrierSend,
+  writeSeatEpochFile,
 } from './talky-carrier.ts';
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -144,6 +145,32 @@ export function seatEpochOf(root: string, session: string, seat: string): number
   return readSeatEpoch(root, session, seat) ?? 1;
 }
 
+/** Resolves the seat's live epoch from the TalkyAI hub (`GET /v0/who`), caching it to the
+ *  local epoch sidecar and falling back to `seatEpochOf` when the seat is absent or the hub
+ *  cannot be reached. Keeps TeamCLI strictly off `/v0/join` (hooks own join). */
+export async function resolveLiveSeatEpoch(input: {
+  sockPath: string;
+  root: string;
+  session: string;
+  team: string;
+  seat: string;
+  lite?: boolean;
+}): Promise<number> {
+  const address = talkySeatAddress(input.seat, input.team);
+  try {
+    const carrier = createTalkyCarrier(input.sockPath, { ...(input.lite === undefined ? {} : { lite: input.lite }) });
+    const who = await carrier.who(address);
+    if (who.ok) {
+      const match = who.seats.find((row) => row.seat === address);
+      if (match !== undefined && match.epoch > 0) {
+        try { writeSeatEpochFile(input.root, input.session, input.seat, match.epoch); } catch { /* best effort */ }
+        return match.epoch;
+      }
+    }
+  } catch { /* fall back to recorded epoch */ }
+  return seatEpochOf(input.root, input.session, input.seat);
+}
+
 async function resolveTalkyCaller(input: {
   sockPath: string;
   root: string;
@@ -181,7 +208,14 @@ async function resolveTalkyCaller(input: {
   return {
     ok: true,
     seat,
-    epoch: seatEpochOf(input.root, input.session, seat),
+    epoch: await resolveLiveSeatEpoch({
+      sockPath: input.sockPath,
+      root: input.root,
+      session: input.session,
+      team: input.team.project,
+      seat,
+      lite,
+    }),
     bearerToken: existingToken,
     lite,
   };

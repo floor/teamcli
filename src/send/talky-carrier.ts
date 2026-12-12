@@ -107,7 +107,7 @@ export function seatEpochPath(root: string, session: string, seat: string): stri
   return join(root, '.agents', 'seat-tokens', safeSession, `${safeSeat}.epoch`);
 }
 
-function writeSeatEpochFile(root: string, session: string, seat: string, epoch: number): string {
+export function writeSeatEpochFile(root: string, session: string, seat: string, epoch: number): string {
   const path = seatEpochPath(root, session, seat);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeFileSync(path, `${epoch}\n`, { mode: 0o600 });
@@ -215,6 +215,7 @@ export type TalkyCarrier = {
     | { ok: false; code: string; message: string }
   >;
   receipts(messageId: string): Promise<{ ok: true; receipts: TalkyReceipt[] } | { ok: false; code: string; message: string }>;
+  who(seat?: string): Promise<{ ok: true; seats: Array<{ seat: string; epoch: number }> } | { ok: false; code: string; message: string }>;
   unread(seat: string, epoch: number, bearerToken?: string): Promise<{ ok: true; messages: TalkyMessage[] } | { ok: false; code: string; message: string }>;
   markReceipt(
     seat: string,
@@ -363,6 +364,23 @@ export function createTalkyCarrier(sockPath: string, opts?: { lite?: boolean }):
       const res = await unixJson(sockPath, `/v0/receipts/${encodeURIComponent(messageId)}`);
       if (!res.ok) return res;
       return { ok: true, receipts: Array.isArray(res.data.receipts) ? (res.data.receipts as TalkyReceipt[]) : [] };
+    },
+
+    async who(seat) {
+      const query = seat === undefined ? '' : `?seat=${encodeURIComponent(seat)}`;
+      const res = await unixJson(sockPath, `/v0/who${query}`);
+      if (!res.ok) return res;
+      const rawSeats = Array.isArray(res.data.seats) ? res.data.seats : [];
+      const seats: Array<{ seat: string; epoch: number }> = [];
+      for (const entry of rawSeats) {
+        if (entry && typeof entry === 'object') {
+          const row = entry as { seat?: unknown; epoch?: unknown };
+          if (typeof row.seat === 'string' && typeof row.epoch === 'number' && Number.isInteger(row.epoch) && row.epoch > 0) {
+            seats.push({ seat: row.seat, epoch: row.epoch });
+          }
+        }
+      }
+      return { ok: true, seats };
     },
 
     async unread(seat, epoch, bearerToken) {
