@@ -14,7 +14,7 @@
 //   4. Machine config: `<home>/.config/team/config.yaml` or `config.json` (`lite: true`).
 //   5. Default: OFF (`false`).
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -32,11 +32,26 @@ export type LiteReading =
   | { on: true; source: LiteSource; reason: 'lite' }
   | { on: false; source: 'env' | 'default'; reason: null };
 
-let loggedProcess = false;
+type CachedFlag = { mtimeMs: number; size: number; value: boolean | null };
 
-/** Resets the once-per-process log flag (for unit tests only). */
+let loggedProcess = false;
+const rootIdCache = new Map<string, string>();
+const recordCache = new Map<string, CachedFlag>();
+const fileCache = new Map<string, CachedFlag>();
+let recordParseCount = 0;
+
+/** Resets the once-per-process log flag and file caches (for unit tests only). */
 export function resetLiteLogForTests(): void {
   loggedProcess = false;
+  rootIdCache.clear();
+  recordCache.clear();
+  fileCache.clear();
+  recordParseCount = 0;
+}
+
+/** Returns how many times `readLiteFlagFromRegistryRecord` parsed and hashed a record (for tests). */
+export function liteRecordParseCountForTests(): number {
+  return recordParseCount;
 }
 
 function readLiteFlagFromYamlText(raw: string): boolean | null {
@@ -46,17 +61,27 @@ function readLiteFlagFromYamlText(raw: string): boolean | null {
   return null;
 }
 
-/** Parses `lite: true` / `"lite": true` from a YAML or JSON config file without throwing. */
+/** Parses `lite: true` / `"lite": true` from a YAML or JSON config file without throwing,
+ *  cached per process on `(mtimeMs, size)`. */
 function readLiteFlagFromFile(path: string): boolean | null {
   try {
-    if (!existsSync(path)) return null;
+    const stat = statSync(path);
+    const cached = fileCache.get(path);
+    if (cached !== undefined && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      return cached.value;
+    }
     const raw = readFileSync(path, 'utf8');
+    let value: boolean | null;
     if (path.endsWith('.json')) {
       const parsed = JSON.parse(raw) as { lite?: unknown };
-      return typeof parsed?.lite === 'boolean' ? parsed.lite : null;
+      value = typeof parsed?.lite === 'boolean' ? parsed.lite : null;
+    } else {
+      value = readLiteFlagFromYamlText(raw);
     }
-    return readLiteFlagFromYamlText(raw);
+    fileCache.set(path, { mtimeMs: stat.mtimeMs, size: stat.size, value });
+    return value;
   } catch {
+    fileCache.delete(path);
     return null;
   }
 }
@@ -64,18 +89,34 @@ function readLiteFlagFromFile(path: string): boolean | null {
 /** Reads top-level `lite:` from the team's registry config record
  *  (`<home>/.config/team/team-config/<teamId>.json` -> `.text`) without circular imports.
  *  Verifies record shape, `id`, and `text_sha256` (matching `readStoredTeamConfig`); any
- *  mismatched or malformed record reads as unset (`null`), never as lite. */
+ *  mismatched or malformed record reads as unset (`null`), never as lite.
+ *  Cached per process on `(mtimeMs, size)` so repeated `isLite()` calls avoid re-reading
+ *  and re-hashing unchanged records. */
 function readLiteFlagFromRegistryRecord(home: string, root: string): boolean | null {
   try {
-    let realRoot: string;
-    try {
-      realRoot = realpathSync(root);
-    } catch {
-      realRoot = resolve(root);
+    let id = rootIdCache.get(root);
+    if (id === undefined) {
+      let realRoot: string;
+      try {
+        realRoot = realpathSync(root);
+      } catch {
+        realRoot = resolve(root);
+      }
+      id = createHash('sha256').update(realRoot).digest('hex').slice(0, 12);
+      rootIdCache.set(root, id);
     }
-    const id = createHash('sha256').update(realRoot).digest('hex').slice(0, 12);
     const recordPath = join(home, '.config', 'team', 'team-config', `${id}.json`);
-    if (!existsSync(recordPath) || lstatSync(recordPath).isSymbolicLink()) return null;
+    const stat = lstatSync(recordPath);
+    if (stat.isSymbolicLink()) {
+      recordCache.delete(recordPath);
+      return null;
+    }
+    const cached = recordCache.get(recordPath);
+    if (cached !== undefined && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      return cached.value;
+    }
+    recordParseCount += 1;
+    let value: boolean | null = null;
     const record = JSON.parse(readFileSync(recordPath, 'utf8')) as {
       format?: unknown;
       id?: unknown;
@@ -85,21 +126,21 @@ function readLiteFlagFromRegistryRecord(home: string, root: string): boolean | n
       record_sha256?: unknown;
     } | null;
     if (
-      record === null || typeof record !== 'object'
-      || record.format !== 1
-      || record.id !== id
-      || typeof record.root !== 'string'
-      || typeof record.text !== 'string'
-      || typeof record.text_sha256 !== 'string'
+      record !== null && typeof record === 'object'
+      && record.format === 1
+      && record.id === id
+      && typeof record.root === 'string'
+      && typeof record.text === 'string'
+      && typeof record.text_sha256 === 'string'
+      && (record.record_sha256 === undefined || (typeof record.record_sha256 === 'string' && /^[0-9a-f]{64}$/.test(record.record_sha256)))
     ) {
-      return null;
+      const actualDigest = createHash('sha256').update(record.text, 'utf8').digest('hex');
+      if (actualDigest === record.text_sha256) {
+        value = readLiteFlagFromYamlText(record.text);
+      }
     }
-    if (record.record_sha256 !== undefined && (typeof record.record_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(record.record_sha256))) {
-      return null;
-    }
-    const actualDigest = createHash('sha256').update(record.text, 'utf8').digest('hex');
-    if (actualDigest !== record.text_sha256) return null;
-    return readLiteFlagFromYamlText(record.text);
+    recordCache.set(recordPath, { mtimeMs: stat.mtimeMs, size: stat.size, value });
+    return value;
   } catch {
     return null;
   }
