@@ -169,7 +169,7 @@ export type SeatStart = { cwd: string; lobby?: true } | { problem: string; once?
 /** Under lite mode, admits a seat cwd outside the project when it is a git worktree of the same
  *  repo located under the same user home — while keeping the protected-checkout guard (never the
  *  project checkout itself) and the never-inside-lobby / team-config rule intact. */
-function liteSameRepoWorktreeUnderHome(cwd: string, root: string, home: string, lobby?: string): boolean {
+export function liteSameRepoWorktreeUnderHome(cwd: string, root: string, home: string, lobby?: string): boolean {
   const inside = (folder: string, parent: string): boolean => {
     const tail = relative(parent, folder);
     return tail === '' || (!isAbsolute(tail) && tail !== '..' && !tail.startsWith(`..${sep}`));
