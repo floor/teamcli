@@ -10,20 +10,27 @@
 // - A turn end emits `idle`, never `done`. `done` comes only from an explicit task-completion record
 //   keyed by `taskId` under `<teamRoot>/.agents/completions/<taskId>.json`.
 // - Quota notices stay separate (never turned into `blocked`).
-import { createHash, type KeyObject } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { createHash, randomBytes, type KeyObject } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { queueAlarm } from '../alarms/outbox.ts';
 import { writeRuntimeMailboxRecord } from '../bus/owner.ts';
 import { readEntityOrchestrator } from '../bus/seats.ts';
 import { machineConfigDir } from '../daemon/paths.ts';
+import { mkdirSync, renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { createExclusive } from '../queue/durable.ts';
 import { readTeams, teamIdOf } from '../registry/teams.ts';
 import { messageKeyOf, messageKeyState, signDomain, verifyDomain, type Json } from '../store/keys.ts';
 
 /** Signing domain for state-stream events: distinct from alarms, messages, receipts, and approvals. */
 export const STATE_EVENT_DOMAIN = 'team-state-event-v1\n';
+
+/** Retention cap for acknowledged state-outbox events: acked events older than 7 days are pruned. */
+export const STATE_OUTBOX_RETENTION_DAYS = 7;
+
+/** Retention cap for acknowledged state-outbox events: at most 500 acked events are kept. */
+export const STATE_OUTBOX_MAX_ACKED_FILES = 500;
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/;
 
@@ -86,6 +93,54 @@ export function stateOutboxDir(home: string): string {
   return join(machineConfigDir(home), 'state-outbox');
 }
 
+/** Persisted dedupe ledger stored beside `state-outbox` so episode memory survives restarts and child processes. */
+export function stateOutboxDedupePath(home: string): string {
+  return join(machineConfigDir(home), 'state-outbox-dedupe.json');
+}
+
+type PersistedDedupe = {
+  v: 1;
+  seats: Record<string, string>;
+  lifecycles: Record<string, TeamLifecycleKind>;
+};
+
+function readPersistedDedupe(home: string): PersistedDedupe {
+  const path = stateOutboxDedupePath(home);
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<PersistedDedupe>;
+    const seats: Record<string, string> = {};
+    if (raw.seats && typeof raw.seats === 'object') {
+      for (const [k, v] of Object.entries(raw.seats)) {
+        if (typeof v === 'string') seats[k] = v;
+      }
+    }
+    const lifecycles: Record<string, TeamLifecycleKind> = {};
+    if (raw.lifecycles && typeof raw.lifecycles === 'object') {
+      for (const [k, v] of Object.entries(raw.lifecycles)) {
+        if (typeof v === 'string' && (TEAM_LIFECYCLE_STATES as readonly string[]).includes(v)) {
+          lifecycles[k] = v as TeamLifecycleKind;
+        }
+      }
+    }
+    return { v: 1, seats, lifecycles };
+  } catch {
+    return { v: 1, seats: {}, lifecycles: {} };
+  }
+}
+
+function writePersistedDedupe(home: string, state: PersistedDedupe): void {
+  const path = stateOutboxDedupePath(home);
+  const dir = dirname(path);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tmp = join(dir, `.state-outbox-dedupe.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+    writeFileSync(tmp, `${JSON.stringify(state)}\n`, { mode: 0o600 });
+    renameSync(tmp, path);
+  } catch {
+    // Best-effort persistence: never fail event emission on a transient write error.
+  }
+}
+
 export function completionsDir(root: string): string {
   return join(root, '.agents', 'completions');
 }
@@ -137,6 +192,10 @@ export function queueStateEvent(home: string, payload: StateStreamPayload): 'que
     return 'failed';
   }
   const made = createExclusive(join(stateOutboxDir(home), `${payload.id}.json`), `${JSON.stringify(signed)}\n`);
+  if (made === 'created') {
+    const atMs = Date.parse(payload.at);
+    pruneAckedStateEvents(home, Number.isFinite(atMs) ? new Date(atMs) : new Date());
+  }
   return made === 'created' ? 'queued' : made === 'exists' ? 'exists' : 'failed';
 }
 
@@ -164,7 +223,7 @@ export function waitingStateEvents(home: string): SignedStateEvent[] {
   return out.sort((a, b) => (a.payload.at < b.payload.at ? -1 : a.payload.at > b.payload.at ? 1 : a.payload.id < b.payload.id ? -1 : a.payload.id > b.payload.id ? 1 : 0));
 }
 
-/** Marks state-stream event ids acknowledged. Returns how many were newly marked. */
+/** Marks state-stream event ids acknowledged and enforces the acked retention cap. Returns how many were newly marked. */
 export function ackStateEvents(home: string, ids: readonly string[], now: Date): number {
   const dir = stateOutboxDir(home);
   let marked = 0;
@@ -172,7 +231,81 @@ export function ackStateEvents(home: string, ids: readonly string[], now: Date):
     if (!ID.test(id) || !existsSync(join(dir, `${id}.json`))) continue;
     if (createExclusive(join(dir, `${id}.acked`), `${now.toISOString()}\n`) === 'created') marked += 1;
   }
+  pruneAckedStateEvents(home, now);
   return marked;
+}
+
+/**
+ * Prunes acknowledged state-outbox events older than `maxAgeDays` (default {@link STATE_OUTBOX_RETENTION_DAYS})
+ * or beyond `maxAcked` files (default {@link STATE_OUTBOX_MAX_ACKED_FILES}), oldest first.
+ * Unacknowledged events are never pruned.
+ */
+export function pruneAckedStateEvents(
+  home: string,
+  now: Date = new Date(),
+  options: { maxAgeDays?: number; maxAcked?: number } = {},
+): number {
+  const dir = stateOutboxDir(home);
+  const maxAgeDays = options.maxAgeDays ?? STATE_OUTBOX_RETENTION_DAYS;
+  const maxAcked = options.maxAcked ?? STATE_OUTBOX_MAX_ACKED_FILES;
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  const acked: { id: string; ackedMs: number }[] = [];
+  for (const name of names) {
+    if (!name.endsWith('.json') || name.startsWith('.')) continue;
+    const id = name.slice(0, -'.json'.length);
+    if (!ID.test(id)) continue;
+    const ackPath = join(dir, `${id}.acked`);
+    if (!existsSync(ackPath)) continue;
+    let ackedMs = Number.NaN;
+    try {
+      ackedMs = Date.parse(readFileSync(ackPath, 'utf8').trim());
+    } catch {
+      // fall through to mtime
+    }
+    if (!Number.isFinite(ackedMs)) {
+      try {
+        ackedMs = statSync(ackPath).mtimeMs;
+      } catch {
+        continue;
+      }
+    }
+    acked.push({ id, ackedMs });
+  }
+  if (acked.length === 0) return 0;
+  acked.sort((a, b) => (a.ackedMs !== b.ackedMs ? a.ackedMs - b.ackedMs : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const cutoffMs = now.getTime() - maxAgeDays * 86_400_000;
+  const toDelete = new Set<string>();
+  const kept: { id: string; ackedMs: number }[] = [];
+  for (const entry of acked) {
+    if (entry.ackedMs < cutoffMs) toDelete.add(entry.id);
+    else kept.push(entry);
+  }
+  const excess = kept.length - maxAcked;
+  if (excess > 0) {
+    for (let i = 0; i < excess; i += 1) toDelete.add(kept[i]!.id);
+  }
+  let pruned = 0;
+  for (const id of toDelete) {
+    let removed = false;
+    try {
+      unlinkSync(join(dir, `${id}.json`));
+      removed = true;
+    } catch {
+      // ignore already-removed
+    }
+    try {
+      unlinkSync(join(dir, `${id}.acked`));
+    } catch {
+      // ignore already-removed
+    }
+    if (removed) pruned += 1;
+  }
+  return pruned;
 }
 
 /**
@@ -268,13 +401,13 @@ export function createStateStreamEmitter(input: {
   session: string;
   machine?: string;
 }): StateStreamEmitter {
-  let currentLifecycle: TeamLifecycleKind | null = null;
-  const lastSeatKey = new Map<string, string>();
+  let currentLifecycle: TeamLifecycleKind | null = readPersistedDedupe(input.home).lifecycles[input.team] ?? null;
   const emittedTasks = new Set<string>();
   let seq = 0;
 
   const isSuppressed = (): boolean => currentLifecycle !== null && currentLifecycle !== 'up';
   const hasKey = (): boolean => messageKeyState(input.home).kind === 'key';
+  const seatDedupeKey = (seat: string): string => `${input.team}\0${seat}`;
 
   function makeId(prefix: string, seed: string): string {
     seq += 1;
@@ -283,9 +416,10 @@ export function createStateStreamEmitter(input: {
   }
 
   function observeLifecycle(state: TeamLifecycleKind, atMs: number): SignedStateEvent | null {
-    if (currentLifecycle === state) return null;
+    const dedupe = readPersistedDedupe(input.home);
+    const already = dedupe.lifecycles[input.team] ?? currentLifecycle;
     currentLifecycle = state;
-    if (state !== 'up') lastSeatKey.clear();
+    if (already === state) return null;
     if (!hasKey()) return null;
     const at = new Date(atMs).toISOString();
     const meta = teamMeta(input.home, input.root);
@@ -302,14 +436,17 @@ export function createStateStreamEmitter(input: {
     };
     const outcome = queueStateEvent(input.home, payload);
     if (outcome !== 'queued') return null;
+    dedupe.lifecycles[input.team] = state;
+    writePersistedDedupe(input.home, dedupe);
     return signStateEvent(input.home, payload);
   }
 
   function observeSeat(seat: string, obs: SeatStateObservation, atMs: number): SignedStateEvent | null {
     if (isSuppressed()) return null;
     const episodeKey = obs.state === 'blocked' ? `blocked:${obs.reason}` : obs.state;
-    if (lastSeatKey.get(seat) === episodeKey) return null;
-    lastSeatKey.set(seat, episodeKey);
+    const dedupe = readPersistedDedupe(input.home);
+    const key = seatDedupeKey(seat);
+    if (dedupe.seats[key] === episodeKey) return null;
     if (!hasKey()) return null;
     const at = new Date(atMs).toISOString();
     const meta = teamMeta(input.home, input.root);
@@ -329,6 +466,8 @@ export function createStateStreamEmitter(input: {
     };
     const outcome = queueStateEvent(input.home, payload);
     if (outcome !== 'queued') return null;
+    dedupe.seats[key] = episodeKey;
+    writePersistedDedupe(input.home, dedupe);
     return signStateEvent(input.home, payload);
   }
 
@@ -355,7 +494,9 @@ export function createStateStreamEmitter(input: {
       };
       const outcome = queueStateEvent(input.home, payload);
       if (outcome === 'queued') {
-        lastSeatKey.set(rec.seat, `done:${rec.taskId}`);
+        const dedupe = readPersistedDedupe(input.home);
+        dedupe.seats[seatDedupeKey(rec.seat)] = `done:${rec.taskId}`;
+        writePersistedDedupe(input.home, dedupe);
         emitted.push(signStateEvent(input.home, payload));
       }
     }
