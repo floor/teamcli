@@ -153,6 +153,42 @@ function isBareShellRow(agent: HerdrAgent, procs: PaneProcesses | null): boolean
   return paneHoldsOnlyShell(procs);
 }
 
+/** Observes the exact set of seats whose TeamCLI-launched CLI is currently running on `route`,
+ *  for recording in `sessions-running.json` (`BootRoute.liveSeats`) before a reboot.
+ *  Returns `undefined` when the terminal host cannot be read so callers do not wipe prior state. */
+export function observeLiveSeatsForRoute(
+  route: BootRoute,
+  deps: {
+    agents?: (session: string) => HerdrAgent[] | null;
+    processes?: (session: string, pane: string) => PaneProcesses | null;
+  } = {},
+): string[] | undefined {
+  const readAgents = deps.agents ?? ((session) => agentList(session));
+  const readProcs = deps.processes ?? ((session, pane) => paneProcesses(pane, session));
+  const liveAgents = readAgents(route.session);
+  if (liveAgents === null) return undefined;
+  let stateSeats: Record<string, SeatState | undefined>;
+  try {
+    stateSeats = readState(join(route.root, '.agents')).sessions[route.session]?.seats ?? {};
+  } catch {
+    return undefined;
+  }
+  const live: string[] = [];
+  for (const [seatName, record] of Object.entries(stateSeats)) {
+    if (record?.launched === undefined) continue;
+    const match = liveAgents.find((a) =>
+      (record.pane !== undefined && a.pane === record.pane)
+      || (a.name !== null && a.name === seatName));
+    if (match === undefined) continue;
+    const procs = readProcs(route.session, match.pane);
+    if (isBareShellRow(match, procs)) continue;
+    if (seatProcessVerdict(record.launched, procs) === 'same') {
+      live.push(seatName);
+    }
+  }
+  return live.sort();
+}
+
 /** Whether persisted state proves this non-lead seat's CLI was live when the previous boot ended.
  *  Primary source: `route.liveSeats` (captured in `sessions-running.json` -> `boot-restore.json`
  *  before shutdown). Fallback (when `liveSeats` is absent): `team.state.json` must record

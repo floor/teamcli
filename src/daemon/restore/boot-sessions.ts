@@ -158,15 +158,21 @@ export function readBootQueue(home: string): BootQueue | null {
   const settledOk = settled.every((one) => typeof one === 'object' && one !== null
     && isRoute((one as Record<string, unknown>).route) && typeof (one as Record<string, unknown>).outcome === 'string');
   if (!settledOk) return null;
-  const entries = (pending as Record<string, unknown>[]).map((one): QueueEntry => ({
-    root: one.root as string,
-    team: one.team as string,
-    session: one.session as string,
-    ...(typeof one.tries === 'number' && Number.isInteger(one.tries) && one.tries > 0 ? { tries: one.tries } : {}),
-    ...(typeof one.last === 'string' && one.last !== '' ? { last: one.last } : {}),
-    // A child record that does not read is kept as an unresolved reservation (fail closed).
-    ...(one.child === undefined ? {} : { child: childOf(one.child) ?? { pid: null, start: null } }),
-  }));
+  const entries = (pending as Record<string, unknown>[]).map((one): QueueEntry => {
+    const liveSeats = Array.isArray(one.liveSeats)
+      ? [...new Set((one.liveSeats as unknown[]).filter((s): s is string => typeof s === 'string' && s !== ''))]
+      : undefined;
+    return {
+      root: one.root as string,
+      team: one.team as string,
+      session: one.session as string,
+      ...(liveSeats !== undefined ? { liveSeats } : {}),
+      ...(typeof one.tries === 'number' && Number.isInteger(one.tries) && one.tries > 0 ? { tries: one.tries } : {}),
+      ...(typeof one.last === 'string' && one.last !== '' ? { last: one.last } : {}),
+      // A child record that does not read is kept as an unresolved reservation (fail closed).
+      ...(one.child === undefined ? {} : { child: childOf(one.child) ?? { pid: null, start: null } }),
+    };
+  });
   return { boot, from, pending: entries, settled: settled as BootQueue['settled'] };
 }
 
