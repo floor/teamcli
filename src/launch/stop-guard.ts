@@ -78,6 +78,10 @@ export type GuardReads = {
    *  a seat whose live screen still reads `resume picker` may be signalled with SIGTERM/SIGKILL
    *  without typing keys. Never admits `working` or any other dialog. */
   allowResumePicker?: true;
+  /** When true (lite-mode restart of a resting seat whose screen is unrecognised, e.g. a Codex
+   *  error above an idle prompt), allow SIGTERM/SIGKILL while herdr reports resting (`idle`/`done`,
+   *  never `working`), the screen classifies as `unknown`, and the composer holds no unsent draft. */
+  allowLiteUnknownIdle?: true;
 };
 
 /** Whether the host's word lets a seat be taken for resting: idle or done, or any word for a
@@ -139,12 +143,17 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   const atPermissionPrompt = reads.allowPermissionPrompt === true && screenKind === 'permission';
   const atResumePicker = reads.allowResumePicker === true && screenKind === 'resume picker';
   const admittedBlocked = atPermissionPrompt || atResumePicker;
+  const atLiteUnknownIdle = reads.allowLiteUnknownIdle === true
+    && screenKind === 'unknown'
+    && entry?.status !== 'working'
+    && restingStatus(status, seat.cli)
+    && (typeof frame !== 'string' || classifyComposer(seat.cli, frame.split('\n'), { cwd, home: reads.home }).kind !== 'unsent');
   if (entry?.status === 'working' || (entry?.status === 'blocked' && !admittedBlocked)) return `it is no longer free (${entry.status})`;
   if (!restingStatus(status, seat.cli) && !(grok !== undefined && (status == null || status === 'unknown')) && !admittedBlocked) {
     return `it is no longer free (${status === 'working' ? 'working' : `herdr reports ${status ?? 'no status'}`})`;
   }
   if (grok !== undefined && (typeof frame !== 'string' || !grokLaunchFrame(frame, grok))) return 'its screen does not match the recorded Grok launch';
-  if (admittedBlocked) return null;
+  if (admittedBlocked || atLiteUnknownIdle) return null;
   if (signal === 'SIGTERM' && typeof frame === 'string' && reads.noComposer?.(frame) === true) return null;
   if (signal === 'SIGTERM' && typeof frame === 'string' && reads.savedDraft?.(frame) === true && stopReading(readScreen(seat.cli, frame, { cwd, home: reads.home })).kind === 'unsent') return null;
   const proof = frameProof(seat.cli, frame, { cwd, home: reads.home });
