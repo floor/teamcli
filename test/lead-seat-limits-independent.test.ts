@@ -1,4 +1,4 @@
-// Independent security-surface cases for FLO-2164. This file does not change src
+// Independent security-surface cases for a placed lead's seat limits. This file does not change src
 // and does not edit the builder's lead-seat-limits tests. A placed lead is the caller.
 import { afterEach, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
@@ -267,7 +267,7 @@ test('13th swap is refused from lead-churn markers', async () => {
   const code = await runSwap(['worker', 'codex', '--dry-run'], io, {
     home,
     now: () => NOW,
-    sources: { sessionRunning: () => false, agents: () => [] } as RestartSources,
+    sources: { sessionRunning: () => false, agents: () => [] } as unknown as RestartSources,
   });
   expect(code, io.out + io.err).not.toBe(0);
   expect(io.err).toContain('limits.churn_per_hour');
@@ -282,7 +282,7 @@ test('13th counted swap is refused by name, and an index alias does not swap', a
   const namedCode = await runSwap(['worker', 'codex', '--dry-run'], named, {
     home,
     now: () => NOW,
-    sources: { sessionRunning: () => false, agents: () => [] } as RestartSources,
+    sources: { sessionRunning: () => false, agents: () => [] } as unknown as RestartSources,
   });
   expect(namedCode, named.out + named.err).not.toBe(0);
   expect(named.err).toContain('limits.churn_per_hour');
@@ -291,7 +291,7 @@ test('13th counted swap is refused by name, and an index alias does not swap', a
   const aliasCode = await runSwap(['2', 'codex', '--dry-run'], alias, {
     home,
     now: () => NOW,
-    sources: { sessionRunning: () => false, agents: () => [] } as RestartSources,
+    sources: { sessionRunning: () => false, agents: () => [] } as unknown as RestartSources,
   });
   expect(aliasCode, alias.out + alias.err).not.toBe(0);
   expect(yamlOf(root)).toBe(before);
@@ -443,7 +443,7 @@ test('whole-seat unset by name and by index takes the remove path', async () => 
   const indexed = makeScene();
   const indexIo = testIo(indexed.root, LEAD);
   expect(await runConfig(['unset', 'seats.2'], indexIo, {
-    ...configOpts(indexed.home, indexed.removeSources.agents()),
+    ...configOpts(indexed.home, (indexed.removeSources.agents("acme") ?? []) as unknown as ReturnType<typeof makeScene>["agentsList"]),
     remove: indexed.removeSources,
   }), indexIo.out + indexIo.err).toBe(0);
   expect(yamlOf(indexed.root)).not.toContain('name: worker');
@@ -514,19 +514,19 @@ test('the operator seat is reserved for set, unset, whole-seat and swap, by name
   expect(await runSwap(['worker', 'codex', '--dry-run'], swapped, {
     home,
     now: () => NOW,
-    sources: { sessionRunning: () => false, agents: () => [] } as RestartSources,
+    sources: { sessionRunning: () => false, agents: () => [] } as unknown as RestartSources,
   }), swapped.out + swapped.err).not.toBe(0);
   expect(swapped.err).toContain('operator');
   const alias = testIo(scene.root, LEAD);
   expect(await runSwap(['2', 'codex', '--dry-run'], alias, {
     home,
     now: () => NOW,
-    sources: { sessionRunning: () => false, agents: () => [] } as RestartSources,
+    sources: { sessionRunning: () => false, agents: () => [] } as unknown as RestartSources,
   }), alias.out + alias.err).not.toBe(0);
   expect(yamlOf(scene.root)).toBe(before);
 });
 
-test('FLO-2166 operator key set stays admitted and operator key unset stays refused', async () => {
+test('operator key set stays admitted and operator key unset stays refused', async () => {
   const { root, home } = makeScene();
   const setIo = testIo(root, LEAD);
   expect(await runConfig(['set', 'operator', 'spark'], setIo, configOpts(home)), setIo.out + setIo.err).toBe(0);
