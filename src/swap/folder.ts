@@ -8,9 +8,10 @@ import { dirname, resolve } from 'node:path';
 import { syncChildTimeout } from '../child.ts';
 import { insideTrust } from '../file/paths.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
+import { isLite } from '../lite.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { emptySession, readState, updateState, worktreeOf, type WorktreeState } from '../state.ts';
-import { fillPattern, ownStartFolderProblem, placedStartFolders, protectedLanding, publicNameHit, realLanding, taskProblem } from '../worktree/place.ts';
+import { fillPattern, liteSameRepoWorktreeUnderHome, ownStartFolderProblem, placedStartFolders, protectedLanding, publicNameHit, realLanding, taskProblem } from '../worktree/place.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 
 export type SwapFolder = { cwd: string; mode: Seat['mode']; create?: { task: string; record: WorktreeState; base: string } };
@@ -25,9 +26,13 @@ export function presetFolder(input: FolderInput): SwapFolder | { why: string } {
   const held = worktreeOf(recorded, seat.name);
   const tree = held?.seat === seat.name && held.branch !== '' ? held : undefined;
   const cwd = tree?.path ?? seat.cwd;
+  const lobby = lobbyOf(home, root, team);
   const problem = ownStartFolderProblem({ cli, seat: seat.name, cwd, root, home,
-    lobby: lobbyOf(home, root, team), peers: placedStartFolders(team.seats, recorded) });
-  if (problem === null && (tree !== undefined || insideTrust(cwd, team.trust, root, home)) &&
+    lobby, peers: placedStartFolders(team.seats, recorded) });
+  const trusted = tree !== undefined
+    || insideTrust(cwd, team.trust, root, home)
+    || (isLite({ home, root, team }) && liteSameRepoWorktreeUnderHome(cwd, root, home, lobby));
+  if (problem === null && trusted &&
       (tree !== undefined || protectedLanding(root, cwd, team.workspace.protected) === null)) {
     // A recorded git worktree is worktree mode; a seat's own plain folder keeps the seat's mode.
     return { cwd, mode: tree !== undefined ? 'worktree' : seat.mode };
