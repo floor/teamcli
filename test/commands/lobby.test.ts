@@ -1691,12 +1691,15 @@ describe('trust: validation', () => {
   });
 
   test('mixed file (legacy patterns and absolute entries) exits 2 in all 7 commands', async () => {
+    // Plain in-repo relative paths like "." auto-resolve against rootDir alongside absolute
+    // entries (src/file/sections/trust.ts); legacy glob patterns mixed with absolute entries
+    // still fail closed with exit 2 across all 7 commands.
     const mixedYaml = `format: 1
 project: acme
 coordinator: lead
 operator: lead
 trust:
-  - .
+  - packages/*
   - ~/.config/team/lobby
 workspace:
   mode: shared
