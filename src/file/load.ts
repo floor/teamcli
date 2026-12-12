@@ -15,7 +15,7 @@ import { readPolicyChain } from '../policy/sources.ts';
 import { fileDeclaresWorkspaceMode, resolveWorkSettings } from '../policy/work-settings.ts';
 import { ofTeam as projectOfTeam } from '../registry/projects.ts';
 import { readStoredTeamConfig, TeamConfigStoreError, teamConfigRecordPath } from '../registry/team-config-store.ts';
-import { teamIdOf } from '../registry/teams.ts';
+import { readTeams, teamIdOf } from '../registry/teams.ts';
 import { listedTeam, withRecordedSession } from './recorded-session.ts';
 import { noteRegistryRead, resolveTeamConfigSource } from './team-config.ts';
 import { currentRunMemo } from '../run-memo.ts';
@@ -122,6 +122,56 @@ function seatFolderRoot(cwd: string, home: string): string | null {
   }
   if (stored !== null) return teamOwnsSeatFolder(stored.text, shape) ? shape.root : null;
   return seatFolderTeam(cwd) !== null ? shape.root : null;
+}
+
+/** When `cwd` is a declared seat's lobby folder (`<lobby>/<seat>`), resolve that seat's team
+ *  root from the registry. Returns null when no unique registered team owns `<lobby>` and
+ *  declares `<seat>`. Never called when `cwd` is inside a git checkout (`findRoot` runs first). */
+function lobbySeatRoot(cwd: string, home: string): string | null {
+  let here: string;
+  try {
+    here = realpathSync(cwd);
+  } catch {
+    return null;
+  }
+  const parentLobby = dirname(here);
+  const seatName = basename(here);
+  if (!seatName || seatName === '.' || seatName === '..') return null;
+  let teams: ReturnType<typeof readTeams>;
+  try {
+    teams = readTeams(home);
+  } catch {
+    return null;
+  }
+  const matches: string[] = [];
+  for (const record of Object.values(teams)) {
+    const lobbyPaths = new Set<string>();
+    if (typeof record.lobby === 'string' && record.lobby !== '') lobbyPaths.add(realOrResolved(record.lobby));
+    for (const value of Object.values(record.lobbies ?? {})) {
+      if (typeof value === 'string' && value !== '') lobbyPaths.add(realOrResolved(value));
+    }
+    if (!lobbyPaths.has(parentLobby)) continue;
+    let declaresSeat = Array.isArray(record.roster) && record.roster.some((entry) => entry.seat === seatName);
+    if (!declaresSeat) {
+      try {
+        const stored = readStoredTeamConfig(home, teamIdOf(record.root));
+        const text = stored?.text ?? (existsSync(join(record.root, TEAM_FILE)) ? readFileSync(join(record.root, TEAM_FILE), 'utf8') : null);
+        if (text !== null) {
+          const checked = validateWithWorkspaceMode(text, record.root, {});
+          if (checked.ok) declaresSeat = checked.team.seats.some((s) => s.name === seatName);
+        }
+      } catch { /* ignore unreadable candidate */ }
+    }
+    if (declaresSeat) matches.push(record.root);
+  }
+  return matches.length === 1 ? matches[0]! : null;
+}
+
+function lobbySeatTeam(cwd: string, home: string): { root: string; path: string } | null {
+  const root = lobbySeatRoot(cwd, home);
+  if (root === null) return null;
+  const path = join(root, TEAM_FILE);
+  return existsSync(path) ? { root, path } : null;
 }
 
 function plainFolderTeam(cwd: string): { root: string; path: string } | 'link' | null {
@@ -474,9 +524,9 @@ function readRegistryThenFile(cwd: string, options: LoadTeamFileOptions): LoadRe
   // same root `team migrate` imports: the registry is still looked up there, and only a folder
   // with no record falls through to the plain team file.
   const found = findRoot(cwd);
-  // A seat's own folder (`<root>/worktrees/<project>/<team>/<seat>`) is its team root's, for the
-  // registry as for the file (seatFolderTeam).
-  const seatRoot = found === null ? seatFolderRoot(cwd, home) : null;
+  // A seat's own folder (`<root>/worktrees/<project>/<team>/<seat>`) or declared lobby folder
+  // (`<lobby>/<seat>`) resolves to its team root from the registry.
+  const seatRoot = found === null ? (seatFolderRoot(cwd, home) ?? lobbySeatRoot(cwd, home)) : null;
   const root = found ?? seatRoot ?? realOrResolved(cwd);
   const path = join(root, TEAM_FILE);
   const id = teamIdOf(root);
@@ -565,7 +615,7 @@ function readTeamYaml(cwd: string, options: LoadTeamFileOptions = {}): LoadResul
       // file, present or missing, stays the one file — so a nested `.agents/team.yaml` cannot
       // take its place. A link at `.agents` or at `team.yaml` is not that file: it is refused
       // and not followed. `--file` still opens the path it names.
-      const plain = plainFolderTeam(cwd) ?? seatFolderTeam(cwd);
+      const plain = plainFolderTeam(cwd) ?? seatFolderTeam(cwd) ?? lobbySeatTeam(cwd, options.home ?? homedir());
       if (plain === 'link') {
         return { ok: false, errors: [{ line: 0, message: LINK_NOT_FOLLOWED }] };
       }
