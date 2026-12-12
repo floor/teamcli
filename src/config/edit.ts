@@ -52,7 +52,7 @@ import { teamIdOf, type TeamBootstrap } from '../registry/teams.ts';
 import { refreshRoster } from '../registry/sync.ts';
 import { findAgent, updateAgent } from '../registry/agents.ts';
 import { parseYaml, toValue, YamlError, type YamlValue } from '../yaml.ts';
-import { editedRecordText, getAt, parsePath, parseValue, reservedKeyIn, shownValue, withValue, type RecordPath } from './team-record.ts';
+import { editedRecordText, getAt, parsePath, parseValue, reservedKeyIn, resolveNamedListIndex, shownValue, withValue, type RecordPath } from './team-record.ts';
 import type { ConfigSources } from '../commands/config.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { effortInput, launchEffortWord, planSeatEffort, seatEffortPolicyProblem, writeSeatSettings } from './seat-effort.ts';
@@ -853,21 +853,12 @@ export function isOwnerReservedConfigPath(
   if (!LEAD_ALLOWED_TOP_KEYS.has(top)) return true;
   if (top === 'operator') return path.length !== 1;
   if (top === 'seats') {
-    if (path.length < 3 || typeof path[2] !== 'string') return true;
-    const rawSeat = path[1];
-    let seatName: string;
-    if (typeof rawSeat === 'number' || (typeof rawSeat === 'string' && /^\d+$/.test(rawSeat))) {
-      const idx = typeof rawSeat === 'number' ? rawSeat : Number(rawSeat);
-      const indexed = Number.isInteger(idx) && idx >= 0 && idx < team.seats.length ? team.seats[idx] : undefined;
-      if (indexed === undefined) return true;
-      seatName = indexed.name;
-    } else if (typeof rawSeat === 'string') {
-      seatName = rawSeat;
-    } else {
-      return true;
-    }
-    if (seatName === team.orchestrator) return true;
-    if (team.seats.some((seat) => seat.name === seatName && seat.human)) return true;
+    if (path.length < 3 || typeof path[1] !== 'string' || typeof path[2] !== 'string') return true;
+    const idx = resolveNamedListIndex(team.seats, path[1]);
+    if (idx < 0) return true;
+    const targetSeat = team.seats[idx]!;
+    if (targetSeat.name === team.orchestrator) return true;
+    if (targetSeat.human === true) return true;
     if (!LEAD_ALLOWED_SEAT_FIELDS.has(path[2])) return true;
   }
   return false;

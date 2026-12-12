@@ -122,4 +122,56 @@ describe('placed lead must not set owner-reserved top-level keys (lite, confinem
     expect(isOwnerReservedConfigPath(['confinement'], parsed.team)).toBe(true);
     expect(isOwnerReservedConfigPath(['carrier'], parsed.team)).toBe(true);
   });
+
+  test('protected seat named "0" or "00" behind an ordinary seat at index 0 is refused and file stays unchanged', async () => {
+    for (const protectedName of ['0', '00'] as const) {
+      const base = realpathSync(mkdtempSync(join(tmpdir(), `lead-numeric-name-${protectedName}-`)));
+      dirs.push(base);
+      const root = join(base, 'acme');
+      const home = join(base, 'home');
+      mkdirSync(join(root, '.agents'), { recursive: true });
+      mkdirSync(join(home, '.config', 'team'), { recursive: true });
+      const yaml = `format: 1
+project: acme
+coordinator: lead
+operator: lead
+trust:
+  - ~/.config/team/lobby
+  - ${root}
+workspace:
+  mode: shared
+seats:
+  - role: builder
+    name: worker
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    launch: claude --model claude-opus-5-5
+  - role: coordinator
+    name: lead
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    launch: claude --model claude-opus-5-5
+  - role: owner
+    name: "${protectedName}"
+    human: true
+`;
+      writeFileSync(join(root, '.agents', 'team.yaml'), yaml);
+      writeFileSync(
+        join(root, '.agents', 'team.state.json'),
+        `${JSON.stringify({ format: 1, sessions: { acme: { seats: { lead: { stage: 'ready', pane: 'pane1' }, worker: { stage: 'ready', pane: 'pane2' } }, worktrees: {} } } }, null, 2)}\n`,
+      );
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root, env: gitEnv(), stdio: 'ignore' });
+      keyOf(home);
+
+      const io = testIo(root, LEAD);
+      const code = await runConfig(['set', `seats.${protectedName}.label`, 'hijacked'], io, { home, now: () => NOW });
+      expect(code, `seats.${protectedName}.label: stdout=${io.out} stderr=${io.err}`).toBe(1);
+      expect(io.err).toContain("only the owner edits the team's record");
+      expect(readFileSync(join(root, '.agents', 'team.yaml'), 'utf8')).toBe(yaml);
+    }
+  });
 });
