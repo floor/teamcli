@@ -3111,6 +3111,46 @@ export function inspectSeat(
     return { kind: 'busy', message: `${name}: --abandon never closes a pane the host lists under no name (${recorded?.pane ?? 'its pane'}); left as it is, nothing launched beside it (${own === undefined ? byHand : `team up --rebind ${name} names it, then run this again`})` };
   }
   if (unlisted && own === undefined) {
+    // Under lite, when the foreground process is proven to carry this seat's own recorded launch
+    // pid (`verdict === 'same'`) and no other seat/agent owns the pane, stop it via SIGTERM (no
+    // keys) and relaunch — still refusing human panes, working seats, unsent text, and non-lite.
+    if (liteMode && !declared.human && !abandon && proc !== null && recorded?.pane !== undefined) {
+      const pane = recorded.pane;
+      const otherSeat = Object.entries(records).find(([seatName, rec]) => seatName !== name && rec.pane === pane);
+      const otherAgent = agents.find((a) => a.pane === pane && a.name !== null && a.name !== name);
+      if (otherSeat === undefined && otherAgent === undefined) {
+        const liveCwd = sources.foregroundCwd?.(session, pane) ?? listing?.cwd ?? null;
+        const raw = sources.screenText(session, pane, declared.cli);
+        const screen = sources.screen(session, pane, declared.cli);
+        const composerKind = raw === undefined
+          ? undefined
+          : classifyComposer(declared.cli, raw.split('\n'), { cwd: liveCwd ?? undefined, home: sources.home }).kind;
+        if (listing?.status === 'working' || screen.kind === 'working') {
+          return { kind: 'busy', message: `${name} is working; left as it is` };
+        }
+        if (screen.kind === 'unsent' || composerKind === 'unsent') {
+          return { kind: 'busy', message: `${name} holds unsent text in its input box; left as it is` };
+        }
+        const agentRow: HerdrAgent = listing ?? {
+          pane,
+          workspace: recorded.workspace ?? '',
+          name: null,
+          agent: declared.cli,
+          status: 'unknown',
+          cwd: liveCwd ?? declared.cwd,
+        };
+        return {
+          kind: 'ok',
+          agent: agentRow,
+          where: 'unknown',
+          exitInBox: false,
+          atExitQuestion: false,
+          brokenScreen: false,
+          liteUnknownIdle: true,
+          proven: proc,
+        };
+      }
+    }
     return { kind: 'busy', message: `${name}: a process of its launch's pid is in front of ${recorded.pane}, and it is not proven its launch's there${listing === undefined ? ' (the host lists the pane as no agent)' : ''}; left as it is, nothing launched beside it (${byHand})` };
   }
   const agent = matched[0] ?? restored ?? own;
