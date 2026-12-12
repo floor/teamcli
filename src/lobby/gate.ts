@@ -1,10 +1,9 @@
+import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isLite } from '../lite.ts';
-import { teamConfigRecordPath } from '../registry/team-config-store.ts';
-import { teamIdOf } from '../registry/teams.ts';
 
 /** The machine-global lobby path for a given user home: `<home>/.config/team/lobby`. This is the
  *  lobby a team that sets neither `entity` nor `lobby` uses, the shape every team used before
@@ -222,8 +221,15 @@ function isOwnClaudeSettingsSymlink(
   }
   const projectDir = dirname(dirname(target));
   try {
+    let realProjectDir: string;
+    try {
+      realProjectDir = fs.realpath(projectDir);
+    } catch {
+      realProjectDir = resolve(projectDir);
+    }
+    const projectId = createHash('sha256').update(realProjectDir).digest('hex').slice(0, 12);
     const knownProject = existsSync(join(projectDir, '.agents', 'team.yaml'))
-      || existsSync(teamConfigRecordPath(home, teamIdOf(projectDir)));
+      || existsSync(join(home, '.config', 'team', 'team-config', `${projectId}.json`));
     return knownProject && !fs.lstat(target).isSymbolicLink();
   } catch {
     return false;
