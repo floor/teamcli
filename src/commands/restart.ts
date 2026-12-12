@@ -1408,7 +1408,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     return { kind: 'not-ready', message: problem.message };
   }
   const cwdProblem = derived !== null && !insideTrust(next.cwd, runTeam.trust, root, home)
-    ? seatCwdRefusal(next, recordedSession.worktrees, root)
+    ? seatCwdRefusal(next, recordedSession.worktrees, root, { home, env: out.env })
     : null;
   if (cwdProblem !== null) {
     return { kind: 'not-ready', message: cwdProblem };
@@ -2894,8 +2894,48 @@ function inspectSeat(
       && cliExitedInRecordedShell(recorded, sources.upLaunch.processInfo?.(session, recorded.pane, true),
         sources.upLaunch.processStartOf ?? processStartOf)))) {
     const deadShell = repairableLaunchShell(session, name, recorded, agents, sources, records, declared.cli === 'grok');
-    if (deadShell === undefined) return { kind: 'busy', message: `${name}: its recorded launch shell or a competing pane could not be proven safe; left as it is` };
-    return { kind: 'ok', agent: undefined, where: 'free', exitInBox: false, atExitQuestion: false, brokenScreen: false, deadShell };
+    if (deadShell !== undefined) {
+      return { kind: 'ok', agent: undefined, where: 'free', exitInBox: false, atExitQuestion: false, brokenScreen: false, deadShell };
+    }
+    // Under lite mode, when the pane is recorded for this non-human seat (never another seat's
+    // pane) and holds an agent TeamCLI launched in the recorded shell that restart cannot classify,
+    // stop it via SIGTERM (no keys), wait for the shell, and relaunch — still refusing working or
+    // unsent text.
+    if (liteMode && !declared.human) {
+      const otherSeatOwns = Object.entries(records).some(([seatName, rec]) => seatName !== name && rec.pane === recorded.pane);
+      const paneAgent = !otherSeatOwns
+        ? agents.find((a) => a.pane === recorded.pane && (a.name === name || a.name === null))
+        : undefined;
+      const paneProc = paneAgent !== undefined
+        ? (sources.upLaunch.processInfo?.(session, recorded.pane, true) ?? sources.processes?.(session, recorded.pane) ?? null)
+        : null;
+      const sameRecordedShell = paneProc !== null && paneProc.shell === recorded.pane_shell;
+      if (paneAgent !== undefined && sameRecordedShell) {
+        const liveCwd = sources.foregroundCwd?.(session, paneAgent.pane) ?? paneAgent.cwd ?? null;
+        const raw = sources.screenText(session, paneAgent.pane, declared.cli);
+        const screen = sources.screen(session, paneAgent.pane, declared.cli);
+        const composerKind = raw === undefined
+          ? undefined
+          : classifyComposer(declared.cli, raw.split('\n'), { cwd: liveCwd ?? undefined, home: sources.home }).kind;
+        if (paneAgent.status === 'working' || screen.kind === 'working') {
+          return { kind: 'busy', message: `${name} is working; left as it is` };
+        }
+        if (screen.kind === 'unsent' || composerKind === 'unsent') {
+          return { kind: 'busy', message: `${name} holds unsent text in its input box; left as it is` };
+        }
+        return {
+          kind: 'ok',
+          agent: paneAgent,
+          where: 'unknown',
+          exitInBox: false,
+          atExitQuestion: false,
+          brokenScreen: false,
+          liteUnknownIdle: true,
+          proven: paneProc,
+        };
+      }
+    }
+    return { kind: 'busy', message: `${name}: its recorded launch shell or a competing pane could not be proven safe; left as it is` };
   }
   const proc = recorded?.launched && recorded.pane && sources.upLaunch.processInfo
     ? sources.upLaunch.processInfo(session, recorded.pane)

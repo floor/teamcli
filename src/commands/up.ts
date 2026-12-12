@@ -4043,7 +4043,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       continue;
     }
     const tree = worktreeOf(recorded, seat.name);
-    const cwdRefusal = seatCwdRefusal(seat, recorded?.worktrees, root);
+    const cwdRefusal = seatCwdRefusal(seat, recorded?.worktrees, root, { home: sources.home, env: io.env });
     if (cwdRefusal !== null) {
       seats.push({
         ...planned,

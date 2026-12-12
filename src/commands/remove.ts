@@ -1288,7 +1288,7 @@ export async function stopRunning(input: {
         seat: seatName, cli, pane,
         workspace: seat.workspace,
         ...(input.binding?.by === 'conversation' ? { byConversation: true } : {}),
-        ...(input.unnamed === undefined ? {} : { proven: true }),
+        ...(input.unnamed === undefined && seat.proven === undefined ? {} : { proven: true }),
         conversation: input.conversation === undefined ? record?.agent_session : input.conversation ?? undefined,
       }, {
         agents: () => freshAgents(sources, sessionName),
