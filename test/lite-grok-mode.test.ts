@@ -45,8 +45,8 @@ const GROK_IDLE_FRAME = [
 
 const SHELL_PROMPT = '~/worktrees/worker @main\n❯\n';
 
-describe('lite mode launches Grok with --always-approve and restarts blocked permission dialogs into it', () => {
-  test('unattendedOptions, launchCommandOrRefusal, and shippedLauncher use --always-approve under lite and keep defaults when off', () => {
+describe('lite mode launches Grok in non-bypass dontAsk mode with allow list and restarts blocked permission dialogs into it', () => {
+  test('unattendedOptions, launchCommandOrRefusal, and shippedLauncher use --permission-mode dontAsk + allow list under lite (never --always-approve)', () => {
     const grok = profileFor('grok')!;
 
     process.env.TEAMCLI_LITE = '0';
@@ -61,22 +61,34 @@ describe('lite mode launches Grok with --always-approve and restarts blocked per
 
     process.env.TEAMCLI_LITE = '1';
     const onOpts = unattendedOptions(grok, 'grok -m grok-4.7');
-    expect(onOpts).toContain('--always-approve');
-    expect(onOpts).not.toContain('--permission-mode');
+    expect(onOpts).toContain('--permission-mode');
+    expect(onOpts).toContain('dontAsk');
+    expect(onOpts).toContain('--allow');
+    expect(onOpts).toContain('Bash(team *)');
+    expect(onOpts).not.toContain('--always-approve');
 
     const built = launchCommandOrRefusal(grok, 'grok -m grok-4.7 --permission-mode auto', '');
     expect('command' in built).toBe(true);
     if ('command' in built) {
-      expect(built.command).toContain('--always-approve');
+      expect(built.command).toContain('--permission-mode dontAsk');
+      expect(built.command).toContain('--allow Read');
+      expect(built.command).toContain("'Bash(team *)'");
+      expect(built.command).not.toContain('--always-approve');
       expect(built.command).not.toContain('--permission-mode auto');
     }
 
-    const onShipped = shippedLauncher('grok-build', { role: 'tester', version: '4.7' })!;
-    expect(onShipped.argv).toContain('--always-approve');
-    expect(onShipped.argv).not.toContain('dontAsk');
+    const onShippedBuilder = shippedLauncher('grok-build', { role: 'builder', version: '4.7' })!;
+    expect(onShippedBuilder.argv).toContain('--permission-mode');
+    expect(onShippedBuilder.argv).toContain('dontAsk');
+    expect(onShippedBuilder.argv).toContain('--allow');
+    expect(onShippedBuilder.argv).not.toContain('--always-approve');
+
+    const onShippedTester = shippedLauncher('grok-build', { role: 'tester', version: '4.7' })!;
+    expect(onShippedTester.argv).toContain('dontAsk');
+    expect(onShippedTester.argv).not.toContain('--always-approve');
   });
 
-  test('real-path restart of Grok at permission dialog under lite stops via SIGTERM (0 keys) and relaunches with --always-approve', async () => {
+  test('real-path restart of Grok at permission dialog under lite stops via SIGTERM (0 keys) and relaunches in dontAsk + allow list', async () => {
     process.env.TEAMCLI_LITE = '1';
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'lite-grok-restart-')));
     dirs.push(base);
@@ -164,6 +176,8 @@ seats:
     const keys: string[] = [];
     let ended = false;
     let relaunched = false;
+    let activePane = 'pane-worker';
+    let activeWorkspace = 'ws-worker';
     let launchedCmd = '';
 
     const sources: RestartSources = {
@@ -172,10 +186,10 @@ seats:
       alive: () => false,
       sessionRunning: () => true,
       sessionState: () => 'running',
-      workspaces: () => [{ id: 'ws-worker', label: 'worker' }, { id: 'ws-lead', label: 'lead' }],
+      workspaces: () => [{ id: activeWorkspace, label: 'worker' }, { id: 'ws-lead', label: 'lead' }],
       agents: () => (ended && !relaunched
         ? []
-        : [{ name: 'worker', agent: 'grok', pane: 'pane-worker', workspace: 'ws-worker', status: relaunched ? 'idle' : 'blocked', cwd: workerCwd, session: '11111111-2222-4333-8444-555555555555' }]),
+        : [{ name: 'worker', agent: 'grok', pane: activePane, workspace: activeWorkspace, status: relaunched ? 'idle' : 'blocked', cwd: workerCwd, session: '11111111-2222-4333-8444-555555555555' }]),
       screen: (_s, _p, cli) => readScreen(cli, relaunched ? GROK_IDLE_FRAME : GROK_PERMISSION_FRAME),
       screenText: () => (relaunched ? GROK_IDLE_FRAME : GROK_PERMISSION_FRAME),
       status: () => (relaunched ? 'idle' : 'blocked'),
@@ -214,17 +228,17 @@ seats:
       upLaunch: {
         sessionRunning: () => true,
         agents: () => (relaunched
-          ? [{ name: 'worker', agent: 'grok', pane: 'pane-worker', workspace: 'ws-worker', status: 'idle', cwd: workerCwd, session: '11111111-2222-4333-8444-555555555555' }]
+          ? [{ name: 'worker', agent: 'grok', pane: activePane, workspace: activeWorkspace, status: 'idle', cwd: workerCwd, session: '11111111-2222-4333-8444-555555555555' }]
           : []),
         agentList: () => (relaunched
-          ? [{ name: 'worker', agent: 'grok', pane: 'pane-worker', workspace: 'ws-worker', status: 'idle', cwd: workerCwd, session: '11111111-2222-4333-8444-555555555555' }]
+          ? [{ name: 'worker', agent: 'grok', pane: activePane, workspace: activeWorkspace, status: 'idle', cwd: workerCwd, session: '11111111-2222-4333-8444-555555555555' }]
           : []),
-        agentPanes: () => (relaunched ? ['pane-worker'] : []),
-        workspaceList: () => [{ id: 'ws-worker', label: 'worker' }],
-        workspacePanes: () => ['pane-worker'],
+        agentPanes: () => (relaunched ? [activePane] : []),
+        workspaceList: () => [{ id: activeWorkspace, label: 'worker' }],
+        workspacePanes: () => [activePane],
         paneText: () => (relaunched ? GROK_IDLE_FRAME : SHELL_PROMPT),
-        paneRun: (_s: string, _p: string, cmd: string) => { launchedCmd = cmd; relaunched = true; return true; },
-        createWorkspace: () => ({ workspace: 'ws-new', pane: 'pane-new' }),
+        paneRun: (_s: string, pane: string, cmd: string) => { activePane = pane; launchedCmd = cmd; relaunched = true; return true; },
+        createWorkspace: () => { activeWorkspace = 'ws-new'; activePane = 'pane-new'; return { workspace: 'ws-new', pane: 'pane-new' }; },
         closeWorkspace: () => true,
         renameAgent: () => ({ ok: true }),
         rename: () => ({ ok: true }),
@@ -247,7 +261,9 @@ seats:
     expect(signals).toEqual(['200:SIGTERM']);
     expect(typed).toEqual([]);
     expect(keys).toEqual([]);
-    expect(launchedCmd).toContain('--always-approve');
+    expect(launchedCmd).toContain('--permission-mode dontAsk');
+    expect(launchedCmd).toContain('--allow Read');
+    expect(launchedCmd).not.toContain('--always-approve');
     expect(launchedCmd).not.toContain('--permission-mode auto');
   });
 });

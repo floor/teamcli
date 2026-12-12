@@ -2542,9 +2542,12 @@ export async function executePlan(
         // inbox the launch registered, or nothing. Written even when the launch path had no
         // created workspace to record it with. Also refresh the pane's current shell pid so a
         // seat left at `launched` never keeps a stale shell pid from an older pane.
-        const launchedShell = host.processInfo?.(session, here.pane, true)?.shell ?? null;
-        const launchedShellStart = launchedShell === null ? null : (host.processStartOf ?? processStartOf)(launchedShell);
-        if (launchedShell !== null) keepShell(op.seat, launchedShell, launchedShellStart);
+        const knownShell = launchShells.get(op.seat);
+        const launchedShell = knownShell?.shell ?? host.processInfo?.(session, here.pane, true)?.shell ?? null;
+        const launchedShellStart = knownShell !== undefined
+          ? knownShell.born
+          : (launchedShell === null ? null : (host.processStartOf ?? processStartOf)(launchedShell));
+        if (knownShell === undefined && launchedShell !== null) keepShell(op.seat, launchedShell, launchedShellStart);
         if (op.watcher || launchedShell !== null) {
           recordSeat(op.seat, {
             stage: 'launched',

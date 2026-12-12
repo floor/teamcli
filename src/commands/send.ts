@@ -1637,13 +1637,13 @@ function snapshotSendIo(io: Io): Io {
 }
 
 export async function runSend(argv: string[], rawIo: Io, rawHost: SendHost): Promise<number> {
-  const talkyResult = await maybeRouteSendViaTalky(argv, rawIo, rawHost.home);
-  if (talkyResult !== null) return talkyResult;
   const snapshotId = beginHerdrSnapshot();
   const io = snapshotSendIo(rawIo);
   const host = snapshotSendHost(rawHost);
   enterRunMemo();
   try {
+    const talkyResult = await maybeRouteSendViaTalky(argv, rawIo, rawHost.home);
+    if (talkyResult !== null) return talkyResult;
     // A seat its sandbox confines cannot write the recipient's drop or lock: its outbox carries
     // the send to the team's watch, which runs this same command as that seat. The placement is
     // the snapshot's own, so the send's gate reads the same one.

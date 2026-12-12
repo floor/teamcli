@@ -895,6 +895,18 @@
       "type": "boolean",
       "$comment": "whether this team runs in lite mode (security-layer enforcement points pass with reason \"lite\")"
     },
+    "carrier": {
+      "type": "string",
+      "enum": [
+        "talkyai",
+        "legacy"
+      ],
+      "$comment": "messaging carrier for this team (\"talkyai\" or \"legacy\")"
+    },
+    "confinement": {
+      "type": "boolean",
+      "$comment": "whether this team enables per-CLI worktree confinement settings at launch (active under lite mode)"
+    },
     "messaging": {
       "type": "object",
       "additionalProperties": false,

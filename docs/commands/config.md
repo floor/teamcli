@@ -74,12 +74,12 @@ team config get seats.reviewer
 The same pair can be read with `team config set --from changes.yaml`, optionally with
 `--dry-run`. Use dotted paths or a nested map of seat names:
 
-```yaml
+```text
 seats.reviewer.version: "6"
 seats.reviewer.display: GPT Astra 6
 ```
 
-```yaml
+```text
 seats:
   reviewer:
     version: "6"

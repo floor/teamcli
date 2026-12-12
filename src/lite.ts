@@ -4,8 +4,8 @@
 // owner page, owner-approval gates, trust levels, first-run admission, policy engine refusals,
 // and signature verify refusals) returns "allowed" with reason "lite", and logs one line per
 // process. Credential-store rules and root/cleanup guards are never touched. Vendor CLI launch
-// flags are adjusted only for Grok always-approve under lite and when the confinement switch
-// is also enabled (worktree confinement flags).
+// flags are adjusted only for Grok non-bypass dontAsk + allow list under lite and when the
+// confinement switch is also enabled (worktree confinement flags).
 //
 // Precedence (highest wins):
 //   1. Environment `TEAMCLI_LITE`: `1` / `true` => ON; `0` / `false` => OFF (explicit override).

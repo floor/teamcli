@@ -544,7 +544,7 @@ describe('an unprovable line proves no word, and every reader reads it as 0.5.10
     const quoted = { ...seat, launch: '/bin/sh -c "claude \'$SYNTHETIC_TAIL\' \'--model\' \'gpt-5.5\'"' } as Seat;
     expect(readBackOf(quoted, box)).toEqual({
       kind: 'mismatch',
-      expected: 'synthetic-model',
+      expected: 'synthetic-model 1.0',
       shown: 'gpt-5.5',
     });
   });
