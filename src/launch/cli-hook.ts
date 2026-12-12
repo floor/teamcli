@@ -24,6 +24,7 @@ import { guardHookProblem, guardProblemWords } from './guard-check.ts';
 import { logLine } from '../log.ts';
 import { ANTHROPIC_ENDPOINT, PROVIDER_SWITCHES, claudeRouteEnv, routedSettingsText } from '../settings/claude-auth.ts';
 import { claudeProviderEnv, shippedClaudeSettings } from '../launchers/shipped.ts';
+import { CLAUDE_TEAM_ALLOW } from './confinement.ts';
 import { isLite } from '../lite.ts';
 import { launchAccountFor } from '../launchers/accounts.ts';
 import { claudeDesktopDeny, claudeDesktopSettings } from './desktop-control.ts';
@@ -850,7 +851,7 @@ function writeCliHooks(
     const claude = byName.get(seat)?.cli === 'claude-code';
     const deny = claude ? claudeDesktopDeny(byName.get(seat)?.desktopControl) : [];
     const denied = withDeny(shipped, deny);
-    const withLiteAllow = claude && lite ? withAllow(denied, LITE_CLAUDE_TEAM_ALLOW) : denied;
+    const withLiteAllow = claude && lite ? withAllow(denied, CLAUDE_TEAM_ALLOW) : denied;
     const declaration = byName.get(seat);
     const account = guard !== undefined && declaration?.launcher === 'claude-code'
       && declaration.vendor !== undefined && declaration.vendor !== 'anthropic'
@@ -868,14 +869,6 @@ function writeCliHooks(
   }
   return landed;
 }
-
-const LITE_CLAUDE_TEAM_ALLOW = [
-  'Bash(team reply *)',
-  'Bash(team ack *)',
-  'Bash(team drops *)',
-  'Bash(team drops)',
-  'Bash(team send *)',
-] as const;
 
 /** The shipped settings with `allow` added to their `permissions.allow`, or the allow alone when
  *  there are none; undefined when there is nothing to add. */
