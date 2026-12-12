@@ -443,7 +443,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
           import('../commands/down.ts'),
         ]);
         const removeSources = sources.remove ?? {
-          ...downSources(),
+          ...downSources,
           foreground: paneForeground,
           home,
           ...(sources.now !== undefined ? { now: sources.now } : {}),

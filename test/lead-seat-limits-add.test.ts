@@ -96,7 +96,6 @@ seats:
       { id: 'w2', label: 'worker' },
     ],
     machine: () => ({ loadPerCore: 1, memoryFree: 50, diskFree: 200e9, swapTotal: 9e9, swapFree: 8e9, swapUsed: 1e9 }),
-    git: { branchExists: () => false },
     doctor: {
       version: () => '2.1.288',
       onPath: () => true,
@@ -106,6 +105,7 @@ seats:
       now: () => NOW,
       home,
     },
+    launch: {} as AddSources['launch'],
   };
   return { root, home, sources };
 }
