@@ -3,6 +3,7 @@ import { mkdirSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { callerOf, callerVerdict, isOwner, standingOf } from '../caller.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { TEAM_FILE, findRoot } from '../file/load.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
 import { readTeamConfig } from '../file/team-config.ts';
@@ -43,7 +44,9 @@ export function runConfigExport(io: Io, apply: boolean, home = homedir(), env = 
         throw new Error('there is no readable authoritative registry record for this checkout');
       }
       const caller = callerOf(io, loaded.team.session);
-      if (!isOwner(caller) && !(caller.kind === 'seat' && !caller.confined && isLeadSeat(loaded.team, caller.name)
+      const exportLite = isLite({ home, root, env: io.env, team: loaded.team });
+      if (exportLite) noteLiteOnce({ home, root, env: io.env, team: loaded.team }, io);
+      if (!isOwner(caller) && !exportLite && !(caller.kind === 'seat' && !caller.confined && isLeadSeat(loaded.team, caller.name)
         && callerVerdict(caller, caller.name, standingOf(dir, loaded.team.session, caller)).kind === 'ok')) {
         throw new Error('only the owner or a placed lead of this team exports its configuration');
       }

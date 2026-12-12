@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { callerOf, callerVerdict, isOwner, judgeCallerIn, standingOf, type Caller } from '../caller.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { charterGate } from '../charter/check.ts';
 import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
 import { leadsAuthorityOf } from '../leads-authority.ts';
@@ -177,6 +178,10 @@ async function seatEditActor(
     return { caller: callerOf(io), rule: `general-grant:${generalGrant.grantId}`, client: generalGrant.clientId };
   }
   if (io.general !== undefined) return null;
+  if (isLite({ home, root, env: io.env, team })) {
+    noteLiteOnce({ home, root, env: io.env, team }, io);
+    return { caller: callerOf(io), rule: 'lite' };
+  }
   const caller = callerOf(io);
   if (isOwner(caller)) return { caller, rule: 'owner-only' };
   const dir = join(root, '.agents');
@@ -224,16 +229,21 @@ export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io,
   const checked = validateTeamFile(text, { home, root });
   if (!checked.ok) return refused('the team record does not validate');
   const team = checked.team;
+  const lite = isLite({ home, root, env: io.env, team });
+  if (lite) noteLiteOnce({ home, root, env: io.env, team }, io);
   const actor = await seatEditActor(io, team, root, home, target.binding, input.kind, sources.now?.() ?? new Date(), target.generalGrant);
   if (actor === null) return refused(`only this team’s lead, its owner, or the entity's main orchestrator sets seat ${input.kind}`);
   const gate = charterGate(home, { operation: 'config', cwd: root, path: file }, sources.ownerSeatStore);
-  if (gate.kind === 'block' && !isOwner(actor.caller)) return refused(gate.message);
+  if (gate.kind === 'block' && !isOwner(actor.caller) && !lite) return refused(gate.message);
   const chain = () => loadAndResolvePolicyChain({ home, team, teamRoot: root, projectId: target.binding?.projectId ?? null }, { now: sources.now?.() ?? new Date(), upToLevel: 'team' });
-  const isOwnerActor = isOwner(actor.caller);
-  const effortProblem = (policy: ReturnType<typeof chain>, seat: Seat, level: string) => seatEffortPolicyProblem(policy, seat, level, isOwnerActor);
+  const isOwnerActor = isOwner(actor.caller) || lite;
+  const effortProblem = (policy: ReturnType<typeof chain>, seat: Seat, level: string) =>
+    lite ? (effortRank(level) < 0 ? 'the value must be a known effort level' : null) : seatEffortPolicyProblem(policy, seat, level, isOwnerActor);
   const modelProblem = (policy: ReturnType<typeof chain>, seat: Seat, model: ModelChange): string | null => {
-    const decision = checkSeatModelPolicy(model.model, model.id, seat, policy);
-    if (!decision.ok) return decision.refusal.why;
+    if (!lite) {
+      const decision = checkSeatModelPolicy(model.model, model.id, seat, policy);
+      if (!decision.ok) return decision.refusal.why;
+    }
     return model.effort === undefined ? null : effortProblem(policy, seat, model.effort);
   };
   const policy = chain();
