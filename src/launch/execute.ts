@@ -1211,8 +1211,10 @@ export async function executePlan(
    *  alone, the same one at the same birth, at a proven empty prompt with the process read after it. */
   const shellTakesNoLine = (seat: string, pane: string): string | null => {
     const kept = launchShells.get(seat);
+    let latestProcesses: ReturnType<NonNullable<typeof host.processInfo>> = null;
     const own = (): string | null => {
       const now = host.processInfo?.(session, pane) ?? null;
+      latestProcesses = now;
       if (now === null) return 'could not be read';
       if (!paneHoldsOnlyShell(now)) return 'has a process in front of it';
       if (kept !== undefined && now.shell !== kept.shell) return 'is not the shell its CLI exited to';
@@ -1225,7 +1227,7 @@ export async function executePlan(
     const before = own();
     if (before !== null) return before;
     const frame = host.paneText?.(session, pane) ?? null;
-    if (!bareShellEmptyPrompt(frame, undefined, host.paneCwd?.(session, pane) ?? null)) {
+    if (!bareShellEmptyPrompt(frame, undefined, host.paneCwd?.(session, pane) ?? null, undefined, latestProcesses)) {
       const marker = frame === null ? null : matchedAgentMarker(frame);
       return marker !== null ? `shows an agent screen (matched ${marker}), not a shell prompt` : 'is not at a proven empty prompt';
     }

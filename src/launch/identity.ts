@@ -50,9 +50,21 @@ export function paneHoldsShell(pane: PaneProcesses | null | undefined): boolean 
  *  a program is started in it and after the program is gone: no CLI, and no helper beside it.
  *  It is stricter than `paneHoldsShell`, which a foreground of `[shell, cli]` also satisfies —
  *  a pane that lists its shell *and* a process beside it is not one to launch into or close. */
+const SHELL_PROCESS_NAMES = new Set(['zsh', 'bash', 'sh', 'fish', 'dash', 'ash', 'ksh', 'tcsh', 'csh']);
+
+/** Whether a process comm/name (never arguments or environment) names an interactive shell. */
+export function isShellProcessName(name: string): boolean {
+  const base = (name.includes('/') ? name.slice(name.lastIndexOf('/') + 1) : name).replace(/^-+/, '').toLowerCase();
+  return SHELL_PROCESS_NAMES.has(base);
+}
+
 export function paneHoldsOnlyShell(pane: PaneProcesses | null | undefined): boolean {
   if (!pane || pane.foreground.length === 0) return false;
-  return pane.foreground.every((pid) => pid === pane.shell);
+  if (!pane.foreground.every((pid) => pid === pane.shell)) return false;
+  if (pane.foregroundNames !== undefined && pane.foregroundNames.length > 0) {
+    return pane.foregroundNames.every((name) => isShellProcessName(name));
+  }
+  return true;
 }
 
 /** The pane still runs the very shell this seat's launch recorded, at its recorded birth, with

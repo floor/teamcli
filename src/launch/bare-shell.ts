@@ -13,6 +13,8 @@
 // the home, then `$` (`#` for root), alone on the last line. It is proven only where the caller
 // reads that folder. Typed text after either is not its shape.
 import { homedir, hostname, userInfo } from 'node:os';
+import type { PaneProcesses } from '../herdr.ts';
+import { isShellProcessName, paneHoldsOnlyShell } from './identity.ts';
 import { plainText } from './plain.ts';
 
 /** The primary prompt glyphs. `>` is the shell's continuation prompt and is never one. */
@@ -26,8 +28,15 @@ const AGENT_LINE_RULES: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   { label: 'model-banner', pattern: /\b(?:Claude\s+(?:Opus|Sonnet|Haiku)|GPT-\d|DeepSeek(?:[\s-](?:V\d|R\d|Chat|Reasoner|Coder))|Gemini\s+\w|Kimi\s+K\d|Grok\s+\d)\b/iu },
 ];
 
+/** A shell folder header line (`~/...`, `/...`, or `user@host:~/...$`) — never an agent model banner. */
+function isShellFolderLine(line: string): boolean {
+  return /^(?:~(?:\/|$)|\/|[^\s@]+@[^\s:]+:(?:~|\/))/u.test(line);
+}
+
 function matchLineMarker(line: string): string | null {
+  const folderLine = isShellFolderLine(line);
   for (const rule of AGENT_LINE_RULES) {
+    if (rule.label === 'model-banner' && folderLine) continue;
     const m = line.match(rule.pattern);
     if (m !== null) {
       return rule.label === 'box-rule' || rule.label === 'box-corner'
@@ -56,10 +65,28 @@ export function screenShowsAgentMarker(text: string | null | undefined): boolean
   return matchedAgentMarker(text) !== null;
 }
 
-export function bareShellEmptyPrompt(text: string | null | undefined, host: string = hostname(), cwd: string | null = null, user: { name: string; home: string } = { name: userInfo().username, home: homedir() }): boolean {
+/** When herdr's foreground process name proves the pane runs a shell (not an agent CLI),
+ *  identify the bare shell by that process name rather than restricting to a fixed prompt glyph,
+ *  while still refusing any typed command text after the prompt or any agent UI frame/footer. */
+function hasProvenShellProcess(pane: PaneProcesses | null | undefined): boolean {
+  return pane !== null && pane !== undefined
+    && paneHoldsOnlyShell(pane)
+    && pane.foregroundNames !== undefined
+    && pane.foregroundNames.length > 0
+    && pane.foregroundNames.every((name) => isShellProcessName(name));
+}
+
+export function bareShellEmptyPrompt(
+  text: string | null | undefined,
+  host: string = hostname(),
+  cwd: string | null = null,
+  user: { name: string; home: string } = { name: userInfo().username, home: homedir() },
+  pane?: PaneProcesses | null,
+): boolean {
   if (typeof text !== 'string' || text === '') return false;
   const lines = plainText(text).split('\n').map((line) => line.replace(/\s+$/u, '')).filter((line) => line.trim() !== '');
   const last = lines[lines.length - 1];
+  if (last === undefined) return false;
   const short = host.split('.')[0] ?? '';
   if (short !== '' && (last === `${short}%` || last === `${short}#`)) return true;
   if (short !== '' && cwd !== null && cwd.startsWith('/') && user.name !== '') {
@@ -73,8 +100,14 @@ export function bareShellEmptyPrompt(text: string | null | undefined, host: stri
   // are the terminal's, never typed text; anything after the glyph still is.
   const prompt = lines[lines.length - 1]!.replace(/^\s+/u, '');
   const folder = lines[lines.length - 2]!;
-  if (!PRIMARY.has(prompt)) return false;
   if (matchLineMarker(folder) !== null) return false;
-  // The line above names the folder the shell stands in.
-  return /^(~|\/)/u.test(folder);
+  if (PRIMARY.has(prompt) && /^(~|\/)/u.test(folder)) return true;
+  // Foreground process name proves a shell (e.g. zsh/bash, never claude): accept any single
+  // non-alphanumeric prompt glyph (e.g. ➜, λ, ❯) above a folder line when no agent frame/footer
+  // is present and no command text was typed after the prompt.
+  if (hasProvenShellProcess(pane) && matchedAgentMarker(text) === null && /^(~|\/)/u.test(folder)) {
+    const glyphs = [...prompt];
+    if (glyphs.length === 1 && !/[A-Za-z0-9>]/u.test(prompt)) return true;
+  }
+  return false;
 }
