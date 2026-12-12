@@ -912,25 +912,30 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
       const liveCwd = listed?.cwd ?? (sources.foregroundCwd ? sources.foregroundCwd(session, paneForScreen) : null) ?? recordedSeat?.start_cwd ?? undefined;
       return readScreen(declared.cli, raw, { cwd: liveCwd ?? undefined, home: sources.home }).kind === 'resume picker';
     })();
-    const freshFromResumePicker = atResumePicker && dev.on && !abandon && !fresh;
+    const liteRestart = isLite({ home, root, env: out.env, team });
+    const freshFromResumePicker = atResumePicker && (dev.on || liteRestart) && !abandon && !fresh;
+    const carried = resumeCarry(declared.cli, resumeCandidate.launch, resumeCandidate.id);
     // The recorded launcher's own selection, read before anything is stopped. `--fresh` (and a
-    // dev-mode fresh restart off a session-not-found resume picker) clears a resume this version
+    // dev-mode or lite fresh restart off a session-not-found resume picker, or a lite restart
+    // whose pinned resume does not match the recorded conversation) clears a resume this version
     // can strip from the agent record's launch line, and clears the pinned conversation with it,
     // in one write. `--abandon` does not rewrite that line. A resume this version cannot strip is
     // still refused: nothing pretends the line it would run is fresh.
     const pinned = namedResumeTarget(declared.cli, resumeCandidate.launch) !== null;
-    if (pinned && (fresh || freshFromResumePicker)) {
+    if (pinned && (fresh || freshFromResumePicker || (liteRestart && !abandon && carried.kind !== 'line'))) {
       const stripped = withoutResume(declared.cli, resumeCandidate.launch);
       const agentId = ownSession.kind === 'bound'
         ? ownSession.recorded.agentId
         : boundSession.kind === 'bound'
           ? boundSession.recorded.agentId
           : '';
-      if (stripped !== null && agentId !== '') {
-        clearPin = () => {
-          updateAgent(home, agentId, { launch: stripped, reach: { agent_session: null } });
-          logLine(dir, 'restart', describeCaller(caller), `${name}: cleared the pinned conversation from its agent record`, sources.now());
-        };
+      if (stripped !== null) {
+        if (agentId !== '') {
+          clearPin = () => {
+            updateAgent(home, agentId, { launch: stripped, reach: { agent_session: null } });
+            logLine(dir, 'restart', describeCaller(caller), `${name}: cleared the pinned conversation from its agent record`, sources.now());
+          };
+        }
         clearedLaunch = stripped;
       }
     }
@@ -948,12 +953,11 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
       // copies of the seat's history beside each other. The restart proceeds fresh.
       noResume('its live agent session is not the recorded one');
     } else {
-      const carried = resumeCarry(declared.cli, resumeCandidate.launch, resumeCandidate.id);
       if (atResumePicker && !abandon && !fresh) {
         // The CLI itself rejected the recorded session id ("No session found" resume picker),
-        // so that conversation is not resumable: in dev mode start fresh without --abandon;
-        // with dev mode off refuse cleanly rather than silently dropping the conversation.
-        if (dev.on) {
+        // so that conversation is not resumable: in dev mode or lite start fresh without
+        // --abandon; otherwise refuse cleanly rather than silently dropping the conversation.
+        if (dev.on || liteRestart) {
           resumeNote = 'fresh: conversation not resumable';
         } else {
           return notReadyRefused(
@@ -968,16 +972,20 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
         if (!abandon && !fresh) resume = resumeCandidate.id;
         else resumeNote = abandon ? 'abandoned by the caller' : 'started fresh by the caller';
       } else if (pinned && !(fresh && clearedLaunch !== undefined)) {
-        // The recorded launcher names another conversation, or resumes without naming one:
-        // stopping the seat and running that line would resume something nothing proved. Nothing
-        // is stopped, and the fresh start is not the caller's `--abandon` either: that line would
-        // run the same selection. `--fresh` is past this once the pin was stripped above: that
-        // write cleared the selection, and the launch runs the stripped line.
-        return notReadyRefused(
-          out,
-          json,
-          `${name}: its recorded launcher does not select the recorded conversation; left as it is (its launch line names a conversation of its own: clear that selection from its launch line for a fresh start)`,
-        );
+        if (liteRestart && !abandon && clearedLaunch !== undefined) {
+          resumeNote = 'fresh: conversation not resumable';
+        } else {
+          // The recorded launcher names another conversation, or resumes without naming one:
+          // stopping the seat and running that line would resume something nothing proved. Nothing
+          // is stopped, and the fresh start is not the caller's `--abandon` either: that line would
+          // run the same selection. `--fresh` is past this once the pin was stripped above: that
+          // write cleared the selection, and the launch runs the stripped line.
+          return notReadyRefused(
+            out,
+            json,
+            `${name}: its recorded launcher does not select the recorded conversation; left as it is (its launch line names a conversation of its own: clear that selection from its launch line for a fresh start)`,
+          );
+        }
       } else if (abandon || fresh) {
         // The caller's fresh start: the id the records bind is not put on the line. A `--fresh`
         // whose pin was stripped starts from that line. Otherwise the line names no conversation
@@ -1593,6 +1601,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     root,
     session,
     sessionRunning: true,
+    ...(input.dev.on || liteMode ? { freshUnresumable: true } : {}),
     seats: [dry ? planSeat : { ...planSeat }],
     startFolders: placedStartFolders(team.seats, recordedSession),
     watchAlive: true,
@@ -2239,6 +2248,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       root,
       session,
       sessionRunning: true,
+      ...(input.dev.on || liteMode ? { freshUnresumable: true } : {}),
       seats: [planSeat],
       startFolders: placedStartFolders(team.seats, recordedSession),
       watchAlive: true,
