@@ -2546,20 +2546,23 @@ export function readBackOf(seat: Seat, screen: string | undefined): ReadBack {
   const banner = bannerModel(screen);
   if (banner !== null) {
     const fromLaunch = launchModelId(seat.cli, seat.launch);
-    const expected = fromLaunch ?? seat.model;
+    const declaredName = seat.version && !seat.model.toLowerCase().includes(seat.version.toLowerCase())
+      ? `${seat.model} ${seat.version}`
+      : seat.model;
+    const expected = fromLaunch ?? declaredName;
     const wanted = modelIdWords(expected);
     const got = modelIdWords(banner);
     const exactSame = wanted.length === got.length && wanted.every((word) => got.includes(word));
-    // When the launch carries no explicit model id, a banner id like `k3-256k` may carry a
-    // trailing context-window suffix (`-256k`, `-1m`) and omit the leading vendor family (`Kimi`).
-    const bannerBase = banner.replace(/-[0-9]+[km]$/i, '');
-    const gotBase = modelIdWords(bannerBase);
-    const suffixSame = fromLaunch === null
-      && gotBase.length >= 1
+    // A banner or launch model id like `k3-256k` may carry a trailing context-window suffix
+    // (`-256k`, `-1m`) and omit a leading vendor family (`kimi-k3` vs `k3-256k`, or `Kimi K3` vs `k3-256k`).
+    const wantedBase = modelIdWords(expected.replace(/-[0-9]+[km]$/i, ''));
+    const gotBase = modelIdWords(banner.replace(/-[0-9]+[km]$/i, ''));
+    const baseSame = wantedBase.length === gotBase.length && wantedBase.every((word) => gotBase.includes(word));
+    const suffixSame = gotBase.length >= 1
       && gotBase.some((word) => /[0-9]/.test(word))
-      && gotBase.length <= wanted.length
-      && gotBase.every((word, idx) => wanted[wanted.length - gotBase.length + idx] === word);
-    return exactSame || suffixSame ? { kind: 'match', model: banner } : { kind: 'mismatch', expected, shown: banner };
+      && gotBase.length <= wantedBase.length
+      && gotBase.every((word, idx) => wantedBase[wantedBase.length - gotBase.length + idx] === word);
+    return exactSame || baseSame || suffixSame ? { kind: 'match', model: banner } : { kind: 'mismatch', expected, shown: banner };
   }
   return { kind: 'unread' };
 }
