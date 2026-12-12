@@ -44,6 +44,18 @@ import { entitiesPath } from '../entities.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { machineSettingsPath } from '../settings/declared.ts';
 import { publishRecordRead } from '../send/read-receipt.ts';
+import {
+  createTalkyCarrier,
+  defaultTalkySocket,
+  talkySeatAddress,
+  tryTalkyCarrierAck,
+  tryTalkyCarrierDrops,
+} from '../send/talky-carrier.ts';
+import {
+  bearerTokenForSeat,
+  isTalkyCarrierEnvEnabled,
+  seatEpochOf,
+} from '../send/talky-route.ts';
 
 import { alreadyReadSentence, DELIVERY_LEVEL, readSealedRecord, recordAuthOfSealed, recordStampAt, settledReadOf, stampedSettled } from '../send/record.ts';
 import { attributedBody, copySenderOf, renderedIdentity } from '../send/sender-claim.ts';
@@ -198,6 +210,8 @@ type Serving = {
   /** This server's listener incarnation (`<pid>@<marker ts>`), when it serves the channel: the
    *  key its offers are pushed under and its token-ack log is filed by (src/comms/offer.ts). */
   listenerKey?: string;
+  /** Caller environment for feature-gated carrier routing (defaults to `process.env`). */
+  env?: Record<string, string | undefined>;
 };
 
 /** Whether two roots are the same folder once links are resolved, as the inbox checks do. */
@@ -1135,6 +1149,96 @@ function ackTool(args: unknown, serving: Serving): unknown {
   return toolText(JSON.stringify({ acknowledged: id, written: outcome.kind === 'published' }));
 }
 
+async function callToolTalky(name: string, args: unknown, serving: Serving): Promise<unknown> {
+  const env = serving.env ?? process.env;
+  const sockPath = defaultTalkySocket(serving.home, env);
+  const addr = talkySeatAddress(serving.seat, serving.project);
+  const epoch = seatEpochOf(serving.root, serving.session, serving.seat);
+  const bearerToken = bearerTokenForSeat(serving.root, serving.session, serving.seat, env);
+
+  if (name === 'inbox_check') {
+    const res = await tryTalkyCarrierDrops({
+      sockPath,
+      carrierRequired: true,
+      seat: addr,
+      epoch,
+      ...(bearerToken === undefined ? {} : { bearerToken }),
+    });
+    if (res.kind !== 'unread') {
+      return toolError(res.kind === 'refused' ? res.why : res.reason);
+    }
+    const unread = res.messages.map((m) => ({
+      id: m.messageId,
+      from: m.from,
+      ts: m.sentAt,
+      bytes: Buffer.byteLength(m.text, 'utf8'),
+      sender_attribution: 'unverified_claim',
+      ...(m.proven === undefined ? {} : { proven: m.proven }),
+      seq: m.seq,
+    }));
+    return toolText(JSON.stringify({ unread }));
+  }
+
+  if (name === 'inbox_read') {
+    const id = typeof args === 'object' && args !== null ? (args as Record<string, unknown>).id : undefined;
+    if (typeof id !== 'string') return toolError('inbox_read needs a string id');
+    const res = await tryTalkyCarrierDrops({
+      sockPath,
+      carrierRequired: true,
+      seat: addr,
+      epoch,
+      ...(bearerToken === undefined ? {} : { bearerToken }),
+    });
+    if (res.kind !== 'unread') {
+      return toolError(res.kind === 'refused' ? res.why : res.reason);
+    }
+    const match = res.messages.find((m) => m.messageId === id || m.messageId.startsWith(id));
+    if (match === undefined) {
+      const carrier = createTalkyCarrier(sockPath);
+      const hist = await carrier.history(addr, epoch, bearerToken);
+      if (hist.ok && hist.messages.some((m) => m.messageId === id || m.messageId.startsWith(id))) {
+        return toolText(`${id}: already read`);
+      }
+      return toolError(`${id}: message not found on talky hub`);
+    }
+    const acked = await tryTalkyCarrierAck({
+      sockPath,
+      carrierRequired: true,
+      seat: addr,
+      epoch,
+      messageIds: [match.messageId],
+      ...(bearerToken === undefined ? {} : { bearerToken }),
+    });
+    if (acked.kind !== 'acked') {
+      return toolError(acked.kind === 'refused' ? acked.why : acked.reason);
+    }
+    const others = res.messages.filter((m) => m.messageId !== match.messageId);
+    const tail = others.length === 0
+      ? '[inbox: nothing else waits]'
+      : `[inbox: ${String(others.length)} more waiting: ${others.map((m) => m.messageId).join(', ')}]`;
+    return toolText(`from ${match.from}\n\n${match.text}\n\n${tail}`);
+  }
+
+  if (name === 'ack') {
+    const id = typeof args === 'object' && args !== null ? (args as Record<string, unknown>).id : undefined;
+    if (typeof id !== 'string') return toolError('ack needs a string id');
+    const res = await tryTalkyCarrierAck({
+      sockPath,
+      carrierRequired: true,
+      seat: addr,
+      epoch,
+      messageIds: [id],
+      ...(bearerToken === undefined ? {} : { bearerToken }),
+    });
+    if (res.kind !== 'acked') {
+      return toolError(res.kind === 'refused' ? res.why : res.reason);
+    }
+    return toolText(JSON.stringify({ acknowledged: id, written: true }));
+  }
+
+  return toolError(`unknown tool ${JSON.stringify(String(name))}`);
+}
+
 /** One `tools/call` body. Tool faults are results with `isError`, not JSON-RPC errors. */
 function callTool(params: unknown, serving: Serving): unknown {
   // A server that lost its seat, or whose launch was superseded, serves nothing: every tool —
@@ -1145,6 +1249,9 @@ function callTool(params: unknown, serving: Serving): unknown {
   const named = params as Record<string, unknown>;
   const name = named.name;
   const args = named.arguments;
+  if (isTalkyCarrierEnvEnabled(serving.env ?? process.env) && typeof name === 'string') {
+    return callToolTalky(name, args, serving);
+  }
   if (name === 'inbox_check') {
     if (!inboxFolderHeld(serving.root, serving.session, serving.seat)) {
       return toolError('the inbox folder is not a real folder: a link or a file stands in its path');
@@ -1273,9 +1380,13 @@ export function handleLine(line: string, serving: Serving, prepare?: () => Promi
       return answer(id, {});
     case 'tools/list':
       return answer(id, { tools: toolList(serving) });
-    case 'tools/call':
-      return prepare === undefined ? answer(id, callTool(record.params, serving))
-        : prepare().then(() => answer(id, callTool(record.params, serving)));
+    case 'tools/call': {
+      const invoke = (): string | Promise<string> => {
+        const result = callTool(record.params, serving);
+        return result instanceof Promise ? result.then((resolved) => answer(id, resolved)) : answer(id, result);
+      };
+      return prepare === undefined ? invoke() : prepare().then(invoke);
+    }
     case 'server/discover':
       // Not an MCP method. The spec answer for an unknown method is -32601 with
       // the sentence "Method not found".
@@ -2259,6 +2370,7 @@ export async function runMcpServe(
     // seat it has stopped, dropped or moved to another session is no longer one this server serves.
     ...(placement === undefined ? {} : { placement }),
     alive: proveAlive,
+    env: io.env,
   };
   // Every push re-reads the team and re-proves the seat, and each read asks git for the root. The
   // daemon and the send host hold git's answer (bound to the folder's `.git` witness); a serving
