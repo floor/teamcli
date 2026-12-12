@@ -22,6 +22,7 @@
 // pair is refused exactly as a pair the registry never knew.
 
 import type { Agent } from '../registry/agents.ts';
+import { isLite } from '../lite.ts';
 import { declarationsOf, type SettingLevel, type SettingSpec } from '../settings/inherit.ts';
 import { resolveSetting, seatsCrossTeams } from '../settings/resolve.ts';
 import { defaultNaming, senderDisplayName, type SenderIdentity, type SenderNaming } from './names.ts';
@@ -371,6 +372,11 @@ export function admitSend(
   ) {
     return { ok: true, rule: DECLARED_SEAT_RULE };
   }
+  // Under lite, any seat of an entity may send to any seat of the same entity (cross-team
+  // included); cross-entity and entity-less pairs stay refused.
+  if (isLite() && callerTeam?.entity != null && targetTeam?.entity === callerTeam.entity) {
+    return { ok: true, rule: 'same-entity send under lite' };
+  }
 
   return {
     ok: false,
@@ -532,8 +538,9 @@ function teamSpelled(id: string, spelled: string, teams: AdmitTeams, nowMs: numb
  * `sender_name` word (`src/send/names.ts`), so a person sees a nickname or `seat@team` where an
  * earlier build printed `agt_…`.
  */
-export function senderHeader(caller: SendSide | RemoteMainSender | 'owner' | 'watch' | 'daemon', rule: string, naming: SenderNaming = defaultNaming()): string {
+export function senderHeader(caller: SendSide | RemoteMainSender | 'owner' | 'watch' | 'daemon' | 'terminal', rule: string, naming: SenderNaming = defaultNaming()): string {
   if (caller === 'owner') return `from the owner — admitted by: ${rule}\n`;
+  if (caller === 'terminal') return `from the terminal — admitted by: ${rule}\n`;
   // The entity's main orchestrator of another machine: its seat, team and machine, never a
   // registry id of this machine (it has none here).
   if (typeof caller === 'object' && 'remoteMain' in caller) {

@@ -4147,7 +4147,7 @@ function fallbackAfterNative(
  *  daemon are named by their reserved words alone, and a declared sender the store holds no
  *  record for carries none. */
 export function senderIdOf(admission: Admission): string | null {
-  if (!admission.ok || admission.sender === 'owner' || admission.sender === 'watch' || admission.sender === 'daemon' || 'remoteMain' in admission.sender) return null;
+  if (!admission.ok || admission.sender === 'owner' || admission.sender === 'watch' || admission.sender === 'daemon' || admission.sender === 'terminal' || 'remoteMain' in admission.sender) return null;
   return 'id' in admission.sender ? admission.sender.id : null;
 }
 
@@ -7922,7 +7922,7 @@ function declaredPlacementProblem(caller: Caller, name: string, at: SeatStanding
 /** Why the send is admitted, and the rule that admitted it — or why it is not. A refusal carries
  *  `grantInvalid` when it is the send-grant refusal proper: a record names the pair but is not
  *  signed by the owner, so the words name the record and the line that re-issues it signed. */
-export type Admission = { ok: true; rule: string; sender: Agent | DeclaredSender | RemoteMainSender | 'owner' | 'watch' | 'daemon' } | { ok: false; why: string; grantInvalid?: boolean };
+export type Admission = { ok: true; rule: string; sender: Agent | DeclaredSender | RemoteMainSender | 'owner' | 'watch' | 'daemon' | 'terminal' } | { ok: false; why: string; grantInvalid?: boolean };
 
 /**
  * The authority rule for this send: `admitSend`, over the registry's own records, default deny.
@@ -7979,6 +7979,9 @@ export function admissionOf(
   stateDir?: string,
 ): Admission {
   if (caller.kind === 'owner') return { ok: true, rule: 'the owner', sender: 'owner' };
+  if (caller.kind === 'unplaced' && isLite({ home, team }) && (target === null || target.agent.reach.team === fileTeamId)) {
+    return { ok: true, rule: 'the terminal under lite', sender: 'terminal' };
+  }
   if (caller.kind === 'watch') return watchAdmissionOf(caller, team, target, seatName, watch);
   if (caller.kind === 'daemon') return daemonAdmissionOf(team, target, seatName, daemon);
   if (caller.kind === 'remote-main') return remoteMainAdmissionOf(caller, team, target, seatName);
@@ -8010,8 +8013,10 @@ export function admissionOf(
   // asked for, as the declared-seat path always had it.
   const judged: SendSide = target === null ? { seat: seatName, team: ownTeam } : target.agent;
   // A declared sender's judgement stops at its own team: with no record there is no identity for
-  // a rule that crosses teams to read, so a send that would leave stays refused.
-  if (record === null && teamOf(judged) !== fileTeamId) return { ok: false, why: noAgentRecord(caller, declared) };
+  // a rule that crosses teams to read, so a send that would leave stays refused. Under lite,
+  // same-entity cross-team sends are admitted by `admitSend` below.
+  const liteSend = isLite({ home, team });
+  if (record === null && teamOf(judged) !== fileTeamId && !liteSend) return { ok: false, why: noAgentRecord(caller, declared) };
   const records = admitRecordsOf(home, team, ownTeam, target);
   // Admission reads the registered memberships and the asker's verified home chain, once per
   // reach with its existing default. Served projects supply membership, never policy.
@@ -8031,8 +8036,8 @@ export function admissionOf(
   const chain = record !== null && crossing
     ? crossTeamsFor(home, team, fileTeamId, record, now())
     : { ok: true as const, declared: {} };
-  if (!chain.ok) return { ok: false, why: `the asker's crossing policy could not be verified: ${chain.why}` };
-  const context: AdmitContext = { projects, crossTeams: chain.declared, ...(reply !== undefined ? { reply } : {}) };
+  if (!chain.ok && !liteSend) return { ok: false, why: `the asker's crossing policy could not be verified: ${chain.why}` };
+  const context: AdmitContext = { projects, crossTeams: chain.ok ? chain.declared : {}, ...(reply !== undefined ? { reply } : {}) };
   const verdict = admitSend(sender, judged, records, undefined, context);
   if (verdict.ok) return { ok: true, rule: verdict.rule, sender };
   // The grant folder is asked for a recorded sender alone: a grant names an identity, and the
