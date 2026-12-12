@@ -47,6 +47,11 @@ unattended:
 # stands between a seat and its rules.
 rules:
   option: --rules
+# Grok evaluates Bash allow rules conjunctively per chained segment (splitting on &&, ||, ;, |).
+# Telling Grok seats to run one `team` command per shell call prevents chains with other commands
+# from triggering an unanswerable permission prompt on read-only seats.
+standing_rules:
+  - Run one `team` command per shell call (avoid chaining with `&&`, `||`, `;`, or `|` alongside other commands).
 # The delivery class a run measured: the seat reads its registered MCP inbox when it takes a
 # turn; this CLI has no event adapter that reaches it while idle.
 delivery: pull-on-turn
