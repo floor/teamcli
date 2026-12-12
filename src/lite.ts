@@ -13,9 +13,10 @@
 //   3. Entity config: `<home>/.config/team/entities/<entity>.yaml` or `.json` (`lite: true`).
 //   4. Machine config: `<home>/.config/team/config.yaml` or `config.json` (`lite: true`).
 //   5. Default: OFF (`false`).
-import { existsSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 export type LiteContext = {
   home?: string;
@@ -38,6 +39,13 @@ export function resetLiteLogForTests(): void {
   loggedProcess = false;
 }
 
+function readLiteFlagFromYamlText(raw: string): boolean | null {
+  const m = raw.match(/^lite\s*:\s*(true|false)\s*(?:#.*)?$/m);
+  if (m?.[1] === 'true') return true;
+  if (m?.[1] === 'false') return false;
+  return null;
+}
+
 /** Parses `lite: true` / `"lite": true` from a YAML or JSON config file without throwing. */
 function readLiteFlagFromFile(path: string): boolean | null {
   try {
@@ -47,10 +55,27 @@ function readLiteFlagFromFile(path: string): boolean | null {
       const parsed = JSON.parse(raw) as { lite?: unknown };
       return typeof parsed?.lite === 'boolean' ? parsed.lite : null;
     }
-    const m = raw.match(/^lite\s*:\s*(true|false)\s*(?:#.*)?$/m);
-    if (m?.[1] === 'true') return true;
-    if (m?.[1] === 'false') return false;
+    return readLiteFlagFromYamlText(raw);
+  } catch {
     return null;
+  }
+}
+
+/** Reads top-level `lite:` from the team's registry config record
+ *  (`<home>/.config/team/team-config/<teamId>.json` -> `.text`) without circular imports. */
+function readLiteFlagFromRegistryRecord(home: string, root: string): boolean | null {
+  try {
+    let realRoot: string;
+    try {
+      realRoot = realpathSync(root);
+    } catch {
+      realRoot = resolve(root);
+    }
+    const id = createHash('sha256').update(realRoot).digest('hex').slice(0, 12);
+    const recordPath = join(home, '.config', 'team', 'team-config', `${id}.json`);
+    if (!existsSync(recordPath)) return null;
+    const parsed = JSON.parse(readFileSync(recordPath, 'utf8')) as { text?: unknown };
+    return typeof parsed?.text === 'string' ? readLiteFlagFromYamlText(parsed.text) : null;
   } catch {
     return null;
   }
@@ -63,17 +88,22 @@ export function readLite(ctx: LiteContext = {}): LiteReading {
   if (rawEnv === '1' || rawEnv === 'true') return { on: true, source: 'env', reason: 'lite' };
   if (rawEnv === '0' || rawEnv === 'false') return { on: false, source: 'env', reason: null };
 
-  // Level 2: team config
+  const home = ctx.home ?? homedir();
+  const teamDir = join(home, '.config', 'team');
+
+  // Level 2: team config (in-memory team, then registry record unless TEAM_CONFIG_SOURCE=file, then team.yaml)
   if (ctx.team?.lite === true) return { on: true, source: 'team', reason: 'lite' };
   if (ctx.team?.lite === false) return { on: false, source: 'default', reason: null };
   if (ctx.root) {
+    if (env.TEAM_CONFIG_SOURCE !== 'file') {
+      const regFlag = readLiteFlagFromRegistryRecord(home, ctx.root);
+      if (regFlag === true) return { on: true, source: 'team', reason: 'lite' };
+      if (regFlag === false) return { on: false, source: 'default', reason: null };
+    }
     const teamFlag = readLiteFlagFromFile(join(ctx.root, '.agents', 'team.yaml'));
     if (teamFlag === true) return { on: true, source: 'team', reason: 'lite' };
     if (teamFlag === false) return { on: false, source: 'default', reason: null };
   }
-
-  const home = ctx.home ?? homedir();
-  const teamDir = join(home, '.config', 'team');
 
   // Level 3: entity config
   const entity = ctx.entity ?? ctx.team?.entity ?? null;
