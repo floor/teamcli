@@ -621,14 +621,20 @@ export function devModeOwnerLiftAtCwd(
   io: Io,
   options: { command: string; refusal: string; home?: string; now?: Date; admitsOperator?: boolean; audit?: 'now' | 'later'; gate?: string },
 ): DevModeOwnerLift | null {
-  if (isLite({ home: options.home, root: io.cwd, env: io.env })) {
-    noteLiteOnce({ home: options.home, root: io.cwd, env: io.env }, io);
+  // Check env/machine lite first without reading .agents/team.yaml so owner-only boundaries
+  // that refuse before any team-file read keep that order when lite is off.
+  if (isLite({ home: options.home, env: io.env })) {
+    noteLiteOnce({ home: options.home, env: io.env }, io);
     return { lifted: true, warning: null, caller: walkCaller(io), role: 'lead', audit: () => {} };
   }
   // The same reserved table, before the cwd's team file is read and before dev mode is asked.
   if (ownerReservedGate(options.command, options.gate)) return NO_LIFT(walkCaller(io));
   const walked = walkCaller(io);
   if (walked.kind !== 'seat' && !(walked.kind === 'unplaced' && walked.reason === 'it runs under herdr')) return null;
+  if (isLite({ home: options.home, root: io.cwd, env: io.env })) {
+    noteLiteOnce({ home: options.home, root: io.cwd, env: io.env }, io);
+    return { lifted: true, warning: null, caller: walked, role: 'lead', audit: () => {} };
+  }
   // A caller the walk cannot place is the usual refusal, and it may not pay for a team-file
   // read. Before the file is read, dev mode has to be on by something the cwd itself names: the
   // variable, or the policy chain at the root the cwd walks up to. Only then is the file read
