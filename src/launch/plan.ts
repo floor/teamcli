@@ -1822,7 +1822,7 @@ export function upPlan(input: UpInput): Step[] {
         teamHome: input.home ?? input.root,
         cwd,
         parentEnv: {},
-        existingPaths: [],
+        ...(shippedLauncher(seat.launcher, {}) !== null ? { existingPaths: [] } : {}),
         seatNames: input.seats.map((one) => one.name),
         ...(seat.resolveSession === undefined ? {} : { sessionArg: seat.resolveSession }),
       };
@@ -1944,9 +1944,23 @@ export function upPlan(input: UpInput): Step[] {
             `GIT_COMMITTER_NAME=${id.authorName}`, `GIT_COMMITTER_EMAIL=${id.authorEmail}`);
         }
       }
+      // A non-shipped preset launcher whose executable fell back to the profile name (e.g.
+      // `claude-code`) must never execute the profile name or erase a seat's real wrapper launch
+      // line (e.g. `as-account.sh claude-kimi.sh`). Preserve the seat's wrapper line, or fall back
+      // to `profile.binary` (`claude`) when no wrapper line is declared.
+      const resolvedBaseCommand = (() => {
+        if (shipped !== null) return decided.command;
+        const cliPrefix = new RegExp(`^(?:'${profile.cli}'|"${profile.cli}"|${profile.cli})(?=\\s|$)`);
+        if (!cliPrefix.test(decided.command)) return decided.command;
+        if (recordedLine.trim() !== '' && !cliPrefix.test(recordedLine.trim())) return recordedLine;
+        if (profile.binary && profile.binary !== profile.cli) {
+          return decided.command.replace(cliPrefix, shellQuote(profile.binary));
+        }
+        return decided.command;
+      })();
       // A launch that must resume carries the conversation on the resolved line itself: the
       // resolver's resume decision is not part of its argv, and a shipped line names none.
-      let resolvedLine = decided.command;
+      let resolvedLine = resolvedBaseCommand;
       if (shipped === null && seat.effort !== undefined) {
         const tuned = seatEffortLine(seat.cli, resolvedLine, seat.effort, seat.model, seat.version, seat.vendor);
         if (tuned !== null) resolvedLine = tuned.line;
