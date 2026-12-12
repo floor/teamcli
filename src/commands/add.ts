@@ -1138,6 +1138,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       home: sources.home, root, team, seat: built.seat,
       now: sources.now(), projectId: projectIdOfTeam(sources.home, team, root),
       running: liveRunning, isAdd: true, temporary: Boolean(built.temporary),
+      churnDir: dir,
     });
   };
   const refuseCopyLimit = (message: string): number => {

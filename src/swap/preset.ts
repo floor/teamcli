@@ -427,7 +427,7 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
     const liveRunning = liveAgents === null
       ? null
       : runningSummaryOf(liveAgents, team, readState(dir).sessions[team.session] ?? emptySession(), root);
-    const limitProblem = checkStaffingLimits({ home, root, team, seat: nextBase, now, running: liveRunning, isAdd: false });
+    const limitProblem = checkStaffingLimits({ home, root, team, seat: nextBase, now, running: liveRunning, isAdd: false, churnDir: dir });
     if (limitProblem !== null) return fail('swap.target', limitProblem);
   }
   const policy = launchRefusal(nextBase, rule);

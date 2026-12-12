@@ -114,6 +114,7 @@ export const ENFORCED_POLICY_NAMES = [
   'leads.authority',
   'seat-effort-max',
   'allowed-models',
+  'allowed-roles',
   'seats-cross-teams',
   'state-trace-window-seconds',
   'state-blind-after-seconds',
@@ -528,6 +529,38 @@ function parseAllowedModels(raw: unknown): '*' | string[] | null {
   const words = typeof raw === 'string' ? raw.split(',').map((word) => word.trim()) : raw;
   if (!Array.isArray(words) || !words.every((word) => typeof word === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:\[\]-]*$/.test(word))) return null;
   return [...new Set(words as string[])].sort();
+}
+
+export const DEFAULT_ALLOWED_ROLES: readonly string[] = [
+  'architect',
+  'builder',
+  'implementer',
+  'researcher',
+  'reviewer',
+  'tester',
+  'writer',
+];
+
+const RESERVED_POLICY_ROLES: ReadonlySet<string> = new Set([
+  'orchestrator',
+  'coordinator',
+  'operator',
+  'human',
+  'owner',
+  'lead',
+]);
+
+function parseAllowedRoles(raw: unknown): string[] | null {
+  const words = typeof raw === 'string' ? raw.split(/[,\s]+/).map((word) => word.trim().toLowerCase()).filter(Boolean) : raw;
+  if (!Array.isArray(words) || words.length === 0) return null;
+  const normalized: string[] = [];
+  for (const word of words) {
+    if (typeof word !== 'string') return null;
+    const role = word.trim().toLowerCase();
+    if (!/^[a-z][a-z0-9_-]*$/.test(role) || RESERVED_POLICY_ROLES.has(role)) return null;
+    normalized.push(role);
+  }
+  return [...new Set(normalized)].sort();
 }
 
 /** `approval-rule-ttl`: whole days, 1 to 90; on the command line `60` or `60d`. */
@@ -1526,6 +1559,17 @@ export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<a
     parseValue: parseAllowedModels,
     isWithin: (lower: '*' | readonly string[], higher: '*' | readonly string[]) =>
       higher === '*' || (lower !== '*' && lower.every((model) => higher.includes(model))),
+  },
+  'allowed-roles': {
+    name: 'allowed-roles',
+    kind: 'enforced',
+    levels: ['entity', 'project', 'team'],
+    defaultValue: DEFAULT_ALLOWED_ROLES,
+    gateLifting: false,
+    needsOwner: true,
+    parseValue: parseAllowedRoles,
+    isWithin: (lower: readonly string[], higher: readonly string[]) =>
+      lower.every((role) => higher.includes(role)),
   },
   'seats-cross-teams': {
     name: 'seats-cross-teams',

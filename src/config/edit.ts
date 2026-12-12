@@ -591,7 +591,8 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     if (newEffortProblem) return { policyRefused: newEffortProblem };
     if (auditRule.startsWith('leads-own-team:') && namesAfter.ok) {
       if (path[0] === 'seats' && typeof path[1] === 'string') {
-        const editedSeat = namesAfter.team.seats.find((seat) => seat.name === path[1]);
+        const editedIdx = resolveNamedListIndex(namesAfter.team.seats, path[1]);
+        const editedSeat = editedIdx >= 0 ? namesAfter.team.seats[editedIdx] : undefined;
         if (editedSeat !== undefined) {
           const liveAgents = sources.agents !== undefined
             ? sources.agents(namesAfter.team.session)

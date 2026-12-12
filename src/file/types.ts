@@ -443,7 +443,7 @@ export type TeamFile = {
     swapGrowthMax: number;
     swapGrowthWindow: number;
   };
-  limits: { seats: number; temporary: number; vendors: Record<string, number> };
+  limits: { seats: number; temporary: number; vendors: Record<string, number>; churn_per_hour?: number };
   /** The packages `team release check` verifies; empty when the file declares none. */
   releases: ReleaseDecl[];
   /**
