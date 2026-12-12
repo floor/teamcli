@@ -44,6 +44,7 @@ import { entitiesPath } from '../entities.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { machineSettingsPath } from '../settings/declared.ts';
 import { publishRecordRead } from '../send/read-receipt.ts';
+import { isLite } from '../lite.ts';
 import {
   createTalkyCarrier,
   defaultTalkySocket,
@@ -1151,6 +1152,7 @@ function ackTool(args: unknown, serving: Serving): unknown {
 
 async function callToolTalky(name: string, args: unknown, serving: Serving): Promise<unknown> {
   const env = serving.env ?? process.env;
+  const lite = isLite({ home: serving.home, root: serving.root, env, team: serving.team });
   const sockPath = defaultTalkySocket(serving.home, env);
   const addr = talkySeatAddress(serving.seat, serving.project);
   const epoch = seatEpochOf(serving.root, serving.session, serving.seat);
@@ -1162,6 +1164,7 @@ async function callToolTalky(name: string, args: unknown, serving: Serving): Pro
       carrierRequired: true,
       seat: addr,
       epoch,
+      lite,
       ...(bearerToken === undefined ? {} : { bearerToken }),
     });
     if (res.kind !== 'unread') {
@@ -1187,6 +1190,7 @@ async function callToolTalky(name: string, args: unknown, serving: Serving): Pro
       carrierRequired: true,
       seat: addr,
       epoch,
+      lite,
       ...(bearerToken === undefined ? {} : { bearerToken }),
     });
     if (res.kind !== 'unread') {
@@ -1194,7 +1198,7 @@ async function callToolTalky(name: string, args: unknown, serving: Serving): Pro
     }
     const match = res.messages.find((m) => m.messageId === id || m.messageId.startsWith(id));
     if (match === undefined) {
-      const carrier = createTalkyCarrier(sockPath);
+      const carrier = createTalkyCarrier(sockPath, { lite });
       const hist = await carrier.history(addr, epoch, bearerToken);
       if (hist.ok && hist.messages.some((m) => m.messageId === id || m.messageId.startsWith(id))) {
         return toolText(`${id}: already read`);
@@ -1207,6 +1211,7 @@ async function callToolTalky(name: string, args: unknown, serving: Serving): Pro
       seat: addr,
       epoch,
       messageIds: [match.messageId],
+      lite,
       ...(bearerToken === undefined ? {} : { bearerToken }),
     });
     if (acked.kind !== 'acked') {
@@ -1228,6 +1233,7 @@ async function callToolTalky(name: string, args: unknown, serving: Serving): Pro
       seat: addr,
       epoch,
       messageIds: [id],
+      lite,
       ...(bearerToken === undefined ? {} : { bearerToken }),
     });
     if (res.kind !== 'acked') {
