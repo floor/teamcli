@@ -16,7 +16,7 @@ import { auditClientRefusal, authorizeClientRun, clientFormProblem, clientRoster
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
 import { editedRecordText, withValue } from '../config/team-record.ts';
 import { declarationModelId } from '../config/seat-limits.ts';
-import { checkStaffingLimits, runningSummaryOf } from '../config/staffing-limits.ts';
+import { checkStaffingLimits, isTemporaryEndMet, runningSummaryOf } from '../config/staffing-limits.ts';
 import { approvedFingerprints, budgetsInForceOf, ceilingsOf, envelopeMatchesStanding, notInForce, recordNamedSeatDigestsOf, recordSeatDigestOf } from '../approve/approval.ts';
 import { fingerprints } from '../approve/fingerprint.ts';
 import { readArgs } from '../args.ts';
@@ -1132,7 +1132,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     const liveAgents = liveState === null ? null : liveState === 'running' ? sources.agents(session) : [];
     const liveRunning = liveAgents === null
       ? null
-      : runningSummaryOf(liveAgents, team, readState(dir).sessions[session] ?? emptySession());
+      : runningSummaryOf(liveAgents, team, readState(dir).sessions[session] ?? emptySession(), root);
     return checkStaffingLimits({
       home: sources.home, root, team, seat: built.seat,
       now: sources.now(), projectId: projectIdOfTeam(sources.home, team, root),
@@ -1467,7 +1467,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     // exit: add.machine
     return reportLeftWorktree(1);
   }
-  const running = runningOf(agents, prepared.team, recorded);
+  const running = runningOf(agents, prepared.team, recorded, root);
   const room = ceilingProblem(ceilings, running, built.seat, Boolean(built.temporary));
   if (room) {
     refuse(io, json, 'add', { id: 'add.ceiling', message: room, repair: null });
@@ -2635,13 +2635,16 @@ function unnamedIn(
   );
 }
 
-function runningOf(agents: readonly HerdrAgent[], team: TeamFile, state: SessionState): Running[] {
+function runningOf(agents: readonly HerdrAgent[], team: TeamFile, state: SessionState, root?: string): Running[] {
   const seats = new Map(team.seats.map((seat) => [seat.name, seat]));
   const running: Running[] = [];
   for (const agent of agents) {
     if (!agent.name) continue;
     const seat = seats.get(agent.name);
     const known = state.seats[agent.name];
+    if (root !== undefined && !seat && known?.temporary && isTemporaryEndMet(root, team, state, agent.name)) {
+      continue;
+    }
     const like = known?.temporary ? seats.get(known.temporary.like) : undefined;
     running.push({
       name: agent.name,

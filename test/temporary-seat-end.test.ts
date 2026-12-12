@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { verifiedOf } from '../src/approve/approval.ts';
+import { checkStaffingLimits, runningSummaryOf } from '../src/config/staffing-limits.ts';
 import { recordDir } from '../src/commands/messages.ts';
 import { runRemove, type RemoveSources } from '../src/commands/remove.ts';
 import { runReply } from '../src/commands/reply.ts';
@@ -380,5 +381,96 @@ describe('temporary seat lifecycle at --until and lead remove', () => {
     expect(stoppedEndpoints).toEqual(['tester-1-tmp-01']);
     expect(readState(join(root, '.agents')).sessions.demo?.seats['tester-1-tmp-01']).toBeUndefined();
     expect(getAgent(home, tempAgent.id)?.lifecycle).toBe('retired');
+  });
+
+  test('declared seat whose state entry carries a stale temporary record is never auto-closed when --until is met', async () => {
+    const { home, root, file, standing } = makeTeamScene();
+    writeFileSync(join(root, 'done.md'), 'done\n');
+    updateState(join(root, '.agents'), (state) => {
+      const session = (state.sessions.demo ??= emptySession());
+      delete session.seats['tester-1-tmp-01'];
+      session.seats['tester-1'] = {
+        stage: 'ready',
+        pane: 'w2:p1',
+        workspace: 'w2',
+        cli: 'codex',
+        worked: true,
+        temporary: { like: 'tester-1', until: 'result:done.md' },
+      };
+    });
+
+    const live: Live = {
+      running: true,
+      agents: [
+        { name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'working', cwd: root },
+        { name: 'tester-1', agent: 'codex', pane: 'w2:p1', workspace: 'w2', status: 'idle', cwd: root },
+      ],
+      workspaces: [{ id: 'w1', label: 'lead' }, { id: 'w2', label: 'tester-1' }],
+      screens: { 'w1:p1': IDLE_CODEX, 'w2:p1': IDLE_CODEX },
+    };
+
+    const stoppedPanes: string[] = [];
+    const watchSources: WatchSources = {
+      hosted: hostedLoop(),
+      home,
+      live: () => live,
+      machine: () => FINE,
+      standing,
+      readChecks: () => [],
+      screen: () => IDLE_CODEX,
+      status: () => 'idle',
+      foreground: () => ['codex'],
+      typeText: () => true,
+      pressEnter: () => true,
+      sleep: async () => {},
+      notify: () => {},
+      now: () => NOW,
+      wait: async () => false,
+      alive: () => false,
+      pid: 7,
+      stopSeat: async (_session, seat) => {
+        stoppedPanes.push(seat.name);
+        return true;
+      },
+    };
+
+    const io = testIo(root, { kind: 'owner' });
+    await runWatch(['--file', file, '--no-nudge'], io, watchSources);
+
+    expect(stoppedPanes).toEqual([]);
+    expect(readState(join(root, '.agents')).sessions.demo?.seats['tester-1']).toBeDefined();
+  });
+
+  test('temporary-slot count excludes a temporary seat whose --until is met even before closeEnded runs', () => {
+    const { home, root, teamText } = makeTeamScene();
+    const parsed = validateTeamFile(teamText);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const team = parsed.team;
+    const state = readState(join(root, '.agents')).sessions.demo!;
+    const agents: HerdrAgent[] = [
+      { name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'working', cwd: root },
+      { name: 'tester-1', agent: 'codex', pane: 'w2:p1', workspace: 'w2', status: 'idle', cwd: root },
+      { name: 'tester-1-tmp-01', agent: 'codex', pane: 'w3:p1', workspace: 'w3', status: 'idle', cwd: root },
+    ];
+    const nextTemp = { ...team.seats[1]!, name: 'tester-1-tmp-02' };
+    const ceilings = { seats: 5, temporary: 1, vendors: {} };
+
+    // Before done.md exists: tester-1-tmp-01 occupies the single temporary slot
+    const beforeRunning = runningSummaryOf(agents, team, state, root);
+    expect(beforeRunning.filter((r) => r.temporary).map((r) => r.name)).toEqual(['tester-1-tmp-01']);
+    const refused = checkStaffingLimits({
+      home, root, team, seat: nextTemp, now: NOW, running: beforeRunning, ceilings, isAdd: true, temporary: true,
+    });
+    expect(refused).toContain('the file allows 1 temporary seats');
+
+    // Once done.md exists (before closeEnded runs): slot is freed immediately
+    writeFileSync(join(root, 'done.md'), 'done\n');
+    const afterRunning = runningSummaryOf(agents, team, state, root);
+    expect(afterRunning.filter((r) => r.temporary)).toEqual([]);
+    const allowed = checkStaffingLimits({
+      home, root, team, seat: nextTemp, now: NOW, running: afterRunning, ceilings, isAdd: true, temporary: true,
+    });
+    expect(allowed).toBeNull();
   });
 });

@@ -2836,6 +2836,9 @@ async function closeEnded(input: {
   for (const [name, recorded] of Object.entries(state.seats)) {
     const temporary = recorded.temporary;
     if (!temporary) continue;
+    // A name the live team file declares is a declared seat, even if state still carries a
+    // stale temporary record (mirrors remove.ts copySeat guard): never auto-close it.
+    if (team.seats.some((seat) => seat.name === name)) continue;
     const task = temporary.task;
     const work = task ? state.worktrees[task] : undefined;
     const ownBefore = work ? work.own_commits === true : temporary.own_commits === true;
