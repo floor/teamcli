@@ -34,15 +34,22 @@ function isMap(value: YamlValue | undefined): value is { [key: string]: YamlValu
   return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** The index a segment names in a list: the item named so, else a decimal index. */
-function indexIn(list: YamlValue[], segment: string): number {
-  const named = list.findIndex((item) => isMap(item) && item.name === segment);
+/** The index a segment names in a list of named items: exact `name` match first, else a
+ *  canonical non-negative decimal index (`0` or `[1-9][0-9]*`). Shared between the record
+ *  writer (`indexIn`) and `isOwnerReservedConfigPath` so checks and writes agree on every seat. */
+export function resolveNamedListIndex(list: readonly unknown[], segment: string): number {
+  const named = list.findIndex((item) => item !== null && item !== undefined && typeof item === 'object' && !Array.isArray(item) && (item as { name?: unknown }).name === segment);
   if (named >= 0) return named;
   if (/^(0|[1-9][0-9]*)$/.test(segment)) {
     const at = Number(segment);
     return at < list.length ? at : -1;
   }
   return -1;
+}
+
+/** The index a segment names in a list: the item named so, else a decimal index. */
+function indexIn(list: YamlValue[], segment: string): number {
+  return resolveNamedListIndex(list, segment);
 }
 
 /** The reserved name `path` would address where its map does not own it, or null. The walk

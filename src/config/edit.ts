@@ -52,7 +52,7 @@ import { teamIdOf, type TeamBootstrap } from '../registry/teams.ts';
 import { refreshRoster } from '../registry/sync.ts';
 import { findAgent, updateAgent } from '../registry/agents.ts';
 import { parseYaml, toValue, YamlError, type YamlValue } from '../yaml.ts';
-import { editedRecordText, getAt, parsePath, parseValue, reservedKeyIn, shownValue, withValue, type RecordPath } from './team-record.ts';
+import { editedRecordText, getAt, parsePath, parseValue, reservedKeyIn, resolveNamedListIndex, shownValue, withValue, type RecordPath } from './team-record.ts';
 import type { ConfigSources } from '../commands/config.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { effortInput, launchEffortWord, planSeatEffort, seatEffortPolicyProblem, writeSeatSettings } from './seat-effort.ts';
@@ -830,31 +830,36 @@ function syncSeatNames(
  * other team's record: the proof is this record's own seat on the pane its state records.
  * `owner-asks` restores the owner door. Return the caller proved in the team session for audit.
  */
-const OWNER_RESERVED_TOP_KEYS: ReadonlySet<string> = new Set([
-  'trust', 'orchestrator', 'coordinator', 'limits', 'budgets', 'delegates',
-  'entity', 'project', 'session', 'lobby', 'workspace', 'machine', 'grant', 'clients',
-  'identity', 'policies', 'visibility', 'in_project', 'format', 'test_world',
+const LEAD_ALLOWED_TOP_KEYS: ReadonlySet<string> = new Set([
+  'rules', 'operator', 'seats',
 ]);
 
-const OWNER_RESERVED_SEAT_FIELDS: ReadonlySet<string> = new Set([
-  'human', 'reach', 'cwdOutside', 'cwd_outside', 'delegates',
+const LEAD_ALLOWED_SEAT_FIELDS: ReadonlySet<string> = new Set([
+  'effort', 'stopped', 'label', 'nickname', 'inbound', 'parked', 'role',
+  'vendor', 'model', 'version', 'display', 'cli',
 ]);
 
-/** Whether a `team config set`/`unset` path touches an owner-reserved envelope key or protected seat. */
+/** Whether a `team config set`/`unset` path is owner-reserved (allowlist: only `rules`,
+ *  `operator` (set-only by lead), and whitelisted fields of non-orchestrator/non-human
+ *  `seats.<seat>.<field>` are lead-editable; every other key — including `lite`, `confinement`,
+ *  `carrier`, `bus`, `tools`, `releases`, `tempo`, `installer`, `desktop_control`, `dialogs`,
+ *  `messaging`, `watch`, and any unknown key — is reserved for the owner). */
 export function isOwnerReservedConfigPath(
   path: RecordPath,
   team: { orchestrator: string; seats: readonly { name: string; human?: boolean }[] },
 ): boolean {
   if (path.length === 0) return true;
   const top = String(path[0]);
-  if (OWNER_RESERVED_TOP_KEYS.has(top)) return true;
-  if (top === 'watch' && path[1] === 'checks') return true;
+  if (!LEAD_ALLOWED_TOP_KEYS.has(top)) return true;
+  if (top === 'operator') return path.length !== 1;
   if (top === 'seats') {
-    if (typeof path[1] !== 'string') return true;
-    const seatName = path[1];
-    if (seatName === team.orchestrator) return true;
-    if (team.seats.some((seat) => seat.name === seatName && seat.human)) return true;
-    if (typeof path[2] === 'string' && OWNER_RESERVED_SEAT_FIELDS.has(path[2])) return true;
+    if (path.length < 3 || typeof path[1] !== 'string' || typeof path[2] !== 'string') return true;
+    const idx = resolveNamedListIndex(team.seats, path[1]);
+    if (idx < 0) return true;
+    const targetSeat = team.seats[idx]!;
+    if (targetSeat.name === team.orchestrator) return true;
+    if (targetSeat.human === true) return true;
+    if (!LEAD_ALLOWED_SEAT_FIELDS.has(path[2])) return true;
   }
   return false;
 }
@@ -869,7 +874,7 @@ function leadEditsOwnRecord(
   leadOnly = false,
 ): { role: 'lead' | 'operator'; caller: Caller } | null {
   if (verb !== 'set' && verb !== 'unset') return null;
-  if (path.length === 0 || OWNER_RESERVED_TOP_KEYS.has(String(path[0]))) return null;
+  if (path.length === 0 || !LEAD_ALLOWED_TOP_KEYS.has(String(path[0]))) return null;
   const settingOperator = path.length === 1 && path[0] === 'operator';
   if (settingOperator && verb !== 'set') return null;
   const loaded = readTeamConfig(root, { home, ...(sources.env === undefined ? {} : { env: sources.env }) });
