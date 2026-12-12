@@ -4,6 +4,9 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { executePlan, type Host } from '../src/launch/execute.ts';
+import type { Step } from '../src/launch/plan.ts';
+import type { SeatState } from '../src/state.ts';
 import {
   createTalkyCarrier,
   mintSeatToken,
@@ -122,5 +125,73 @@ describe('slice 1 per-seat launch bearer token', () => {
     expect(whoText).not.toContain(regA.tokenHash);
     expect(hub.logs().join('\n')).not.toContain(regA.token);
     expect(hub.logs().join('\n')).not.toContain(regA.tokenHash);
+  });
+
+  test('executePlan mints mode-0600 token, registers via /v0/join, passes TALKY_TOKEN_FILE (never raw token), and stays gated off without 0.0.2 hub', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'slice1-launch-'));
+    dirs.push(base);
+    const sock = join(base, 'hub.sock');
+    const hub = startFakeTalkyHub(sock);
+    hubs.push(hub);
+
+    const typedCommands: string[] = [];
+    const recorded: Record<string, Partial<SeatState>> = {};
+    const makeHost = (): Host => ({
+      home: base,
+      say: () => {},
+      log: () => {},
+      allow: () => null,
+      running: () => {},
+      sleep: async () => {},
+      now: () => new Date('2026-12-12T02:00:00Z'),
+      paneText: () => '',
+      paneRun: (_session: string, _pane: string, text: string) => { typedCommands.push(text); return true; },
+      typeLine: (_session, _pane, text) => { typedCommands.push(text); return true; },
+      typeText: (_session, _pane, text) => { typedCommands.push(text); return true; },
+      sendKey: () => true,
+      pressEnter: () => true,
+      sessionRunning: () => true,
+      agentList: () => [],
+      workspaceList: () => [{ id: 'w1', label: 'worker' }],
+      workspacePanes: () => ['pane-1'],
+      record: (seat, patch) => { recorded[seat] = { ...recorded[seat], ...patch }; },
+      recordSeat: (_session, seat, patch) => { recorded[seat] = { ...recorded[seat], ...patch }; },
+      seatStates: () => ({ worker: { stage: 'launched', pane: 'pane-1', workspace: 'w1' } }),
+    } as unknown as Host);
+
+    const launchStep: Step = {
+      kind: 'run',
+      argv: ['claude'],
+      do: { do: 'launch', seat: 'worker', cli: 'claude-code', pane: 'pane-1', workspace: 'w1', command: 'claude', cwd: base },
+    };
+
+    await executePlan([launchStep], 'acme', makeHost(), {
+      talkyCarrier: { sockPath: sock, root: base, team: 'acme' },
+    });
+
+    expect(typedCommands).toHaveLength(1);
+    const cmd = typedCommands[0]!;
+    expect(cmd).toContain('TALKY_TOKEN_FILE=');
+    const stateTalky = recorded.worker?.talky;
+    expect(stateTalky).toBeDefined();
+    expect(stateTalky?.address).toBe('worker@acme');
+    expect(stateTalky?.epoch).toBe(1);
+    const rawToken = readSeatToken(base, 'acme', 'worker');
+    expect(rawToken).not.toBeNull();
+    expect(cmd).not.toContain(rawToken!);
+    expect(statSync(stateTalky!.tokenFile).mode & 0o777).toBe(0o600);
+
+    // Gated off when pointed at an older hub without 0.0.2 capabilities
+    const oldSock = join(base, 'old-hub.sock');
+    const oldHub = startFakeTalkyHub(oldSock, { capabilities: { tokenAuth: false, secretGuard: false } });
+    hubs.push(oldHub);
+    typedCommands.length = 0;
+    delete recorded.worker;
+    await executePlan([launchStep], 'acme', makeHost(), {
+      talkyCarrier: { sockPath: oldSock, root: base, team: 'acme' },
+    });
+    expect(typedCommands).toHaveLength(1);
+    expect(typedCommands[0]).not.toContain('TALKY_TOKEN_FILE=');
+    expect(recorded.worker?.talky).toBeUndefined();
   });
 });

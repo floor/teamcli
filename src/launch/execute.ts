@@ -2,7 +2,8 @@ import { namedLaunchDialog, signInStop } from './named-dialog.ts';
 import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { basename, dirname } from 'node:path';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
+import { defaultTalkySocket, registerSeatWithTalky } from '../send/talky-carrier.ts';
 import { verifySeatLobbyFolder } from '../lobby/launch-gate.ts';
 import { ownedCodexFolder, type CodexFolderProof, type FolderStamp } from './codex-folder.ts';
 import { PANE_RUN_PROMPT_WAIT_MS, SIDEBAR_TTL_CAP_MS, type AgentRenameResult, type ConfigReload, type HerdrAgent, type PaneProcesses, type SidebarApply } from '../herdr.ts';
@@ -739,6 +740,9 @@ export type ExecuteOptions = {
   /** A fresh read of whether a seat has no recorded conversation at all (no registry binding, no
    *  state copy, nothing refused). An id-less worktree adoption is only for that case. */
   restoreBindingAbsent?(seat: string): boolean;
+  /** TalkyAI 0.0.2 carrier registration target. Gated on hub capabilities (`tokenAuth && secretGuard`);
+   *  when absent or when no 0.0.2 hub is listening, seat launches proceed unchanged. */
+  talkyCarrier?: { sockPath?: string; root: string; team: string };
 };
 
 /** Runs a plan. Steps carry the operation beside the command the dry run prints. */
@@ -2370,6 +2374,30 @@ export async function executePlan(
         // not be placed where the CLI reads it is not recorded, and the run says so.
         const minted = withLaunchSession(op.cli ?? '', command);
         launch = { command: minted.command, sessionId: minted.sessionId, notice: minted.notice };
+        if (options?.talkyCarrier !== undefined) {
+          const sockPath = options.talkyCarrier.sockPath ?? defaultTalkySocket(host.home);
+          if (existsSync(sockPath)) {
+            const reg = await registerSeatWithTalky({
+              sockPath,
+              root: options.talkyCarrier.root,
+              session,
+              team: options.talkyCarrier.team,
+              seat: op.seat,
+              cli: op.cli ?? 'unknown',
+              cwd: op.cwd ?? options.talkyCarrier.root,
+            });
+            if (reg.kind === 'registered') {
+              launch = { ...launch, command: `TALKY_TOKEN_FILE=${shellQuote(reg.tokenPath)} ${launch.command}` };
+              const stage = host.seatStates?.(session)?.[op.seat]?.stage;
+              recordSeat(op.seat, {
+                stage: stage === 'ready' || stage === 'named' ? stage : 'launched',
+                talky: { address: reg.address, epoch: reg.epoch, tokenFile: reg.tokenPath },
+              });
+            } else if (reg.kind === 'failed') {
+              host.log(op.seat, `talky carrier join failed: ${reg.why}`);
+            }
+          }
+        }
         if (launch.notice !== undefined) {
           hold(op.seat, `${op.seat}: ${launch.notice}\n`);
           host.log(op.seat, launch.notice);
