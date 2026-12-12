@@ -4147,7 +4147,7 @@ function fallbackAfterNative(
  *  daemon are named by their reserved words alone, and a declared sender the store holds no
  *  record for carries none. */
 export function senderIdOf(admission: Admission): string | null {
-  if (!admission.ok || admission.sender === 'owner' || admission.sender === 'watch' || admission.sender === 'daemon' || 'remoteMain' in admission.sender) return null;
+  if (!admission.ok || admission.sender === 'owner' || admission.sender === 'watch' || admission.sender === 'daemon' || admission.sender === 'terminal' || 'remoteMain' in admission.sender) return null;
   return 'id' in admission.sender ? admission.sender.id : null;
 }
 
@@ -7922,7 +7922,7 @@ function declaredPlacementProblem(caller: Caller, name: string, at: SeatStanding
 /** Why the send is admitted, and the rule that admitted it — or why it is not. A refusal carries
  *  `grantInvalid` when it is the send-grant refusal proper: a record names the pair but is not
  *  signed by the owner, so the words name the record and the line that re-issues it signed. */
-export type Admission = { ok: true; rule: string; sender: Agent | DeclaredSender | RemoteMainSender | 'owner' | 'watch' | 'daemon' } | { ok: false; why: string; grantInvalid?: boolean };
+export type Admission = { ok: true; rule: string; sender: Agent | DeclaredSender | RemoteMainSender | 'owner' | 'watch' | 'daemon' | 'terminal' } | { ok: false; why: string; grantInvalid?: boolean };
 
 /**
  * The authority rule for this send: `admitSend`, over the registry's own records, default deny.
@@ -7979,6 +7979,9 @@ export function admissionOf(
   stateDir?: string,
 ): Admission {
   if (caller.kind === 'owner') return { ok: true, rule: 'the owner', sender: 'owner' };
+  if (caller.kind === 'unplaced' && isLite({ home, team }) && (target === null || target.agent.reach.team === fileTeamId)) {
+    return { ok: true, rule: 'the terminal under lite', sender: 'terminal' };
+  }
   if (caller.kind === 'watch') return watchAdmissionOf(caller, team, target, seatName, watch);
   if (caller.kind === 'daemon') return daemonAdmissionOf(team, target, seatName, daemon);
   if (caller.kind === 'remote-main') return remoteMainAdmissionOf(caller, team, target, seatName);

@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { admitSend, type AdmitTeams } from '../src/send/admit.ts';
+import { admitSend, senderHeader, type AdmitTeams } from '../src/send/admit.ts';
+import { admissionOf } from '../src/commands/send.ts';
+import type { TeamFile } from '../src/file/types.ts';
 
 function withLiteEnv<T>(value: string | undefined, fn: () => T): T {
   const prev = process.env.TEAMCLI_LITE;
@@ -86,5 +88,25 @@ describe('same-entity cross-team send under lite', () => {
     const noEntity = withLiteEnv('1', () => admitSend(op3, unaffiliatedLead, TEAMS));
     expect(noEntity.ok).toBe(false);
     if (!noEntity.ok) expect(noEntity.why).toContain('no rule admits it');
+  });
+
+  test('admits an unplaced terminal caller inside a team folder to that team under lite, showing as the terminal', () => {
+    const team = { project: 'alpha', session: 'alpha', orchestrator: 'orchestrator', seats: [] } as unknown as TeamFile;
+    const unplaced = { kind: 'unplaced' as const, reason: 'no pane' };
+    const standing = { session: 'alpha', seats: {} };
+
+    const off = withLiteEnv(undefined, () =>
+      admissionOf(unplaced, team, null, 'builder-1', '/tmp/no-home', 'alpha', () => new Date(), standing),
+    );
+    expect(off.ok).toBe(false);
+    if (!off.ok) expect(off.why).toContain('has no agent record on this machine');
+
+    const on = withLiteEnv('1', () =>
+      admissionOf(unplaced, team, null, 'builder-1', '/tmp/no-home', 'alpha', () => new Date(), standing),
+    );
+    expect(on).toEqual({ ok: true, rule: 'the terminal under lite', sender: 'terminal' });
+    if (on.ok) {
+      expect(senderHeader(on.sender, on.rule)).toBe('from the terminal — admitted by: the terminal under lite\n');
+    }
   });
 });
