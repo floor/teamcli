@@ -10,6 +10,9 @@ import { runReply } from '../src/commands/reply.ts';
 import { runSend } from '../src/commands/send.ts';
 import type { Io } from '../src/io.ts';
 import { LAUNCHER_UNAPPROVED, launcherCoverDecision, launcherCoverRefusal } from '../src/launch/launcher-cover.ts';
+import { executePlan, type Host } from '../src/launch/execute.ts';
+import type { Step } from '../src/launch/plan.ts';
+import { readScreen } from '../src/watch/screen.ts';
 import { randomUUIDv7, registerSeatWithTalky } from '../src/send/talky-carrier.ts';
 import { startFakeTalkyHub, type FakeTalkyHub } from './helpers/fake-talky-hub.ts';
 
@@ -118,5 +121,95 @@ describe('carrier teamtest fixes (UUIDv7, TALKY_SEAT, lite launcher cover)', () 
       ruleId: 'lite',
     });
     expect(launcherCoverRefusal(root, undefined, { home, root, env: { TEAMCLI_LITE: '1' } })).toBeNull();
+  });
+
+  test('5. executePlan waits past Vibe Initializing… (cached previous model) so readback reads live VIBE_ACTIVE_MODEL', async () => {
+    let poll = 0;
+    const initFrame = [
+      ' ⡆ Initializing…',
+      '──────────────────────────────────────────────────────────────────────────────── Mistral Large 4[high] · accept edits ─',
+      '> ',
+      '',
+      '───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────',
+      '/tmp/repo',
+    ].join('\n');
+    const readyFrame = [
+      '───────────────────────────────────────────────────────────────────────────── Mistral Medium 3.5[high] · auto approve ─',
+      '> ',
+      '',
+      '───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────',
+      '/tmp/repo                                                                                            ctx        0/202k',
+    ].join('\n');
+    let t = 1000;
+    const steps: Step[] = [
+      {
+        kind: 'run',
+        argv: ['herdr', 'pane', 'run', 'w1:p1', 'vibe'],
+        do: {
+          do: 'launch',
+          seat: 's-vibe',
+          label: 'Vibe',
+          command: 'VIBE_ACTIVE_MODEL=mistral-medium-3.5 vibe --trust --auto-approve',
+          pane: 'w1:p1',
+          workspace: 'w1',
+          cli: 'vibe',
+          cwd: '/tmp/repo',
+          rulesCarried: true,
+        },
+      },
+      {
+        kind: 'wait',
+        text: 'wait for s-vibe',
+        do: {
+          do: 'idle',
+          seat: 's-vibe',
+          label: 'Vibe',
+          cli: 'vibe',
+          seconds: 30,
+          command: 'VIBE_ACTIVE_MODEL=mistral-medium-3.5 vibe --trust --auto-approve',
+          pane: 'w1:p1',
+          workspace: 'w1',
+          model: 'Mistral Medium',
+          version: '3.5',
+          repairLine: 'team restart s-vibe',
+        },
+      },
+    ];
+    const host: Host = {
+      home: '/tmp/home',
+      allow: () => null,
+      now: () => t,
+      sleep: async (ms: number) => { t += ms; },
+      createWorkspace: () => ({ pane: 'w1:p1', workspace: 'w1' }),
+      closeWorkspace: () => true,
+      run: () => true,
+      paneRun: () => true,
+      runInPane: () => true,
+      paneText: () => (poll <= 1 ? initFrame : readyFrame),
+      classify: () => {
+        poll += 1;
+        const frame = poll <= 1 ? initFrame : readyFrame;
+        return readScreen('vibe', frame).kind as never;
+      },
+      foreground: () => ['vibe-rs'],
+      shellBack: () => false,
+      processInfo: () => ({ shell: 100, foreground: [200] }),
+      processStartOf: () => 500,
+      readProcess: () => 'vibe-rs',
+      renameAgent: () => true,
+      sendRules: () => true,
+      record: () => {},
+      running: () => {},
+      drop: () => true,
+      log: () => {},
+      say: () => {},
+      stdout: () => {},
+      stderr: () => {},
+    } as unknown as Host;
+
+    const report = await executePlan(steps, 'demo', host);
+    expect(poll).toBeGreaterThanOrEqual(2);
+    expect(report.dropped).not.toContain('s-vibe');
+    expect(report.held).toBe(false);
   });
 });

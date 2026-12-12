@@ -2988,7 +2988,12 @@ export async function executePlan(
           // This banner stands above Grok's prompt. Bind the proven process normally so the
           // watch can report it, but let the lead act. All input paths still see a vendor notice.
           const privacyNotice = kind === 'vendor notice' && grokReading !== null && isGrokPrivacyNotice(grokReading);
-          if ((kind === 'idle' || privacyNotice || (launchPromptFirstTurn && kind === 'working')) && back !== true && grokFrameMatches
+          // Vibe 3.1.4 paints the previous run's cached model from ui_startup_config.json while
+          // `Initializing…` is still on screen, then switches to VIBE_ACTIVE_MODEL once startup
+          // completes. Do not treat `Initializing…` as a running first turn or ready prompt.
+          const vibeInitializing = op.cli === 'vibe' && kind === 'working'
+            && /\bInitializing…/.test(plainText(host.paneText?.(session, here.pane) ?? ''));
+          if ((kind === 'idle' || privacyNotice || (launchPromptFirstTurn && kind === 'working' && !vibeInitializing)) && back !== true && grokFrameMatches
             && (grok !== null || (identities.get(op.seat)?.grok === undefined
               && reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames)))) {
             if (privacyNotice) hold(op.seat, `${op.seat}: shows Help improve Grok: ${GROK_PRIVACY_REPAIR}\n`);
