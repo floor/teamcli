@@ -2562,7 +2562,18 @@ export function readBackOf(seat: Seat, screen: string | undefined): ReadBack {
       && gotBase.some((word) => /[0-9]/.test(word))
       && gotBase.length <= wantedBase.length
       && gotBase.every((word, idx) => wantedBase[wantedBase.length - gotBase.length + idx] === word);
-    return exactSame || baseSame || suffixSame ? { kind: 'match', model: banner } : { kind: 'mismatch', expected, shown: banner };
+    // Kimi seats declared as model "Kimi", version "3" yield wantedBase ['kimi', '3'] while the
+    // banner prints `k3` or `k3-256k` (gotBase ['k3']). Strip the `k` prefix before the version
+    // digit so `Kimi 3` matches `k3`/`k3-256k`, while `k2.5` vs `Kimi 3` remains a mismatch.
+    const kimiSame = wantedBase[0] === 'kimi'
+      && gotBase.length >= 1
+      && /^k[0-9]/.test(gotBase[0]!)
+      && (() => {
+        const stripped = [gotBase[0]!.slice(1), ...gotBase.slice(1)];
+        const wantedVer = wantedBase.slice(1).map((w) => (/^k[0-9]/.test(w) ? w.slice(1) : w));
+        return stripped.length === wantedVer.length && stripped.every((w, idx) => wantedVer[idx] === w);
+      })();
+    return exactSame || baseSame || suffixSame || kimiSame ? { kind: 'match', model: banner } : { kind: 'mismatch', expected, shown: banner };
   }
   return { kind: 'unread' };
 }
