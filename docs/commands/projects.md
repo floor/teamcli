@@ -246,11 +246,15 @@ An argument the command does not take is the usage:
 $ team projects extra ; echo "exit $?"
 team projects: unexpected "extra"
 Usage: team projects [--json]
+       team projects join --machine <node> --team <team> --project <project> [--dry-run] [--json]
 
 Run from any folder. Lists the projects this machine's registry holds: each project's id, name,
 entity, lead and teams. The lead is the seat whose role holds the leads capability. Reads the
 registry and changes nothing.
 
-Exits 0 when the projects are listed, 1 when the project registry cannot be read, 2 when the invocation can't be read.
+join: run by the placed entity main orchestrator to put a team of its entity on another machine
+into a project of that entity over its admitted remote-main route.
+
+Exits 0 when the projects are listed or joined, 1 when the registry cannot be read or the join is refused, 2 when the invocation can't be read.
 exit 2
 ```
