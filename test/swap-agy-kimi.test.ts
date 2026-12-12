@@ -139,6 +139,28 @@ describe('agy preset swap with seat worktree cwd and kimi K3 read-back', () => {
       readBackOf(sampleSeat({ model: 'Kimi', version: 'K3', launch: 'claude' }), bannerScreen),
     ).toEqual({ kind: 'match', model: 'k3-256k' });
 
+    // Seat declaring model: 'Kimi', version: '3' ("Kimi 3") with banner k3-256k and k3
+    const k3BareBanner = [
+      ' ▐▛███▛█   Claude Code v2.1.319',
+      '▝▜██████▀  k3 · API Usage Billing',
+      '  ▘▘ ▝▝    ~/repo',
+    ].join('\n');
+    expect(
+      readBackOf(sampleSeat({ model: 'Kimi', version: '3', launch: 'claude' }), bannerScreen),
+    ).toEqual({ kind: 'match', model: 'k3-256k' });
+    expect(
+      readBackOf(sampleSeat({ model: 'Kimi', version: '3', launch: 'claude' }), k3BareBanner),
+    ).toEqual({ kind: 'match', model: 'k3' });
+
+    // Mismatch when Kimi 3 sees k2.5-256k or Kimi 2.5 sees k3-256k
+    const k25Banner = [
+      ' ▐▛███▛█   Claude Code v2.1.319',
+      '▝▜██████▀  k2.5-256k · API Usage Billing',
+      '  ▘▘ ▝▝    ~/repo',
+    ].join('\n');
+    expect(readBackOf(sampleSeat({ model: 'Kimi', version: '3', launch: 'claude' }), k25Banner).kind).toBe('mismatch');
+    expect(readBackOf(sampleSeat({ model: 'Kimi', version: '2.5', launch: 'claude' }), bannerScreen).kind).toBe('mismatch');
+
     // Mismatch when screen still shows K2.5 while seat declares Kimi K3
     const mismatch = readBackOf(sampleSeat({ launch: 'kimi-wrapper' }), oldBannerScreen);
     expect(mismatch.kind).toBe('mismatch');
