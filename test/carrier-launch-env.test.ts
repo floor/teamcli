@@ -171,7 +171,7 @@ describe('TalkyAI carrier launch env, precedence, MCP env, and Claude external -
       startWatch: false,
       home,
       team: loaded.team,
-      env: {},
+      env: { TEAMCLI_LITE: '1' },
       seats: [
         {
           name: 's-claude',
@@ -209,7 +209,7 @@ describe('TalkyAI carrier launch env, precedence, MCP env, and Claude external -
       startWatch: false,
       home,
       team: loaded.team,
-      env: {},
+      env: { TEAMCLI_LITE: '1' },
       seats: [
         {
           name: 's-claude',
@@ -238,7 +238,7 @@ describe('TalkyAI carrier launch env, precedence, MCP env, and Claude external -
       startWatch: false,
       home,
       team: loaded.team,
-      env: {},
+      env: { TEAMCLI_LITE: '1' },
       seats: [
         {
           name: 'lead',

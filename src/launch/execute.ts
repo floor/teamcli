@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { basename, dirname, resolve, sep } from 'node:path';
 import { existsSync, lstatSync, readlinkSync, realpathSync, symlinkSync } from 'node:fs';
+import { isLite } from '../lite.ts';
 import { mintSeatToken, readSeatToken, seatTokenPath, talkySeatAddress } from '../send/talky-carrier.ts';
 import { applyConfinementToLaunch } from './confinement.ts';
 import { verifySeatLobbyFolder } from '../lobby/launch-gate.ts';
@@ -2198,9 +2199,15 @@ export async function executePlan(
             }
           } else channel = prepared;
         }
-        // Ensure the external Claude settings symlink is in place during preparation,
+        // Ensure the external Claude settings symlink is in place during preparation (lite only),
         // before inbox registration, TalkyAI join, or sending the CLI launch line.
-        if (op.claudeSettingsLink !== undefined) {
+        const liteForLink = op.claudeSettingsLink !== undefined
+          && (options?.talkyCarrier?.lite ?? isLite({
+            home: host.home,
+            root: op.claudeSettingsLink.root,
+            env: op.channel?.env ?? options?.talkyCarrier?.env,
+          }));
+        if (op.claudeSettingsLink !== undefined && liteForLink) {
           ensureClaudeSettingsSymlink(
             op.claudeSettingsLink.linkPath,
             op.claudeSettingsLink.targetPath,
