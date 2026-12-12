@@ -339,6 +339,8 @@ seats:
   ): RestartSources {
     let ended = false;
     let relaunched = false;
+    let activePane = 'pane-worker';
+    let activeWorkspace = 'ws-worker';
     const shell = opts.shellPid ?? 100;
     return {
       home: w.home,
@@ -346,10 +348,10 @@ seats:
       alive: () => false,
       sessionRunning: () => true,
       sessionState: () => 'running',
-      workspaces: () => [{ id: 'ws-worker', label: 'worker' }, { id: 'ws-lead', label: 'lead' }],
+      workspaces: () => [{ id: activeWorkspace, label: 'worker' }, { id: 'ws-lead', label: 'lead' }],
       agents: () => (ended && !relaunched
         ? []
-        : [{ name: 'worker', agent: 'codex', pane: 'pane-worker', workspace: 'ws-worker', status: relaunched ? 'idle' : opts.status, cwd: w.workerCwd }]),
+        : [{ name: 'worker', agent: 'codex', pane: activePane, workspace: activeWorkspace, status: relaunched ? 'idle' : opts.status, cwd: w.workerCwd }]),
       screen: (_s, _p, cli) => readScreen(cli, relaunched ? CODEX_IDLE_FRAME : opts.frame, { cwd: w.workerCwd, home: w.home }),
       screenText: () => (relaunched ? CODEX_IDLE_FRAME : opts.frame),
       status: () => (relaunched ? 'idle' : opts.status),
@@ -389,17 +391,17 @@ seats:
       upLaunch: {
         sessionRunning: () => true,
         agents: () => (relaunched
-          ? [{ name: 'worker', agent: 'codex', pane: 'pane-worker', workspace: 'ws-worker', status: 'idle', cwd: w.workerCwd }]
+          ? [{ name: 'worker', agent: 'codex', pane: activePane, workspace: activeWorkspace, status: 'idle', cwd: w.workerCwd }]
           : []),
         agentList: () => (relaunched
-          ? [{ name: 'worker', agent: 'codex', pane: 'pane-worker', workspace: 'ws-worker', status: 'idle', cwd: w.workerCwd }]
+          ? [{ name: 'worker', agent: 'codex', pane: activePane, workspace: activeWorkspace, status: 'idle', cwd: w.workerCwd }]
           : []),
-        agentPanes: () => (relaunched ? ['pane-worker'] : []),
-        workspaceList: () => [{ id: 'ws-worker', label: 'worker' }],
-        workspacePanes: () => ['pane-worker'],
+        agentPanes: () => (relaunched ? [activePane] : []),
+        workspaceList: () => [{ id: activeWorkspace, label: 'worker' }],
+        workspacePanes: () => [activePane],
         paneText: () => (relaunched ? CODEX_IDLE_FRAME : SHELL_PROMPT),
-        paneRun: (_s: string, _p: string, cmd: string) => { opts.onLaunch(cmd); relaunched = true; return true; },
-        createWorkspace: () => ({ workspace: 'ws-new', pane: 'pane-new' }),
+        paneRun: (_s: string, pane: string, cmd: string) => { activePane = pane; opts.onLaunch(cmd); relaunched = true; return true; },
+        createWorkspace: () => { activeWorkspace = 'ws-new'; activePane = 'pane-new'; return { workspace: 'ws-new', pane: 'pane-new' }; },
         closeWorkspace: () => true,
         renameAgent: () => ({ ok: true }),
         rename: () => ({ ok: true }),
