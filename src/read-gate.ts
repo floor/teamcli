@@ -1,4 +1,5 @@
 import { homedir } from 'node:os';
+import { isLite, noteLiteOnce } from './lite.ts';
 import { callerOf, callerVerdict, standingOf } from './caller.ts';
 import { delegateReadGate, type DelegateSources } from './delegate.ts';
 import { entityCoordinatorForTeam } from './entity-coordinator.ts';
@@ -19,6 +20,10 @@ export function mayReadTeam(
   io: Pick<Io, 'env' | 'stdinIsTTY' | 'caller' | 'callerSources'>,
   sources: { home?: string; gate?: DelegateSources },
 ): boolean {
+  if (isLite({ home: sources.home, team: current.team, root: current.root, env: io.env })) {
+    noteLiteOnce({ home: sources.home, team: current.team, root: current.root, env: io.env });
+    return true;
+  }
   const session = current.team.session;
   const caller = callerOf(io, session);
   if (caller.kind === 'seat' && callerVerdict(caller, caller.name, standingOf(current.dir, session, caller)).kind === 'ok') {

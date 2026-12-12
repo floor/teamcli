@@ -8,6 +8,7 @@ import { ORDINARY_SECTIONS } from './delegate.ts';
 import { devModeFileApproval, type DevModeRun } from './dev_mode.ts';
 import { declaredRoots, entityProjectsRoot, noDeclaredProjectScopes } from './entities.ts';
 import { readTeamConfig } from './file/team-config.ts';
+import { isLite, noteLiteOnce } from './lite.ts';
 import type { GrantScope, LoadResult } from './file/types.ts';
 import type { Io } from './io.ts';
 import { logLine } from './log.ts';
@@ -405,6 +406,10 @@ export function entityGrantAdmits(
   options: { home?: string; now?: Date; cwd?: string } = {},
 ): boolean {
   const home = options.home ?? homedir();
+  if (isLite({ home, root, env: io.env })) {
+    noteLiteOnce({ home, root, env: io.env });
+    return true;
+  }
   const nowMs = (options.now ?? new Date()).getTime();
   const cwd = options.cwd ?? io.cwd;
   const grants = readEntityCreateGrants(home);

@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import type { ApprovedCheck } from '../budgets/checks.ts';
 import { renameSeat, renameTeamIdentity } from '../file/lines.ts';
 import type { TeamFile } from '../file/types.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { defaultBudgets, defaultWatch, validateTeamFile } from '../file/validate.ts';
 import {
   approvalStanding,
@@ -442,6 +443,10 @@ export function approvalDifferencesOf(
   team: TeamFile,
   home: string = homedir(),
 ): string[] {
+  if (isLite({ home, team })) {
+    noteLiteOnce({ home, team });
+    return [];
+  }
   const approved = approvedFingerprints(standing.record, home);
   const current = fingerprints(team);
   if (standing.record.approval.format === 3) {
@@ -552,6 +557,10 @@ export function budgetsInForce(team: TeamFile, root: string, home: string = home
  * says so in its own words.
  */
 export function approvalCase(standing: Standing, team: TeamFile, home: string = homedir()): { differences: string[] | null; reason: string | null } {
+  if (isLite({ home, team })) {
+    noteLiteOnce({ home, team });
+    return { differences: null, reason: null };
+  }
   if (standing.kind === 'verified') return { differences: approvalDifferencesOf(standing, team, home), reason: null };
   if (standing.kind === 'none') return { differences: null, reason: null };
   if (standing.kind === 'legacy') return { differences: null, reason: LEGACY_LINE };

@@ -31,6 +31,7 @@ import {
 import { charterGate, passCharterOwner } from '../charter/check.ts';
 import { devModeOwnerLift, devModeOwnerLiftAtCwd } from '../dev_mode.ts';
 import { gateVerdict } from '../permissions/who.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { isProtectedEnvelopeSeat } from '../file/canonical-record.ts';
 import { envelopeMatchesStanding } from '../approve/approval.ts';
 import { leadsAuthorityOf, leadsOwnTeamAdmits } from '../leads-authority.ts';
@@ -175,7 +176,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       if (!json) io.stderr(`team config: admitted by general grant ${admitted.grant.grant_id} (${admitted.grant.client_id})\n`);
       generalGrant = { grantId: admitted.grant.grant_id, clientId: admitted.grant.client_id };
     }
-    if (!isOwner(caller)) {
+    if (!isOwner(caller) && !isLite({ home, root, team: current.ok ? current.team : undefined, env: rawIo.env })) {
       if (current.ok && seatEdit.edits.some((edit) =>
         edit.seat === current.team.orchestrator || current.team.seats.some((s) => s.name === edit.seat && s.human),
       )) {
@@ -205,7 +206,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     parseError = error;
   }
   // The orchestrator seat's own fields stay the owner's, whichever door admitted the run.
-  if ((verb === 'set' || verb === 'unset') && (path[0] === 'coordinator' || path[0] === 'orchestrator' || path[0] === 'leads') && !isOwner(callerOf(rawIo))) {
+  if ((verb === 'set' || verb === 'unset') && (path[0] === 'coordinator' || path[0] === 'orchestrator' || path[0] === 'leads') && !isOwner(callerOf(rawIo)) && !isLite({ home, root, env: rawIo.env })) {
     const caller = callerOf(rawIo);
     refuse(io, json, 'config', {
       id: 'config.orchestrator',

@@ -14,6 +14,7 @@ import {
   modelRuleUnknownSentence,
 } from '../policy/model-rule.ts';
 import { cliWordList, profileFor } from '../profiles/index.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 
 export { readEntityModelRule, type EntityModelRule };
 
@@ -58,6 +59,7 @@ export function launchRefusal(
   seat: Pick<Seat, 'name' | 'role' | 'cli' | 'launch'>,
   rule: EntityModelRule,
 ): string | null {
+  if (isLite()) { noteLiteOnce(); return null; }
   const model = launchModelOf(seat);
   if (model.kind === 'none') return null;
   if (rule.kind === 'none') return null;

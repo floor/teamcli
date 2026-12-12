@@ -18,6 +18,7 @@ import { callerLabel, callerOf, describeCaller, detachedRefusal, judgeCallerIn, 
 import { daemonHealth, type DaemonHealth } from '../daemon/health.ts';
 import { delegateGate, delegateNamedFor, logDelegated } from '../delegate.ts';
 import { entityHasGeneralGrant } from './forget.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { devModeCallerGate, devModeExpiryLine, devModeExpiryNote, devModeMark, devModeOwnerLift, devModeOwnerLiftAtCwd, logDevMode, logDevModeState, machineLocalFast, resolveDevMode } from '../dev_mode.ts';
 import { entityCoordinatorUpAdmits, projectGrandOrchestratorForTeam } from '../entity-coordinator.ts';
 import { leadsAuthorityOf } from '../leads-authority.ts';
@@ -3789,8 +3790,10 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     let planned: UpSeat;
     if (handoff.kind === 'ready') {
       const target = handoff.target;
-      const grantOrDevAdmits = machineLocalFast(sources.home)?.on === true
+      const grantOrDevAdmits = isLite({ home: sources.home, root, team, env: io.env })
+        || machineLocalFast(sources.home)?.on === true
         || (team.entity !== null && entityHasGeneralGrant(sources.home, team.entity, 'up', sources.now?.() ?? new Date()));
+      if (isLite({ home: sources.home, root, team, env: io.env })) noteLiteOnce({ home: sources.home, root, team, env: io.env }, io);
       const ownerRequiresAnswer = isMainOrchestrator(team, seat.name)
         && !grantOrDevAdmits
         && (ownerHandoff?.seat !== seat.name || ownerHandoff.generation !== target.generation);

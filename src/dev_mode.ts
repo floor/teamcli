@@ -80,6 +80,11 @@ import {
 import { getAgent } from './registry/agents.ts';
 import { byName, ofTeam, projectIdOf } from './registry/projects.ts';
 import { readTeams, teamIdOf } from './registry/teams.ts';
+import { isLite, noteLiteOnce } from './lite.ts';
+
+function liteDevRun(): DevModeRun {
+  return { on: true, by: 'machine', governed: false, ignored: false, expired: null, refusals: [] };
+}
 
 /** The commands whose caller gate dev mode lifts: the interface's one list (`policy/types.ts`). */
 export const DEV_MODE_COMMANDS = DEV_MODE_OPERATIONS;
@@ -114,6 +119,10 @@ function chainFor(context: DevModeContext & { home: string }): ReturnType<typeof
 
 /** The explicit machine switch, without falling back to policy or the environment. */
 export function machineLocalFast(home: string): DevModeRun | null {
+  if (isLite({ home })) {
+    noteLiteOnce({ home });
+    return liteDevRun();
+  }
   const state = machineRun(readDevelopmentMode(home), null, false);
   return state?.by === 'machine' ? state : null;
 }
@@ -236,6 +245,10 @@ function nearestExpiry(expired: readonly { name: string; level: PolicyLevel; exp
  *   lifted, for any caller (`withoutPinnedMachine`).
  */
 export function resolveDevMode(command: DevModeCommand, io: Pick<Io, 'env'>, context: DevModeContext = {}): DevModeRun {
+  if (isLite({ home: context.home, team: context.team, root: context.root, entity: context.entity, env: io.env })) {
+    noteLiteOnce({ home: context.home, team: context.team, root: context.root, entity: context.entity, env: io.env });
+    return liteDevRun();
+  }
   return withoutPinnedMachine(resolveDevModeAt(command, io, context), context.home);
 }
 
@@ -282,6 +295,10 @@ function resolveDevModeAt(command: DevModeCommand, io: Pick<Io, 'env'>, context:
  * by `resolveDevMode`; nothing here widens it. A pinned machine reads it off, for every caller.
  */
 export function devModeState(io: Pick<Io, 'env'>, context: DevModeContext = {}): DevModeRun {
+  if (isLite({ home: context.home, team: context.team, root: context.root, entity: context.entity, env: io.env })) {
+    noteLiteOnce({ home: context.home, team: context.team, root: context.root, entity: context.entity, env: io.env });
+    return liteDevRun();
+  }
   return withoutPinnedMachine(devModeStateAt(io, context), context.home);
 }
 
@@ -543,6 +560,10 @@ export function devModeOwnerLift(
   },
 ): DevModeOwnerLift {
   const caller = callerOf(io, options.team.session);
+  if (isLite({ home: options.home, team: options.team, root: options.root, env: io.env })) {
+    noteLiteOnce({ home: options.home, team: options.team, root: options.root, env: io.env });
+    return { lifted: true, warning: null, caller, role: 'lead', audit: () => {} };
+  }
   // Owner-reserved actions refuse every caller but the owner. That answer is not a warning:
   // dev mode is not consulted, and nothing is written.
   if (ownerReservedGate(options.command, options.gate)) return NO_LIFT(caller);
@@ -600,6 +621,10 @@ export function devModeOwnerLiftAtCwd(
   io: Io,
   options: { command: string; refusal: string; home?: string; now?: Date; admitsOperator?: boolean; audit?: 'now' | 'later'; gate?: string },
 ): DevModeOwnerLift | null {
+  if (isLite({ home: options.home, root: io.cwd, env: io.env })) {
+    noteLiteOnce({ home: options.home, root: io.cwd, env: io.env }, io);
+    return { lifted: true, warning: null, caller: walkCaller(io), role: 'lead', audit: () => {} };
+  }
   // The same reserved table, before the cwd's team file is read and before dev mode is asked.
   if (ownerReservedGate(options.command, options.gate)) return NO_LIFT(walkCaller(io));
   const walked = walkCaller(io);
