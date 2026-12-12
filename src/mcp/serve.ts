@@ -55,7 +55,7 @@ import {
 import {
   bearerTokenForSeat,
   isTalkyCarrierEnabled,
-  seatEpochOf,
+  resolveLiveSeatEpoch,
 } from '../send/talky-route.ts';
 
 import { alreadyReadSentence, DELIVERY_LEVEL, readSealedRecord, recordAuthOfSealed, recordStampAt, settledReadOf, stampedSettled } from '../send/record.ts';
@@ -1155,7 +1155,14 @@ async function callToolTalky(name: string, args: unknown, serving: Serving): Pro
   const lite = isLite({ home: serving.home, root: serving.root, env, team: serving.team });
   const sockPath = defaultTalkySocket(serving.home, env);
   const addr = talkySeatAddress(serving.seat, serving.project);
-  const epoch = seatEpochOf(serving.root, serving.session, serving.seat);
+  const epoch = await resolveLiveSeatEpoch({
+    sockPath,
+    root: serving.root,
+    session: serving.session,
+    team: serving.project,
+    seat: serving.seat,
+    lite,
+  });
   const bearerToken = bearerTokenForSeat(serving.root, serving.session, serving.seat, env);
 
   if (name === 'inbox_check') {

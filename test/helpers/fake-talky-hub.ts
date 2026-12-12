@@ -90,9 +90,10 @@ export type FakeTalkyHub = {
 
 export function startFakeTalkyHub(
   sockPath: string,
-  options: { capabilities?: FakeHubCapabilities; protocol?: number } = {},
+  options: { capabilities?: FakeHubCapabilities; protocol?: number; enforceEpoch?: boolean } = {},
 ): FakeTalkyHub {
   const protocol = options.protocol ?? 0;
+  const enforceEpoch = options.enforceEpoch === true;
   const capabilities: FakeHubCapabilities | undefined = options.capabilities ?? { tokenAuth: true, secretGuard: true };
   const seats = new Map<string, SeatRow>();
   const stored: StoredMessage[] = [];
@@ -176,6 +177,9 @@ export function startFakeTalkyHub(
         const from = String(body.seat ?? body.from ?? '');
         const sender = seats.get(from);
         if (!sender) return jsonErr('unknown_address', `Unknown sender: ${from}`, 404);
+        if (enforceEpoch && Number(body.epoch) !== sender.epoch) {
+          return jsonErr('stale_epoch', `Stale epoch for ${from}`, 409);
+        }
 
         // Token check MUST run before messageId replay and before insert
         let proven: 'seat' | 'account' = 'account';
@@ -246,6 +250,10 @@ export function startFakeTalkyHub(
 
       if (req.method === 'GET' && url.pathname === '/v0/unread') {
         const seat = url.searchParams.get('seat') ?? '';
+        const row = seats.get(seat);
+        if (enforceEpoch && row !== undefined && Number(url.searchParams.get('epoch')) !== row.epoch) {
+          return jsonErr('stale_epoch', `Stale epoch for ${seat}`, 409);
+        }
         const unread = stored.filter((m) => {
           const list = receipts.get(m.messageId) ?? [];
           return list.some((r) => r.seat === seat && r.readAt === null);
@@ -256,6 +264,10 @@ export function startFakeTalkyHub(
       if (req.method === 'POST' && url.pathname === '/v0/receipt') {
         const body = (await req.json()) as Record<string, unknown>;
         const seat = String(body.seat ?? '');
+        const row = seats.get(seat);
+        if (enforceEpoch && row !== undefined && Number(body.epoch) !== row.epoch) {
+          return jsonErr('stale_epoch', `Stale epoch for ${seat}`, 409);
+        }
         const ids = Array.isArray(body.messageIds) ? (body.messageIds as string[]) : [];
         const event = String(body.event ?? '');
         const at = String(body.at ?? new Date().toISOString());
@@ -272,6 +284,10 @@ export function startFakeTalkyHub(
 
       if (req.method === 'GET' && url.pathname === '/v0/history') {
         const seat = url.searchParams.get('seat') ?? '';
+        const row = seats.get(seat);
+        if (enforceEpoch && row !== undefined && Number(url.searchParams.get('epoch')) !== row.epoch) {
+          return jsonErr('stale_epoch', `Stale epoch for ${seat}`, 409);
+        }
         const mine = stored.filter((m) => m.from === seat || m.to === seat);
         return Response.json({ messages: mine });
       }

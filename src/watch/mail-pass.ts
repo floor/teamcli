@@ -27,6 +27,7 @@ import {
   createTalkyCarrier,
   defaultTalkySocket,
   talkySeatAddress,
+  writeSeatEpochFile,
 } from '../send/talky-carrier.ts';
 import {
   bearerTokenForSeat,
@@ -303,10 +304,19 @@ export async function prefetchTalkyUnread(
     mail.seedUnacked([]);
     return { ok: false, reason: health.reason };
   }
+  const liveEpochs = new Map<string, number>();
+  const who = await carrier.who();
+  if (who.ok) {
+    for (const row of who.seats) liveEpochs.set(row.seat, row.epoch);
+  }
   const allUnacked: UnackedMessage[] = [];
   for (const seat of input.seats) {
     const addr = talkySeatAddress(seat, input.project);
-    const epoch = seatEpochOf(input.root, input.session, seat);
+    const liveEpoch = liveEpochs.get(addr);
+    if (liveEpoch !== undefined) {
+      try { writeSeatEpochFile(input.root, input.session, seat, liveEpoch); } catch { /* best effort */ }
+    }
+    const epoch = liveEpoch ?? seatEpochOf(input.root, input.session, seat);
     const bearerToken = bearerTokenForSeat(input.root, input.session, seat, env);
     const res = await carrier.unread(addr, epoch, bearerToken);
     if (!res.ok) {
