@@ -73,7 +73,7 @@ import { lastFinishedTurn, probedTurn } from '../watch/seat-notice-wake.ts';
 import { labelSweep } from '../watch/label-tick.ts';
 import { newMemory, NUDGE_TEXT, ownUnsent, pass, ringText, type MailboxWaiting, type Memory } from '../watch/pass.ts';
 import { MailPass, MailStartupOrder, prefetchTalkyUnread } from '../watch/mail-pass.ts';
-import { isTalkyCarrierEnvEnabled } from '../send/talky-route.ts';
+import { isTalkyCarrierEnabled } from '../send/talky-route.ts';
 import { finishReadSteps, sliceReadSteps } from '../file/read-steps.ts';
 import { modelRuleOfPass } from '../watch/rule-pass.ts';
 import { promoteInboxDrops, retryHeldDrops } from '../watch/retry.ts';
@@ -1705,7 +1705,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           ? new MailPass({ dir, root, session, home: sources.home, lead: team.orchestrator },
             startupMail?.active === true ? { order: startupMail, now } : undefined)
           : undefined;
-        const talkyCarrierActive = isTalkyCarrierEnvEnabled(process.env);
+        const talkyCarrierActive = isTalkyCarrierEnabled({ home: sources.home, root, team, env: process.env });
         if (mail !== undefined && talkyCarrierActive) {
           await prefetchTalkyUnread(mail, {
             home: sources.home!,

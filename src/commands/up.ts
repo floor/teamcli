@@ -19,6 +19,7 @@ import { daemonHealth, type DaemonHealth } from '../daemon/health.ts';
 import { delegateGate, delegateNamedFor, logDelegated } from '../delegate.ts';
 import { entityHasGeneralGrant } from './forget.ts';
 import { isLite, noteLiteOnce } from '../lite.ts';
+import { isTalkyCarrierEnabled } from '../send/talky-route.ts';
 import { devModeCallerGate, devModeExpiryLine, devModeExpiryNote, devModeMark, devModeOwnerLift, devModeOwnerLiftAtCwd, logDevMode, logDevModeState, machineLocalFast, resolveDevMode } from '../dev_mode.ts';
 import { entityCoordinatorUpAdmits, projectGrandOrchestratorForTeam } from '../entity-coordinator.ts';
 import { leadsAuthorityOf } from '../leads-authority.ts';
@@ -4383,6 +4384,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     ...(noLaunch ? { keepFirstTurn: true } : {}),
     ...(bootstrap === null || noLaunch ? {} : { bootstrapLead: team.orchestrator }),
     ...(dev.on || isLite({ home: sources.home, root, env: io.env, team }) ? { freshUnresumable: true } : {}),
+    env: io.env,
     root,
     session,
     // A stopped session this team records was marked absent above, and this plan starts it.
@@ -5758,7 +5760,10 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     }
     const managedLocks = new Map<string, { release(): void }>();
     let ownerHandoffClaimed = false;
+    const upTalkyOn = isTalkyCarrierEnabled({ home: sources.home, root, team, env: io.env });
+    const upLiteOn = isLite({ home: sources.home, root, env: io.env, team });
     const report = await executePlan(plan, session, host, {
+      ...(upTalkyOn ? { talkyCarrier: { root, team: team.project, lite: upLiteOn, env: io.env } } : {}),
       restoreConversation: (name) => managedTargets.get(name)?.id,
       noFreshFallback: new Set(managedTargets.keys()),
       verifyRestoreEndpoint: async (endpoint, conversation) => {

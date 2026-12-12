@@ -347,6 +347,8 @@ export type TeamFile = {
   testWorld?: boolean;
   /** Whether this team runs in lite mode (`lite: true`). Off when omitted. */
   lite?: boolean;
+  /** Optional messaging carrier (`carrier: talkyai` or `carrier: legacy`). */
+  carrier?: 'talkyai' | 'legacy';
   /**
    * The file's own word on the store a send leaves for its seats, when the file writes one:
    * `first`, `parallel` or `none`, read for a seat whose chain says nothing nearer. Non-owner and
