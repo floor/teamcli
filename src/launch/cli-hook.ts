@@ -24,6 +24,7 @@ import { guardHookProblem, guardProblemWords } from './guard-check.ts';
 import { logLine } from '../log.ts';
 import { ANTHROPIC_ENDPOINT, PROVIDER_SWITCHES, claudeRouteEnv, routedSettingsText } from '../settings/claude-auth.ts';
 import { claudeProviderEnv, shippedClaudeSettings } from '../launchers/shipped.ts';
+import { isLite } from '../lite.ts';
 import { launchAccountFor } from '../launchers/accounts.ts';
 import { claudeDesktopDeny, claudeDesktopSettings } from './desktop-control.ts';
 import { closeSync, constants, lstatSync, readFileSync, readSync, realpathSync, type Stats } from 'node:fs';
@@ -821,6 +822,7 @@ function writeCliHooks(
     || !ensureFolder(states)) return {};
   const guarded = guard !== undefined && commandGuardAvailable();
   const home = guard?.home ?? homedir();
+  const lite = isLite({ home, root, entity: guard?.entity });
   const cli = runner === undefined ? (installSeatProgram(home) ? cliRunner(home) : null) : runner;
   const launches = new Map(seats.map((seat) => [seat.name, seat.launch]));
   const byName = new Map(seats.map((seat) => [seat.name, seat]));
@@ -848,6 +850,7 @@ function writeCliHooks(
     const claude = byName.get(seat)?.cli === 'claude-code';
     const deny = claude ? claudeDesktopDeny(byName.get(seat)?.desktopControl) : [];
     const denied = withDeny(shipped, deny);
+    const withLiteAllow = claude && lite ? withAllow(denied, LITE_CLAUDE_TEAM_ALLOW) : denied;
     const declaration = byName.get(seat);
     const account = guard !== undefined && declaration?.launcher === 'claude-code'
       && declaration.vendor !== undefined && declaration.vendor !== 'anthropic'
@@ -858,12 +861,29 @@ function writeCliHooks(
       ...(claude ? claudeDesktopSettings(declaration?.desktopControl) : {}),
       ...(claude && env !== undefined ? { env } : {}),
     };
-    const extra = Object.keys(off).length === 0 ? denied : { ...(denied ?? {}), ...off };
+    const extra = Object.keys(off).length === 0 ? withLiteAllow : { ...(withLiteAllow ?? {}), ...off };
     const text = extra === undefined ? base : `${JSON.stringify({ ...extra, ...(JSON.parse(base) as Record<string, unknown>) }, null, 2)}\n`;
     if (!writeSettings(settingsPath, text)) continue;
     landed[seat] = settingsPath;
   }
   return landed;
+}
+
+const LITE_CLAUDE_TEAM_ALLOW = [
+  'Bash(team reply *)',
+  'Bash(team ack *)',
+  'Bash(team drops *)',
+  'Bash(team drops)',
+  'Bash(team send *)',
+] as const;
+
+/** The shipped settings with `allow` added to their `permissions.allow`, or the allow alone when
+ *  there are none; undefined when there is nothing to add. */
+function withAllow(settings: Record<string, unknown> | undefined, allow: readonly string[]): Record<string, unknown> | undefined {
+  if (allow.length === 0) return settings;
+  const permissions = (settings?.permissions ?? {}) as Record<string, unknown>;
+  const held = Array.isArray(permissions.allow) ? (permissions.allow as string[]) : [];
+  return { ...(settings ?? {}), permissions: { ...permissions, allow: [...new Set([...held, ...allow])] } };
 }
 
 /** The shipped settings with `deny` added to their `permissions.deny`, or the deny alone when
