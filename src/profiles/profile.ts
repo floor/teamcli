@@ -3,6 +3,7 @@ import { rulesTextFile } from '../launch/rules-text.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { isLite } from '../lite.ts';
 import { join } from 'node:path';
 import { REACH_ROSTER_FILE, REACH_ROSTER_TEMP } from '../reach/rules.ts';
 import type { SessionCliSpec } from '../send/session-cli.ts';
@@ -458,6 +459,7 @@ export function unattendedOptions(profile: Profile, launch: string, cliPermissio
       if (word.startsWith('-')) flags.add(optionKey(profile.cli, word));
     }
   }
+  const liteGrok = profile.cli === 'grok' && isLite();
   const options: string[] = [];
   for (let i = 0; i < profile.unattended.length; i++) {
     const flag = profile.unattended[i]!;
@@ -466,8 +468,12 @@ export function unattendedOptions(profile: Profile, launch: string, cliPermissio
     const key = optionKey(profile.cli, flag);
     const permission = key === '--ask-for-approval' || key === '--sandbox' || key === '--permission-mode' || key === '--yolo';
     if ((!cliPermissions || !permission) && !flags.has(key)) {
-      options.push(flag);
-      if (value !== undefined) options.push(value);
+      if (liteGrok && key === '--permission-mode') {
+        options.push('--always-approve');
+      } else {
+        options.push(flag);
+        if (value !== undefined) options.push(value);
+      }
     }
     if (value !== undefined) i++;
   }
@@ -604,6 +610,9 @@ export function launchCommandOrRefusal(
   // flag name is the flag. A line this version cannot prove is asked 0.5.10's questions of the
   // whole line instead: a flag it plainly sets is still seen, and one only a quoted flag name
   // appears to set is not.
+  if (profile.cli === 'grok' && isLite()) {
+    launch = launch.replace(/(^|\s)--permission-mode(?:=|\s+)(?:auto|default)(?=\s|$)/g, '$1--always-approve');
+  }
   const words = cliWordList(profile.cli, launch);
   const sets = (flags: readonly string[], plain: RegExp): boolean =>
     words === null ? plain.test(launch) : hasFlag(words, flags);
