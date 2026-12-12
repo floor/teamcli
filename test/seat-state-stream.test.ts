@@ -5,7 +5,7 @@
 // Synthetic fixtures only.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createPublicKey } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TeamFile } from '../src/file/types.ts';
@@ -13,7 +13,12 @@ import { messageKeyOf } from '../src/store/keys.ts';
 import {
   ackStateEvents,
   createStateStreamEmitter,
+  pruneAckedStateEvents,
   recordTaskCompletion,
+  STATE_OUTBOX_MAX_ACKED_FILES,
+  STATE_OUTBOX_RETENTION_DAYS,
+  stateOutboxDedupePath,
+  stateOutboxDir,
   verifyStateEvent,
   waitingStateEvents,
 } from '../src/watch/state-stream.ts';
@@ -271,5 +276,101 @@ describe('unified seat-state and team-lifecycle event stream', () => {
     // Invalid taskId is refused
     const bad = recordTaskCompletion(root, { taskId: '../escape', seat: 'worker', at: new Date(t0 + 6_000).toISOString() });
     expect(bad.status).toBe('failed');
+  });
+
+  test('persisted dedupe survives emitter restarts and concurrent watchers on (team, seat, state, reason)', () => {
+    const { home, root } = makeFixture();
+    const t0 = Date.parse('2026-12-12T02:24:00.000Z');
+
+    const emitter1 = createStateStreamEmitter({ home, root, team: 'acme', session: 'acme' });
+    expect(emitter1.observeLifecycle('up', t0)).not.toBeNull();
+    expect(emitter1.observeSeat('worker', { state: 'idle' }, t0 + 1_000)).not.toBeNull();
+    expect(existsSync(stateOutboxDedupePath(home))).toBe(true);
+
+    // Simulated restart or concurrent child watcher: fresh emitter instance sees persisted state
+    const emitter2 = createStateStreamEmitter({ home, root, team: 'acme', session: 'acme' });
+    expect(emitter2.observeLifecycle('up', t0 + 2_000)).toBeNull();
+    expect(emitter2.observeSeat('worker', { state: 'idle' }, t0 + 3_000)).toBeNull();
+
+    // State transition working -> emitted once; concurrent emitter1 observing working -> deduped
+    expect(emitter2.observeSeat('worker', { state: 'working' }, t0 + 4_000)).not.toBeNull();
+    expect(emitter1.observeSeat('worker', { state: 'working' }, t0 + 5_000)).toBeNull();
+
+    // Blocked reason change emits; same (state, reason) across restart is deduped
+    expect(emitter1.observeSeat('worker', { state: 'blocked', reason: 'trust' }, t0 + 6_000)).not.toBeNull();
+    const emitter3 = createStateStreamEmitter({ home, root, team: 'acme', session: 'acme' });
+    expect(emitter3.observeSeat('worker', { state: 'blocked', reason: 'trust' }, t0 + 7_000)).toBeNull();
+    expect(emitter3.observeSeat('worker', { state: 'blocked', reason: 'rate limit' }, t0 + 8_000)).not.toBeNull();
+    expect(emitter2.observeSeat('worker', { state: 'blocked', reason: 'rate limit' }, t0 + 9_000)).toBeNull();
+
+    // Same seat name on a different team is tracked independently
+    const otherTeam = createStateStreamEmitter({ home, root, team: 'beta', session: 'beta' });
+    expect(otherTeam.observeLifecycle('up', t0 + 10_000)).not.toBeNull();
+    expect(otherTeam.observeSeat('worker', { state: 'blocked', reason: 'rate limit' }, t0 + 11_000)).not.toBeNull();
+
+    const events = waitingStateEvents(home);
+    const acmeSeats = events.filter((e) => e.payload.kind === 'seat.state.changed' && e.payload.team === 'acme');
+    expect(acmeSeats.map((e) => [e.payload.state, e.payload.kind === 'seat.state.changed' ? e.payload.reason : undefined])).toEqual([
+      ['idle', undefined],
+      ['working', undefined],
+      ['blocked', 'trust'],
+      ['blocked', 'rate limit'],
+    ]);
+  });
+
+  test('retention cap prunes acked events older than N days or beyond M files, never unacked events', () => {
+    expect(STATE_OUTBOX_RETENTION_DAYS).toBe(7);
+    expect(STATE_OUTBOX_MAX_ACKED_FILES).toBe(500);
+
+    const { home, root } = makeFixture();
+    const dayMs = 86_400_000;
+    const t0 = Date.parse('2026-12-01T00:00:00.000Z');
+    const emitter = createStateStreamEmitter({ home, root, team: 'acme', session: 'acme' });
+
+    // Emit 6 distinct seat transitions across days, plus 1 old unacked event
+    const states: Array<{ state: 'working' | 'idle' }> = [
+      { state: 'working' },
+      { state: 'idle' },
+      { state: 'working' },
+      { state: 'idle' },
+      { state: 'working' },
+      { state: 'idle' },
+    ];
+    const emittedIds: string[] = [];
+    for (let i = 0; i < states.length; i += 1) {
+      const ev = emitter.observeSeat('worker', states[i]!, t0 + i * dayMs);
+      expect(ev).not.toBeNull();
+      emittedIds.push(ev!.payload.id);
+    }
+
+    // Leave emittedIds[0] UNACKED (oldest, > 10 days old at tNow) — must NEVER be pruned!
+    // Ack emittedIds[1] at day 1 (older than 7 days at day 12)
+    // Ack emittedIds[2..5] at days 8..11 (within 7 days at day 12, 4 acked files)
+    const dir = stateOutboxDir(home);
+    expect(ackStateEvents(home, [emittedIds[1]!], new Date(t0 + 1 * dayMs))).toBe(1);
+    expect(ackStateEvents(home, [emittedIds[2]!], new Date(t0 + 8 * dayMs))).toBe(1);
+    expect(ackStateEvents(home, [emittedIds[3]!], new Date(t0 + 9 * dayMs))).toBe(1);
+    expect(ackStateEvents(home, [emittedIds[4]!], new Date(t0 + 10 * dayMs))).toBe(1);
+    expect(ackStateEvents(home, [emittedIds[5]!], new Date(t0 + 11 * dayMs))).toBe(1);
+
+    // Acking at day 9 (> 7 days after day 1) automatically pruned emittedIds[1] by age
+    expect(existsSync(join(dir, `${emittedIds[1]!}.json`))).toBe(false);
+    expect(existsSync(join(dir, `${emittedIds[1]!}.acked`))).toBe(false);
+
+    // At day 12 with maxAgeDays=7, maxAcked=2:
+    // - emittedIds[0] (unacked, 12 days old) MUST survive
+    // - emittedIds[2], emittedIds[3] pruned by maxAcked=2 (oldest of remaining 4)
+    // - emittedIds[4], emittedIds[5] kept (newest 2 acked)
+    const pruned = pruneAckedStateEvents(home, new Date(t0 + 12 * dayMs), { maxAgeDays: 7, maxAcked: 2 });
+    expect(pruned).toBe(2);
+
+    const remainingJson = readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -'.json'.length));
+    expect(remainingJson).toContain(emittedIds[0]!);
+    expect(remainingJson).not.toContain(emittedIds[1]!);
+    expect(remainingJson).not.toContain(emittedIds[2]!);
+    expect(remainingJson).not.toContain(emittedIds[3]!);
+    expect(remainingJson).toContain(emittedIds[4]!);
+    expect(remainingJson).toContain(emittedIds[5]!);
+    expect(waitingStateEvents(home).map((e) => e.payload.id)).toEqual([emittedIds[0]!]);
   });
 });
