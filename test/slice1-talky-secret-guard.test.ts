@@ -51,7 +51,7 @@ describe('slice 1 body secret guard', () => {
       const body = `Here is a note with ${c.secret} embedded inside text.`;
       const scan = scanBodyForSecret(body);
       expect(scan.ok).toBe(false);
-      if (!scan.ok) expect(scan.rule).toBe(c.rule);
+      if (!scan.ok) expect(scan.rule as string).toBe(c.rule);
 
       const res = await carrier.send({
         from: seatA,

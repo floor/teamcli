@@ -320,6 +320,8 @@ export type Host = {
       sandbox_unapplied?: { why: string };
       /** How this launch leaves the seat watching for drops (`CliWatcher`). */
       watcher?: CliWatcher;
+      /** TalkyAI 0.0.2 carrier registration metadata (address, epoch, token file path). */
+      talky?: { address: string; epoch: number; tokenFile: string };
     },
     /** Publish the proof of a launch still alive after naming failed. */
     keepProvenLaunch?: true,

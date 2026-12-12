@@ -1,9 +1,15 @@
 // Slice 1 acceptance tests (1 & 4): TalkyAI carrier bridge, injective ADDR-1 mapping,
 // receipt lifecycle (sent -> delivered -> read), capability gating, and fail-closed hub-down.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runAck } from '../src/commands/ack.ts';
+import { runDrops } from '../src/commands/drops.ts';
+import { runReply } from '../src/commands/reply.ts';
+import { runSend } from '../src/commands/send.ts';
+import type { Io } from '../src/io.ts';
+import { registerSeatWithTalky } from '../src/send/talky-carrier.ts';
 import {
   createTalkyCarrier,
   mintSeatToken,
@@ -31,8 +37,8 @@ describe('slice 1 TalkyAI carrier bridge', () => {
     const ADDR_PART = /^[a-z]([a-z0-9-]{0,30}[a-z0-9])?$/;
     // Ordinary ADDR-1 names not starting with z- pass through unchanged
     expect(toTalkyPart('orchestrator')).toBe('orchestrator');
-    expect(toTalkyPart('reviewer-cursor')).toBe('reviewer-cursor');
-    expect(toTalkyPart('teamcli')).toBe('teamcli');
+    expect(toTalkyPart('reviewer-a')).toBe('reviewer-a');
+    expect(toTalkyPart('acme-app')).toBe('acme-app');
 
     // Non-ADDR-1 names and z- names all map into z- with 16-hex suffix and never collide
     const inputs = ['foo_bar', 'foo.bar', 'foo-bar', 'Foo-Bar', 'z-foo-bar', '123seat', 'a--b', 'very-long-seat-name-exceeding-32-characters-easily'];
@@ -145,5 +151,99 @@ describe('slice 1 TalkyAI carrier bridge', () => {
       expect(down.why).toContain('talky hub unreachable');
     }
     expect(base).toBeTruthy();
+  });
+
+  test('commit 3: gated send, drops, reply, and ack route via TalkyAI 0.0.2 hub and fail closed when hub is down', async () => {
+    const { base, sock } = makeSock();
+    const hub = startFakeTalkyHub(sock);
+    hubs.push(hub);
+
+    const root = join(base, 'repo');
+    mkdirSync(join(root, '.agents'), { recursive: true });
+    writeFileSync(join(root, '.agents', 'team.yaml'), [
+      'format: 1',
+      'project: acme',
+      'session: acme',
+      'coordinator: lead',
+      'operator: lead',
+      'workspace:',
+      '  mode: shared',
+      'seats:',
+      '  - name: lead',
+      '    role: coordinator',
+      '    leads: true',
+      '    cli: claude-code',
+      '    vendor: synthetic',
+      '    model: Claude',
+      '    version: "1"',
+      '    launch: claude',
+      '  - name: worker',
+      '    role: builder',
+      '    cli: codex',
+      '    vendor: synthetic',
+      '    model: Codex',
+      '    version: "1"',
+      '    launch: codex',
+      '',
+    ].join('\n'));
+
+    const regLead = await registerSeatWithTalky({ sockPath: sock, root, session: 'acme', team: 'acme', seat: 'lead', cli: 'claude-code', cwd: root });
+    const regWorker = await registerSeatWithTalky({ sockPath: sock, root, session: 'acme', team: 'acme', seat: 'worker', cli: 'codex', cwd: root });
+    expect(regLead.kind).toBe('registered');
+    expect(regWorker.kind).toBe('registered');
+    if (regLead.kind !== 'registered' || regWorker.kind !== 'registered') return;
+
+    const makeIo = (seat: string, tokenFile: string): Io & { out: string; err: string } => {
+      const rec = {
+        cwd: root,
+        env: { HOME: base, TALKYAI_HOME: base, TALKYAI_CARRIER: '1', TALKY_TOKEN_FILE: tokenFile },
+        stdinIsTTY: false,
+        caller: { kind: 'seat' as const, name: seat, pane: `pane-${seat}`, session: 'acme' },
+        out: '',
+        err: '',
+        stdout(s: string) { rec.out += s; },
+        stderr(s: string) { rec.err += s; },
+      };
+      return rec;
+    };
+
+    // 1. team send worker "hello from lead"
+    const sendIo = makeIo('lead', regLead.tokenPath);
+    const sendCode = await runSend(['worker', 'hello', 'from', 'lead'], sendIo, { home: base } as never);
+    expect(sendCode, `${sendIo.out}\n${sendIo.err}`).toBe(0);
+    expect(sendIo.out).toContain('delivered (talky');
+    expect(sendIo.out).toContain('proven=seat');
+    const sentMsg = hub.messages()[0]!;
+    expect(sentMsg.text).toBe('hello from lead');
+    expect(readFileSync(join(root, '.agents', 'team.log'), 'utf8')).toContain(sentMsg.messageId);
+
+    // 2. team drops (worker sees unread message)
+    const dropsIo = makeIo('worker', regWorker.tokenPath);
+    const dropsCode = await runDrops([], dropsIo, { home: base } as never);
+    expect(dropsCode, `${dropsIo.out}\n${dropsIo.err}`).toBe(0);
+    expect(dropsIo.out).toContain(sentMsg.messageId);
+    expect(dropsIo.out).toContain('hello from lead');
+
+    // 3. team reply <id> "ack from worker"
+    const replyIo = makeIo('worker', regWorker.tokenPath);
+    const replyCode = await runReply([sentMsg.messageId, 'ack', 'from', 'worker'], replyIo, { home: base } as never);
+    expect(replyCode, `${replyIo.out}\n${replyIo.err}`).toBe(0);
+    expect(replyIo.out).toContain('replied (talky');
+    const replyMsg = hub.messages()[1]!;
+    expect(replyMsg.replyTo).toBe(sentMsg.messageId);
+
+    // 4. team ack <replyId> (lead marks reply read)
+    const ackIo = makeIo('lead', regLead.tokenPath);
+    const ackCode = await runAck([replyMsg.messageId], ackIo, { home: base } as never);
+    expect(ackCode, `${ackIo.out}\n${ackIo.err}`).toBe(0);
+    expect(ackIo.out).toContain(`${replyMsg.messageId}: read`);
+
+    // 5. Hub down with TALKYAI_CARRIER=1 fails closed (exit 1, zero fallback)
+    hub.close();
+    hubs.pop();
+    const downIo = makeIo('lead', regLead.tokenPath);
+    const downCode = await runSend(['worker', 'after', 'hub', 'down'], downIo, { home: base } as never);
+    expect(downCode).toBe(1);
+    expect(downIo.err).toContain('talky hub unreachable');
   });
 });

@@ -146,23 +146,23 @@ describe('slice 1 per-seat launch bearer token', () => {
       now: () => new Date('2026-12-12T02:00:00Z'),
       paneText: () => '',
       paneRun: (_session: string, _pane: string, text: string) => { typedCommands.push(text); return true; },
-      typeLine: (_session, _pane, text) => { typedCommands.push(text); return true; },
-      typeText: (_session, _pane, text) => { typedCommands.push(text); return true; },
+      typeLine: (_session: string, _pane: string, text: string) => { typedCommands.push(text); return true; },
+      typeText: (_session: string, _pane: string, text: string) => { typedCommands.push(text); return true; },
       sendKey: () => true,
       pressEnter: () => true,
       sessionRunning: () => true,
       agentList: () => [],
       workspaceList: () => [{ id: 'w1', label: 'worker' }],
       workspacePanes: () => ['pane-1'],
-      record: (seat, patch) => { recorded[seat] = { ...recorded[seat], ...patch }; },
-      recordSeat: (_session, seat, patch) => { recorded[seat] = { ...recorded[seat], ...patch }; },
+      record: (seat: string, patch: Partial<SeatState>) => { recorded[seat] = { ...recorded[seat], ...patch }; },
+      recordSeat: (_session: string, seat: string, patch: Partial<SeatState>) => { recorded[seat] = { ...recorded[seat], ...patch }; },
       seatStates: () => ({ worker: { stage: 'launched', pane: 'pane-1', workspace: 'w1' } }),
     } as unknown as Host);
 
     const launchStep: Step = {
       kind: 'run',
       argv: ['claude'],
-      do: { do: 'launch', seat: 'worker', cli: 'claude-code', pane: 'pane-1', workspace: 'w1', command: 'claude', cwd: base },
+      do: { do: 'launch', seat: 'worker', label: 'worker', cli: 'claude-code', pane: 'pane-1', workspace: 'w1', command: 'claude', cwd: base },
     };
 
     await executePlan([launchStep], 'acme', makeHost(), {
@@ -192,6 +192,6 @@ describe('slice 1 per-seat launch bearer token', () => {
     });
     expect(typedCommands).toHaveLength(1);
     expect(typedCommands[0]).not.toContain('TALKY_TOKEN_FILE=');
-    expect(recorded.worker?.talky).toBeUndefined();
+    expect((recorded.worker as Partial<SeatState> | undefined)?.talky).toBeUndefined();
   });
 });
