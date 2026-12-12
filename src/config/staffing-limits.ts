@@ -5,6 +5,7 @@ import { ceilingsOf } from '../approve/approval.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
 import type { HerdrAgent } from '../herdr.ts';
 import { readEntityModelRule } from '../launch/model-guard.ts';
+import { logLine } from '../log.ts';
 import { modelRuleAllows } from '../policy/model-rule.ts';
 import type { SessionState } from '../state.ts';
 import type { Ceilings } from '../store/store.ts';
@@ -81,8 +82,22 @@ export type StaffingLimitsInput = {
 };
 
 export const DEFAULT_CHURN_PER_HOUR = 12;
+export const LEAD_CHURN_TAG = 'lead-churn';
 
-/** Counts lead-initiated `add` and `swap` entries in `team.log` within the rolling hour ending at `now`. */
+/** Writes one marker line to `team.log` for a lead-initiated `add` or `swap`. */
+export function recordLeadChurn(
+  dir: string,
+  command: 'add' | 'swap',
+  caller: string,
+  seatName: string,
+  now: Date,
+): void {
+  logLine(dir, LEAD_CHURN_TAG, caller, `${command} ${seatName}`, now);
+}
+
+/** Counts lead-initiated `add` and `swap` marker entries in `team.log` within the rolling hour ending at `now`.
+ *  Best-effort cap against runaway add/swap loops; not a security bound on a compromised lead
+ *  (a lead with a shell can rewrite team.log, and 1 MB rotation in log.ts shortens the window). */
 export function recentLeadChurn(dir: string, now: Date): number {
   const logPath = join(dir, 'team.log');
   if (!existsSync(logPath)) return 0;
@@ -96,16 +111,11 @@ export function recentLeadChurn(dir: string, now: Date): number {
   const end = now.getTime();
   let count = 0;
   for (const line of text.split('\n')) {
-    const m = /^(\S+)\s+(\S+)\s+(.*)$/.exec(line);
-    if (!m) continue;
+    const m = /^(\S+)\s+(\S+)\s+\[/.exec(line);
+    if (!m || m[2] !== LEAD_CHURN_TAG) continue;
     const ts = Date.parse(m[1]!);
     if (!Number.isFinite(ts) || ts < cutoff || ts > end) continue;
-    const tag = m[2]!;
-    const rest = m[3]!;
-    const isLeadAddOrSwap =
-      tag === 'lead-add'
-      || ((tag === 'add' || tag === 'swap') && rest.includes('[leads-own-team:'));
-    if (isLeadAddOrSwap) count += 1;
+    count += 1;
   }
   return count;
 }

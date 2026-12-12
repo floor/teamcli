@@ -16,7 +16,7 @@ import { auditClientRefusal, authorizeClientRun, clientFormProblem, clientRoster
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
 import { editedRecordText, withValue } from '../config/team-record.ts';
 import { declarationModelId } from '../config/seat-limits.ts';
-import { checkStaffingLimits, isTemporaryEndMet, runningSummaryOf } from '../config/staffing-limits.ts';
+import { checkStaffingLimits, isTemporaryEndMet, recordLeadChurn, runningSummaryOf } from '../config/staffing-limits.ts';
 import { approvedFingerprints, budgetsInForceOf, ceilingsOf, envelopeMatchesStanding, notInForce, recordNamedSeatDigestsOf, recordSeatDigestOf } from '../approve/approval.ts';
 import { fingerprints } from '../approve/fingerprint.ts';
 import { readArgs } from '../args.ts';
@@ -1795,6 +1795,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     if (recordOnlyNotUp) {
       const who = clientText ?? describeCaller(caller);
       logLine(dir, 'add', who, `${built.name}: recorded in ${place} (session not running)`, sources.now());
+      if (!ownerRun && !ownerAnswered) recordLeadChurn(dir, 'add', who, built.name, sources.now());
       if (json) {
         writeJson(io, 'team.add', {
           format: 1,
@@ -1944,6 +1945,9 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     }
     if (launched && built.temporary) {
       recordLedger(storePath(team.project, root, sources.home), [built.seat]);
+    }
+    if (launched && !ownerRun && !ownerAnswered) {
+      recordLeadChurn(dir, 'add', who, built.name, sources.now());
     }
     // The new seat sits at the sidebar's end: the automatic order pass runs detached when
     // the tail is idle, or the answer carries its one hint line. Off under the sidebar

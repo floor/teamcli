@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runAdd, type AddSources } from '../src/commands/add.ts';
 import { runConfig } from '../src/commands/config.ts';
-import { checkStaffingLimits } from '../src/config/staffing-limits.ts';
+import { checkStaffingLimits, LEAD_CHURN_TAG, recentLeadChurn } from '../src/config/staffing-limits.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { writePolicySet } from '../src/policy/index.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
@@ -118,31 +119,45 @@ describe('lead seat limits: allowed-roles, churn_per_hour, and owner widening co
     expect(await runConfig(['set', 'seats.worker.role', 'architect'], allowed, opts), allowed.err).toBe(0);
   });
 
-  test('limits.churn_per_hour caps rolling 1h lead add/swap actions and ignores older entries', () => {
-    const { root, home, team } = makeScene('  churn_per_hour: 2\n');
-    const worker = team.seats.find((s) => s.name === 'worker')!;
-    const logPath = join(root, '.agents', 'team.log');
-    // 1 old entry (2h ago) + 1 recent entry (10m ago) => 1 < 2 => allowed
-    writeFileSync(logPath, [
-      '2026-12-12T21:00:00.000Z lead-add [leads-own-team:lead] acme/w1:p1 add worker-2',
-      '2026-12-12T22:50:00.000Z lead-add [leads-own-team:lead] acme/w1:p1 add worker-3',
-    ].join('\n') + '\n');
-    expect(checkStaffingLimits({
-      home, root, team, seat: worker, now: NOW, isAdd: true, churnDir: join(root, '.agents'),
-    })).toBeNull();
+  test('default limits.churn_per_hour (12/h) counts real lead adds written to team.log and refuses the 13th', async () => {
+    const { root, home } = makeScene('  seats: 20\n');
+    const sources: AddSources = {
+      home,
+      now: () => NOW,
+      sessionState: () => 'absent',
+      agents: () => [],
+      workspaces: () => [],
+      machine: () => ({ loadPerCore: 1, memoryFree: 50, diskFree: 200e9, swapTotal: 9e9, swapFree: 8e9, swapUsed: 1e9 }),
+      doctor: {
+        version: () => '2.1.288',
+        onPath: () => true,
+        loggedIn: () => true,
+        herdrVersion: () => '0.7.1',
+        sessionRunning: () => false,
+        now: () => NOW,
+        home,
+      },
+      launch: {} as AddSources['launch'],
+    };
 
-    // Add a 2nd recent entry => 2 >= 2 => refused with widening command
-    writeFileSync(logPath, [
-      '2026-12-12T21:00:00.000Z lead-add [leads-own-team:lead] acme/w1:p1 add worker-2',
-      '2026-12-12T22:50:00.000Z lead-add [leads-own-team:lead] acme/w1:p1 add worker-3',
-      '2026-12-12T22:55:00.000Z swap [leads-own-team:lead] acme/w1:p1 swap worker',
-    ].join('\n') + '\n');
-    const refused = checkStaffingLimits({
-      home, root, team, seat: worker, now: NOW, isAdd: true, churnDir: join(root, '.agents'),
-    });
-    expect(refused).not.toBeNull();
-    expect(refused!).toContain('limits.churn_per_hour');
-    expect(refused!).toContain('owner widens: team config set limits.churn_per_hour=3');
+    for (let i = 1; i <= 12; i += 1) {
+      const io = testIo(root, LEAD);
+      const code = await runAdd([`worker-${i}`, '--preset', 'claude-code', '--model', 'claude-opus-5-5'], io, sources);
+      expect(code, `add #${i}: ${io.out}${io.err}`).toBe(0);
+    }
+
+    const logText = readFileSync(join(root, '.agents', 'team.log'), 'utf8');
+    const churnLines = logText.split('\n').filter((line) => line.includes(` ${LEAD_CHURN_TAG} `));
+    expect(churnLines.length).toBe(12);
+    expect(recentLeadChurn(join(root, '.agents'), NOW)).toBe(12);
+    // Two hours later the rolling 1h window is clear.
+    expect(recentLeadChurn(join(root, '.agents'), new Date(NOW.getTime() + 7_200_000))).toBe(0);
+
+    const thirteenth = testIo(root, LEAD);
+    const blocked = await runAdd(['worker-13', '--preset', 'claude-code', '--model', 'claude-opus-5-5'], thirteenth, sources);
+    expect(blocked).toBe(1);
+    expect(thirteenth.err).toContain('limits.churn_per_hour');
+    expect(thirteenth.err).toContain('owner widens: team config set limits.churn_per_hour=13');
   });
 
   test('limit refusals for allowed-models, seat-effort-max, limits.seats and limits.temporary include owner widening commands', () => {
