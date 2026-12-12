@@ -1246,6 +1246,9 @@ export async function stopRunning(input: {
   /** The pane is listed under no name: the caller's proof that its own launch is in front, asked
    *  again right before each signal. */
   unnamed?: () => boolean;
+  /** The restart observed a pending tool-permission prompt; allow SIGTERM/SIGKILL while the
+   *  live screen still classifies as `permission`. */
+  allowPermissionPrompt?: true;
 }): Promise<boolean> {
   const launch = input.sources.launch;
   if (!launch) {
@@ -1288,6 +1291,7 @@ export async function stopRunning(input: {
         foregroundCwd: () => (sources.foregroundCwd ? sources.foregroundCwd(sessionName, pane) : null),
         home: sources.home,
         ...(input.unnamed === undefined ? {} : { owned: input.unnamed }),
+        ...(input.allowPermissionPrompt === true ? { allowPermissionPrompt: true as const } : {}),
         ...(input.savedDraft === undefined ? {} : { savedDraft: (text: string) => { const held = captureDraft(cli, text); return 'text' in held && held.text === input.savedDraft; } }),
       }, input.binding?.record ?? record, seconds, proven);
     },

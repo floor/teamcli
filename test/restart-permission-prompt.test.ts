@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Caller } from '../src/caller.ts';
@@ -8,6 +8,7 @@ import { stateOfPane } from '../src/commands/down.ts';
 import type { DownLaunch } from '../src/commands/down.ts';
 import { runRestart, type RestartSources } from '../src/commands/restart.ts';
 import type { Launch } from '../src/commands/up.ts';
+import { registerInbox } from '../src/mcp/register.ts';
 import { readScreen } from '../src/watch/screen.ts';
 import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
@@ -198,7 +199,7 @@ describe('Part A: grok permission prompt reads as blocked:permission and restart
           running: () => !ended,
           end: () => { ended = true; },
           signals,
-        }),
+        }, 'grok'),
         sleep: async () => {},
         now: () => NOW,
       } as DownLaunch,
@@ -329,5 +330,153 @@ describe('Part B: non-resumable seat idle at an empty shell restarts fresh in de
     const offCode = await runRestart(['worker', '--dry-run'], offIo, makeSources({ frame: SHELL_PROMPT_FRAME, exited: true }));
     expect(offCode).toBe(1);
     expect(offIo.err).toContain('--abandon for a fresh start');
+  });
+});
+
+describe('Part C: real-path Grok permission stop and hard-linked Cursor mcp.json replacement', () => {
+  test('real restart of Grok seat with status blocked at permission prompt sends SIGTERM, zero keys, and relaunches with resume', async () => {
+    const w = makeGrokWorld('grok', 'grok -m grok-4.7');
+    const caller: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' };
+    const signals: string[] = [];
+    const typed: string[] = [];
+    const keys: string[] = [];
+    let ended = false;
+    let relaunched = false;
+    let launchedCmd = '';
+    const SHELL_PROMPT = '~/Code/acme/worktrees/worker\n❯\n';
+
+    const sources: RestartSources = {
+      home: w.home,
+      now: () => NOW,
+      alive: () => false,
+      sessionRunning: () => true,
+      sessionState: () => 'running',
+      workspaces: () => [{ id: 'ws-worker', label: 'worker' }, { id: 'ws-lead', label: 'lead' }],
+      agents: () => (ended && !relaunched
+        ? []
+        : [{
+            name: 'worker',
+            agent: 'grok',
+            pane: 'pane-worker',
+            workspace: 'ws-worker',
+            status: relaunched ? 'idle' : 'blocked',
+            cwd: w.workerCwd,
+            session: '11111111-2222-4333-8444-555555555555',
+          }]),
+      screen: (_s, _p, cli) => readScreen(cli, relaunched ? GROK_IDLE_FRAME : ended ? SHELL_PROMPT : GROK_2015_PERMISSION_FRAME),
+      screenText: () => (relaunched ? GROK_IDLE_FRAME : ended ? SHELL_PROMPT : GROK_2015_PERMISSION_FRAME),
+      status: () => (relaunched ? 'idle' : ended ? 'unknown' : 'blocked'),
+      foreground: () => (relaunched ? ['grok'] : ended ? ['zsh'] : ['grok']),
+      shellBack: () => ended && !relaunched,
+      processes: () => ({ shell: 100, foreground: ended && !relaunched ? [100] : [200] }),
+      standing: () => ({ kind: 'none' }),
+      doctor: {
+        home: w.home,
+        now: () => NOW,
+        which: () => '/usr/bin/fake-cli',
+        version: () => '2.0.15',
+        loggedIn: () => true,
+        herdrVersion: () => '0.9.5',
+        sessionRunning: () => true,
+        sessionState: () => 'running',
+        agents: () => [],
+      } as never,
+      launch: {
+        typeText: (_s, _p, t) => { typed.push(t); return true; },
+        sendKey: (_s, _p, k) => { keys.push(k); return true; },
+        pressEnter: () => { keys.push('Enter'); return true; },
+        agentPanes: () => (ended && !relaunched ? [] : ['pane-worker']),
+        closeWorkspace: () => true,
+        stopSession: () => true,
+        deleteSession: () => true,
+        kill: () => true,
+        stopIo: stopIoFor(join(w.root, '.agents'), {
+          running: () => !ended,
+          end: () => { ended = true; },
+          signals,
+        }, 'grok'),
+        sleep: async () => {},
+        now: () => NOW,
+      } as DownLaunch,
+      upLaunch: {
+        sessionRunning: () => true,
+        agents: () => (relaunched
+          ? [{ name: 'worker', agent: 'grok', pane: 'pane-worker', workspace: 'ws-worker', status: 'idle', cwd: w.workerCwd, session: '11111111-2222-4333-8444-555555555555' }]
+          : []),
+        agentList: () => (relaunched
+          ? [{ name: 'worker', agent: 'grok', pane: 'pane-worker', workspace: 'ws-worker', status: 'idle', cwd: w.workerCwd, session: '11111111-2222-4333-8444-555555555555' }]
+          : []),
+        agentPanes: () => (relaunched ? ['pane-worker'] : []),
+        workspaceList: () => [{ id: 'ws-worker', label: 'worker' }],
+        workspacePanes: () => ['pane-worker'],
+        paneText: () => (relaunched ? GROK_IDLE_FRAME : SHELL_PROMPT),
+        paneRun: (_s: string, _p: string, cmd: string) => { launchedCmd = cmd; relaunched = true; return true; },
+        createWorkspace: () => ({ workspace: 'ws-new', pane: 'pane-new' }),
+        closeWorkspace: () => true,
+        renameAgent: () => ({ ok: true }),
+        rename: () => ({ ok: true }),
+        processInfo: () => ({ shell: 100, foreground: relaunched ? [200] : [100] }),
+        paneCwd: () => w.workerCwd,
+        registerInbox: () => ({ ok: true }),
+        screen: () => readScreen('grok', relaunched ? GROK_IDLE_FRAME : SHELL_PROMPT),
+        status: () => (relaunched ? 'idle' : 'unknown'),
+        foreground: () => (relaunched ? ['grok'] : ['zsh']),
+        sleep: async () => {},
+        now: () => NOW,
+      } as unknown as Launch,
+    };
+
+    const io = testIo(w.root, caller);
+    const code = await runRestart(['worker'], io, sources);
+    expect(code, `${io.out}\n${io.err}`).toBe(0);
+    expect(signals.some((s) => s.includes('SIGTERM'))).toBe(true);
+    expect(typed).toEqual([]);
+    expect(keys).toEqual([]);
+    expect(relaunched).toBe(true);
+    expect(launchedCmd).toContain('-r 11111111-2222-4333-8444-555555555555');
+  });
+
+  test('registerInbox replaces a 2-link .cursor/mcp.json by temp file + rename without touching the other link, and still refuses a symlink', () => {
+    const w = makeGrokWorld('cursor', 'cursor-agent --model grok-4.7');
+    const teamFile = join(w.root, '.agents', 'team.yaml');
+    const seatDir = w.workerCwd;
+    mkdirSync(join(seatDir, '.cursor'), { recursive: true });
+
+    // 1. Regular file with 2 hard links
+    const mcpPath = join(seatDir, '.cursor', 'mcp.json');
+    const otherLink = join(w.base, 'other-link.json');
+    const original = JSON.stringify({ mcpServers: { existing: { command: 'node', args: [] } } }, null, 2) + '\n';
+    writeFileSync(mcpPath, original, { mode: 0o600 });
+    linkSync(mcpPath, otherLink);
+    expect(lstatSync(mcpPath).nlink).toBe(2);
+
+    const res = registerInbox({ cli: 'cursor', seat: 'worker', cwd: seatDir, session: 'acme', file: teamFile, home: w.home });
+    expect(res).not.toBeNull();
+    expect(res!.ok, JSON.stringify(res)).toBe(true);
+    if (res && res.ok) {
+      expect(res.note).toContain('hard link');
+    }
+    // Replaced entry now has nlink === 1 and holds team-inbox + existing server
+    expect(lstatSync(mcpPath).nlink).toBe(1);
+    const updated = JSON.parse(readFileSync(mcpPath, 'utf8')) as { mcpServers: Record<string, unknown> };
+    expect(updated.mcpServers['team-inbox']).toBeDefined();
+    expect(updated.mcpServers.existing).toBeDefined();
+    // Other hard link is completely untouched
+    expect(readFileSync(otherLink, 'utf8')).toBe(original);
+
+    // 2. Symlink still refuses and leaves target untouched
+    const symDir = join(w.base, 'sym-seat');
+    mkdirSync(join(symDir, '.cursor'), { recursive: true });
+    const symTarget = join(w.base, 'target.json');
+    writeFileSync(symTarget, original, { mode: 0o600 });
+    symlinkSync(symTarget, join(symDir, '.cursor', 'mcp.json'));
+
+    const symRes = registerInbox({ cli: 'cursor', seat: 'worker', cwd: symDir, session: 'acme', file: teamFile, home: w.home });
+    expect(symRes).not.toBeNull();
+    expect(symRes!.ok).toBe(false);
+    if (symRes && !symRes.ok) {
+      expect(symRes.reason).toContain('not a regular file');
+    }
+    expect(readFileSync(symTarget, 'utf8')).toBe(original);
   });
 });

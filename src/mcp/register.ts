@@ -18,12 +18,13 @@
 // from the registry's roster instead. A launch that can name no team is refused loudly rather
 // than registered against whatever folder it started in.
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { syncChildTimeout } from '../child.ts';
 import { readStateFile, writeStateFile } from '../file-write.ts';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
-import { mkdirSync } from '../host/guarded-fs.ts';
+import { mkdirSync, renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readTeamConfig } from '../file/team-config.ts';
 import { currentBriefClaim } from '../launch/general-brief.ts';
@@ -33,8 +34,8 @@ import { registeredRootOf, type RegisteredRoot } from '../registry/teams.ts';
 import { readState, updateState } from '../state.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 
-/** A registration's outcome: made, or refused with the reason the seat's line carries. */
-export type InboxRegistration = { ok: true } | { ok: false; reason: string };
+/** A registration's outcome: made (with optional note), or refused with the reason the seat's line carries. */
+export type InboxRegistration = { ok: true; note?: string } | { ok: false; reason: string };
 
 /** One command run in the seat's folder. `code` is null when it did not run at all; `stderr` is
  *  what the command wrote there, when the caller captured it — the remove route reads it to tell
@@ -388,6 +389,7 @@ function runGit(folder: string, args: readonly string[]): { code: number; stdout
 function writeConfigFile(folder: string, file: string, place: InboxPlace): InboxRegistration {
   const path = join(folder, file);
   let existing: Record<string, unknown> = {};
+  let hardLinkCount = 1;
   if (existsSync(path)) {
     let stat;
     try {
@@ -395,12 +397,14 @@ function writeConfigFile(folder: string, file: string, place: InboxPlace): Inbox
     } catch {
       return { ok: false, reason: `${file} could not be read` };
     }
-    if (!stat.isFile() || stat.nlink !== 1) {
+    if (!stat.isFile()) {
       return { ok: false, reason: `${file} is not a regular file` };
     }
+    hardLinkCount = stat.nlink;
     let parsed: unknown;
     try {
-      parsed = JSON.parse(readStateFile(path, undefined, folder) ?? '');
+      const raw = hardLinkCount > 1 ? readFileSync(path, 'utf8') : (readStateFile(path, undefined, folder) ?? '');
+      parsed = JSON.parse(raw);
     } catch {
       return { ok: false, reason: `${file} is not JSON, so it was left as it is` };
     }
@@ -424,6 +428,23 @@ function writeConfigFile(folder: string, file: string, place: InboxPlace): Inbox
     },
   };
   const text = `${JSON.stringify(next, null, 2)}\n`;
+  if (hardLinkCount > 1) {
+    // Never write through a hard link: write a fresh temp file in the same directory and rename
+    // over the entry so the other link's inode and content stay untouched.
+    const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 });
+      renameSync(tmp, path);
+    } catch {
+      try { unlinkSync(tmp); } catch { /* best effort */ }
+      return { ok: false, reason: `${file} could not be written` };
+    }
+    return {
+      ok: true,
+      note: `${file} had ${hardLinkCount} hard links; replaced via temp file and rename without touching the other link`,
+    };
+  }
   try {
     mkdirSync(dirname(path), { recursive: true });
     writeStateFile(path, text, { root: folder });
