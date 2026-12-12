@@ -293,6 +293,7 @@ const SCREEN_KINDS: ReadonlySet<string> = new Set<Screen['kind']>([
   'plan approval',
   'confirmation',
   'login',
+  'resume picker',
   'exit question',
   'vendor notice',
   'provider error',
@@ -364,7 +365,7 @@ function callComposer(composer: unknown, lines: string[]): Hit {
   }
 }
 
-type StageName = 'unknown' | 'trust' | 'plan_approval' | 'confirmation' | 'permission' | 'login' | 'exit_question' | 'question' | 'vendor_notice' | 'provider_error' | 'rate_limit' | 'working';
+type StageName = 'unknown' | 'trust' | 'plan_approval' | 'confirmation' | 'permission' | 'login' | 'resume_picker' | 'exit_question' | 'question' | 'vendor_notice' | 'provider_error' | 'rate_limit' | 'working';
 
 /** The kind a stage reads as. A stage is named for the profile (vendor_notice); a screen kind is
  *  what the run prints (vendor notice). */
@@ -373,6 +374,7 @@ function kindOfStage(name: StageName): Screen['kind'] {
   if (name === 'provider_error') return 'provider error';
   if (name === 'rate_limit') return 'rate limit';
   if (name === 'exit_question') return 'exit question';
+  if (name === 'resume_picker') return 'resume picker';
   if (name === 'plan_approval') return 'plan approval';
   return name;
 }
@@ -494,6 +496,7 @@ export function classifyLines(data: ScreenData, lines: string[], clockOrOptions?
       ['confirmation', data.confirmation],
       ['permission', data.permission],
       ['login', data.login],
+      ['resume_picker', data.resume_picker],
       ['exit_question', data.exit_question],
       ['question', data.question],
       ['vendor_notice', data.vendor_notice],
@@ -761,6 +764,7 @@ export function composeLines(data: ScreenData, lines: string[], clockOrOptions?:
         ['confirmation', data.confirmation],
         ['permission', data.permission],
         ['login', data.login],
+        ['resume_picker', data.resume_picker],
         ['exit_question', data.exit_question],
         ['question', data.question],
         ['vendor_notice', data.vendor_notice],
@@ -792,7 +796,7 @@ export function composeLines(data: ScreenData, lines: string[], clockOrOptions?:
 
     // Profile has a DATA composer.
     // Check hatch dialog predicates:
-    const dialogKinds: StageName[] = ['unknown', 'trust', 'permission', 'exit_question', 'question', 'vendor_notice', 'provider_error', 'rate_limit'];
+    const dialogKinds: StageName[] = ['unknown', 'trust', 'permission', 'resume_picker', 'exit_question', 'question', 'vendor_notice', 'provider_error', 'rate_limit'];
     for (const kind of dialogKinds) {
       if (tick()) return { kind: 'unknown' };
       const fn = getProfileFn(data.profile, kind);

@@ -191,6 +191,16 @@ screen:
         - '^\s*Choose a sign-in method\s*$'
         - '^\s*(?:▶\s+)?Sign in with Grok(?:\s+last used)?\s*$'
         - '^\s*Select ↑/↓ \| Continue Enter \| Quit Ctrl\+q\s*$'
+  # Grok Build 2.0.15 opens its session-resume picker when `-r <id>` does not find the
+  # recorded session id ("No session found with ID: <id>" or "No sessions found").
+  # Never answered with keys; restart treats it as non-resumable (fresh under dev mode).
+  resume_picker:
+    - any:
+        - 'No session found with ID:'
+        - 'Pick a session to resume, or close the picker to keep working in this new session\.'
+    - all:
+        - 'No session(?:s)? found'
+        - '(?:Resume session|Esc\s+(?:close|cancel)|Enter\s+(?:select|resume)|/ to search)'
   unknown:
     - any: ['Resume this session with:']
   # The folder trust dialog, from the 1.0.77 (`grok/1.0.77/trust.txt`) and 2.0.15 [unified]

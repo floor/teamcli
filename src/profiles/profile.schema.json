@@ -462,6 +462,7 @@
         "confirmation": { "$ref": "#/$defs/stage", "description": "A confirmation the CLI or the agent raises before acting: read before permission for the same reason." },
         "permission": { "$ref": "#/$defs/stage" },
         "login": { "$ref": "#/$defs/stage", "description": "The CLI's own login screen: read after permission so a shipped permission pattern keeps the reading it had, and never answered." },
+        "resume_picker": { "$ref": "#/$defs/stage", "description": "The CLI's own session-resume picker when a requested session id is not found: read before question, never answered, and non-resumable on restart." },
         "exit_question": { "$ref": "#/$defs/stage" },
         "question": { "$ref": "#/$defs/stage" },
         "vendor_notice": { "$ref": "#/$defs/vendorNotice" },

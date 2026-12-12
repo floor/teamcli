@@ -224,6 +224,9 @@ export type ScreenData = {
   /** The CLI's own login screen: never answered, and read after `permission` so a shipped
    *  permission pattern keeps the reading it always took. */
   login?: Stage;
+  /** The CLI's own session-resume picker when a requested session id is not found: never answered,
+   *  and non-resumable on restart (fresh under dev mode, never --abandon). */
+  resume_picker?: Stage;
   /** The CLI's own question after the exit text was sent — its "stop tasks and exit" one, drawn
    *  in place of the composer. Read before `question` (its footer is an ordinary question's);
    *  the one screen a stop may answer, and only with the profile's `exit_confirm` key. */

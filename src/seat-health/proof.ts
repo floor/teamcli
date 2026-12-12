@@ -20,6 +20,7 @@ export const DIALOG_LEAD = ['permission', 'trust', 'login'] as const;
 export const DIALOG_HOLD = [
   'question',
   'exit question',
+  'resume picker',
   'plan approval',
   'confirmation',
   'vendor notice',

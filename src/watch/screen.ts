@@ -45,6 +45,9 @@ export type Screen =
                                      // `permission` so a shipped permission pattern keeps the
                                      // reading it had, and never answered. `composer`: the notice
                                      // stands over the CLI's own input box, which reads this way
+  | { kind: 'resume picker' }        // the CLI's own session-resume picker when `-r <id>` found
+                                     // no matching session: never answered; restart treats the
+                                     // recorded conversation as non-resumable (fresh in dev mode)
   | { kind: 'trust' }                // a workspace trust question: left unanswered
   | { kind: 'question' }             // a question the agent asked: the operator's to act on
   | { kind: 'exit question' }        // the CLI's own question after the exit text was sent — its
@@ -201,6 +204,10 @@ export function classify(cli: string | ScreenData, lines: string[], options?: Sc
     if (cli === 'grok' && tail.length === 1 && tail[0] === 'Select ↑/↓ | Continue Enter | Quit Ctrl+q') {
       const chooser = classifyLines(data, lines.slice(-96), options);
       if (chooser.kind === 'login') return chooser;
+    }
+    if (cli === 'grok') {
+      const picker = classifyLines(data, lines.slice(-96), options);
+      if (picker.kind === 'resume picker') return picker;
     }
     if (
       tail.length > 0
