@@ -10,8 +10,7 @@ import { linuxGrokProcesses } from '../launch/linux-grok.ts';
 import { isGeneralBriefRecord } from '../launch/general-brief.ts';
 import { messageNameOk } from '../mcp/inbox.ts';
 import { nativePendingDir, sessionMailRoots } from '../queue/mail-tree.ts';
-import { IMPORTED_ALARM_RULE, RUNTIME_FROM, RUNTIME_RULE } from '../send/endpoint-notice.ts';
-import { SEAT_BLOCKED_RULE, SEAT_STATUS_RULE, STUCK_CHILD_RULE } from '../send/main-pane-fallback.ts';
+import { isSystemNotice } from '../send/system-notice.ts';
 import { DROP_ARCHIVE_UNREAD, DROP_MONTH_ARCHIVE } from '../send/drop-folder.ts';
 import { pendingDir, readPending } from '../send/pending.ts';
 import { READ_CLAIMS } from '../send/read-claim.ts';
@@ -61,20 +60,7 @@ function mailFolders(dir: string): string[] {
     })];
 }
 
-const DAEMON_NOTICE_RULES = new Set([
-  SEAT_STATUS_RULE, SEAT_BLOCKED_RULE, STUCK_CHILD_RULE,
-  "the daemon's drops-archive notice", "the daemon's reminder authority",
-]);
-
 type SystemMail = { verified: Set<string>; unread: Set<string> };
-
-/** Call only after verifying the signature and the record's inbox binding. These
- * pairs are written by the notice producers, never inferred from body text. */
-function isSystemNotice(payload: RecordPayload): boolean {
-  if (payload.from_id !== null) return false;
-  return (payload.from === RUNTIME_FROM && (payload.rule === RUNTIME_RULE || payload.rule === IMPORTED_ALARM_RULE))
-    || (payload.from === 'daemon' && DAEMON_NOTICE_RULES.has(payload.rule));
-}
 
 function mailProblem(home: string, root: string, activity: (time: unknown) => void, system: SystemMail, onlySeat?: string): string | null {
   let key: ReturnType<typeof messageKeyState> | undefined;

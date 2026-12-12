@@ -244,16 +244,8 @@ describe('entity main forgets inactive test teams and stops unlaunched test worl
     })).toBe(1);
   });
 
-  test('entity main stops an inactive test world whose panes TeamCLI did not launch via session stop (no --abandon, no typing)', async () => {
+  test('entity main stops a shell-only inactive test world via session stop (no --abandon, no typing)', async () => {
     const w = makeWorld({ withGeneralGrant: true, targetActivity: OLD, targetEntity: null });
-    updateState(join(w.targetRoot, '.agents'), (s) => {
-      (s.sessions['test-world'] ??= emptySession()).seats['worker-codex'] = {
-        stage: 'ready',
-        pane: 'pane-foreign',
-        workspace: 'w2',
-        launched: { shell: 999, cli: [1000] },
-      };
-    });
 
     const stoppedSessions: string[] = [];
     const deletedSessions: string[] = [];
@@ -266,12 +258,16 @@ describe('entity main forgets inactive test teams and stops unlaunched test worl
       now: () => NOW,
       sessionRunning: () => running,
       sessionState: () => (running ? 'running' : 'stopped'),
-      agents: () => [{ name: null, agent: 'codex', pane: 'pane-foreign', workspace: 'w2', status: 'idle', cwd: w.targetRoot }],
-      screen: () => ({ kind: 'idle' }),
+      agents: () => [
+        { name: null, agent: null, pane: 'pane-s1', workspace: 'ws-s1', status: 'unknown', cwd: w.targetRoot },
+        { name: null, agent: null, pane: 'pane-s2', workspace: 'ws-s2', status: 'unknown', cwd: w.targetRoot },
+      ],
+      screen: () => ({ kind: 'unknown' }),
       screenText: () => '',
-      status: () => 'idle',
-      foreground: () => ['codex'],
-      processes: () => ({ shell: 555, foreground: [556] }),
+      status: () => 'unknown',
+      foreground: () => ['zsh'],
+      shellBack: () => true,
+      processes: () => ({ shell: 555, foreground: [555] }),
       launch: {
         stopSession: (name: string) => { stoppedSessions.push(name); running = false; return true; },
         deleteSession: (name: string) => { deletedSessions.push(name); return true; },
@@ -289,14 +285,14 @@ describe('entity main forgets inactive test teams and stops unlaunched test worl
     expect(await runDown(['--team', 'test-world', '--abandon'], abandonIo, sources)).toBe(1);
     expect(stoppedSessions).toEqual([]);
 
-    // Dry-run plans stopping the session
+    // Dry-run plans stopping the shell-only session
     const dryIo = makeIo(w.mainRoot, w.home, w.mainCaller);
     const dryCode = await runDown(['--team', 'test-world', '--dry-run'], dryIo, sources);
     expect(dryCode, `${dryIo.out}\n${dryIo.err}`).toBe(0);
     expect(dryIo.out).toContain('session stop');
     expect(stoppedSessions).toEqual([]);
 
-    // Real down closes the session via adapter stopSession, with zero typing
+    // Real down closes the shell-only session via adapter stopSession, with zero typing
     const realIo = makeIo(w.mainRoot, w.home, w.mainCaller);
     const realCode = await runDown(['--team', 'test-world'], realIo, sources);
     expect(realCode, `${realIo.out}\n${realIo.err}`).toBe(0);
@@ -330,7 +326,7 @@ describe('entity main forgets inactive test teams and stops unlaunched test worl
     expect(dirtyIo.err).toContain('uncommitted files');
   });
 
-  test('down --dry-run and real down stop a local-only test world whose 1 unlaunched agent holds a declared seat name', async () => {
+  test('down refuses a session with 3 unlabelled live agents not launched by TeamCLI, naming each with count 3 and no stop', async () => {
     const w = makeWorld({ withGeneralGrant: true, targetActivity: OLD, targetEntity: null, noRemote: true });
 
     const stoppedSessions: string[] = [];
@@ -339,17 +335,25 @@ describe('entity main forgets inactive test teams and stops unlaunched test worl
     const keys: string[] = [];
     let running = true;
 
-    // 1 agent in the session holding a declared seat name (`orchestrator`), NOT launched by TeamCLI
+    // 3 unlabelled live agents (claude, codex, grok) + 3 bare shells, none launched by TeamCLI
     const sources: DownSources = {
       home: w.home,
       now: () => NOW,
       sessionRunning: () => running,
       sessionState: () => (running ? 'running' : 'stopped'),
-      agents: () => [{ name: 'orchestrator', agent: 'claude', pane: 'pane-unlaunched', workspace: 'ws-1', status: 'idle', cwd: w.targetRoot }],
+      agents: () => [
+        { name: null, agent: 'claude', pane: 'pane-a', workspace: 'ws-a', status: 'idle', cwd: w.targetRoot },
+        { name: null, agent: 'codex', pane: 'pane-b', workspace: 'ws-b', status: 'done', cwd: w.targetRoot },
+        { name: null, agent: null, pane: 'pane-s1', workspace: 'ws-s1', status: 'unknown', cwd: w.targetRoot },
+        { name: null, agent: 'grok', pane: 'pane-c', workspace: 'ws-c', status: 'done', cwd: w.targetRoot },
+        { name: null, agent: null, pane: 'pane-s2', workspace: 'ws-s2', status: 'unknown', cwd: w.targetRoot },
+        { name: null, agent: null, pane: 'pane-s3', workspace: 'ws-s3', status: 'unknown', cwd: w.targetRoot },
+      ],
       screen: () => ({ kind: 'unknown' }),
       screenText: () => '',
-      status: () => 'idle',
-      foreground: () => ['claude'],
+      status: (_s: string, pane: string) => (pane === 'pane-a' ? 'idle' : pane === 'pane-b' || pane === 'pane-c' ? 'done' : 'unknown'),
+      foreground: (_s: string, pane: string) => (pane === 'pane-a' ? ['claude'] : pane === 'pane-b' ? ['codex'] : pane === 'pane-c' ? ['grok'] : ['zsh']),
+      shellBack: (_s: string, pane: string) => pane === 'pane-s1' || pane === 'pane-s2' || pane === 'pane-s3',
       processes: () => ({ shell: 777, foreground: [778] }),
       launch: {
         stopSession: (name: string) => { stoppedSessions.push(name); running = false; return true; },
@@ -363,17 +367,27 @@ describe('entity main forgets inactive test teams and stops unlaunched test worl
       },
     } as unknown as DownSources;
 
+    // Dry-run refuses, names all 3 live agents with count 3, and never plans session stop
     const dryIo = makeIo(w.mainRoot, w.home, w.mainCaller);
     const dryCode = await runDown(['--team', 'test-world', '--dry-run'], dryIo, sources);
-    expect(dryCode, `${dryIo.out}\n${dryIo.err}`).toBe(0);
-    expect(dryIo.out).toContain('session stop');
-    expect(dryIo.out).not.toContain('not stopped');
+    expect(dryCode, `${dryIo.out}\n${dryIo.err}`).toBe(1);
+    expect(dryIo.out).toContain('3 live agents');
+    expect(dryIo.out).toContain('pane-a (claude)');
+    expect(dryIo.out).toContain('pane-b (codex)');
+    expect(dryIo.out).toContain('pane-c (grok)');
+    expect(dryIo.out).toContain('not stopped, 3 agents left in it');
+    expect(dryIo.out).not.toContain('session stop');
 
+    // Real run refuses with count 3 and never stops or deletes the session
     const realIo = makeIo(w.mainRoot, w.home, w.mainCaller);
     const realCode = await runDown(['--team', 'test-world'], realIo, sources);
-    expect(realCode, `${realIo.out}\n${realIo.err}`).toBe(0);
-    expect(stoppedSessions).toEqual(['test-world']);
-    expect(deletedSessions).toEqual(['test-world']);
+    expect(realCode, `${realIo.out}\n${realIo.err}`).toBe(1);
+    expect(realIo.err).toContain('3 live agents');
+    expect(realIo.err).toContain('pane-a (claude)');
+    expect(realIo.err).toContain('pane-b (codex)');
+    expect(realIo.err).toContain('pane-c (grok)');
+    expect(stoppedSessions).toEqual([]);
+    expect(deletedSessions).toEqual([]);
     expect(typed).toEqual([]);
     expect(keys).toEqual([]);
   });

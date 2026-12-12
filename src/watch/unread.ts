@@ -83,6 +83,7 @@ import { AGENT_ID_PATTERN, getAgent } from '../registry/agents.ts';
 import { getTeam, teamIdOf } from '../registry/teams.ts';
 import { isBareShellPane } from '../send/daemon.ts';
 import { IMPORTED_ALARM_RULE, RUNTIME_FROM, RUNTIME_RULE as LEAD_REPORT_RULE, writeRuntimeNotice } from '../send/endpoint-notice.ts';
+import { isSystemNotice } from '../send/system-notice.ts';
 import { captureDraft, deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE, type DeliverHost } from '../send/deliver.ts';
 import { appendHistory, readHistory, type HistoryEntry } from '../send/history.ts';
 import { lastResortStep } from '../send/steps.ts';
@@ -3401,9 +3402,9 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
       if (woke?.state === 'blocked' && hasBlockedHistory(message.id)) continue;
       const payload = payloadOf(dropDir, message.id, home);
       if (payload === null) continue;
-      // A report the pass wrote is not a message to report about: served as an ordinary drop, it
+      // A report or daemon notice is not a message to report about: served as an ordinary drop, it
       // waits for the lead's next read like any other message, and never seeds a report of itself.
-      if (isRuntimeReport(payload)) continue;
+      if (isRuntimeReport(payload) || isSystemNotice(payload)) continue;
       const { targets, unresolved } = reportTargets(scene, payload, home);
       if (targets.length === 0) continue;
       const senders = lead === null
