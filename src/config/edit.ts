@@ -632,7 +632,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
         }
       }
     }
-    if ((auditRule.startsWith('leads-own-team:') || auditRule.startsWith('dev-mode:')) && namesAfter.ok) {
+    if ((auditRule.startsWith('leads-own-team:') || auditRule.startsWith('dev-mode:')) && namesAfter.ok && !isLite({ home, root, env: rawIo.env, team: namesAfter.team })) {
       const standing = approvalStanding(root, home);
       if (standing.kind === 'verified' && standing.record.approval.format === 3 && !envelopeMatchesStanding(standing, namesAfter.team, home)) {
         return {
