@@ -392,8 +392,10 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   }
   const declared = team.seats.find(s => s.name === name);
   if (!declared || declared.human || declared.stopped) return fail('swap.seat', 'the target must be a declared, active agent seat');
-  // A sub-team's own lead cannot swap its orchestrator; the owner or entity coordinator may swap a non-human sub-team lead.
-  if (!owner && !lite && coordinator === null && name === team.orchestrator) return fail('swap.caller', 'only the owner swaps the orchestrator seat');
+  // A sub-team's own lead cannot swap its orchestrator or operator; the owner or entity coordinator may swap a non-human sub-team lead.
+  if (!owner && !lite && coordinator === null && (name === team.orchestrator || name === team.operator)) {
+    return fail('swap.caller', 'only the owner swaps the orchestrator or operator seat');
+  }
   // A launcher TeamCLI ships is its own recipe; its model options apply to it alone.
   const choice: ShippedChoice = {
     ...(args.values.model === undefined ? {} : { model: args.values.model }),
