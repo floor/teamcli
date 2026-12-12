@@ -268,6 +268,19 @@ export function seatOfFile(name: string, seat: SeatState, declared: ReadonlySet<
   return seat.temporary !== undefined || declared.has(name);
 }
 
+/**
+ * The declared template seat name (`like`) of a recorded temporary seat in `dir`/`session`,
+ * or `null` when `seatName` is not a recorded temporary seat in that session.
+ */
+export function temporarySeatLike(dir: string, session: string, seatName: string): string | null {
+  try {
+    const temp = readStateShared(dir).sessions[session]?.seats[seatName]?.temporary;
+    return temp !== undefined && typeof temp.like === 'string' && temp.like !== '' ? temp.like : null;
+  } catch {
+    return null;
+  }
+}
+
 export type WorktreeState = {
   path: string;
   branch: string;

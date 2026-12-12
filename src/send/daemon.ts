@@ -25,7 +25,7 @@ import { seatSocketDirs, socketOfProcesses } from './address.ts';
 import { relayStage } from './relay-stage.ts';
 import { createHostServer } from '../../packages/relay/host/server.js';
 import { seatNickname } from '../file/sections/seats.ts';
-import type { TeamFile } from '../file/types.ts';
+import type { Seat, TeamFile } from '../file/types.ts';
 import { readTeamConfigForMail } from '../file/team-config.ts';
 import {
   agentListAsync, agentStatus, agentStatusAsync, paneProcessesAsync, paneRead, paneReadAsync,
@@ -39,7 +39,15 @@ import { profileFor } from '../profiles/index.ts';
 import { teamIdOf } from '../registry/teams.ts';
 import { messageSummaryOf, renderMessageDisplay } from '../settings/message-display.ts';
 import { messageDisplayInForce } from '../settings/message-display-policy.ts';
-import { readState, type SessionState } from '../state.ts';
+import { readState, temporarySeatLike, type SessionState } from '../state.ts';
+
+function temporarySeatOf(dir: string, team: TeamFile, seatName: string): Seat | undefined {
+  const like = temporarySeatLike(dir, team.session, seatName);
+  if (like === null) return undefined;
+  const template = team.seats.find((one) => one.name === like);
+  if (template === undefined) return undefined;
+  return { ...template, name: seatName, stopped: false };
+}
 import { storePath } from '../store/store.ts';
 import { classify, readScreen } from '../watch/screen.ts';
 import { nativeAllowsTyping, prefetchPresence, presenceSeatOf, presenceVerdict } from '../watch/presence.ts';
@@ -765,7 +773,7 @@ export async function startSendDaemon(input: StartSendDaemonInput): Promise<Star
         }
       } catch { /* keep the team the endpoint has */ }
     }
-    if (sender !== 'owner' && sender !== input.team.orchestrator && !input.team.seats.some((s) => s.name === sender)) {
+    if (sender !== 'owner' && sender !== input.team.orchestrator && !input.team.seats.some((s) => s.name === sender) && temporarySeatOf(input.dir, input.team, sender) === undefined) {
       return Promise.resolve({
         v: 1,
         ok: false,
@@ -775,7 +783,8 @@ export async function startSendDaemon(input: StartSendDaemonInput): Promise<Star
         detail: `a sender that is not a seat of this team may not send (${String(request.from)}): only the owner or a declared seat sends through this endpoint`,
       });
     }
-    const configured = input.team.seats.find((s) => s.name === seatName);
+    const configured = input.team.seats.find((s) => s.name === seatName)
+      ?? temporarySeatOf(input.dir, input.team, seatName);
     if (!configured) {
       const names = input.team.seats.map((s) => s.name);
       const seatList = names.length === 0 ? '(none)' : names.join(', ');
@@ -1271,7 +1280,8 @@ async function executeQueuedSend(
   };
   // Send to outcome is measured from here: the daemon's own handling, not the requester's wait.
   const startedAt = Date.now();
-  const configured = team.seats.find((s) => s.name === seatName);
+  const configured = team.seats.find((s) => s.name === seatName)
+    ?? temporarySeatOf(dir, team, seatName);
   if (!configured) {
     const names = team.seats.map((s) => s.name);
     return {

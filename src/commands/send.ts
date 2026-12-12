@@ -52,7 +52,7 @@ import { deliveryWords, effectiveDeliveryClass, seatDeliveryClass, WEBHOOK_QUEUE
 import { rulesOf, rulesOriginOf } from '../launch/rules.ts';
 import { acquireSeatLock, holderText, seatLockHolder, seatLockPath, type LockHolder } from '../launch/seat-lock.ts';
 import { RUN_LOCK } from '../launch/run-lock.ts';
-import { LOG_FILE, readState, updateState, type SeatState } from '../state.ts';
+import { LOG_FILE, readState, temporarySeatLike, updateState, type SeatState } from '../state.ts';
 import { wakeMarkAt, wakePath } from '../send/wake-marker.ts';
 import { cliHookStatePath, reportedModel } from '../launch/cli-hook.ts';
 
@@ -1950,7 +1950,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     // seat it names, never the human name the caller wrote.
     const named = declaredSeatNamed(host.home, root, team, seatName);
     if (named.error !== undefined) return configuration(io, `${seatName}: ${named.error}`, report);
-    const configured = named.seat;
+    const configured = named.seat ?? temporarySeatOf(dir, team, seatName);
     const seat = configured === undefined ? seatName : configured.name;
     admission = admissionOf(acting, team, null, seat, host.home, fileTeamId, () => host.now(), standing, undefined, watchContext(host, root), daemonContext(host, root), host, dir);
     if (!admission.ok) {
@@ -4629,7 +4629,7 @@ function recordRun(args: Args, io: Io, host: SendHost, json: boolean): number {
     // seat it names, never the human name the caller wrote.
     const named = declaredSeatNamed(host.home, root, team, seatName);
     if (named.error !== undefined) return configuration(io, `${seatName}: ${named.error}`, report);
-    const configured = named.seat;
+    const configured = named.seat ?? temporarySeatOf(dir, team, seatName);
     const seat = configured === undefined ? seatName : configured.name;
     admission = admissionOf(caller, team, null, seat, host.home, fileTeamId, () => host.now(), standing, undefined, watchContext(host, root), daemonContext(host, root), host, dir);
     if (!admission.ok) {
@@ -7984,7 +7984,7 @@ export function admissionOf(
   }
   if (caller.kind === 'watch') return watchAdmissionOf(caller, team, target, seatName, watch);
   if (caller.kind === 'daemon') return daemonAdmissionOf(team, target, seatName, daemon);
-  if (caller.kind === 'remote-main') return remoteMainAdmissionOf(caller, team, target, seatName);
+  if (caller.kind === 'remote-main') return remoteMainAdmissionOf(caller, team, target, seatName, stateDir);
   const record = recordFor(home, team.session, caller.kind === 'seat' ? caller.name : '');
   // A record is bound to a call only where the call stands as it: the record's own seat, running,
   // on the pane the record holds, in its session, and on the pane the state records for that seat
@@ -7995,7 +7995,7 @@ export function admissionOf(
     const identity = recordIdentityProblem(caller, record, at, live, stateDir);
     if (identity !== null) return { ok: false, why: identity };
   }
-  const declared = record === null ? declaredSenderOf(caller, team, fileTeamId) : null;
+  const declared = record === null ? declaredSenderOf(caller, team, fileTeamId, stateDir) : null;
   const sender = record ?? declared;
   if (sender === null) return { ok: false, why: noAgentRecord(caller, declared) };
   // The declared seat is a reading of the caller, not a record: it is judged as that seat only
@@ -8203,6 +8203,7 @@ function remoteMainAdmissionOf(
   team: TeamFile,
   target: Pick<Target, 'team' | 'agent'> | null,
   seatName: string,
+  stateDir?: string,
 ): Admission {
   if (team.entity === undefined || team.entity === null || team.entity !== caller.entity) {
     return { ok: false, why: `team ${team.project} is not a team of entity ${caller.entity}; the main orchestrator of another machine reaches its own entity's teams only` };
@@ -8214,7 +8215,7 @@ function remoteMainAdmissionOf(
   }
   const seat = target === null ? seatName : target.agent.reach.seat;
   if (seat === 'owner') return { ok: false, why: 'owner: the main orchestrator of another machine addresses a seat, never the owner' };
-  if (!team.seats.some((entry) => entry.name === seat)) {
+  if (!team.seats.some((entry) => entry.name === seat) && (stateDir === undefined || temporarySeatOf(stateDir, team, seat) === undefined)) {
     return { ok: false, why: `${seat}: it is not a declared seat of team ${team.project}; the file's seats are ${seatList(team)}` };
   }
   return {
@@ -8359,9 +8360,18 @@ function recordIdentityProblem(caller: Caller, record: Agent, at: SeatStanding, 
  *  file's team id, and the role the file gives it. Null for a caller that is not a seat, or a
  *  name the file does not declare; whether the caller stands where the state records that seat is
  *  asked beside this judgement, never read from the name alone. */
-function declaredSenderOf(caller: Caller, team: TeamFile, fileTeamId: string): DeclaredSender | null {
+function temporarySeatOf(dir: string, team: TeamFile, seatName: string, session = team.session): Seat | undefined {
+  const like = temporarySeatLike(dir, session, seatName);
+  if (like === null) return undefined;
+  const template = team.seats.find((one) => one.name === like);
+  if (template === undefined) return undefined;
+  return { ...template, name: seatName, stopped: false };
+}
+
+function declaredSenderOf(caller: Caller, team: TeamFile, fileTeamId: string, stateDir?: string): DeclaredSender | null {
   if (caller.kind !== 'seat') return null;
-  const seat = team.seats.find((one) => one.name === caller.name);
+  const seat = team.seats.find((one) => one.name === caller.name)
+    ?? (stateDir !== undefined ? temporarySeatOf(stateDir, team, caller.name) : undefined);
   if (!seat) return null;
   return { seat: seat.name, team: fileTeamId, role: seat.role, declared: true };
 }

@@ -53,7 +53,8 @@ import { generalGrantPath, opsCover, readGeneralGrant } from '../client/general-
 import { callerOf, callerVerdict, describeCaller, detachedRefusal, judgeCallerIn, logTag, standingOf, walkCaller, type Caller } from '../caller.ts';
 import { projectIdOfTeam } from '../dev_mode.ts';
 import { readTeamConfigForMail } from '../file/team-config.ts';
-import type { TeamFile } from '../file/types.ts';
+import type { Seat, TeamFile } from '../file/types.ts';
+import { temporarySeatLike } from '../state.ts';
 import type { Command, Io } from '../io.ts';
 import { acquireSeatLock, holderText } from '../launch/seat-lock.ts';
 import { logLine } from '../log.ts';
@@ -73,6 +74,14 @@ import { splitSeatAddress, verifyRemoteMain } from '../remote-main/record.ts';
 import { readPulledOrigin, REMOTE_PULL_RULE } from '../remote-main/pull.ts';
 import { placedEntityMain, placedProjectGrandOrchestrator, realRemoteMainRun, reportRemote } from '../remote-main/route.ts';
 import { resolveAlarmSources } from '../policy/alarm-sources.ts';
+
+function temporarySeatOf(dir: string, team: TeamFile, seatName: string, session = team.session): Seat | undefined {
+  const like = temporarySeatLike(dir, session, seatName);
+  if (like === null) return undefined;
+  const template = team.seats.find((one) => one.name === like);
+  if (template === undefined) return undefined;
+  return { ...template, name: seatName, stopped: false };
+}
 import { namingFor } from '../send/names.ts';
 import { appendHistory } from '../send/history.ts';
 import { resolveTarget, type Target } from '../send/resolve.ts';
@@ -1089,7 +1098,8 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
         if (!loaded.ok) {
           return refused(io, json, `record ${id} was sent from the seat ${targetSeat} of another team, and its team file cannot be read (${loaded.errors[0]?.message ?? 'no detail'}); nothing was written`);
         }
-        if (!loaded.team.seats.some((seat) => seat.name === targetSeat)) {
+        if (!loaded.team.seats.some((seat) => seat.name === targetSeat)
+          && temporarySeatOf(dirname(loaded.path), loaded.team, targetSeat, loaded.team.session) === undefined) {
           raiseSecurityRefusal(team, root, host.home, dir, placed, 'admission', targetSeat, host.now());
           return refused(io, json, `${targetSeat}: it is not a declared seat of the sender's team; that file's seats are ${seatList(loaded.team)}; nothing was written`);
         }
@@ -1100,11 +1110,13 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
         // exactly the tree and session `team messages` there reads.
         senderFile = loaded.team;
         seatSender = { team: { ...senderTeam, root: loaded.root, session: loaded.team.session }, agent };
-      } else if (!team.seats.some((seat) => seat.name === targetSeat)) {
+      } else if (!team.seats.some((seat) => seat.name === targetSeat)
+        && temporarySeatOf(dir, team, targetSeat, session) === undefined) {
         raiseSecurityRefusal(team, root, host.home, dir, placed, 'admission', targetSeat, host.now());
         return refused(io, json, `${targetSeat}: it is not a declared seat; the file's seats are ${seatList(team)}; nothing was written`);
       }
-    } else if (!team.seats.some((seat) => seat.name === targetSeat)) {
+    } else if (!team.seats.some((seat) => seat.name === targetSeat)
+      && temporarySeatOf(dir, team, targetSeat, session) === undefined) {
       raiseSecurityRefusal(team, root, host.home, dir, placed, 'admission', targetSeat, host.now());
       return refused(io, json, `${targetSeat}: it is not a declared seat; the file's seats are ${seatList(team)}; nothing was written`);
     }
@@ -1277,7 +1289,8 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
       : answered.from_id !== null
         ? getAgent(host.home, answered.from_id)?.reach ?? null
         : null;
-  const localTargetRow = (namingFile ?? team).seats.find((seat) => seat.name === targetSeat);
+  const localTargetRow = (namingFile ?? team).seats.find((seat) => seat.name === targetSeat)
+    ?? temporarySeatOf(toDir, namingFile ?? team, targetSeat, toSession);
   const walk = host.send === undefined || targetSeat === 'terminal'
     ? null
     : await walkReplyDelivery({
