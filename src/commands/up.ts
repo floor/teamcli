@@ -612,7 +612,8 @@ function overCeiling(ceilings: Ceilings, running: readonly Running[], seat: Seat
  *  put back. A line naming another id, or resuming without naming one, is never rewritten; a
  *  fresh start there is the caller's own edit of the launch line, not `--abandon`, which would
  *  run the same selection. */
-function uncarryableResume(seat: { name: string; cli: string; launch: string }, session: string): string | undefined {
+function uncarryableResume(seat: { name: string; cli: string; launch: string }, session: string, freshUnresumable = false): string | undefined {
+  if (freshUnresumable || isLite()) return undefined;
   const carried = resumeCarry(seat.cli, seat.launch, session);
   if (carried.kind !== 'refuse') return undefined;
   const way = namedResumeTarget(seat.cli, seat.launch) !== null
@@ -4381,6 +4382,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     // A quiet start's note is in each rules file: the first turn is what reads and obeys it.
     ...(noLaunch ? { keepFirstTurn: true } : {}),
     ...(bootstrap === null || noLaunch ? {} : { bootstrapLead: team.orchestrator }),
+    ...(dev.on || isLite({ home: sources.home, root, env: io.env, team }) ? { freshUnresumable: true } : {}),
     root,
     session,
     // A stopped session this team records was marked absent above, and this plan starts it.

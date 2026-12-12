@@ -16,7 +16,8 @@ import { sidebarRowsWord } from '../policy/types.ts';
 import type { SidebarIndicator } from '../settings/sidebar-policy.ts';
 import { profileFor } from '../profiles/index.ts';
 import type { Discovery, ResolveContext } from '../launchers/resolve.ts';
-import { seatEffortLine, cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, standingRulesText, supportsCliHook } from '../profiles/profile.ts';
+import { seatEffortLine, cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, standingRulesText, supportsCliHook, withoutResume } from '../profiles/profile.ts';
+import { isLite } from '../lite.ts';
 import { resolvedCommand } from './resolve-flag.ts';
 import type { LaunchedIdentity } from './identity.ts';
 import type { FinalRecord } from './progress.ts';
@@ -797,6 +798,10 @@ export interface UpInput {
   keepFirstTurn?: boolean;
   /** The admitted bootstrap may prepare its own lead channel in the new checkout. */
   bootstrapLead?: string;
+  /** Under lite or dev mode, when a seat's recorded conversation cannot be resumed (including a
+   *  launch line that pins a different/dead conversation), strip the resume selection and start
+   *  fresh with a note rather than skipping the seat. */
+  freshUnresumable?: boolean;
   /** Whether the herdr session is already running, empty. */
   sessionRunning: boolean;
   seats: readonly UpSeat[];
@@ -1646,32 +1651,42 @@ export function upPlan(input: UpInput): Step[] {
     }
     const resumeId = seat.freshStart === undefined ? seat.registry?.sessionId ?? seat.resume : undefined;
     const carried = resumeId === undefined ? undefined : resumeCarry(profile.cli, seat.launch, resumeId);
+    const freshOnUnresumable = input.freshUnresumable === true || isLite({ home: input.home, root: input.root, team: input.team });
+    let freshFromUnresumable = false;
+    let recordedLine = carried?.kind === 'line' ? carried.line : seat.launch;
     // A line that names another conversation, or resumes without naming one, is not rewritten
-    // and is not run. A line with no measured form still launches; the fresh-start exception
-    // never reaches here, because it carries no resume id.
+    // and is not run when lite and dev mode are both off. Under lite or dev mode, strip the dead
+    // resume selection and start fresh with a plain note.
     if (
       carried?.kind === 'refuse'
       && (seat.resumeRequired === true && seat.launcher === undefined || carried.why === 'its launch line resumes a different conversation'
         || carried.why === 'its launch line resumes without naming the recorded conversation')
     ) {
-      const why = `its recorded conversation cannot be resumed: ${carried.why}; left as it is (its launch line names a conversation of its own: clear that selection from its launch line for a fresh start)`;
-      steps.push({
-        kind: 'skip',
-        text: `${seat.name}: ${why}`,
-        do: {
-          do: 'record',
-          seat: seat.name,
-          record: { kind: 'ready' },
-          detail: `  ${why}\n`,
-          held: true,
-        },
-      });
-      continue;
+      if (freshOnUnresumable) {
+        const stripped = withoutResume(profile.cli, seat.launch);
+        recordedLine = stripped ?? seat.launch;
+        freshFromUnresumable = true;
+      } else {
+        const why = `its recorded conversation cannot be resumed: ${carried.why}; left as it is (its launch line names a conversation of its own: clear that selection from its launch line for a fresh start)`;
+        steps.push({
+          kind: 'skip',
+          text: `${seat.name}: ${why}`,
+          do: {
+            do: 'record',
+            seat: seat.name,
+            record: { kind: 'ready' },
+            detail: `  ${why}\n`,
+            held: true,
+          },
+        });
+        continue;
+      }
     }
-    const recordedLine = carried?.kind === 'line' ? carried.line : seat.launch;
-    const resumeGap = carried?.kind === 'refuse'
-      ? `its recorded conversation cannot be resumed: ${carried.why}`
-      : undefined;
+    const resumeGap = freshFromUnresumable
+      ? 'fresh: conversation not resumable'
+      : carried?.kind === 'refuse'
+        ? `its recorded conversation cannot be resumed: ${carried.why}`
+        : undefined;
     // The rules line this launch gives `launchCommandOrRefusal`, and whether that call carries
     // it: only a message-mode profile with a launch prompt carries one. Whether the built line
     // really hands it to the CLI is read from the CLI's own decoded words — the same reader the
