@@ -969,7 +969,29 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
       } else if (carried.kind === 'line') {
         // The line selects the recorded id, or names none and takes it appended — never under
         // the caller's `--abandon` or `--fresh`, which both start a new conversation.
-        if (!abandon && !fresh) resume = resumeCandidate.id;
+        const checkCwd = listed?.cwd ?? recordedSeat?.start_cwd ?? (declared.cwd ? resolve(root, declared.cwd) : root);
+        const missingOnDisk = liteRestart && !abandon && !fresh
+          && sources.upLaunch.conversationExists?.(declared.cli, checkCwd, resumeCandidate.id, resumeCandidate.launch) === false;
+        if (missingOnDisk) {
+          if (pinned) {
+            const stripped = withoutResume(declared.cli, resumeCandidate.launch);
+            const agentId = ownSession.kind === 'bound'
+              ? ownSession.recorded.agentId
+              : boundSession.kind === 'bound'
+                ? boundSession.recorded.agentId
+                : '';
+            if (stripped !== null) {
+              if (agentId !== '') {
+                clearPin = () => {
+                  updateAgent(home, agentId, { launch: stripped, reach: { agent_session: null } });
+                  logLine(dir, 'restart', describeCaller(caller), `${name}: cleared the pinned conversation from its agent record`, sources.now());
+                };
+              }
+              clearedLaunch = stripped;
+            }
+          }
+          resumeNote = 'fresh: conversation not resumable';
+        } else if (!abandon && !fresh) resume = resumeCandidate.id;
         else resumeNote = abandon ? 'abandoned by the caller' : 'started fresh by the caller';
       } else if (pinned && !(fresh && clearedLaunch !== undefined)) {
         if (liteRestart && !abandon && clearedLaunch !== undefined) {
@@ -1009,7 +1031,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
           const paneCwd = sources.foregroundCwd?.(session, recordedPane) ?? recordedSeat?.start_cwd ?? null;
           return bareShellEmptyPrompt(paneText, undefined, paneCwd);
         })();
-        if (freshAtShell) {
+        if (freshAtShell || (liteRestart && !abandon)) {
           resumeNote = 'fresh: conversation not resumable';
         } else {
           // No measured resume form on this CLI: stopping the seat would destroy a conversation
@@ -1572,13 +1594,19 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       planSeat.launch = carried.line;
       resumed = input.resume;
     } else if (namedResumeTarget(next.cli, planSeat.launch) !== null) {
-      // The line this launch would run names a conversation of its own: stopping the seat would
-      // destroy one nothing proved while resuming another. The stop is not made, and `--abandon`
-      // is no way out either: it would run the same line.
-      return {
-        kind: 'not-ready',
-        message: `${name}: its launch line does not select the recorded conversation; left as it is (its launch line names a conversation of its own: clear that selection from its launch line for a fresh start)`,
-      };
+      const stripped = liteMode ? withoutResume(next.cli, planSeat.launch) : null;
+      if (stripped !== null) {
+        planSeat.launch = stripped;
+        resumeNote = 'fresh: conversation not resumable';
+      } else {
+        // The line this launch would run names a conversation of its own: stopping the seat would
+        // destroy one nothing proved while resuming another. The stop is not made, and `--abandon`
+        // is no way out either: it would run the same line.
+        return {
+          kind: 'not-ready',
+          message: `${name}: its launch line does not select the recorded conversation; left as it is (its launch line names a conversation of its own: clear that selection from its launch line for a fresh start)`,
+        };
+      }
     } else {
       // The line this launch would run cannot take the id: the CLI has no measured resume form,
       // or the line sets a session of its own. The launch runs fresh, and the context line says
@@ -2349,7 +2377,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         return sources.upLaunch.paneCwd !== undefined && !sameFolderOnDisk(root, shell.cwd ?? undefined, planSeat.cwd)
           ? 'its recorded shell is no longer in the planned start folder' : null;
       } }),
-      ...(input.selfRequest === undefined ? {} : { noFreshFallback: new Set([name]), resumeRefused }),
+      ...(input.selfRequest === undefined || liteMode ? {} : { noFreshFallback: new Set([name]), resumeRefused }),
     }).finally(() => {
       for (const seat of bindings.restoreUnfinished()) logLine(dir, input.command, who, `${seat}: restored its prior pane binding after the failed launch`, sources.now());
       if (deadShell !== undefined && bindings.unprepared(name) && preparedPresence !== undefined && preparedPresence !== freshRecorded?.presence_binding) {
@@ -3737,6 +3765,7 @@ function hostOf(input: {
       const prof = profileFor(cli);
       return prof ? input.doctor.version(prof.binary) : null;
     },
+    ...(input.launch.conversationExists === undefined ? {} : { conversationExists: input.launch.conversationExists }),
     log: (who, what) => logLine(dir, input.command, input.caller, `${who}: ${what}`, input.now()),
   };
 }
