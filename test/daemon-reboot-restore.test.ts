@@ -12,8 +12,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { issueOwnerGeneralGrant } from '../src/client/general-grant.ts';
 import { newClientKeyPair } from '../src/client/records.ts';
-import { writeBootQueue } from '../src/daemon/restore/boot-sessions.ts';
+import { observeRunning, workBootQueue, type BootRunDeps } from '../src/daemon/restore/boot-run.ts';
 import {
+  planBootQueue,
+  readBootQueue,
+  readSessionsRunning,
+  writeBootQueue,
+  writeSessionsRunning,
+} from '../src/daemon/restore/boot-sessions.ts';
+import {
+  observeLiveSeatsForRoute,
   readRebootRestoreState,
   rebootRestoreOwnsBoot,
   runRebootRestorePass,
@@ -30,6 +38,8 @@ afterEach(() => {
 });
 
 const NOW = new Date('2026-12-12T06:30:00.000Z');
+const BOOT_MS = Date.parse('2026-12-12T01:41:34.000Z');
+const PRE_BOOT_RECENT = '2026-12-12T01:30:00.000Z';
 
 function makeWorld(opts: { withGeneralGrant?: boolean; pausedTeam?: boolean } = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'reboot-restore-')));
@@ -130,6 +140,22 @@ function makeWorld(opts: { withGeneralGrant?: boolean; pausedTeam?: boolean } = 
     '    version: "1"',
     '    cwd: .',
     '    launch: codex',
+    '  - name: builder-stale-ghost',
+    '    role: implementer',
+    '    cli: codex',
+    '    vendor: synthetic',
+    '    model: Codex',
+    '    version: "1"',
+    '    cwd: .',
+    '    launch: codex',
+    '  - name: builder-exited-yesterday',
+    '    role: implementer',
+    '    cli: claude-code',
+    '    vendor: synthetic',
+    '    model: Claude',
+    '    version: "1"',
+    '    cwd: .',
+    '    launch: claude',
     '',
   ].join('\n'));
 
@@ -153,6 +179,8 @@ function makeWorld(opts: { withGeneralGrant?: boolean; pausedTeam?: boolean } = 
       { agent: 'agt_alpha_b3', seat: 'builder-unlaunched', role: 'implementer' },
       { agent: 'agt_alpha_b4', seat: 'builder-stopped', role: 'implementer' },
       { agent: 'agt_alpha_b5', seat: 'builder-never-live', role: 'implementer' },
+      { agent: 'agt_alpha_b6', seat: 'builder-stale-ghost', role: 'implementer' },
+      { agent: 'agt_alpha_b7', seat: 'builder-exited-yesterday', role: 'implementer' },
     ],
     lifecycle: 'running',
   });
@@ -167,31 +195,53 @@ function makeWorld(opts: { withGeneralGrant?: boolean; pausedTeam?: boolean } = 
       pane: 'pane-lead',
       workspace: 'ws-lead',
       agent_session: 'conv-lead-123',
-      launched: { shell: 100, cli: [200], cli_start: [1000] },
+      last_active: PRE_BOOT_RECENT,
+      launched: { shell: 100, cli: [200], cli_start: [BOOT_MS - 3_600_000] },
     };
     sess.seats['builder-resumable'] = {
       stage: 'ready',
       pane: 'pane-b1',
       workspace: 'ws-b1',
       agent_session: 'conv-b1-456',
-      launched: { shell: 101, cli: [201], cli_start: [1000] },
+      last_active: PRE_BOOT_RECENT,
+      launched: { shell: 101, cli: [201], cli_start: [BOOT_MS - 3_600_000] },
     };
     sess.seats['builder-fresh'] = {
       stage: 'ready',
       pane: 'pane-b2',
       workspace: 'ws-b2',
-      launched: { shell: 102, cli: [202], cli_start: [1000] },
+      last_active: PRE_BOOT_RECENT,
+      launched: { shell: 102, cli: [202], cli_start: [BOOT_MS - 3_600_000] },
     };
     sess.seats['builder-unlaunched'] = {
       stage: 'ready',
       pane: 'pane-b3',
       workspace: 'ws-b3',
-      launched: { shell: 103, cli: [9993], cli_start: [1000] },
+      last_active: PRE_BOOT_RECENT,
+      launched: { shell: 103, cli: [9993], cli_start: [BOOT_MS - 3_600_000] },
     };
     sess.seats['builder-stopped'] = {
       stage: 'ready',
       pane: 'pane-b4',
       workspace: 'ws-b4',
+      last_active: PRE_BOOT_RECENT,
+    };
+    // builder-stale-ghost: stage=launched, no cli_start, 20 days old (like builder-1 / operator-1)
+    sess.seats['builder-stale-ghost'] = {
+      stage: 'launched',
+      pane: 'pane-b6',
+      workspace: 'ws-b6',
+      last_active: '2026-11-22T07:56:03.292Z',
+    };
+    // builder-exited-yesterday: exited 5h before reboot on quota (presence_applied 20:44Z < boot - 2h)
+    sess.seats['builder-exited-yesterday'] = {
+      stage: 'ready',
+      pane: 'pane-b7',
+      workspace: 'ws-b7',
+      agent_session: 'conv-b7-old',
+      last_active: NOW.toISOString(),
+      launched: { shell: 107, cli: [207], cli_start: [Date.parse('2026-12-08T22:48:28.000Z')] },
+      presence_applied: { seat_id: 'seat_b7', binding: 'prs_b7', seq: 1, applied_at: '2026-12-11T20:44:52.140Z' },
     };
     // builder-never-live has NO entry in team.state.json
   });
@@ -244,6 +294,7 @@ describe('post-reboot team restore pass', () => {
     const deps: RebootRestoreDeps = {
       home: w.home,
       bootId: async () => BOOT,
+      bootTimeMs: async () => BOOT_MS,
       agents: () => agents,
       processes: (_s, pane) => procs[pane] ?? null,
       loadPerCore: () => 0.5,
@@ -336,5 +387,124 @@ describe('post-reboot team restore pass', () => {
     expect(rebootRestoreOwnsBoot(w.home, BOOT)).toBe(true);
     expect(rebootRestoreOwnsBoot(w.home, 'OTHER-BOOT')).toBe(false);
     expect(rebootRestoreOwnsBoot(w.home, null)).toBe(false);
+  });
+
+  test('writes liveSeats in sessions-running.json, preserves through boot-restore.json, and restores exact live set', async () => {
+    const w = makeWorld({ withGeneralGrant: true });
+    // Make builder-resumable quiet for 10h before boot (would miss 2h fallback window),
+    // while builder-fresh was recently active (would pass fallback) but exited before reboot.
+    const QUIET_PRE_BOOT = '2026-12-11T15:00:00.000Z';
+    updateState(join(w.teamRoot, '.agents'), (s) => {
+      const sess = s.sessions['acme-alpha']!;
+      sess.seats['builder-resumable']!.last_active = QUIET_PRE_BOOT;
+      sess.seats['builder-resumable']!.presence_applied = { seat_id: 'seat_b1', binding: 'prs_b1', seq: 1, applied_at: QUIET_PRE_BOOT };
+      sess.seats['builder-resumable']!.launched = { shell: 200, cli: [201], cli_start: [1765460000000] };
+      sess.seats['lead']!.launched = { shell: 100, cli: [101], cli_start: [1765460000000] };
+      sess.seats['builder-fresh']!.launched = { shell: 300, cli: [301], cli_start: [1765460000000] };
+    });
+
+    const route = { root: w.teamRoot, team: 'alpha', session: 'acme-alpha' };
+    const preBootAgents: HerdrAgent[] = [
+      { name: 'lead', agent: 'claude', pane: 'pane-lead', workspace: 'ws-lead', status: 'idle', cwd: w.teamRoot },
+      { name: 'builder-resumable', agent: 'codex', pane: 'pane-b1', workspace: 'ws-b1', status: 'idle', cwd: w.teamRoot },
+      { name: 'builder-fresh', agent: null, pane: 'pane-b2', workspace: 'ws-b2', status: 'unknown', cwd: w.teamRoot },
+      { name: 'builder-unlaunched', agent: 'grok', pane: 'pane-b3', workspace: 'ws-b3', status: 'running', cwd: w.teamRoot },
+    ];
+    const preBootProcs: Record<string, PaneProcesses> = {
+      'pane-lead': { shell: 100, foreground: [101] },
+      'pane-b1': { shell: 200, foreground: [201] },
+      'pane-b2': { shell: 300, foreground: [300] },
+      'pane-b3': { shell: 400, foreground: [499] },
+    };
+
+    // 1. Daemon observation pass before reboot writes BootRoute.liveSeats into sessions-running.json
+    const OLD_BOOT = 'BOOT-UUID-OLD-0001';
+    let ticks = 0;
+    const bootDeps: BootRunDeps = {
+      bootId: async () => OLD_BOOT,
+      readObserved: () => readSessionsRunning(w.home),
+      writeObserved: (rec) => writeSessionsRunning(w.home, rec),
+      dropObserved: () => true,
+      readQueue: () => readBootQueue(w.home),
+      writeQueue: (q) => writeBootQueue(w.home, q),
+      sessions: async () => new Map([['acme-alpha', true]]),
+      start: async () => ({ kind: 'started' }),
+      lock: () => ({ release: () => {} }),
+      childState: () => 'gone',
+      hosted: () => [route],
+      liveSeatsOf: async (r) => observeLiveSeatsForRoute(r, {
+        agents: () => preBootAgents,
+        processes: (_s, pane) => preBootProcs[pane] ?? null,
+      }),
+      lifecycleProblem: () => null,
+      loadPerCore: () => 0.5,
+      wait: async () => (ticks++ === 0),
+      now: () => BOOT_MS - 10_000,
+      log: () => {},
+      facts: async () => ({
+        boot: 'BOOT-UUID-NEW-0002',
+        hosted: route,
+        registry: { root: w.teamRoot, team: 'alpha', session: 'acme-alpha', lifecycle: 'running' },
+      }),
+      factsNow: () => ({
+        boot: 'BOOT-UUID-NEW-0002',
+        hosted: route,
+        registry: { root: w.teamRoot, team: 'alpha', session: 'acme-alpha', lifecycle: 'running' },
+      }),
+      loadMaxPerCore: 3,
+      observeEveryMs: 1,
+      retryMs: 1,
+      gapMs: 0,
+      budgetMs: 10_000,
+    };
+
+    await observeRunning(bootDeps, OLD_BOOT);
+    const observed = readSessionsRunning(w.home);
+    expect(observed?.running).toEqual([{
+      root: w.teamRoot,
+      team: 'alpha',
+      session: 'acme-alpha',
+      liveSeats: ['builder-resumable', 'lead'],
+    }]);
+
+    // 2. After reboot: planBootQueue + writeBootQueue + readBootQueue + workBootQueue preserve liveSeats
+    const NEW_BOOT = 'BOOT-UUID-NEW-0002';
+    const planned = planBootQueue(observed, null, NEW_BOOT);
+    expect(planned?.isNew).toBe(true);
+    expect(planned?.queue.pending[0]?.liveSeats).toEqual(['builder-resumable', 'lead']);
+    writeBootQueue(w.home, planned!.queue);
+    const reloaded = readBootQueue(w.home)!;
+    expect(reloaded.pending[0]?.liveSeats).toEqual(['builder-resumable', 'lead']);
+
+    await workBootQueue({
+      ...bootDeps,
+      bootId: async () => NEW_BOOT,
+      sessions: async () => new Map([['acme-alpha', false]]),
+      wait: async () => true,
+    }, reloaded);
+
+    const settled = readBootQueue(w.home)!;
+    expect(settled.settled[0]?.route.liveSeats).toEqual(['builder-resumable', 'lead']);
+
+    // 3. Reboot restore uses exact liveSeats: restores quiet builder-resumable, skips exited builder-fresh!
+    const calls: string[] = [];
+    const restoreOut = await runRebootRestorePass({
+      home: w.home,
+      bootId: async () => NEW_BOOT,
+      bootTimeMs: async () => BOOT_MS,
+      agents: () => [],
+      processes: () => null,
+      loadPerCore: () => 0.5,
+      wait: async () => true,
+      now: () => NOW,
+      log: () => {},
+      gapMs: 0,
+      restoreSeat: async (req) => {
+        calls.push(`${req.seat}:${req.mode}`);
+        return { ok: true };
+      },
+    });
+    expect(restoreOut.ran).toBe(true);
+    expect(calls).toEqual(['lead:resume', 'builder-resumable:resume']);
   });
 });

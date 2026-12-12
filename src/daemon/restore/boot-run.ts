@@ -49,6 +49,9 @@ export type BootRunDeps = {
   childState: (child: { pid: number; start: number | null }) => 'alive' | 'gone' | 'unknown';
   /** The routes the daemon hosts now (for the observation only; starts use `facts`). */
   hosted: () => readonly BootRoute[];
+  /** Optional live-seat observer for `sessions-running.json`: returns the exact seat names whose
+   *  TeamCLI-launched CLI is currently running on `route`, or undefined if unreadable. */
+  liveSeatsOf?: (route: BootRoute) => Promise<string[] | undefined>;
   /** Why the registered team may not be restored, or null (observation filter). */
   lifecycleProblem: (root: string, team: string) => string | null;
   loadPerCore: () => number;
@@ -97,7 +100,12 @@ export async function workBootQueue(deps: BootRunDeps, queue: BootQueue): Promis
     queue.pending = queue.pending.filter((one) => one.session !== route.session);
     for (const one of sharing) {
       queue.settled.push({
-        route: { root: one.root, team: one.team, session: one.session },
+        route: {
+          root: one.root,
+          team: one.team,
+          session: one.session,
+          ...(one.liveSeats !== undefined ? { liveSeats: one.liveSeats } : {}),
+        },
         outcome: same(one, route) ? outcome : `${outcome} (session shared with ${route.root})`,
       });
     }
@@ -242,8 +250,13 @@ export async function observeRunning(deps: BootRunDeps, boot: string): Promise<v
   while (await deps.wait(deps.observeEveryMs)) {
     const sessions = await deps.sessions();
     if (sessions === null) continue;
-    const running = deps.hosted().filter((route) => sessions.get(route.session) === true && deps.lifecycleProblem(route.root, route.team) === null);
-    const ok = deps.writeObserved({ boot, at: deps.now(), running: [...running] });
+    const active = deps.hosted().filter((route) => sessions.get(route.session) === true && deps.lifecycleProblem(route.root, route.team) === null);
+    const running: BootRoute[] = [];
+    for (const route of active) {
+      const liveSeats = deps.liveSeatsOf ? await deps.liveSeatsOf(route) : route.liveSeats;
+      running.push(liveSeats !== undefined ? { ...route, liveSeats } : route);
+    }
+    const ok = deps.writeObserved({ boot, at: deps.now(), running });
     if (!ok) {
       // An observation that can no longer be kept current is stale evidence: a session stopped
       // since would be restarted from it. It is removed, so the next restart restores nothing

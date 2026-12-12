@@ -30,7 +30,7 @@ import type { TeamFile } from '../file/types.ts';
 import { paneProcessesAsync, sessionListAsync, sessionRunningAsync, startStoppedServer, type PaneProcesses } from '../herdr.ts';
 import { bootId, dropSessionsRunning, readBootQueue, readSessionsRunning, writeBootQueue, writeSessionsRunning, type StartFacts } from './restore/boot-sessions.ts';
 import { runBootWork, type BootRunDeps } from './restore/boot-run.ts';
-import { defaultRebootRestoreDeps, rebootRestoreOwnsBoot, runRebootRestorePass } from './restore/reboot-restore.ts';
+import { defaultRebootRestoreDeps, observeLiveSeatsForRoute, rebootRestoreOwnsBoot, runRebootRestorePass } from './restore/reboot-restore.ts';
 import { eventThresholdsInForce, DAEMON_HEARTBEAT_SECONDS } from '../policy/index.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
 import type { RestoreSweepResult } from '../launch/restore-sweep.ts';
@@ -3621,6 +3621,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       facts: async (root): Promise<StartFacts> => factsNow(root, await bootId()),
       factsNow: (root, boot) => factsNow(root, boot),
       hosted: () => routes.map((route) => ({ root: route.root, team: route.team, session: route.session })),
+      liveSeatsOf: async (route) => observeLiveSeatsForRoute(route),
       lifecycleProblem: (root, team) => restoreLifecycleProblem(home, root, team),
       loadPerCore: () => (loadavg()[0] ?? 0) / Math.max(1, cpus().length),
       wait: (ms) => waitAbortable(ms),
