@@ -8010,8 +8010,10 @@ export function admissionOf(
   // asked for, as the declared-seat path always had it.
   const judged: SendSide = target === null ? { seat: seatName, team: ownTeam } : target.agent;
   // A declared sender's judgement stops at its own team: with no record there is no identity for
-  // a rule that crosses teams to read, so a send that would leave stays refused.
-  if (record === null && teamOf(judged) !== fileTeamId) return { ok: false, why: noAgentRecord(caller, declared) };
+  // a rule that crosses teams to read, so a send that would leave stays refused. Under lite,
+  // same-entity cross-team sends are admitted by `admitSend` below.
+  const liteSend = isLite({ home, team });
+  if (record === null && teamOf(judged) !== fileTeamId && !liteSend) return { ok: false, why: noAgentRecord(caller, declared) };
   const records = admitRecordsOf(home, team, ownTeam, target);
   // Admission reads the registered memberships and the asker's verified home chain, once per
   // reach with its existing default. Served projects supply membership, never policy.
@@ -8031,8 +8033,8 @@ export function admissionOf(
   const chain = record !== null && crossing
     ? crossTeamsFor(home, team, fileTeamId, record, now())
     : { ok: true as const, declared: {} };
-  if (!chain.ok) return { ok: false, why: `the asker's crossing policy could not be verified: ${chain.why}` };
-  const context: AdmitContext = { projects, crossTeams: chain.declared, ...(reply !== undefined ? { reply } : {}) };
+  if (!chain.ok && !liteSend) return { ok: false, why: `the asker's crossing policy could not be verified: ${chain.why}` };
+  const context: AdmitContext = { projects, crossTeams: chain.ok ? chain.declared : {}, ...(reply !== undefined ? { reply } : {}) };
   const verdict = admitSend(sender, judged, records, undefined, context);
   if (verdict.ok) return { ok: true, rule: verdict.rule, sender };
   // The grant folder is asked for a recorded sender alone: a grant names an identity, and the

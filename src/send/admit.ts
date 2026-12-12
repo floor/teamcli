@@ -22,6 +22,7 @@
 // pair is refused exactly as a pair the registry never knew.
 
 import type { Agent } from '../registry/agents.ts';
+import { isLite } from '../lite.ts';
 import { declarationsOf, type SettingLevel, type SettingSpec } from '../settings/inherit.ts';
 import { resolveSetting, seatsCrossTeams } from '../settings/resolve.ts';
 import { defaultNaming, senderDisplayName, type SenderIdentity, type SenderNaming } from './names.ts';
@@ -370,6 +371,11 @@ export function admitSend(
     && declaredInRoster(target, targetTeam)
   ) {
     return { ok: true, rule: DECLARED_SEAT_RULE };
+  }
+  // Under lite, any seat of an entity may send to any seat of the same entity (cross-team
+  // included); cross-entity and entity-less pairs stay refused.
+  if (isLite() && callerTeam?.entity != null && targetTeam?.entity === callerTeam.entity) {
+    return { ok: true, rule: 'same-entity send under lite' };
   }
 
   return {
