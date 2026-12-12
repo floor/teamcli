@@ -63,8 +63,11 @@ const RESULT_SUFFIX = '.result.json';
 const CONSUMED_SUFFIX = '.consumed';
 const MAX_REQUEST_BYTES = 256 * 1024;
 export const REQUEST_MAX_AGE_MS = 10 * 60_000;
-/** How long the seat's own command waits for the watch to run its request. */
-export const RELAY_WAIT_MS = 45_000;
+/** How long the seat's own command waits for the relay to run its request.
+ *  Placeholder (15 s): well below Grok 2.0.15's default foreground shell timeout
+ *  (`timeout_secs = 120.0`, embedded config docs) so a transient relay delay returns the queued
+ *  notice cleanly instead of looking hung to the caller. */
+export const RELAY_WAIT_MS = 15_000;
 /** Results nobody collected are removed after a day. */
 const RESULT_KEEP_MS = 24 * 60 * 60_000;
 

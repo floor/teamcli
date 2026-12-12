@@ -31,6 +31,7 @@ import { paneProcessesAsync, sessionListAsync, sessionRunningAsync, startStopped
 import { bootId, dropSessionsRunning, readBootQueue, readSessionsRunning, writeBootQueue, writeSessionsRunning, type StartFacts } from './restore/boot-sessions.ts';
 import { runBootWork, type BootRunDeps } from './restore/boot-run.ts';
 import { defaultRebootRestoreDeps, observeLiveSeatsForRoute, rebootRestoreOwnsBoot, runRebootRestorePass } from './restore/reboot-restore.ts';
+import { startOutboxRelayLane, type OutboxRelayLane } from './outbox-relay.ts';
 import { eventThresholdsInForce, DAEMON_HEARTBEAT_SECONDS } from '../policy/index.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
 import type { RestoreSweepResult } from '../launch/restore-sweep.ts';
@@ -771,6 +772,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
    *  the daemon was not started with the isolation seam. The state writer reads it every time,
    *  so a beat's record carries what each child said on this beat. */
   let choresFleet: ChoresFleet | null = null;
+  let outboxRelayLane: OutboxRelayLane | null = null;
   /** The one mailbox router, built once the beat exists. Null when this start did not ask for it. */
   let mailboxRouter: MailboxRouter | null = null;
   /** What each route must re-read, by canonical root. The route remembers the loader's root and
@@ -1799,6 +1801,19 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         const route = routes.find((candidate) => candidate.root === root);
         if (route !== undefined) hostedBeat.midPass(route);
       },
+    });
+  }
+
+  // Dedicated confined-outbox relay lane in the daemon host process, completely decoupled from
+  // the supervised chores children and their multi-team read passes so sandboxed seat commands
+  // (`team ack`, `team send`, `team reply`, `team drops`) are never starved behind read passes.
+  if (routes.length > 0 && !closed) {
+    outboxRelayLane = startOutboxRelayLane({
+      home,
+      routes: () => routes,
+      teamFor: (root) => teams.get(root),
+      now,
+      log: logLine,
     });
   }
 
@@ -3323,6 +3338,10 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       // The chores children stop with the endpoints, before any drain: a child that could still
       // run a pass must not write one behind the close. The stop is bounded by its own kill
       // grace, so a child that never leaves cannot hold the daemon's ownership.
+      if (outboxRelayLane !== null) {
+        outboxRelayLane.stop();
+        outboxRelayLane = null;
+      }
       if (choresFleet !== null) {
         admissions.push(choresFleet.stop('the daemon is closing').catch(() => undefined));
       }
