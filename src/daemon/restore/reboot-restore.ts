@@ -384,6 +384,17 @@ function reportUnrestorableSeat(input: {
   return true;
 }
 
+/** Whether `reboot-restore` owns this boot's restore pass (a machine reboot queue or persisted
+ *  reboot-restore state exists for `currentBoot`). When true, the legacy `restore-sweep` stands
+ *  down so strictly one restore pass runs per boot with no race or double-launch. */
+export function rebootRestoreOwnsBoot(home: string, currentBoot: string | null): boolean {
+  if (currentBoot === null || currentBoot === '') return false;
+  const queue = readBootQueue(home);
+  if (queue !== null && queue.boot === currentBoot) return true;
+  const state = readRebootRestoreState(home);
+  return state !== null && state.boot === currentBoot;
+}
+
 /** Resolve candidate routes for a reboot restore pass: from `boot-restore.json` for this boot,
  *  or (for `--dry-run` / manual `--team`) from `sessions-running.json` / registry. */
 export function resolveRebootRoutes(
