@@ -20,6 +20,7 @@ import { claimRead } from '../send/read-claim.ts';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { readArgs } from '../args.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import {
   callerOf,
   callerVerdict,
@@ -114,12 +115,14 @@ export async function runShow(argv: string[], io: Io, host: ShowHost): Promise<n
   if (!recordNameOk(id)) return usage(io, json, `"${id}" is not a record id`);
 
   const caller = callerOf(io);
+  const liteShow = isLite({ home: host.home, root: io.cwd, env: io.env });
+  if (liteShow) noteLiteOnce({ home: host.home, root: io.cwd, env: io.env }, io);
   const detached = detachedRefusal(caller, {
     who: 'the owner or a seat of this team',
     where: 'a terminal outside herdr or its own pane',
   });
   if (detached !== undefined) return refused(io, json, detached);
-  if (caller.kind !== 'owner' && caller.kind !== 'seat') {
+  if (caller.kind !== 'owner' && caller.kind !== 'seat' && !liteShow) {
     return refused(
       io,
       json,
@@ -141,7 +144,9 @@ export async function runShow(argv: string[], io: Io, host: ShowHost): Promise<n
   const standing = standingOf(dir, judged.session, judged.caller);
   const placed = judged.caller;
   const me = placed.kind === 'seat' ? placed.name : caller.kind === 'seat' ? caller.name : 'owner';
-  if (caller.kind === 'seat' && (placed.kind !== 'seat' || callerVerdict(placed, me, standing).kind !== 'ok')) {
+  const liteTeamShow = liteShow || isLite({ home: host.home, root, env: io.env, team });
+  const liteUnplaced = liteTeamShow && placed.kind !== 'owner' && placed.kind !== 'seat';
+  if (caller.kind === 'seat' && !liteTeamShow && (placed.kind !== 'seat' || callerVerdict(placed, me, standing).kind !== 'ok')) {
     raiseSecurityRefusal(team, root, host.home, dir, placed, 'placement', null, host.now());
     return refused(
       io,
@@ -173,7 +178,7 @@ export async function runShow(argv: string[], io: Io, host: ShowHost): Promise<n
   if (keyState.kind !== 'key') return refused(io, json, 'no message key; nothing was read');
   const key = keyState.key;
 
-  const lookup = findRecord(hits, root, session, id, me, key);
+  const lookup = findRecord(hits, root, session, id, me, key, liteUnplaced);
   if (lookup.kind === 'none') {
     return refused(io, json, `no record named ${id} waits in this project's session "${session}"`);
   }

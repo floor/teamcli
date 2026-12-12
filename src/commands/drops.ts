@@ -613,7 +613,9 @@ async function runArchive(
   const { caller, shown } = judgeCallerOf(io, session);
   const names = loaded.team.seats.map((seat) => seat.name);
   const standing = standingOf(dir, session, caller);
-  const lead = caller.kind === 'owner' || (caller.kind === 'seat' && mayChangeTeamVerdict(caller, loaded.team, standing).kind === 'ok');
+  const liteArchive = isLite({ home: sources.home, root: loaded.root, env: io.env, team: loaded.team });
+  if (liteArchive) noteLiteOnce({ home: sources.home, root: loaded.root, env: io.env, team: loaded.team }, io);
+  const lead = caller.kind === 'owner' || liteArchive || (caller.kind === 'seat' && mayChangeTeamVerdict(caller, loaded.team, standing).kind === 'ok');
   const own = caller.kind === 'seat' && names.includes(caller.name) && callerVerdict(caller, caller.name, standing).kind === 'ok';
   if (!lead && !own) {
     refuse(io, json, `archive is the owner, a lead, or the seat itself; this call is ${describeCaller(shown)}`);

@@ -19,6 +19,7 @@ import { relayIfConfined } from '../send/confined-outbox.ts';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { readArgs } from '../args.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { bundleAckGate, type BundleAckGate } from '../client/bundle-ack.ts';
 import { readClientThreadGrant } from '../client/records.ts';
 import {
@@ -198,11 +199,14 @@ export async function runAck(argv: string[], io: Io, host: AckHost): Promise<num
   // `team reply` reads it: a seat that acknowledged from its own pane is that seat, and a caller
   // of another session is not the addressee here.
   const placed = judged.caller;
-  if (placed.kind !== 'owner' && placed.kind !== 'seat') {
+  const liteAck = isLite({ home: host.home, root, env: io.env, team });
+  if (liteAck) noteLiteOnce({ home: host.home, root, env: io.env, team }, io);
+  const liteUnplaced = liteAck && placed.kind !== 'owner' && placed.kind !== 'seat';
+  if (placed.kind !== 'owner' && placed.kind !== 'seat' && !liteAck) {
     return refused(io, json, `only the owner or a seat of this team acknowledges a message; this call is ${describeCaller(placed)}`);
   }
   const me = placed.kind === 'seat' ? placed.name : 'owner';
-  if (placed.kind === 'seat' && callerVerdict(placed, me, standing).kind !== 'ok') {
+  if (placed.kind === 'seat' && !liteAck && callerVerdict(placed, me, standing).kind !== 'ok') {
     raiseSecurityRefusal(team, root, host.home, dir, placed, 'placement', null, host.now());
     return refused(io, json, `seat ${me} is not this call on its own pane and session; this call is ${describeCaller(placed)}`);
   }
@@ -223,7 +227,7 @@ export async function runAck(argv: string[], io: Io, host: AckHost): Promise<num
   if (keyState.kind !== 'key') return refused(io, json, 'no message key; nothing was written');
   const key = keyState.key;
 
-  const lookup = findRecord(hits, root, session, id, me, key);
+  const lookup = findRecord(hits, root, session, id, me, key, liteUnplaced);
   if (lookup.kind === 'none') {
     return refused(io, json, `no record named ${id} waits in this project's session "${session}"`);
   }
