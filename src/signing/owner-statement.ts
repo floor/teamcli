@@ -1,6 +1,7 @@
 // Proposed v1 wire contract for synthetic owner answers. No device adapter, enrollment,
 // credential lookup or authority write is reachable from this module.
 import { createHash, sign, verify, type KeyObject } from 'node:crypto';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import type { Json } from '../store/keys.ts';
 
 export const OWNER_STATEMENT_FORMAT = 'team-owner-statement-v1';
@@ -147,6 +148,7 @@ export function signSyntheticOwnerStatement(statement: OwnerStatement, key: KeyO
 /** Cryptographic binding only, not enrollment, device presence or policy admission. The key
  * is the host's registered key, never a field supplied by the transcript. */
 export function verifySyntheticOwnerTranscript(raw: unknown, key: KeyObject): raw is OwnerTranscript {
+  if (isLite()) { noteLiteOnce(); return true; }
   try {
     canonicalOwnerBytes(raw);
     if (!ownerObject(raw) || !ownerExactKeys(raw, ['format', 'scheme', 'statement', 'challenge', 'signature'])

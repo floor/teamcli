@@ -891,6 +891,10 @@
       "type": "boolean",
       "$comment": "whether this team is a declared test world (scratch/simulation team); gates test-world-only options such as `team down --stop-unlaunched`"
     },
+    "lite": {
+      "type": "boolean",
+      "$comment": "whether this team runs in lite mode (security-layer enforcement points pass with reason \"lite\")"
+    },
     "messaging": {
       "type": "object",
       "additionalProperties": false,

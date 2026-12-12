@@ -8,6 +8,7 @@
 // concurrent manual `team up` refuses rather than launching over the sweep.
 import { dirname } from 'node:path';
 import { entityHasGeneralGrant } from '../commands/forget.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { machineLocalFast } from '../dev_mode.ts';
 import { launchTeamFile } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
@@ -251,8 +252,10 @@ export async function runRestoreSweepForRoute(input: RestoreSweepInput): Promise
   }
   const lead = team.seats.find((seat) => seat.name === team.orchestrator);
   const sweepNow = sources.now?.() ?? new Date();
-  const grantOrDevAdmits = machineLocalFast(sources.home)?.on === true
+  const grantOrDevAdmits = isLite({ home: sources.home, root: loaded.root, team })
+    || machineLocalFast(sources.home)?.on === true
     || (team.entity !== null && entityHasGeneralGrant(sources.home, team.entity, 'up', sweepNow));
+  if (isLite({ home: sources.home, root: loaded.root, team })) noteLiteOnce({ home: sources.home, root: loaded.root, team });
   if (lead !== undefined && mainOrchestratorSeat(team, lead.name) && !grantOrDevAdmits
     && managedRestoreReading({ root: loaded.root, dir, session, team, sources }, lead).kind === 'ready') {
     const ticket = offerOwnerChannelRestore({

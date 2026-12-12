@@ -20,6 +20,7 @@
 // the grant store's active set, decides, and returns. The owner, a seat, or null — never a
 // pane: an agentless pane and an unplaced run are callers the walk placed, and the map's rows
 // admit no one through them.
+import { isLite, noteLiteOnce } from '../lite.ts';
 import {
   anotherPaneRefusal,
   callerVerdict,
@@ -296,6 +297,10 @@ export function gateVerdict(
   audit = true,
 ): CallerVerdict {
   const gate = COMMAND_GATES[command];
+  if (isLite({ home, root, team: team as { lite?: boolean; entity?: string | null } })) {
+    noteLiteOnce({ home, root, team: team as { lite?: boolean; entity?: string | null } });
+    return { kind: 'ok' };
+  }
   const askedAt = now();
   // The team's own lead and operator, placed on the recorded pane, run the command before any
   // owner refusal or terminal ask. An unreadable registry stays closed. A command on the

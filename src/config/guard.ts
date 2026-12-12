@@ -10,6 +10,7 @@
 
 import { getPolicySpec, type PolicyChainResult, type PolicyValue } from '../policy/index.ts';
 import { CONFIG_REGISTRY, type ConfigKey, type ConfigValue } from './registry.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 
 /** One reason a value is refused: the key, the governing policy (null when no policy could be
  *  named), and the sentence a report prints. */
@@ -44,6 +45,10 @@ export function checkConfigValue(
   value: ConfigValue,
   chain: PolicyChainResult,
 ): ConfigCheck {
+  if (isLite()) {
+    noteLiteOnce();
+    return { ok: true };
+  }
   const spec = CONFIG_REGISTRY[key];
   const governing = spec.governedBy !== undefined ? getPolicySpec(spec.governedBy) : null;
   // The release does not ship the policy: nothing checked the value, and the answer is never a

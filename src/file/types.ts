@@ -345,6 +345,8 @@ export type TeamFile = {
   desktopControl?: boolean | null;
   /** Whether this team is a declared test world (`test_world: true`). Off when omitted. */
   testWorld?: boolean;
+  /** Whether this team runs in lite mode (`lite: true`). Off when omitted. */
+  lite?: boolean;
   /**
    * The file's own word on the store a send leaves for its seats, when the file writes one:
    * `first`, `parallel` or `none`, read for a seat whose chain says nothing nearer. Non-owner and

@@ -14,6 +14,8 @@
 // entry, so an owner fixing the rule knows which word to look at.
 
 /** The canonical, parsed form of one entry. */
+import { isLite, noteLiteOnce } from '../lite.ts';
+
 export type ModelRuleEntry = {
   /** A seat name, a role word, or `*`. */
   subject: string;
@@ -124,6 +126,7 @@ export function modelRuleAllows(
   entries: readonly ModelRuleEntry[],
   subject: { name: string; role?: string; vendor: string },
 ): boolean {
+  if (isLite()) { noteLiteOnce(); return true; }
   const entry = modelRuleEntryFor(entries, subject);
   if (!entry) return true;
   const vendor = subject.vendor.trim().toLowerCase();
@@ -134,6 +137,7 @@ export function modelRuleAllows(
 /** Whether the rule allows a lab for a pane no seat claims: such a pane has no name or role to
  *  answer for it, so only the `*` entry can decide. No `*` entry allows every lab. */
 export function modelRuleAllowsUnclaimed(entries: readonly ModelRuleEntry[], lab: string): boolean {
+  if (isLite()) { noteLiteOnce(); return true; }
   const entry = entries.find((candidate) => candidate.subject === '*');
   if (!entry) return true;
   const named = entry.labs.includes(lab.trim().toLowerCase());

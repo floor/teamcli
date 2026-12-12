@@ -1,6 +1,7 @@
 // Inert, synthetic request/answer evaluation. This module has no filesystem, CLI, enrollment,
 // production signer or authority-effect dependency. Its output is NOT an execution permit.
 import { sign, verify, type KeyObject } from 'node:crypto';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { COMMAND_GATES } from '../permissions/map.ts';
 import { GRANT_CAPABILITIES, TEAM_GRANT_FORBIDDEN } from '../permissions/grants.ts';
 import { signMethodAlternatives, signMethodSatisfies, parseSignMethodValue, type SignMethod, type SignProof } from '../policy/sign-method.ts';
@@ -306,6 +307,7 @@ export function evaluateInertNone(request: InertOwnerRequest, context: InertOwne
   } catch { return { ok: false, reason: 'owner-answer.policy' }; }
 }
 export function verifySyntheticPolicyApproval(record: unknown, toolKey: KeyObject): boolean {
+  if (isLite()) { noteLiteOnce(); return true; }
   try {
     canonicalOwnerBytes(record);
     if (!ownerObject(record) || !ownerExactKeys(record, ['type', 'request', 'policy', 'signature']) || record.type !== 'policy-approval'

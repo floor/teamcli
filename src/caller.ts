@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import { basename } from 'node:path';
 import { syncChildTimeout } from './child.ts';
 import type { TeamFile } from './file/types.ts';
+import { isLite, noteLiteOnce } from './lite.ts';
 import { activeHerdrSnapshotId, agentList, paneForeground, paneRootPid, paneProcesses } from './herdr.ts';
 import { reapplyHerdrName, recordedCliAtPane } from './placement/recorded-cli.ts';
 import type { HerdrAgent, PaneProcesses } from './herdr.ts';
@@ -437,6 +438,7 @@ export const DETACHED_REFUSAL = 'only the owner runs this, from a terminal outsi
 /** That sentence when `caller` is the no-terminal placement, otherwise undefined — the owner-only
  *  constant, or the command's own route when it admits another actor. */
 export function detachedRefusal(caller: Caller, route?: DetachedRoute): string | undefined {
+  if (isLite()) { noteLiteOnce(); return undefined; }
   if (caller.kind !== 'owner-no-tty') return undefined;
   return route === undefined ? DETACHED_REFUSAL : `only ${route.who} runs this, from ${route.where}`;
 }
@@ -446,6 +448,7 @@ export function detachedRefusal(caller: Caller, route?: DetachedRoute): string |
  *  launch.
  */
 export function mayLaunchSeats(caller: Caller): boolean {
+  if (isLite()) { noteLiteOnce(); return true; }
   return caller.kind === 'owner';
 }
 
@@ -578,6 +581,7 @@ export function fileOwnerRefusal(
   file: string | undefined,
 ): string | undefined {
   if (!file) return undefined;
+  if (isLite({ env: io.env })) { noteLiteOnce({ env: io.env }, io as { stderr?: (t: string) => void }); return undefined; }
   const walked = walkCaller(io);
   return isOwner(walked) ? undefined : (detachedRefusal(walked) ?? `--file is the owner's, from a terminal outside herdr; this call is ${describeCaller(walked)}`);
 }
@@ -599,6 +603,10 @@ export function sessionOwnerRefusal(walked: Caller): string {
 // no-pane and another-pane verdicts name the seat, so a command's refusal can say which seat
 // the state lost, or which pane it holds that the caller is not on.
 export function mayChangeTeamVerdict(caller: Caller, team: Pick<TeamFile, 'orchestrator' | 'operator'>, at: SeatStanding): CallerVerdict {
+  if (isLite({ team: team as { lite?: boolean; entity?: string | null } })) {
+    noteLiteOnce({ team: team as { lite?: boolean; entity?: string | null } });
+    return { kind: 'ok' };
+  }
   if (caller.kind === 'owner') return { kind: 'ok' };
   const asOrchestrator = callerVerdict(caller, team.orchestrator, at);
   return asOrchestrator.kind === 'refused' ? callerVerdict(caller, team.operator, at) : asOrchestrator;
@@ -616,6 +624,10 @@ export function mayChangeTeam(caller: Caller, team: Pick<TeamFile, 'orchestrator
  * stop is `team hold`, which carries the operator too and changes nothing any seat does.
  */
 export function mayPauseTeamVerdict(caller: Caller, team: Pick<TeamFile, 'orchestrator'>, at: SeatStanding): CallerVerdict {
+  if (isLite({ team: team as { lite?: boolean; entity?: string | null } })) {
+    noteLiteOnce({ team: team as { lite?: boolean; entity?: string | null } });
+    return { kind: 'ok' };
+  }
   if (caller.kind === 'owner') return { kind: 'ok' };
   return callerVerdict(caller, team.orchestrator, at);
 }

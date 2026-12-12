@@ -20,6 +20,7 @@ import { findRoot } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import type { TeamFile } from '../file/types.ts';
 import { devModeOwnerLift, ownerSubjectProof } from '../dev_mode.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { abandonGateOf, leadsCommandExcluded, leadsOwnTeamAdmits, leadsOwnTeamAtCwd } from '../leads-authority.ts';
 import { readTeams } from '../registry/teams.ts';
 import type { Io } from '../io.ts';
@@ -165,6 +166,14 @@ export function ownerSeatStep(
   callerSession?: string,
 ): OwnerSeatStep {
   const home = sources.home ?? homedir();
+  const liteRoot = sources.root ?? targets[0] ?? io.cwd;
+  if (isLite({ home, root: liteRoot, env: io.env }) && !(ask.request && ask.approval !== undefined)) {
+    noteLiteOnce({ home, root: liteRoot, env: io.env }, io);
+    if (ask.request || ask.approval !== undefined) {
+      return { kind: 'admitted', admission: { ok: true, via: 'rule', ruleId: 'lite', signer: 'lite' } };
+    }
+    return { kind: 'none' };
+  }
   const now = sources.now?.() ?? new Date();
   // A charter the owner wrote is a deny for every seat, and it is asked before the default rule.
   // A block refuses a placed lead or operator. The owner is never refused: one warning names the
@@ -281,6 +290,14 @@ export function ownerRequestDoor(
   binding: OwnerRequestBinding | null,
 ): OwnerSeatStep {
   const home = sources.home ?? homedir();
+  const liteRoot = binding?.root ?? io.cwd;
+  if (isLite({ home, root: liteRoot, env: io.env }) && !(ask.request && ask.approval !== undefined)) {
+    noteLiteOnce({ home, root: liteRoot, env: io.env }, io);
+    if (ask.request || ask.approval !== undefined) {
+      return { kind: 'admitted', admission: { ok: true, via: 'rule', ruleId: 'lite', signer: 'lite' } };
+    }
+    return { kind: 'none' };
+  }
   const now = sources.now?.() ?? new Date();
   const refused = (message: string): OwnerSeatStep => {
     refuse(io, ask.json, command, { id: `${command}.approval-refused`, message, repair: null });

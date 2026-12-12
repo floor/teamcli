@@ -6,6 +6,7 @@
 // a project name shared by two teams never deletes both.
 
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { notifyDaemonRootRemoved } from '../daemon/health.ts';
@@ -215,6 +216,10 @@ type StaleAdmission = { ok: true; caller: Caller } | { ok: false; why: string };
 
 /** True when the machine holds an active, verified owner general grant covering `entity` and `op`. */
 export function entityHasGeneralGrant(home: string, entity: string | null, op: GeneralOp, now: Date): boolean {
+  if (isLite({ home, entity })) {
+    noteLiteOnce({ home, entity });
+    return true;
+  }
   if (entity === null || entity === '') return false;
   const folder = generalGrantsFolder(home);
   let names: string[];

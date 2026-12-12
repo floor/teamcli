@@ -81,6 +81,7 @@ import { plainLine, plainText } from '../launch/plain.ts';
 import { progressWriter, type Progress } from '../launch/progress.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
 import { logLine } from '../log.ts';
+import { isLite, noteLiteOnce } from '../lite.ts';
 import { hasJsonFlag, planStepsOf, refuse, writeJson, type PlanStep } from '../output/index.ts';
 import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
@@ -574,7 +575,9 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   if (seatStep.kind === 'refused') return approvalRefused();
   // `--request` files a card later. A charter that covers this folder does not run the add in
   // this same invocation when the caller asked for the card.
-  const seatApproved = seatStep.kind === 'admitted' && !args.flags.has('request');
+  const lite = isLite({ home: sources.home, root: seatRoot, env: io.env });
+  if (lite) noteLiteOnce({ home: sources.home, root: seatRoot, env: io.env }, io);
+  const seatApproved = (seatStep.kind === 'admitted' || lite) && (!args.flags.has('request') || lite);
   const requesting = args.flags.has('request') && !seatApproved;
   // No create-grant admits a run with no terminal: the record matches the caller's own registry
   // record, and a caller outside herdr has none. This sentence is answered before any file is
