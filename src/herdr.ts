@@ -378,21 +378,34 @@ export function paneShellBack(pane: string, session?: string): boolean | null {
 }
 
 // A pane's process identity as `pane process-info` reports it: the pane's own shell process and
-// the foreground processes herdr lists, as pids. Pids only: never an argv, an argument or an
-// environment, which can hold secrets.
-export type PaneProcesses = { shell: number; foreground: number[] };
+// the foreground processes herdr lists, as pids plus optional process names (comm / argv0 basename
+// only: never arguments or environments, which can hold secrets).
+export type PaneProcesses = { shell: number; foreground: number[]; foregroundNames?: string[] };
 
-/** A `pane process-info` result as process pids, or null when herdr can't say: no `shell_pid`
- *  (an older herdr), no foreground list, an entry without a pid, an empty list. */
+/** A `pane process-info` result as process pids (and process names when herdr reports them), or
+ *  null when herdr can't say: no `shell_pid` (an older herdr), no foreground list, an entry
+ *  without a pid, an empty list. */
 export function paneProcessesOf(result: unknown): PaneProcesses | null {
-  const info = (result as { process_info?: { shell_pid?: unknown; foreground_processes?: { pid?: unknown }[] } } | null)
+  const info = (result as { process_info?: { shell_pid?: unknown; foreground_processes?: { pid?: unknown; name?: unknown; argv0?: unknown }[] } } | null)
     ?.process_info;
   if (!info || typeof info.shell_pid !== 'number') return null;
   const list = info.foreground_processes;
   if (!Array.isArray(list) || list.length === 0) return null;
   const pids = list.map((proc) => (typeof proc?.pid === 'number' ? proc.pid : null));
   if (pids.some((pid) => pid === null)) return null;
-  return { shell: info.shell_pid, foreground: pids as number[] };
+  const names = list
+    .map((proc) => {
+      const raw = typeof proc?.name === 'string' && proc.name !== ''
+        ? proc.name
+        : (typeof proc?.argv0 === 'string' && proc.argv0 !== '' ? proc.argv0 : '');
+      return raw.includes('/') ? basename(raw) : raw;
+    })
+    .filter((name) => name !== '');
+  return {
+    shell: info.shell_pid,
+    foreground: pids as number[],
+    ...(names.length === list.length ? { foregroundNames: names } : {}),
+  };
 }
 
 export function paneProcesses(pane: string, session?: string): PaneProcesses | null {
