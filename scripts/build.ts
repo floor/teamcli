@@ -88,7 +88,7 @@ export function writeBuildId(outDir: string, packageRoot: string = dirname(outDi
   const entries: { key: string; path: string }[] = [];
   walkFiles(outDir, (file) => {
     const rel = relative(outDir, file);
-    if (rel !== 'build-id') entries.push({ key: `dist/${rel}`, path: file });
+    if (rel !== 'build-id' && rel !== 'git-head') entries.push({ key: `dist/${rel}`, path: file });
   });
   for (const listed of RUNTIME_OUTSIDE_DIST) {
     const at = join(packageRoot, listed);
@@ -124,6 +124,11 @@ function build(): void {
   }
 
   writeBuildId(join(process.cwd(), 'dist'));
+
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' });
+  if (head.error === undefined && head.status === 0 && /^[0-9a-f]{40}$/.test(head.stdout.trim())) {
+    writeFileSync(join(process.cwd(), 'dist', 'git-head'), `${head.stdout.trim()}\n`);
+  }
 
   try {
     preserveExecutableOutputs(join(process.cwd(), 'src'), join(process.cwd(), 'dist'));

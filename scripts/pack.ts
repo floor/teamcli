@@ -156,6 +156,10 @@ if (build.error !== undefined) exit(`pack: cannot run the build: ${build.error.m
 if (build.stdout !== null && build.stdout !== '') process.stderr.write(build.stdout);
 if (build.status !== 0) process.exit(build.status ?? 1);
 
+const fresh = spawnSync('bun', ['scripts/check-dist-fresh.ts'], { stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8' });
+if (fresh.error !== undefined) exit(`pack: cannot verify dist freshness: ${fresh.error.message}`, 2);
+if (fresh.status !== 0) process.exit(fresh.status ?? 2);
+
 // The build must not have changed tracked content, or the stamp would name a
 // commit the tarball's sources no longer match.
 const afterBuild = git(['status', '--porcelain']);
