@@ -105,24 +105,27 @@ describe('placed lead must not set owner-reserved top-level keys (lite, confinem
       expect(code, `${key}=${value}: stdout=${io.out} stderr=${io.err}`).toBe(0);
     }
 
-    // Verify isOwnerReservedConfigPath admits all remaining model/display seat fields on the allowlist
+    // Verify isOwnerReservedConfigPath admits all remaining model/display seat fields on an ordinary seat
+    // and reserves the operator seat once assigned to worker.
     const parsed = validateTeamFile(
       readFileSync(join(root, '.agents', 'team.yaml'), 'utf8'),
       { home, root },
     );
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
+    const withLeadOperator = { ...parsed.team, operator: 'lead' };
     for (const field of ['effort', 'stopped', 'label', 'nickname', 'inbound', 'parked', 'role', 'vendor', 'model', 'version', 'display', 'cli']) {
-      expect(isOwnerReservedConfigPath(['seats', 'worker', field], parsed.team), `seats.worker.${field}`).toBe(false);
+      expect(isOwnerReservedConfigPath(['seats', 'worker', field], withLeadOperator), `seats.worker.${field}`).toBe(false);
     }
-    expect(isOwnerReservedConfigPath(['seats', 'worker'], parsed.team)).toBe(false);
-    expect(isOwnerReservedConfigPath(['seats', 'worker', 'launch'], parsed.team)).toBe(false);
-    expect(isOwnerReservedConfigPath(['seats', 'worker', 'human'], parsed.team)).toBe(true);
-    expect(isOwnerReservedConfigPath(['seats', 'worker', 'reach'], parsed.team)).toBe(true);
-    expect(isOwnerReservedConfigPath(['seats', 'lead', 'launch'], parsed.team)).toBe(true);
-    expect(isOwnerReservedConfigPath(['lite'], parsed.team)).toBe(true);
-    expect(isOwnerReservedConfigPath(['confinement'], parsed.team)).toBe(true);
-    expect(isOwnerReservedConfigPath(['carrier'], parsed.team)).toBe(true);
+    expect(isOwnerReservedConfigPath(['seats', 'worker'], withLeadOperator)).toBe(false);
+    expect(isOwnerReservedConfigPath(['seats', 'worker', 'launch'], withLeadOperator)).toBe(false);
+    expect(isOwnerReservedConfigPath(['seats', 'worker', 'human'], withLeadOperator)).toBe(true);
+    expect(isOwnerReservedConfigPath(['seats', 'worker', 'reach'], withLeadOperator)).toBe(true);
+    expect(isOwnerReservedConfigPath(['seats', 'lead', 'launch'], withLeadOperator)).toBe(true);
+    expect(isOwnerReservedConfigPath(['seats', 'worker', 'label'], parsed.team)).toBe(true);
+    expect(isOwnerReservedConfigPath(['lite'], withLeadOperator)).toBe(true);
+    expect(isOwnerReservedConfigPath(['confinement'], withLeadOperator)).toBe(true);
+    expect(isOwnerReservedConfigPath(['carrier'], withLeadOperator)).toBe(true);
   });
 
   test('protected seat named "0" or "00" behind an ordinary seat at index 0 is refused and file stays unchanged', async () => {
