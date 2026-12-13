@@ -62,6 +62,7 @@ import { versionDisplayInput } from './seat-version-display.ts';
 import { modelCatalogueFor, readModelCatalogue } from './model-catalogue.ts';
 import { loadAndResolvePolicyChain } from '../policy/sources.ts';
 import { checkBootstrapRecord, teamBootstrapOf } from './team-bootstrap.ts';
+import { configEnvelopeDriftNotice } from './envelope-drift-notice.ts';
 
 function realRoot(cwd: string): string {
   return findRoot(cwd) ?? resolve(cwd);
@@ -281,6 +282,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   // team (the exact predicate enforced on the write path below): dev mode cannot lift that check,
   // so `ownerSeatStep` must not take its dev-mode shortcut and must record the owner card instead.
   let reservedEnvelope = false;
+  let requestEnvelopeNotice: string | null = null;
   if (args.flags.has('request') && (verb === 'set' || verb === 'unset') && parsed !== null) {
     const value: YamlValue | undefined = verb === 'set' ? parseValue(rawValue as string) : undefined;
     const pre = withValue(parsed, path, value);
@@ -297,11 +299,14 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
         return 1;
       }
       reservedEnvelope = modifiesOwnerReservedEnvelope(root, home, after.team, rawIo.env);
+      const before = validateTeamFile(text, { home, root });
+      if (before.ok) requestEnvelopeNotice = configEnvelopeDriftNotice(home, root, before.team, after.team, false);
     }
   }
   if (args.flags.has('request') || args.values.approval !== undefined) {
     const step = ownerSeatStep('config', 'team-config', argv, { request: args.flags.has('request'), approval: args.values.approval, dry: false, json, reason: args.values.reason, ...(reservedEnvelope ? {} : { devGate: path[0] === 'trust' ? 'trust' : 'record' }) }, io, { home, root, ...(sources.now ? { now: sources.now } : {}), ...(sources.ownerSeatStore ? { ownerSeatStore: sources.ownerSeatStore } : {}), ...(sources.present !== undefined ? { present: sources.present } : {}) }, [root]);
     if (step.kind === 'requested') {
+      if (requestEnvelopeNotice !== null) io.stderr(requestEnvelopeNotice);
       // exit: config.approval-requested
       return 0;
     }
@@ -608,6 +613,9 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       return 1; // exit: config.plan-invalid
     }
     if (dry && (identity !== null || expected !== undefined)) {
+      const before = validateTeamFile(text, { home, root });
+      const notice = before.ok ? configEnvelopeDriftNotice(home, root, before.team, namesAfter.team, false) : null;
+      if (notice !== null) io.stderr(notice);
       if (json) writeJson(io, 'team.config-edit', { format: 1, verb, path: `seats.${path[1]}`, changed: true, source: target.kind, comments_kept: commentsKept, dry_run: true });
       else io.stdout(`would set ${reportPath} in ${where}; validated\ndry run: nothing was written\n`);
     }
@@ -618,6 +626,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   // naming lock (src/registry/names.ts:withNamingLock): a name another checkout took between the
   // check above and this write is refused, never published twice.
   const bootstrapLock = bootstrap === null ? null : acquireRunLock(join(root, '.agents'), bootstrap.team.session);
+  let appliedEnvelopeNotice: string | null = null;
   type LockedWrite = ReturnType<typeof writeTeamText> | { conflict: true } | { taken: string } | { policyRefused: string };
   const write = (): LockedWrite => withNamingLock(home, () => {
     if (bootstrap !== null && teamBootstrapOf({ home, root, team: bootstrap.team }, rawIo) === null) {
@@ -713,6 +722,9 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
         };
       }
     }
+    if ((verb === 'set' || verb === 'unset') && beforeTeam !== undefined && namesAfter.ok) {
+      appliedEnvelopeNotice = configEnvelopeDriftNotice(home, root, beforeTeam, namesAfter.team, true);
+    }
     const wrote = writeTeamText(file, next, {
       home, env, command: `config ${verb}`, ...(now !== undefined ? { now } : {}),
       audit: { caller: auditCaller ?? callerOf(rawIo), rule: auditRule, ...(auditClient === undefined ? {} : { client: auditClient }) },
@@ -800,6 +812,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   } else {
     io.stdout(`${verb === 'edit' ? 'edited' : verb === 'set' ? `set ${reportPath}` : `unset ${rawPath}`} in ${where}; validated\n`);
   }
+  if (appliedEnvelopeNotice !== null) io.stderr(appliedEnvelopeNotice);
   // exit: config.written
   return 0;
 }

@@ -28,6 +28,7 @@ import { applyLiveEffort, liveEffortAnchor } from './live-effort.ts';
 import { modelCatalogueFor, readModelCatalogue } from './model-catalogue.ts';
 import { seatInUseModelDefaultProblem } from './seat-limits.ts';
 import { planSeatModel, type ModelChange, type ModelInput } from './seat-model.ts';
+import { configEnvelopeDriftNotice } from './envelope-drift-notice.ts';
 import { editedRecordText, getAt, withValue } from './team-record.ts';
 import { checkSeatModelPolicy } from './value.ts';
 
@@ -354,6 +355,10 @@ export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io,
   const session = target.binding?.session ?? team.session;
   const anchors = live && admitted && !input.dry && !sources.planOnly
     ? new Map(selected.map(({ seat }) => [seat.name, liveEffortAnchor(dirname(file), session, seat.name)])) : new Map<string, string | null>();
+  if (input.dry && changed && final.ok) {
+    const notice = configEnvelopeDriftNotice(home, root, team, final.team, false);
+    if (notice !== null) io.stderr(notice);
+  }
   if (final.ok && !input.dry && !sources.planOnly && changed) {
     const verdict = withNamingLock(home, () => {
       try {
@@ -366,8 +371,10 @@ export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io,
         const problem = recheck(currentPolicy);
         if (problem !== null) return `${seat.name}: ${problem}`;
       }
+      const notice = configEnvelopeDriftNotice(home, root, team, final.team, true);
       const wrote = writeTeamText(file, next, { home, env, command: 'config set', audit: actor, ...(sources.now === undefined ? {} : { now: sources.now }) });
       if (!wrote.ok) return wrote.errors.map((item) => item.message).join('; ');
+      if (notice !== null) io.stderr(notice);
       try {
         recordLedger(storePath(team.project, root, home), selected.flatMap(({ seat }) => [seat, final.team.seats.find(s => s.name === seat.name)!]));
       } catch {
