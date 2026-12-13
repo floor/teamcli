@@ -3,10 +3,15 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Caller, CallerSources } from '../src/caller.ts';
+import { approveOwnerAction } from '../src/client/owner-action.ts';
 import { runAdd, type AddSources } from '../src/commands/add.ts';
+import { runRemoteMain } from '../src/commands/remote-main.ts';
 import { copySeat } from '../src/file/lines.ts';
+import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { keyOf } from '../src/store/keys.ts';
 import { gitEnv, testIo } from './helpers.ts';
+import { seatOwner } from './helpers/owner-seat.ts';
 
 const NOW = new Date('2026-12-12T23:00:00Z');
 const LEAD = { kind: 'seat' as const, name: 'lead', pane: 'pane-1', session: 'acme' };
@@ -147,5 +152,76 @@ describe('--like role derivation and nickname stripping', () => {
     const io = testIo(root, LEAD);
     const code = await runAdd(['helper', '--like', 'worker', '--role', 'operator', '--dry-run'], io, sources);
     expect(code).toBe(2);
+    expect(io.err).toContain('operator');
+  });
+
+  test('--role orchestrator/coordinator/lead refuses locally and via remote-main, naming the existing lead and team swap path', async () => {
+    const { root, home, sources } = makeScene();
+
+    for (const role of ['orchestrator', 'coordinator', 'lead']) {
+      const humanIo = testIo(root, LEAD);
+      expect(await runAdd(['second-lead', '--like', 'worker', '--role', role, '--dry-run'], humanIo, sources)).toBe(2);
+      expect(humanIo.err).toContain('team "acme" already has lead seat "lead"');
+      expect(humanIo.err).toContain('team swap lead <preset>');
+      expect(humanIo.err).toContain('team swap lead@acme <preset> --machine <machine>');
+
+      const jsonIo = testIo(root, LEAD);
+      expect(await runAdd(['second-lead', '--like', 'worker', '--role', role, '--dry-run', '--json'], jsonIo, sources)).toBe(2);
+      const doc = JSON.parse(jsonIo.out);
+      expect(doc.error.id).toBe('add.invocation');
+      expect(doc.error.message).toContain('already has lead seat "lead"');
+      expect(doc.error.repair).toBe('team swap lead <preset>');
+    }
+
+    // Outside a team directory, still explains the one-lead rule and team swap <lead> <preset>.
+    const outsideIo = testIo(home, { kind: 'owner' });
+    expect(await runAdd(['second-lead', '--like', 'worker', '--role', 'orchestrator', '--dry-run'], outsideIo, sources)).toBe(2);
+    expect(outsideIo.err).toContain('a team has one lead');
+    expect(outsideIo.err).toContain('team swap <lead> <preset>');
+
+    // Remote path (remote-main team-add -> runAdd on target team root) returns the exact same clear refusal.
+    upsertTeam(home, teamIdOf(root), {
+      project: 'acme',
+      entity: 'acme-ent',
+      session: 'acme',
+      root,
+      lifecycle: 'running',
+      at: NOW.toISOString(),
+    });
+    const store = seatOwner(home);
+    const allowWords = ['allow', '--entity', 'acme-ent', '--seat', 'chief@acme-ent', '--from-machine', 'mac'];
+    const asked = testIo(home, { kind: 'owner-no-tty' });
+    expect(await runRemoteMain([...allowWords, '--request'], asked, { home, now: () => NOW, ownerSeatStore: { ...store, available: () => false } }), asked.err).toBe(0);
+    const approvalId = /owner-seat request (oa_[0-9a-f]{24})/.exec(asked.out)?.[1] ?? '';
+    expect(approveOwnerAction(home, approvalId, 'oui', store, NOW)).toMatchObject({ ok: true });
+    const apply = testIo(home, { kind: 'owner-no-tty' });
+    expect(await runRemoteMain([...allowWords, '--approval', approvalId], apply, { home, now: () => NOW, ownerSeatStore: store }), apply.err).toBe(0);
+
+    const remoteIo = testIo(home, { kind: 'unplaced', reason: "this machine's owner signs on another machine", pinned: true } as Caller);
+    remoteIo.callerSources = (): CallerSources => ({
+      ancestors: () => [
+        { pid: 40, name: 'zsh' },
+        { pid: 39, name: 'sshd' },
+        { pid: 38, name: 'sshd' },
+        { pid: 1, name: 'systemd' },
+      ],
+      agents: () => null,
+      paneRootPid: () => null,
+      env: {},
+      stdinIsTTY: false,
+    });
+    const remoteCode = await runRemoteMain(
+      ['team-add', '--entity', 'acme-ent', '--as', 'chief@acme-ent', '--from-machine', 'mac', '--team', 'acme', '--seat', 'second-lead', '--like', 'worker', '--role', 'orchestrator', '--dry-run'],
+      remoteIo,
+      {
+        home,
+        now: () => NOW,
+        ownerSeatStore: store,
+        addRunner: (argv, io) => runAdd(argv, io, sources),
+      },
+    );
+    expect(remoteCode).toBe(2);
+    expect(remoteIo.err).toContain('team "acme" already has lead seat "lead"');
+    expect(remoteIo.err).toContain('team swap lead <preset>');
   });
 });
