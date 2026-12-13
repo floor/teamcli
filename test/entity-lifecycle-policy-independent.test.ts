@@ -228,7 +228,7 @@ function setEntity(home: string, name: string, value: string): void {
 
 function policyOf(home: string, root: string) {
   const loaded = readTeamConfig(root, { home });
-  if (!loaded.ok) throw new Error(loaded.issues?.map((issue) => issue.message).join('; ') || 'team load failed');
+  if (!loaded.ok) throw new Error(loaded.errors.map((issue) => issue.message).join('; ') || 'team load failed');
   return entityLifecyclePolicyOf(home, root, NOW, loaded.team);
 }
 
