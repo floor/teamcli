@@ -35,6 +35,7 @@ import { readScreen } from '../watch/screen.ts';
 import { LEGACY_RESTORED, LEGACY_WRONG_NAME, legacyLive, legacyTemporary, type LegacyWords } from './legacy-words.ts';
 import type { ConditionReason, SeatCondition } from './seat-condition.ts';
 import { conditionOfRow, readSeatState } from './state-reading.ts';
+import { launchPermissionMode, runningPermissionMode } from './permission-mode.ts';
 import { launchModelWhenUnread, modelDiffers, recordSignedModel, runningModel, seatModel, wrapperSeat } from './statusline.ts';
 
 // What herdr shows of a session. `screens` holds a pane's visible text, where it could be read;
@@ -637,6 +638,19 @@ export function compare(
       const noIdentity = recorded !== undefined && !recorded.launched;
       const unidentified = noIdentity && recorded.stage === 'ready';
       const shell = noIdentity && paneHoldsShell(live.processes?.[agent.pane] ?? null);
+      // Compare only a proven seat's footer and its own recorded launch. An unread mode
+      // proves no drift; the team declaration alone is not a record of what was launched.
+      if (!shell) {
+        const cli = registered?.cli ?? recorded?.cli ?? seat.cli;
+        const expected = launchPermissionMode(cli, registered?.launch ?? recorded?.launch_line);
+        const seen = runningPermissionMode(cli, live.screens[agent.pane]);
+        if (expected !== null && seen !== null && seen !== expected) {
+          differences.push({
+            what: `${seat.name}: permission mode ${seen}; recorded launch says ${expected}`,
+            repair: relaunchRepair(team, seat.name, 'plain'),
+          });
+        }
+      }
       // A shell has no model to compare. Reading it would add an "unread" note beside the
       // repair that already says the pane runs no CLI.
       const model = shell ? seat.display : modelOf(seat, agent, live, differences, notes, team, unidentified, registered, developmentDriftRepair);

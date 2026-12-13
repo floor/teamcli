@@ -37,7 +37,7 @@ const CODEX_OPTIONS: Readonly<Record<string, string>> = {
 const CONFIG_ENV = /^(?:HOME|XDG_CONFIG_HOME|CODEX_HOME|CLAUDE_CONFIG_DIR|CURSOR_CONFIG_DIR|GROK_HOME|GROK_DEFAULT_PERMISSION_MODE|GROK_SANDBOX|MUSE_HOME|VIBE_HOME|GEMINI_(?:CLI_)?(?:HOME|SYSTEM_SETTINGS_PATH|SYSTEM_DEFAULTS_PATH|SANDBOX)|(?:AGY|ANTIGRAVITY)_(?:HOME|CONFIG_DIR|SETTINGS_PATH))=/;
 
 /** What is literally declared on the option list before its positional delimiter. */
-function optionsOf(cli: string, words: readonly string[]): Map<string, string[]> {
+export function optionsOf(cli: string, words: readonly string[]): Map<string, string[]> {
   const found = new Map<string, string[]>();
   for (let at = 0; at < words.length; at++) {
     const word = words[at]!;
