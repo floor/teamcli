@@ -45,6 +45,7 @@ import { webhookSenderDeadlineMs } from '../settings/webhook-sender-policy.ts';
 import type { SignedEventRecord } from './log.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { seatMailDirIn, type MailTree } from '../queue/mail-tree.ts';
+import type { HubPoster } from './hub-webhook.ts';
 
 /** How hard one record is tried when the request could not be sent at all: three attempts in
  *  total, five seconds each, then one and four seconds between them — about twenty seconds. A
@@ -1264,6 +1265,8 @@ export type WebhookFactoryInput = {
   team: TeamFile;
   /** The project root, so an inbox-body row can read the record its arrival names. */
   root?: string;
+  /** The bus's existing home, used only to verify and replay signed governance events. */
+  home?: string;
   /** Where the bus says a refusal or a final failure. Absent, the adapter stays silent. */
   stderr?: (text: string) => void;
   /** What one scheduled delivery did, with the seat it was for and the record it carried: the bus
@@ -1279,22 +1282,59 @@ export type WebhookDelivery = ((record: SignedEventRecord) => void) & {
   /** Rebuild the routes from `team`. A delivery already scheduled keeps the row it started on:
    *  it captured that row's map entry, so a reload can never cancel it or send it elsewhere. */
   reload(team: TeamFile): void;
+  /** Recover durable hub deliveries and events appended outside the bus socket. */
+  replay(): Promise<void>;
+  /** Join work already scheduled, without starting an independent delivery loop. */
+  flush(): Promise<void>;
+  close(): void;
 };
 
 /**
  * The delivery function `fanOut` calls. The returned function never throws and never awaits: it
- * matches the record, schedules the bounded POST and returns. It is a no-op for any record other
- * than a `message.arrived` whose recipient configures an adapter — the record's payload is the
- * one live subscribers receive, and its `to` is the seat the arrival is for.
+ * schedules message arrivals for their recipient and allowlisted hub events for the configured
+ * orchestrator. Hub events additionally replay from the signed log and durable delivery queue.
  */
 export function makeWebhookDelivery(input: WebhookFactoryInput): WebhookDelivery {
   let routes = webhookRoutesOf(input.team);
+  let currentTeam = input.team;
+  let hub: Promise<HubPoster | null> | null = null;
+  let closed = false;
+  const pending = new Set<Promise<unknown>>();
+  const hubPoster = (): Promise<HubPoster | null> => {
+    if (hub !== null) return hub;
+    if (input.root === undefined || input.home === undefined) {
+      say(input.stderr, 'event hub: no verified bus context; nothing posted');
+      hub = Promise.resolve(null);
+      return hub;
+    }
+    hub = import('./hub-webhook.ts').then(({ makeHubEventPoster }) => {
+      const poster = makeHubEventPoster({
+        root: input.root!, home: input.home!, team: currentTeam,
+        request: webhookRequest, unsentReason,
+        policy: { ...WEBHOOK_POLICY, ...input.policy },
+        ...(input.fetch === undefined ? {} : { fetch: input.fetch }),
+        ...(input.sleep === undefined ? {} : { sleep: input.sleep }),
+        ...(input.stderr === undefined ? {} : { report: input.stderr }),
+      });
+      if (closed) poster.close();
+      return poster;
+    }).catch(() => { say(input.stderr, 'event hub: the poster could not be loaded; signed events remain on the bus'); return null; });
+    return hub;
+  };
+  const track = (job: Promise<unknown>): void => {
+    pending.add(job); void job.then(() => pending.delete(job), () => pending.delete(job));
+  };
   // Each routed seat's declared CLI, rebuilt with the routes: the POST rechecks the target on its
   // own reading of the URL, so a URL file changed after this map was built cannot slip through.
   const clisOf = (team: TeamFile): Map<string, string> => new Map(team.seats.map((seat) => [seat.name, seat.cli]));
   let clis = clisOf(input.team);
   const deliver: WebhookDelivery = (record: SignedEventRecord): void => {
     try {
+      if (closed) return;
+      if ((record.payload.kind === 'cycle.milestone-opened' || record.payload.kind === 'cycle.milestone-closed') || (record.payload.kind as string) === 'seat.dialog-blocked') {
+        track(hubPoster().then(poster => poster?.accept(record)));
+        return;
+      }
       if (record.payload.kind !== 'message.arrived') return;
       const to = record.payload.to;
       if (to === undefined) return;
@@ -1303,7 +1343,7 @@ export function makeWebhookDelivery(input: WebhookFactoryInput): WebhookDelivery
       const report = (text: string): void => say(input.stderr, text);
       const onResult = input.onResult;
       const cli = clis.get(to);
-      void deliverWebhook({
+      track(deliverWebhook({
         seat: to,
         webhook,
         ...(cli === undefined ? {} : { cli }),
@@ -1316,7 +1356,7 @@ export function makeWebhookDelivery(input: WebhookFactoryInput): WebhookDelivery
         report,
       }).catch(() => {
         report(`webhook: ${to}: the delivery adapter failed; the drop file stays in place`);
-      });
+      }));
     } catch {
       // The bus's pass and its publish must never fail because of this adapter.
     }
@@ -1324,6 +1364,15 @@ export function makeWebhookDelivery(input: WebhookFactoryInput): WebhookDelivery
   deliver.reload = (team: TeamFile): void => {
     routes = webhookRoutesOf(team);
     clis = clisOf(team);
+    currentTeam = team;
+    // Keep an in-flight delivery's captured row, and give new/replayed work the new row.
+    if (hub !== null) track(hub.then(poster => poster?.reload(team)));
   };
+  deliver.replay = async () => { if (!closed) await (await hubPoster())?.replay(); };
+  deliver.flush = async () => {
+    while (pending.size > 0) await Promise.all([...pending]);
+    if (hub !== null) await (await hub)?.flush();
+  };
+  deliver.close = () => { closed = true; if (hub !== null) void hub.then(poster => poster?.close()); };
   return deliver;
 }
