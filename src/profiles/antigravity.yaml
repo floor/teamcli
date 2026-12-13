@@ -194,7 +194,6 @@ trust_answer:
       before: 'Do you trust the contents of this project?'
 startup_reads:
   - AGENTS.md
-  - .agents/skills/
   - GEMINI.md
 models:
   option:
