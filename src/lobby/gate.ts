@@ -280,9 +280,14 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
     text: `the lobby ${lobby}: ${rel} is read at start by ${cliList(clis)}`,
     words: `the lobby: ${rel} is read at start by ${cliList(clis)}`,
   });
+  const foldName = (segment: string): string => segment.normalize('NFC').toLowerCase();
   const scopedSeats = options?.seatFolders === undefined
     ? null
-    : new Set(options.seatFolders.filter((s) => s !== '' && s !== '.' && s !== '..' && !s.includes('/') && !s.includes('\\')));
+    : new Set(
+        options.seatFolders
+          .filter((s) => s !== '' && s !== '.' && s !== '..' && !s.includes('/') && !s.includes('\\'))
+          .map(foldName),
+      );
 
   const walk = (rel: string, checkReads: boolean): TreeCheck | null => {
     let entries: string[];
@@ -326,8 +331,12 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
       // A directory is walked first, so a file under a read directory is named itself.
       // An empty directory that is itself a read is named after the walk finds nothing.
       const ownCheckout = checkReads && stat.isDirectory() && checkout?.(full, stat) === true;
-      const isReadPrefix = reads.some((r) => r.path === name || r.path.startsWith(`${name}/`));
-      const inScope = rel !== '' || scopedSeats === null || scopedSeats.has(name) || isReadPrefix || readBy(childRel, reads).length > 0;
+      const foldedName = foldName(name);
+      const isReadPrefix = reads.some((r) => {
+        const first = r.path.split('/')[0] ?? '';
+        return foldName(first) === foldedName;
+      });
+      const inScope = rel !== '' || scopedSeats === null || scopedSeats.has(foldedName) || isReadPrefix || readBy(childRel, reads).length > 0;
       if (stat.isDirectory() && inScope) {
         const down = walk(childRel, checkReads && !ownCheckout);
         if (down !== null) return down;

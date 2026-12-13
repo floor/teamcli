@@ -119,4 +119,43 @@ describe('scoped lobby verification for shared lobbies', () => {
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.problem).toBe('symlink');
   });
+
+  test('scoped walk folds case so Lead/.claude/settings.json link is refused for seat lead', () => {
+    const s = makeSharedLobbyScene();
+    const target = join(s.base, 'outside.txt');
+    writeFileSync(target, 'x\n');
+    mkdirSync(join(s.lobby, 'Lead', '.claude'), { recursive: true, mode: 0o700 });
+    symlinkSync(target, join(s.lobby, 'Lead', '.claude', 'settings.json'));
+
+    const res = verifyLobby(s.home, {
+      create: false,
+      lobby: s.lobby,
+      projectRoot: s.projectA,
+      lite: false,
+      seatFolders: ['lead'],
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.problem).toBe('symlink');
+  });
+
+  test('scoped walk normalizes NFC/NFD so NFD folder variant link is refused for NFC seat name', () => {
+    const s = makeSharedLobbyScene();
+    const target = join(s.base, 'outside.txt');
+    writeFileSync(target, 'x\n');
+    const nfdSeat = 'cafe\u0301';
+    const nfcSeat = 'caf\u00e9';
+    expect(nfdSeat).not.toBe(nfcSeat);
+    mkdirSync(join(s.lobby, nfdSeat, '.claude'), { recursive: true, mode: 0o700 });
+    symlinkSync(target, join(s.lobby, nfdSeat, '.claude', 'settings.json'));
+
+    const res = verifyLobby(s.home, {
+      create: false,
+      lobby: s.lobby,
+      projectRoot: s.projectA,
+      lite: false,
+      seatFolders: [nfcSeat],
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.problem).toBe('symlink');
+  });
 });
