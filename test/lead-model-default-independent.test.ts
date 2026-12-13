@@ -16,7 +16,7 @@ import { keyOf } from '../src/store/keys.ts';
 import { gitEnv, testIo } from './helpers.ts';
 
 const NOW = new Date('2026-12-13T00:20:00Z');
-const LEAD = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: 'acme' };
+const LEAD = { kind: 'seat' as const, name: 'lead', pane: 'pane-1', session: 'acme' };
 const OWNER = { kind: 'owner' as const };
 const dirs: string[] = [];
 
@@ -96,7 +96,7 @@ ${argon}${neon}${budgets}`;
   writeFileSync(join(root, '.agents', 'team.yaml'), yaml);
   writeFileSync(join(root, '.agents', 'team.state.json'), `${JSON.stringify({
     format: 1,
-    sessions: { acme: { seats: { lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1' }, worker: { stage: 'ready', pane: 'w2:p1', workspace: 'w2' } }, worktrees: {} } },
+    sessions: { acme: { seats: { lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1' }, worker: { stage: 'ready', pane: 'pane-2', workspace: 'w2' } }, worktrees: {} } },
   }, null, 2)}\n`);
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root, env: gitEnv(), stdio: 'ignore' });
   keyOf(home);
@@ -147,8 +147,8 @@ seats:
     now: () => NOW,
     sessionState: () => 'running',
     agents: () => [
-      { name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: root },
-      { name: 'worker', agent: 'claude', pane: 'w2:p1', workspace: 'w2', status: 'idle', cwd: root },
+      { name: 'lead', agent: 'claude', pane: 'pane-1', workspace: 'w1', status: 'idle', cwd: root },
+      { name: 'worker', agent: 'claude', pane: 'pane-2', workspace: 'w2', status: 'idle', cwd: root },
     ],
     workspaces: () => [{ id: 'w1', label: 'lead' }, { id: 'w2', label: 'worker' }],
     machine: () => ({ loadPerCore: 1, memoryFree: 50, diskFree: 200e9, swapTotal: 9e9, swapFree: 8e9, swapUsed: 1e9 }),
@@ -202,7 +202,7 @@ test('add --like --model cannot introduce an unused pricier tuple, and --like of
 
 test('add --model of a declared in-use id is allowed and an unused id on that seat is not', async () => {
   const { root, addSources } = makeScene();
-  const quiet = { ...addSources, agents: () => [{ name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: root }] };
+  const quiet = { ...addSources, agents: () => [{ name: 'lead', agent: 'claude', pane: 'pane-1', workspace: 'w1', status: 'idle', cwd: root }] };
   const before = yamlOf(root);
   const ok = testIo(root, LEAD);
   const kept = await runAdd(['worker', '--model', 'claude-sonnet-5-5', '--dry-run'], ok, quiet);

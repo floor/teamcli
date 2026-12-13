@@ -122,14 +122,14 @@ describe('TalkyAI carrier part 2 (lite terminal token, MCP inbox, daemon MailPas
     expect(readSeatEpoch(root, 'demo', 'terminal')).toBeGreaterThan(0);
 
     // 2. Lead reads unread drops and replies to terminal
-    const leadDrops = makeIo(root, env, { kind: 'seat', name: 'lead', pane: 'w1:p1', session: 'demo' });
+    const leadDrops = makeIo(root, env, { kind: 'seat', name: 'lead', pane: 'pane-1', session: 'demo' });
     expect(await runDrops(['--json'], leadDrops.io, { home } as never)).toBe(0);
     const parsedLead = JSON.parse(leadDrops.out.join('')) as { unread: Array<{ messageId: string; from: string; text: string }> };
     expect(parsedLead.unread).toHaveLength(1);
     expect(parsedLead.unread[0]?.from).toBe(talkySeatAddress('terminal', 'demo'));
     const origId = parsedLead.unread[0]!.messageId;
 
-    const leadReply = makeIo(root, env, { kind: 'seat', name: 'lead', pane: 'w1:p1', session: 'demo' });
+    const leadReply = makeIo(root, env, { kind: 'seat', name: 'lead', pane: 'pane-1', session: 'demo' });
     expect(await runReply([origId, 'pong from lead'], leadReply.io, { home } as never)).toBe(0);
     expect(leadReply.out.join('')).toContain('replied (talky');
 

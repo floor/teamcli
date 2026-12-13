@@ -65,14 +65,14 @@ describe('lite restart gaps (stale TUI residue after SIGTERM and unlisted record
     const recorded: SeatState = {
       id: 'rec-vibe-1',
       stage: 'launched',
-      pane: 'w8:p1',
+      pane: 'pane-8',
       workspace: 'w8',
       pane_shell: 2910887,
       pane_shell_start: 1000,
     };
-    const sources = fakeSources({ agentPanes: ['w1:p1', 'w2:p1'] });
+    const sources = fakeSources({ agentPanes: ['pane-1', 'pane-2'] });
 
-    // Under lite: host no longer lists w8:p1 -> clearGoneRecord without --abandon
+    // Under lite: host no longer lists pane-8 -> clearGoneRecord without --abandon
     const liteRes = inspectSeat(
       '/tmp/repo', 'demo', 's-vibe', seat, recorded, [], false, false, sources,
       false, true, undefined, { 's-vibe': recorded }, undefined, undefined, false, true,
@@ -80,7 +80,7 @@ describe('lite restart gaps (stale TUI residue after SIGTERM and unlisted record
     expect(liteRes.kind).toBe('ok');
     if (liteRes.kind === 'ok') {
       expect(liteRes.agent).toBeUndefined();
-      expect(liteRes.clearGoneRecord).toBe('w8:p1');
+      expect(liteRes.clearGoneRecord).toBe('pane-8');
     }
 
     // Without lite: still refuses
@@ -92,7 +92,7 @@ describe('lite restart gaps (stale TUI residue after SIGTERM and unlisted record
   });
 
   test('(b2) signalProblem admits SIGTERM for a proven unlisted lite seat while keeping non-lite and working refusals', () => {
-    const seat = { seat: 's-vibe', cli: 'vibe', pane: 'w8:p1', workspace: 'w8', proven: true as const };
+    const seat = { seat: 's-vibe', cli: 'vibe', pane: 'pane-8', workspace: 'w8', proven: true as const };
 
     // Non-lite: refuses because host does not list pane
     expect(signalProblem('SIGTERM', seat, {

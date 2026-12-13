@@ -10,7 +10,7 @@ import { keyOf } from '../src/store/keys.ts';
 import { gitEnv, testIo } from './helpers.ts';
 
 const NOW = new Date('2026-12-12T23:00:00Z');
-const LEAD = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: 'acme' };
+const LEAD = { kind: 'seat' as const, name: 'lead', pane: 'pane-1', session: 'acme' };
 const dirs: string[] = [];
 
 afterEach(() => {
@@ -57,10 +57,10 @@ seats:
 `;
   writeFileSync(join(root, '.agents', 'team.yaml'), yaml);
   const seatsState: Record<string, unknown> = {
-    lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1' },
+    lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1' },
   };
   if (opts.workerRunning) {
-    seatsState.worker = { stage: 'ready', pane: 'w2:p1', workspace: 'w2' };
+    seatsState.worker = { stage: 'ready', pane: 'pane-2', workspace: 'w2' };
   }
   writeFileSync(
     join(root, '.agents', 'team.state.json'),
@@ -74,9 +74,9 @@ seats:
 
   const closedWorkspaces: string[] = [];
   const agentsList = [
-    { name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: root },
+    { name: 'lead', agent: 'claude', pane: 'pane-1', workspace: 'w1', status: 'idle', cwd: root },
     ...(opts.workerRunning
-      ? [{ name: 'worker', agent: 'claude', pane: 'w2:p1', workspace: 'w2', status: opts.workerBusy ? 'working' : 'idle', cwd: root }]
+      ? [{ name: 'worker', agent: 'claude', pane: 'pane-2', workspace: 'w2', status: opts.workerBusy ? 'working' : 'idle', cwd: root }]
       : []),
   ];
   const removeSources: RemoveSources = {

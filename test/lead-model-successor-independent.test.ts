@@ -16,7 +16,7 @@ import { keyOf } from '../src/store/keys.ts';
 import { gitEnv, testIo } from './helpers.ts';
 
 const NOW = new Date('2026-12-13T01:10:00Z');
-const LEAD = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: 'acme' };
+const LEAD = { kind: 'seat' as const, name: 'lead', pane: 'pane-1', session: 'acme' };
 const dirs: string[] = [];
 const CATALOGUE = [
   'gemini-4-neon-medium',
@@ -74,7 +74,7 @@ ${extra}`;
   writeFileSync(join(root, '.agents', 'team.yaml'), yaml);
   writeFileSync(join(root, '.agents', 'team.state.json'), `${JSON.stringify({
     format: 1,
-    sessions: { acme: { seats: { lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1' } }, worktrees: {} } },
+    sessions: { acme: { seats: { lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1' } }, worktrees: {} } },
   }, null, 2)}\n`);
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root, env: gitEnv(), stdio: 'ignore' });
   keyOf(home);
@@ -82,7 +82,7 @@ ${extra}`;
     home,
     now: () => NOW,
     sessionState: () => 'running',
-    agents: () => [{ name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: root }],
+    agents: () => [{ name: 'lead', agent: 'claude', pane: 'pane-1', workspace: 'w1', status: 'idle', cwd: root }],
     workspaces: () => [{ id: 'w1', label: 'lead' }],
     machine: () => ({ loadPerCore: 1, memoryFree: 50, diskFree: 200e9, swapTotal: 9e9, swapFree: 8e9, swapUsed: 1e9 }),
     doctor: {

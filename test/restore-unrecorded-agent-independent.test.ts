@@ -103,8 +103,8 @@ function makeWorld(extras: Extra[]): World {
     sessions: {
       harbor: {
         seats: {
-          lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1', cli: 'claude-code', launched: { shell: 100, cli: [101] } },
-          scribe: { stage: 'ready', pane: 'w2:p1', workspace: 'w2', cli: 'claude-code', launched: { shell: 200, cli: [201] } },
+          lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1', cli: 'claude-code', launched: { shell: 100, cli: [101] } },
+          scribe: { stage: 'ready', pane: 'pane-2', workspace: 'w2', cli: 'claude-code', launched: { shell: 200, cli: [201] } },
         },
         worktrees: {},
       },
@@ -119,14 +119,14 @@ function makeWorld(extras: Extra[]): World {
     { id: 'w1', label: 'lead · coordinator' },
     { id: 'w2', label: 'scribe · writer' },
   ];
-  const panesByWs = new Map<string, string[]>([['w1', ['w1:p1']], ['w2', ['w2:p1']]]);
+  const panesByWs = new Map<string, string[]>([['w1', ['pane-1']], ['w2', ['pane-2']]]);
   const agents: HerdrAgent[] = [];
   const procsByPane = new Map<string, PaneProcesses>([
-    ['w1:p1', { shell: 1100, foreground: [1100], foregroundNames: ['zsh'] }],
-    ['w2:p1', { shell: 1200, foreground: [1200], foregroundNames: ['zsh'] }],
+    ['pane-1', { shell: 1100, foreground: [1100], foregroundNames: ['zsh'] }],
+    ['pane-2', { shell: 1200, foreground: [1200], foregroundNames: ['zsh'] }],
   ]);
-  const fgByPane = new Map<string, string[]>([['w1:p1', ['zsh']], ['w2:p1', ['zsh']]]);
-  const cwdByPane = new Map<string, string>([['w1:p1', root], ['w2:p1', root]]);
+  const fgByPane = new Map<string, string[]>([['pane-1', ['zsh']], ['pane-2', ['zsh']]]);
+  const cwdByPane = new Map<string, string>([['pane-1', root], ['pane-2', root]]);
   extras.forEach((extra, index) => {
     const ws = extra.agent.workspace;
     workspaces.push({ id: ws, label: extra.wsLabel ?? `extra-${index}` });
@@ -244,60 +244,60 @@ function notAdopted(seats: Record<string, { pane?: string }>, panes: string[]): 
 
 test('an unrecorded agent at a bare shell is left untouched and the cleanup sweep does not close it', async () => {
   const world = makeWorld([{
-    agent: { name: 'reviewer-1', agent: null, pane: 'w6:p1', workspace: 'w6', status: 'idle', cwd: null },
+    agent: { name: 'reviewer-1', agent: null, pane: 'pane-6', workspace: 'w6', status: 'idle', cwd: null },
     procs: { shell: 600, foreground: [600], foregroundNames: ['zsh'] },
     fg: ['zsh'],
     wsLabel: SEAT_LABEL,
   }]);
   const held = await restore(world);
   expect(held.outcome.kind, JSON.stringify(held.outcome)).toBe('ran');
-  if (held.outcome.kind === 'ran') expect(held.outcome.summary.line).toContain('w6:p1');
-  leftAlone(world, ['w6:p1'], ['w6']);
-  notAdopted(held.seats, ['w6:p1']);
+  if (held.outcome.kind === 'ran') expect(held.outcome.summary.line).toContain('pane-6');
+  leftAlone(world, ['pane-6'], ['w6']);
+  notAdopted(held.seats, ['pane-6']);
 });
 
 test('an unrecorded agent running the wrong CLI is left untouched and the cleanup sweep does not close it', async () => {
   const world = makeWorld([{
-    agent: { name: 'reviewer-1', agent: 'codex', pane: 'w6:p1', workspace: 'w6', status: 'idle', cwd: null },
+    agent: { name: 'reviewer-1', agent: 'codex', pane: 'pane-6', workspace: 'w6', status: 'idle', cwd: null },
     procs: { shell: 700, foreground: [700, 701], foregroundNames: ['zsh', 'codex'] },
     fg: ['codex'],
     wsLabel: 'extra',
   }]);
   const held = await restore(world);
   expect(held.outcome.kind, JSON.stringify(held.outcome)).toBe('ran');
-  leftAlone(world, ['w6:p1'], ['w6']);
-  notAdopted(held.seats, ['w6:p1']);
+  leftAlone(world, ['pane-6'], ['w6']);
+  notAdopted(held.seats, ['pane-6']);
 });
 
 test('an unrecorded agent in another team workspace is left untouched and the cleanup sweep does not close it', async () => {
   const other = realpathSync(mkdtempSync(join(tmpdir(), 'restore-other-team-')));
   dirs.push(other);
-  const extra = claudeExtra('w6:p1', 'w6', 'reviewer-1');
+  const extra = claudeExtra('pane-6', 'w6', 'reviewer-1');
   extra.member = false;
   extra.cwd = other;
   extra.wsLabel = 'foreign · writer';
   const world = makeWorld([extra]);
   const held = await restore(world);
   expect(held.outcome.kind, JSON.stringify(held.outcome)).toBe('ran');
-  leftAlone(world, ['w6:p1'], ['w6']);
-  notAdopted(held.seats, ['w6:p1']);
+  leftAlone(world, ['pane-6'], ['w6']);
+  notAdopted(held.seats, ['pane-6']);
 });
 
 test('two candidates for one seat are both left untouched and the cleanup sweep closes neither', async () => {
-  const first = claudeExtra('w6:p1', 'w6', 'reviewer-1');
-  const second = claudeExtra('w7:p1', 'w7', 'reviewer-1');
+  const first = claudeExtra('pane-6', 'w6', 'reviewer-1');
+  const second = claudeExtra('pane-7', 'w7', 'reviewer-1');
   second.procs = { shell: 800, foreground: [800, 801], foregroundNames: ['zsh', 'claude'] };
   first.wsLabel = SEAT_LABEL;
   second.wsLabel = SEAT_LABEL;
   const world = makeWorld([first, second]);
   const held = await restore(world);
   expect(held.outcome.kind, JSON.stringify(held.outcome)).toBe('ran');
-  leftAlone(world, ['w6:p1', 'w7:p1'], ['w6', 'w7']);
-  notAdopted(held.seats, ['w6:p1', 'w7:p1']);
+  leftAlone(world, ['pane-6', 'pane-7'], ['w6', 'w7']);
+  notAdopted(held.seats, ['pane-6', 'pane-7']);
 });
 
 test('a registry record that names another seat does not adopt the pane, and the cleanup sweep does not close it', async () => {
-  const extra = claudeExtra('w6:p1', 'w6', 'reviewer-1', 'ses-other-seat');
+  const extra = claudeExtra('pane-6', 'w6', 'reviewer-1', 'ses-other-seat');
   extra.wsLabel = SEAT_LABEL;
   const world = makeWorld([extra]);
   registerAgent(world.home, {
@@ -311,7 +311,7 @@ test('a registry record that names another seat does not adopt the pane, and the
       team: teamIdOf(world.root),
       seat: 'scribe',
       session: 'harbor',
-      pane: 'w6:p1',
+      pane: 'pane-6',
       address: null,
       agent_session: 'ses-other-seat',
     },
@@ -322,14 +322,14 @@ test('a registry record that names another seat does not adopt the pane, and the
   });
   const held = await restore(world);
   expect(held.outcome.kind, JSON.stringify(held.outcome)).toBe('ran');
-  leftAlone(world, ['w6:p1'], ['w6']);
-  notAdopted(held.seats, ['w6:p1']);
-  expect(held.seats.scribe?.pane).not.toBe('w6:p1');
+  leftAlone(world, ['pane-6'], ['w6']);
+  notAdopted(held.seats, ['pane-6']);
+  expect(held.seats.scribe?.pane).not.toBe('pane-6');
 });
 
 test('a pane whose label names a declared seat but runs a different CLI is left untouched and the cleanup sweep does not close it', async () => {
   const world = makeWorld([{
-    agent: { name: null, agent: 'codex', pane: 'w6:p1', workspace: 'w6', status: 'idle', cwd: null },
+    agent: { name: null, agent: 'codex', pane: 'pane-6', workspace: 'w6', status: 'idle', cwd: null },
     procs: { shell: 900, foreground: [900, 901], foregroundNames: ['zsh', 'codex'] },
     fg: ['codex'],
     wsLabel: SEAT_LABEL,
@@ -337,17 +337,17 @@ test('a pane whose label names a declared seat but runs a different CLI is left 
   const held = await restore(world);
   expect(held.outcome.kind, JSON.stringify(held.outcome)).toBe('ran');
   if (held.outcome.kind === 'ran') expect(held.outcome.summary.line).toContain('unrecorded left untouched');
-  leftAlone(world, ['w6:p1'], ['w6']);
-  notAdopted(held.seats, ['w6:p1']);
+  leftAlone(world, ['pane-6'], ['w6']);
+  notAdopted(held.seats, ['pane-6']);
 });
 
 test('plain up on a running team with an unrecorded agent is still refused and touches nothing', async () => {
-  const world = makeWorld([claudeExtra('w6:p1', 'w6', 'reviewer-1')]);
+  const world = makeWorld([claudeExtra('pane-6', 'w6', 'reviewer-1')]);
   const io = testIo(world.root, { kind: 'owner' });
   const code = await runUp([], io, sourcesOf(world));
   expect(code, `${io.out}${io.err}`).toBe(1);
   expect(io.err).toContain('never touches a running team');
-  leftAlone(world, ['w6:p1'], ['w6']);
+  leftAlone(world, ['pane-6'], ['w6']);
   expect(world.runs).toEqual([]);
   expect(world.closes).toEqual([]);
 });

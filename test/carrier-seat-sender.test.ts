@@ -220,8 +220,8 @@ describe('carrier seat sender resolution', () => {
         { pid: 4200, ppid: 4100, name: 'zsh' },
         { pid: 4100, ppid: 1, name: 'herdr' },
       ],
-      agents: () => [{ name: 's-deepseek', pane: 'w1:p1', workspace: 'w1', status: 'idle', agent: 'claude-code', cwd: root }],
-      paneRootPid: (pane) => (pane === 'w1:p1' ? 4200 : null),
+      agents: () => [{ name: 's-deepseek', pane: 'pane-1', workspace: 'w1', status: 'idle', agent: 'claude-code', cwd: root }],
+      paneRootPid: (pane) => (pane === 'pane-1' ? 4200 : null),
       env,
       stdinIsTTY: false,
     });

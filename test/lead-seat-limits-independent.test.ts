@@ -15,7 +15,7 @@ import { keyOf } from '../src/store/keys.ts';
 import { gitEnv, testIo } from './helpers.ts';
 
 const NOW = new Date('2026-12-12T23:00:00Z');
-const LEAD = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: 'acme' };
+const LEAD = { kind: 'seat' as const, name: 'lead', pane: 'pane-1', session: 'acme' };
 const OLD_LAUNCH = 'claude --model claude-opus-5-5';
 const dirs: string[] = [];
 
@@ -100,9 +100,9 @@ seats:
     stopped: true
 ${collide}`);
   const seatsState: Record<string, unknown> = {
-    lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1' },
+    lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1' },
   };
-  if (opts.workerRunning) seatsState.worker = { stage: 'ready', pane: 'w2:p1', workspace: 'w2' };
+  if (opts.workerRunning) seatsState.worker = { stage: 'ready', pane: 'pane-2', workspace: 'w2' };
   writeFileSync(join(root, '.agents', 'team.state.json'), `${JSON.stringify({
     format: 1,
     sessions: { acme: { seats: seatsState, worktrees: {} } },
@@ -110,9 +110,9 @@ ${collide}`);
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root, env: gitEnv(), stdio: 'ignore' });
   keyOf(home);
   const agentsList = [
-    { name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: root },
+    { name: 'lead', agent: 'claude', pane: 'pane-1', workspace: 'w1', status: 'idle', cwd: root },
     ...(opts.workerRunning
-      ? [{ name: 'worker', agent: 'claude', pane: 'w2:p1', workspace: 'w2', status: opts.workerBusy ? 'working' : 'idle', cwd: root }]
+      ? [{ name: 'worker', agent: 'claude', pane: 'pane-2', workspace: 'w2', status: opts.workerBusy ? 'working' : 'idle', cwd: root }]
       : []),
   ];
   const sources: AddSources = {
@@ -167,7 +167,7 @@ function countedLines(n: number): string[] {
   const out: string[] = [];
   for (let i = 0; i < n; i++) {
     const command = i % 2 === 0 ? 'add' : 'swap';
-    out.push(atMinute(i, `lead-churn [seat lead acme/w1:p1] ${command} old-name`));
+    out.push(atMinute(i, `lead-churn [seat lead acme/pane-1] ${command} old-name`));
   }
   return out;
 }

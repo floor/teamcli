@@ -121,19 +121,19 @@ function makeScene(rules: readonly string[] = ['Rule zero.', 'Rule one.']): Scen
       sessions: {
         demo: {
           seats: {
-            lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1' },
-            worker: { stage: 'ready', pane: 'w1:p2', workspace: 'w1' },
+            lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1' },
+            worker: { stage: 'ready', pane: 'pane-1-2', workspace: 'w1' },
           },
           worktrees: {},
         },
       },
     })}\n`,
   );
-  const lead: SeatCaller = { kind: 'seat', session: 'demo', pane: 'w1:p1', name: 'lead' };
-  const worker: SeatCaller = { kind: 'seat', session: 'demo', pane: 'w1:p2', name: 'worker' };
+  const lead: SeatCaller = { kind: 'seat', session: 'demo', pane: 'pane-1', name: 'lead' };
+  const worker: SeatCaller = { kind: 'seat', session: 'demo', pane: 'pane-1-2', name: 'worker' };
   const agents = () => [
-    { pane: 'w1:p1', workspace: 'w1', name: 'lead', agent: 'claude-code', status: 'idle', cwd: root },
-    { pane: 'w1:p2', workspace: 'w1', name: 'worker', agent: 'claude-code', status: 'idle', cwd: root },
+    { pane: 'pane-1', workspace: 'w1', name: 'lead', agent: 'claude-code', status: 'idle', cwd: root },
+    { pane: 'pane-1-2', workspace: 'w1', name: 'worker', agent: 'claude-code', status: 'idle', cwd: root },
   ];
   return { home, root, lobby, store, teamPath, teamText: text, lead, worker, agents };
 }
@@ -525,9 +525,9 @@ describe('dev-mode request for an owner-reserved envelope field', () => {
     );
     writeFileSync(join(sideRoot, '.agents', 'team.state.json'), `${JSON.stringify({
       format: 1,
-      sessions: { side: { seats: { other: { stage: 'ready', pane: 'w9:p1', workspace: 'w9' } }, worktrees: {} } },
+      sessions: { side: { seats: { other: { stage: 'ready', pane: 'pane-9', workspace: 'w9' } }, worktrees: {} } },
     })}\n`);
-    const sideLead: SeatCaller = { kind: 'seat', session: 'side', pane: 'w9:p1', name: 'other' };
+    const sideLead: SeatCaller = { kind: 'seat', session: 'side', pane: 'pane-9', name: 'other' };
     const sources = {
       home: scene.home,
       now: () => NOW,

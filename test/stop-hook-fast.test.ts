@@ -57,7 +57,7 @@ describe('fast Stop (turn-end) presence hook', () => {
     // Seed team state with seat binding
     updateState(stateDir, (state) => {
       const sess = (state.sessions[session] ??= emptySession());
-      sess.seats[seat] = { stage: 'ready', pane: 'w1:p1', workspace: 'w1', presence_binding: binding };
+      sess.seats[seat] = { stage: 'ready', pane: 'pane-1', workspace: 'w1', presence_binding: binding };
     });
 
     // Seed daemon state pointing at current live PID so daemonStateAlive passes

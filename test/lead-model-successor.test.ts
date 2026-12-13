@@ -11,7 +11,7 @@ import { keyOf } from '../src/store/keys.ts';
 import { gitEnv, testIo } from './helpers.ts';
 
 const NOW = new Date('2026-12-13T01:00:00Z');
-const LEAD = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: 'acme' };
+const LEAD = { kind: 'seat' as const, name: 'lead', pane: 'pane-1', session: 'acme' };
 const dirs: string[] = [];
 
 afterEach(() => {
@@ -57,7 +57,7 @@ ${extraSeats}`;
       sessions: {
         acme: {
           seats: {
-            lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1' },
+            lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1' },
           },
           worktrees: {},
         },

@@ -81,11 +81,11 @@ function makeTeamScene() {
 
   updateState(join(root, '.agents'), (state) => {
     const session = (state.sessions.demo ??= emptySession());
-    session.seats.lead = { stage: 'ready', pane: 'w1:p1', workspace: 'w1' };
-    session.seats['tester-1'] = { stage: 'ready', pane: 'w2:p1', workspace: 'w2' };
+    session.seats.lead = { stage: 'ready', pane: 'pane-1', workspace: 'w1' };
+    session.seats['tester-1'] = { stage: 'ready', pane: 'pane-2', workspace: 'w2' };
     session.seats['tester-1-tmp-01'] = {
       stage: 'ready',
-      pane: 'w3:p1',
+      pane: 'pane-3',
       workspace: 'w3',
       cli: 'codex',
       worked: true,
@@ -107,7 +107,7 @@ function makeTeamScene() {
     cli: 'claude-code',
     launcher: null,
     launch: 'claude',
-    reach: { team: teamId, seat: 'lead', session: 'demo', pane: 'w1:p1', address: null },
+    reach: { team: teamId, seat: 'lead', session: 'demo', pane: 'pane-1', address: null },
     mcp: [],
     skills: [],
     lifecycle: 'running',
@@ -120,7 +120,7 @@ function makeTeamScene() {
     cli: 'codex',
     launcher: null,
     launch: 'codex',
-    reach: { team: teamId, seat: 'tester-1-tmp-01', session: 'demo', pane: 'w3:p1', address: null },
+    reach: { team: teamId, seat: 'tester-1-tmp-01', session: 'demo', pane: 'pane-3', address: null },
     mcp: [],
     skills: [],
     lifecycle: 'running',
@@ -150,13 +150,13 @@ describe('temporary seat lifecycle at --until and lead remove', () => {
     const { home, root, file, tempAgent, standing } = makeTeamScene();
     writeFileSync(join(root, 'done.md'), 'done\n');
 
-    const tmpHerdr: HerdrAgent = { name: 'tester-1-tmp-01', agent: 'codex', pane: 'w3:p1', workspace: 'w3', status: 'idle', cwd: root };
-    const leadHerdr: HerdrAgent = { name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'working', cwd: root };
+    const tmpHerdr: HerdrAgent = { name: 'tester-1-tmp-01', agent: 'codex', pane: 'pane-3', workspace: 'w3', status: 'idle', cwd: root };
+    const leadHerdr: HerdrAgent = { name: 'lead', agent: 'claude', pane: 'pane-1', workspace: 'w1', status: 'working', cwd: root };
     const live: Live = {
       running: true,
       agents: [leadHerdr, tmpHerdr],
       workspaces: [{ id: 'w1', label: 'lead' }, { id: 'w3', label: 'tester-1-tmp-01' }],
-      screens: { 'w1:p1': IDLE_CODEX, 'w3:p1': IDLE_CODEX },
+      screens: { 'pane-1': IDLE_CODEX, 'pane-3': IDLE_CODEX },
     };
 
     const stoppedPanes: string[] = [];
@@ -213,9 +213,9 @@ describe('temporary seat lifecycle at --until and lead remove', () => {
       home,
       now: () => NOW,
       agents: () => [
-        { name: 'lead', pane: 'w1:p1' },
-        { name: 'tester-1', pane: 'w2:p1' },
-        { name: 'tester-1-tmp-01', pane: 'w3:p1' },
+        { name: 'lead', pane: 'pane-1' },
+        { name: 'tester-1', pane: 'pane-2' },
+        { name: 'tester-1-tmp-01', pane: 'pane-3' },
       ],
       processInfo: () => ({ shell: 100, foreground: [200] }),
       socketsDir: join(base, 'sockets'),
@@ -228,7 +228,7 @@ describe('temporary seat lifecycle at --until and lead remove', () => {
         wait: async () => {},
       },
     };
-    const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'w1:p1', name: 'lead' };
+    const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'pane-1', name: 'lead' };
 
     const sendIo = testIo(root, leadCaller);
     const sendCode = await runSend(['--dry-run', 'tester-1-tmp-01', 'still reachable'], sendIo, sendHost);
@@ -263,12 +263,12 @@ describe('temporary seat lifecycle at --until and lead remove', () => {
     const { home, root, tempAgent, standing } = makeTeamScene();
     writeFileSync(join(root, 'done.md'), 'done\n');
 
-    const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'w1:p1', name: 'lead' };
+    const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'pane-1', name: 'lead' };
     const closedWorkspaces: string[] = [];
     const stoppedEndpoints: string[] = [];
     let liveAgents: HerdrAgent[] = [
-      { name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'working', cwd: root },
-      { name: 'tester-1-tmp-01', agent: 'codex', pane: 'w3:p1', workspace: 'w3', status: 'idle', cwd: root },
+      { name: 'lead', agent: 'claude', pane: 'pane-1', workspace: 'w1', status: 'working', cwd: root },
+      { name: 'tester-1-tmp-01', agent: 'codex', pane: 'pane-3', workspace: 'w3', status: 'idle', cwd: root },
     ];
     let exited = false;
 
@@ -302,7 +302,7 @@ describe('temporary seat lifecycle at --until and lead remove', () => {
         deleteSession: () => true,
         kill: () => true,
         now: () => NOW,
-        agentPanes: () => (exited ? ['w1:p1'] : ['w1:p1', 'w3:p1']),
+        agentPanes: () => (exited ? ['pane-1'] : ['pane-1', 'pane-3']),
         closeWorkspace: (_session, workspace) => {
           closedWorkspaces.push(workspace);
           return true;
@@ -318,7 +318,7 @@ describe('temporary seat lifecycle at --until and lead remove', () => {
             return true;
           },
           shellText: () => '~/repo\n❯ ',
-          panesOf: () => ['w3:p1'],
+          panesOf: () => ['pane-3'],
           alive: () => !exited,
           sleep: async () => {},
           now: () => NOW.getTime(),
@@ -345,7 +345,7 @@ describe('temporary seat lifecycle at --until and lead remove', () => {
   test('team lead removes an already-exited temporary seat whose codex_endpoint is still recorded (no owner, no --abandon)', async () => {
     const { home, root, tempAgent, standing } = makeTeamScene();
     writeFileSync(join(root, 'done.md'), 'done\n');
-    const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'w1:p1', name: 'lead' };
+    const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'pane-1', name: 'lead' };
     const stoppedEndpoints: string[] = [];
 
     const removeSources: RemoveSources = {
@@ -353,7 +353,7 @@ describe('temporary seat lifecycle at --until and lead remove', () => {
       now: () => NOW,
       sessionRunning: () => true,
       agents: () => [
-        { name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'working', cwd: root },
+        { name: 'lead', agent: 'claude', pane: 'pane-1', workspace: 'w1', status: 'working', cwd: root },
       ],
       alive: () => false,
       screen: () => ({ kind: 'unknown' }),
@@ -391,7 +391,7 @@ describe('temporary seat lifecycle at --until and lead remove', () => {
       delete session.seats['tester-1-tmp-01'];
       session.seats['tester-1'] = {
         stage: 'ready',
-        pane: 'w2:p1',
+        pane: 'pane-2',
         workspace: 'w2',
         cli: 'codex',
         worked: true,
@@ -402,11 +402,11 @@ describe('temporary seat lifecycle at --until and lead remove', () => {
     const live: Live = {
       running: true,
       agents: [
-        { name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'working', cwd: root },
-        { name: 'tester-1', agent: 'codex', pane: 'w2:p1', workspace: 'w2', status: 'idle', cwd: root },
+        { name: 'lead', agent: 'claude', pane: 'pane-1', workspace: 'w1', status: 'working', cwd: root },
+        { name: 'tester-1', agent: 'codex', pane: 'pane-2', workspace: 'w2', status: 'idle', cwd: root },
       ],
       workspaces: [{ id: 'w1', label: 'lead' }, { id: 'w2', label: 'tester-1' }],
-      screens: { 'w1:p1': IDLE_CODEX, 'w2:p1': IDLE_CODEX },
+      screens: { 'pane-1': IDLE_CODEX, 'pane-2': IDLE_CODEX },
     };
 
     const stoppedPanes: string[] = [];
@@ -449,9 +449,9 @@ describe('temporary seat lifecycle at --until and lead remove', () => {
     const team = parsed.team;
     const state = readState(join(root, '.agents')).sessions.demo!;
     const agents: HerdrAgent[] = [
-      { name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'working', cwd: root },
-      { name: 'tester-1', agent: 'codex', pane: 'w2:p1', workspace: 'w2', status: 'idle', cwd: root },
-      { name: 'tester-1-tmp-01', agent: 'codex', pane: 'w3:p1', workspace: 'w3', status: 'idle', cwd: root },
+      { name: 'lead', agent: 'claude', pane: 'pane-1', workspace: 'w1', status: 'working', cwd: root },
+      { name: 'tester-1', agent: 'codex', pane: 'pane-2', workspace: 'w2', status: 'idle', cwd: root },
+      { name: 'tester-1-tmp-01', agent: 'codex', pane: 'pane-3', workspace: 'w3', status: 'idle', cwd: root },
     ];
     const nextTemp = { ...team.seats[1]!, name: 'tester-1-tmp-02' };
     const ceilings = { seats: 5, temporary: 1, vendors: {} };
