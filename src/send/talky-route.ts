@@ -221,6 +221,60 @@ async function resolveTalkyCaller(input: {
   };
 }
 
+/** Carries an already-admitted send over the TalkyAI hub when the carrier is enabled.
+ *  Callers must run all ordinary send gates (owner-reserved rules, envelope/approval standing,
+ *  roster, admission, cycle=build / Work-Kind) before invoking this helper. */
+export async function routeAdmittedSendViaTalky(input: {
+  team: TeamFile;
+  root: string;
+  target: string;
+  toAddr: string;
+  text: string;
+  io: Io;
+  home?: string;
+  seatArg?: string;
+}): Promise<number | null> {
+  if (!isTalkyCarrierEnabled({ home: input.home, env: input.io.env, team: input.team, root: input.root })) return null;
+  const session = input.team.session;
+  const sockPath = defaultTalkySocket(input.home, input.io.env);
+  const caller = await resolveTalkyCaller({
+    sockPath,
+    root: input.root,
+    session,
+    team: input.team,
+    seatArg: input.seatArg,
+    io: input.io,
+    home: input.home,
+  });
+  if (!caller.ok) {
+    input.io.stderr(`team send: ${caller.why}\n`);
+    return 1;
+  }
+  const { seat: senderSeat, epoch, bearerToken, lite } = caller;
+  const fromAddr = talkySeatAddress(senderSeat, input.team.project);
+  const messageId = randomUUIDv7();
+
+  const res = await tryTalkyCarrierSend({
+    sockPath,
+    carrierRequired: true,
+    from: fromAddr,
+    epoch,
+    messageId,
+    to: input.toAddr,
+    text: input.text,
+    lite,
+    ...(bearerToken === undefined ? {} : { bearerToken }),
+  });
+  if (res.kind !== 'sent') {
+    const why = res.kind === 'refused' ? res.why : res.reason;
+    input.io.stderr(`team send: ${why}\n`);
+    return 1;
+  }
+  logLine(join(input.root, '.agents'), 'send', senderSeat, `${input.target}: delivered via talky (${res.messageId}, proven=${res.proven})`);
+  input.io.stdout(`${input.target}: delivered (talky, id ${res.messageId}, proven=${res.proven})\n`);
+  return 0;
+}
+
 export async function maybeRouteSendViaTalky(argv: string[], io: Io, home?: string): Promise<number | null> {
   const loaded = readTeamConfigForMail(io.cwd, { home });
   if (!isTalkyCarrierEnabled({ home, env: io.env, ...(loaded.ok ? { team: loaded.team, root: loaded.root } : {}) })) return null;
@@ -234,37 +288,17 @@ export async function maybeRouteSendViaTalky(argv: string[], io: Io, home?: stri
   if (!target || text.trim() === '') return null;
   if (!loaded.ok) return null;
   const { team, root } = loaded;
-  const session = team.session;
-  const sockPath = defaultTalkySocket(home, io.env);
-  const caller = await resolveTalkyCaller({ sockPath, root, session, team, seatArg: args.values.as, io, home });
-  if (!caller.ok) {
-    io.stderr(`team send: ${caller.why}\n`);
-    return 1;
-  }
-  const { seat: senderSeat, epoch, bearerToken, lite } = caller;
-  const fromAddr = talkySeatAddress(senderSeat, team.project);
   const toAddr = target.includes('@') ? target : talkySeatAddress(target, team.project);
-  const messageId = randomUUIDv7();
-
-  const res = await tryTalkyCarrierSend({
-    sockPath,
-    carrierRequired: true,
-    from: fromAddr,
-    epoch,
-    messageId,
-    to: toAddr,
+  return routeAdmittedSendViaTalky({
+    team,
+    root,
+    target,
+    toAddr,
     text,
-    lite,
-    ...(bearerToken === undefined ? {} : { bearerToken }),
+    io,
+    home,
+    seatArg: args.values.as,
   });
-  if (res.kind !== 'sent') {
-    const why = res.kind === 'refused' ? res.why : res.reason;
-    io.stderr(`team send: ${why}\n`);
-    return 1;
-  }
-  logLine(join(root, '.agents'), 'send', senderSeat, `${target}: delivered via talky (${res.messageId}, proven=${res.proven})`);
-  io.stdout(`${target}: delivered (talky, id ${res.messageId}, proven=${res.proven})\n`);
-  return 0;
 }
 
 export async function maybeRouteReplyViaTalky(argv: string[], io: Io, home?: string): Promise<number | null> {
