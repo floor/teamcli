@@ -34,6 +34,9 @@ import * as ts from 'typescript';
 import { COMMAND_GATES } from '../src/permissions/map.ts';
 import { GENERAL_REFUSED_COMMANDS } from '../src/client/general-grant.ts';
 
+/** A definition rejected by the renderer; unrelated errors retain their own types. */
+class ContractValidationError extends Error {}
+
 const JSON_REL = 'contract/cli.json';
 const MARKDOWN_REL = 'docs/reference/cli.md';
 
@@ -104,11 +107,11 @@ function unwrap(node: ts.Expression): ts.Expression {
 
 function literalStrings(node: ts.Expression, where: string): string[] {
   const expr = unwrap(node);
-  if (!ts.isArrayLiteralExpression(expr)) throw new Error(`${where}: expected a string array`);
+  if (!ts.isArrayLiteralExpression(expr)) throw new ContractValidationError(`${where}: expected a string array`);
   return expr.elements.map((element, index) => {
     const item = unwrap(element);
     if (!ts.isStringLiteral(item) && !ts.isNoSubstitutionTemplateLiteral(item)) {
-      throw new Error(`${where}: element ${index} is not a string`);
+      throw new ContractValidationError(`${where}: element ${index} is not a string`);
     }
     return item.text;
   });
@@ -123,7 +126,7 @@ function stringConst(source: ts.SourceFile, name: string, exported: boolean): st
       if (!ts.isIdentifier(decl.name) || decl.name.text !== name || !decl.initializer) continue;
       const expr = unwrap(decl.initializer);
       if (!ts.isStringLiteral(expr) && !ts.isNoSubstitutionTemplateLiteral(expr)) {
-        throw new Error(`${source.fileName}: ${name} must be a string with no interpolation`);
+        throw new ContractValidationError(`${source.fileName}: ${name} must be a string with no interpolation`);
       }
       return expr.text;
     }
@@ -142,7 +145,7 @@ function optionLists(source: ts.SourceFile, rel: string): OptionSet[] {
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'readArgs') {
       const valuedNode = node.arguments[1];
       const flagsNode = node.arguments[2];
-      if (!valuedNode || !flagsNode) throw new Error(`${rel}: readArgs needs its option lists`);
+      if (!valuedNode || !flagsNode) throw new ContractValidationError(`${rel}: readArgs needs its option lists`);
       read.push({
         valued: literalStrings(valuedNode, `${rel}: readArgs values`),
         flags: literalStrings(flagsNode, `${rel}: readArgs flags`),
@@ -165,9 +168,9 @@ function optionLists(source: ts.SourceFile, rel: string): OptionSet[] {
     ts.forEachChild(node, visitValues);
   };
   visitValues(source);
-  if (read.length > 0 && (values || switches)) throw new Error(`${rel}: both readArgs and VALUE_OPTIONS/FLAG_OPTIONS`);
+  if (read.length > 0 && (values || switches)) throw new ContractValidationError(`${rel}: both readArgs and VALUE_OPTIONS/FLAG_OPTIONS`);
   if (values) return [{ valued: values, flags: switches ?? [] }];
-  if (switches) throw new Error(`${rel}: FLAG_OPTIONS without VALUE_OPTIONS`);
+  if (switches) throw new ContractValidationError(`${rel}: FLAG_OPTIONS without VALUE_OPTIONS`);
   return read;
 }
 
@@ -261,7 +264,7 @@ function piecesOf(line: string, rel: string): Piece[] {
     if (index >= line.length) break;
     if (line[index] === '[') {
       const end = line.indexOf(']', index);
-      if (end < 0) throw new Error(`${rel}: unclosed bracket in ${line}`);
+      if (end < 0) throw new ContractValidationError(`${rel}: unclosed bracket in ${line}`);
       chunks.push({ text: line.slice(index + 1, end).trim(), optional: true });
       index = end + 1;
       continue;
@@ -305,7 +308,7 @@ function piecesOf(line: string, rel: string): Piece[] {
 
 function piece(part: string, optional: boolean, rel: string, line: string): Piece {
   if (part.startsWith('--')) {
-    if (!/^--[A-Za-z0-9-]+$/.test(part)) throw new Error(`${rel}: bad flag ${part} in ${line}`);
+    if (!/^--[A-Za-z0-9-]+$/.test(part)) throw new ContractValidationError(`${rel}: bad flag ${part} in ${line}`);
     return { kind: 'flag', name: part, optional, takesValue: false };
   }
   if (/^-[A-Za-z0-9]$/.test(part)) return { kind: 'flag', name: part, optional, takesValue: false };
@@ -318,7 +321,7 @@ function piece(part: string, optional: boolean, rel: string, line: string): Piec
     return { kind: 'positional', name: part.slice(1, -1), optional };
   }
   if (/^[A-Za-z0-9-]+$/.test(part)) return { kind: 'word', text: part, optional };
-  throw new Error(`${rel}: cannot read ${part} in ${line}`);
+  throw new ContractValidationError(`${rel}: cannot read ${part} in ${line}`);
 }
 
 function parseCommandLine(line: string, command: string, rel: string): ParsedLine {
@@ -326,13 +329,13 @@ function parseCommandLine(line: string, command: string, rel: string): ParsedLin
   const team = parts[0];
   const name = parts[1];
   if (team?.kind !== 'word' || team.text !== 'team' || name?.kind !== 'word' || name.text !== command) {
-    throw new Error(`${rel}: usage line is not for ${command}: ${line}`);
+    throw new ContractValidationError(`${rel}: usage line is not for ${command}: ${line}`);
   }
   let subcommand: string | null = null;
   let start = 2;
   const third = parts[2];
   if (third?.kind === 'word') {
-    if (third.optional) throw new Error(`${rel}: bracketed word "${third.text}" in ${line}`);
+    if (third.optional) throw new ContractValidationError(`${rel}: bracketed word "${third.text}" in ${line}`);
     subcommand = third.text;
     start = 3;
   }
@@ -341,9 +344,9 @@ function parseCommandLine(line: string, command: string, rel: string): ParsedLin
   const literals: string[] = [];
   for (const part of parts.slice(start)) {
     if (part.kind === 'word') {
-      if (positionals.length === 0) throw new Error(`${rel}: unexpected "${part.text}" in ${line}`);
-      if (part.optional) throw new Error(`${rel}: bracketed word "${part.text}" in ${line}`);
-      if (literals.length > 0) throw new Error(`${rel}: unexpected "${part.text}" in ${line}`);
+      if (positionals.length === 0) throw new ContractValidationError(`${rel}: unexpected "${part.text}" in ${line}`);
+      if (part.optional) throw new ContractValidationError(`${rel}: bracketed word "${part.text}" in ${line}`);
+      if (literals.length > 0) throw new ContractValidationError(`${rel}: unexpected "${part.text}" in ${line}`);
       literals.push(part.text);
       continue;
     }
@@ -356,13 +359,13 @@ function parseCommandLine(line: string, command: string, rel: string): ParsedLin
 function parseProgramLine(line: string, rel: string): { flags: ParsedLine['flags']; positionals: ParsedLine['positionals'] } {
   const parts = piecesOf(line, rel);
   const team = parts[0];
-  if (team?.kind !== 'word' || team.text !== 'team') throw new Error(`${rel}: program usage does not start with team: ${line}`);
+  if (team?.kind !== 'word' || team.text !== 'team') throw new ContractValidationError(`${rel}: program usage does not start with team: ${line}`);
   const flags: ParsedLine['flags'] = [];
   const positionals: ParsedLine['positionals'] = [];
   for (const part of parts.slice(1)) {
     if (part.kind === 'word') {
       if (part.optional && part.text === 'options') continue;
-      throw new Error(`${rel}: unexpected "${part.text}" in ${line}`);
+      throw new ContractValidationError(`${rel}: unexpected "${part.text}" in ${line}`);
     }
     if (part.kind === 'flag') flags.push({ name: part.name, takesValue: part.takesValue });
     else positionals.push({ name: part.name, optional: part.optional });
@@ -387,10 +390,10 @@ function repeatable(root: string, overrides?: ReadonlyMap<string, string>): fals
   const args = load(root, 'src/args.ts', overrides);
   const check = load(root, 'src/commands/check.ts', overrides);
   if (!args.includes('args.values[name] = value') || !args.includes('args.flags.add(name)')) {
-    throw new Error('src/args.ts no longer stores one value per option, so repeatable cannot be decided');
+    throw new ContractValidationError('src/args.ts no longer stores one value per option, so repeatable cannot be decided');
   }
   if (!check.includes('values[option] = value')) {
-    throw new Error('src/commands/check.ts no longer stores one value per option, so repeatable cannot be decided');
+    throw new ContractValidationError('src/commands/check.ts no longer stores one value per option, so repeatable cannot be decided');
   }
   return false;
 }
@@ -402,7 +405,7 @@ function mergePositionals(lines: ParsedLine[]): Positional[] {
   for (const line of lines) {
     const onLine = new Set<string>();
     for (const positional of line.positionals) {
-      if (onLine.has(positional.name)) throw new Error(`positional ${positional.name} is repeated on ${line.line}`);
+      if (onLine.has(positional.name)) throw new ContractValidationError(`positional ${positional.name} is repeated on ${line.line}`);
       onLine.add(positional.name);
       if (!optional.has(positional.name)) order.push(positional.name);
       optional.set(positional.name, (optional.get(positional.name) ?? false) || positional.optional);
@@ -425,19 +428,19 @@ function definedFlags(sets: OptionSet[], rel: string): Map<string, boolean> {
     const own = new Map<string, boolean>();
     for (const name of lists.valued) {
       const token = `--${name}`;
-      if (own.has(token)) throw new Error(`${rel}: ${token} is listed twice`);
+      if (own.has(token)) throw new ContractValidationError(`${rel}: ${token} is listed twice`);
       own.set(token, true);
     }
     for (const name of lists.flags) {
       const token = `--${name}`;
-      if (own.has(token)) throw new Error(`${rel}: ${token} is both a value and a boolean`);
+      if (own.has(token)) throw new ContractValidationError(`${rel}: ${token} is both a value and a boolean`);
       own.set(token, false);
     }
     // The union is only the actual parser sets: a name one branch reads as a value and another
     // reads as a switch is a contradiction, not two spellings of one option.
     for (const [token, takesValue] of own) {
       const prior = defined.get(token);
-      if (prior !== undefined && prior !== takesValue) throw new Error(`${rel}: ${token} is both a value and a boolean`);
+      if (prior !== undefined && prior !== takesValue) throw new ContractValidationError(`${rel}: ${token} is both a value and a boolean`);
       defined.set(token, takesValue);
     }
   }
@@ -465,7 +468,7 @@ function checkOptionForms(sets: OptionSet[], ownLines: ParsedLine[], subLines: P
   for (const line of ownLines) {
     const signature = formSignature(line.flags);
     const prior = fromUsage.get(signature);
-    if (prior !== undefined) throw new Error(`${rel}: usage lines "${prior}" and "${line.line}" declare the same form`);
+    if (prior !== undefined) throw new ContractValidationError(`${rel}: usage lines "${prior}" and "${line.line}" declare the same form`);
     fromUsage.set(signature, line.line);
   }
   const fromParser = new Set<string>();
@@ -475,7 +478,7 @@ function checkOptionForms(sets: OptionSet[], ownLines: ParsedLine[], subLines: P
       ...set.flags.map((name) => ({ name: `--${name}`, takesValue: false })),
     ];
     const signature = formSignature(flags);
-    if (fromParser.has(signature)) throw new Error(`${rel}: two readArgs calls declare the same form: ${signature || 'no options'}`);
+    if (fromParser.has(signature)) throw new ContractValidationError(`${rel}: two readArgs calls declare the same form: ${signature || 'no options'}`);
     fromParser.add(signature);
     return { signature, flags: new Map(flags.map((flag) => [flag.name, flag.takesValue])) };
   });
@@ -484,7 +487,7 @@ function checkOptionForms(sets: OptionSet[], ownLines: ParsedLine[], subLines: P
     line.flags.every((flag) => parser.flags.get(flag.name) === flag.takesValue);
   for (const line of lines) {
     if (!parsers.some((parser) => fits(line, parser))) {
-      throw new Error(`${rel}: usage line "${line.line}" declares a form no readArgs call parses (${formSignature(line.flags) || 'no options'})`);
+      throw new ContractValidationError(`${rel}: usage line "${line.line}" declares a form no readArgs call parses (${formSignature(line.flags) || 'no options'})`);
     }
   }
   for (const parser of parsers) {
@@ -492,7 +495,7 @@ function checkOptionForms(sets: OptionSet[], ownLines: ParsedLine[], subLines: P
     const named = new Set(variants.flatMap((line) => line.flags.map((flag) => flag.name)));
     const missing = [...parser.flags.keys()].filter((name) => !named.has(name));
     if (variants.length === 0 || missing.length > 0) {
-      throw new Error(`${rel}: a readArgs call (${parser.signature || 'no options'}) has no usage line declaring that form or complete variant coverage${missing.length === 0 ? '' : `; unnamed options: ${missing.join(', ')}`}`);
+      throw new ContractValidationError(`${rel}: a readArgs call (${parser.signature || 'no options'}) has no usage line declaring that form or complete variant coverage${missing.length === 0 ? '' : `; unnamed options: ${missing.join(', ')}`}`);
     }
   }
 }
@@ -502,12 +505,12 @@ function flagsOn(lines: ParsedLine[], extra: Flag[], rel: string): Flag[] {
   for (const line of lines) {
     for (const flag of line.flags) {
       const prior = map.get(flag.name);
-      if (prior && prior.takesValue !== flag.takesValue) throw new Error(`${rel}: ${flag.name} disagrees with itself`);
+      if (prior && prior.takesValue !== flag.takesValue) throw new ContractValidationError(`${rel}: ${flag.name} disagrees with itself`);
       map.set(flag.name, { name: flag.name, takesValue: flag.takesValue, repeatable: false, hidden: false });
     }
   }
   for (const flag of extra) {
-    if (map.has(flag.name)) throw new Error(`${rel}: ${flag.name} is already on the usage line`);
+    if (map.has(flag.name)) throw new ContractValidationError(`${rel}: ${flag.name} is already on the usage line`);
     map.set(flag.name, flag);
   }
   return sortFlags([...map.values()]);
@@ -541,28 +544,28 @@ function commandNode(
 ): Node {
   const source = sourceOf(rel, text);
   const usage = stringConst(source, 'USAGE', true);
-  if (!hidden && usage === null) throw new Error(`${rel}: missing exported USAGE`);
+  if (!hidden && usage === null) throw new ContractValidationError(`${rel}: missing exported USAGE`);
   const lists = optionLists(source, rel);
-  if (!hidden && lists.length === 0) throw new Error(`${rel}: no readArgs or VALUE_OPTIONS`);
+  if (!hidden && lists.length === 0) throw new ContractValidationError(`${rel}: no readArgs or VALUE_OPTIONS`);
   const defined = definedFlags(lists, rel);
   const lines = usage === null ? [] : usageLines(usage).map((line) => parseCommandLine(line, name, rel));
   const fromUsage = new Set(lines.flatMap((line) => (line.subcommand === null ? [] : [line.subcommand])));
   const fromSource = sourceSubcommands(source);
   for (const sub of fromUsage) {
-    if (!fromSource.has(sub)) throw new Error(`${rel}: usage names subcommand "${sub}" but the command never compares its first positional to it`);
+    if (!fromSource.has(sub)) throw new ContractValidationError(`${rel}: usage names subcommand "${sub}" but the command never compares its first positional to it`);
   }
   const literals = [...new Set(lines.flatMap((line) => line.literals))].sort(cmp);
   const fromLiterals = sourceRestLiterals(source);
   for (const word of literals) {
-    if (!fromLiterals.has(word)) throw new Error(`${rel}: usage names literal "${word}" but the command never compares args.rest[1] to it`);
+    if (!fromLiterals.has(word)) throw new ContractValidationError(`${rel}: usage names literal "${word}" but the command never compares args.rest[1] to it`);
   }
 
   const seen = new Map<string, boolean>();
   for (const line of lines) {
     for (const flag of line.flags) {
       const takes = defined.get(flag.name);
-      if (takes === undefined) throw new Error(`${rel}: ${flag.name} is in the usage but not an option`);
-      if (takes !== flag.takesValue) throw new Error(`${rel}: ${flag.name} does not match the option list`);
+      if (takes === undefined) throw new ContractValidationError(`${rel}: ${flag.name} is in the usage but not an option`);
+      if (takes !== flag.takesValue) throw new ContractValidationError(`${rel}: ${flag.name} does not match the option list`);
       seen.set(flag.name, flag.takesValue);
     }
   }
@@ -631,7 +634,7 @@ function importSpec(node: ts.Node): string | null {
 }
 
 function srcPath(spec: string): string {
-  if (!spec.startsWith('./') || !spec.endsWith('.ts')) throw new Error(`unexpected import ${spec}`);
+  if (!spec.startsWith('./') || !spec.endsWith('.ts')) throw new ContractValidationError(`unexpected import ${spec}`);
   return `src/${spec.slice(2)}`;
 }
 
@@ -666,18 +669,18 @@ function tableOf(source: ts.SourceFile): { name: string; rel: string }[] {
   const visit = (node: ts.Node): void => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'commands' && node.initializer && ts.isObjectLiteralExpression(node.initializer)) {
       found = node.initializer.properties.map((property) => {
-        if (!ts.isPropertyAssignment(property)) throw new Error('src/cli.ts: command table has an unexpected entry');
+        if (!ts.isPropertyAssignment(property)) throw new ContractValidationError('src/cli.ts: command table has an unexpected entry');
         const key = propertyKey(property.name);
-        if (key === null) throw new Error('src/cli.ts: command table has an unexpected entry');
+        if (key === null) throw new ContractValidationError('src/cli.ts: command table has an unexpected entry');
         const spec = importSpec(property.initializer);
-        if (!spec) throw new Error(`src/cli.ts: ${key} does not import a command`);
+        if (!spec) throw new ContractValidationError(`src/cli.ts: ${key} does not import a command`);
         return { name: key, rel: srcPath(spec) };
       });
     }
     ts.forEachChild(node, visit);
   };
   visit(source);
-  if (!found) throw new Error('src/cli.ts: missing commands table');
+  if (!found) throw new ContractValidationError('src/cli.ts: missing commands table');
   return found;
 }
 
@@ -719,7 +722,7 @@ function emptyNode(name: string, hidden: boolean, usage: string[]): Node {
 function whoOf(key: string): Who {
   const gate = COMMAND_GATES[key];
   if (gate === undefined) {
-    throw new Error(`the command-to-capability map holds no row for "${key}": every command and subcommand the contract exposes needs one`);
+    throw new ContractValidationError(`the command-to-capability map holds no row for "${key}": every command and subcommand the contract exposes needs one`);
   }
   // The terminal requirement is copied with the row: the module's `detachedRefusal` reads the
   // same route, so a run with no terminal is refused exactly as the command refuses it.
@@ -738,9 +741,9 @@ export function extract(root: string = rootOf(), overrides?: ReadonlyMap<string,
   const cliText = load(root, 'src/cli.ts', overrides);
   const cli = sourceOf('src/cli.ts', cliText);
   const programUsage = stringConst(cli, 'USAGE', false);
-  if (programUsage === null) throw new Error('src/cli.ts: missing USAGE');
+  if (programUsage === null) throw new ContractValidationError('src/cli.ts: missing USAGE');
   const programLines = usageLines(programUsage);
-  if (programLines.length !== 1) throw new Error('src/cli.ts: expected one program usage line');
+  if (programLines.length !== 1) throw new ContractValidationError('src/cli.ts: expected one program usage line');
   const programLine = programLines[0] as string;
   const programParsed = parseProgramLine(programLine, 'src/cli.ts');
   const dispatch = dispatcher(cli);
@@ -755,7 +758,7 @@ export function extract(root: string = rootOf(), overrides?: ReadonlyMap<string,
   }));
   for (const flag of programParsed.flags) {
     if (!programFlags.some((known) => known.name === flag.name)) {
-      throw new Error(`src/cli.ts: usage names ${flag.name} but the program does not accept it`);
+      throw new ContractValidationError(`src/cli.ts: usage names ${flag.name} but the program does not accept it`);
     }
   }
 
@@ -763,7 +766,7 @@ export function extract(root: string = rootOf(), overrides?: ReadonlyMap<string,
     withWho(commandNode(entry.name, false, entry.rel, load(root, entry.rel, overrides), after, programUsage)),
   );
   for (const entry of dispatch.hidden) {
-    if (table.some((command) => command.name === entry.name)) throw new Error(`src/cli.ts: ${entry.name} is listed and hidden`);
+    if (table.some((command) => command.name === entry.name)) throw new ContractValidationError(`src/cli.ts: ${entry.name} is listed and hidden`);
     commands.push(
       withWho(
         entry.rel
@@ -773,7 +776,7 @@ export function extract(root: string = rootOf(), overrides?: ReadonlyMap<string,
     );
   }
   for (const word of [...new Set(dispatch.helpWords)].sort(cmp)) {
-    if (commands.some((command) => command.name === word)) throw new Error(`src/cli.ts: ${word} is already a command`);
+    if (commands.some((command) => command.name === word)) throw new ContractValidationError(`src/cli.ts: ${word} is already a command`);
     commands.push(withWho(emptyNode(word, true, [programLine])));
   }
   commands.sort((a, b) => cmp(a.name, b.name));
@@ -885,7 +888,16 @@ function firstDifference(rel: string, produced: string, checkedIn: string): stri
 }
 
 export function checkContract(root: string = rootOf(), overrides?: ReadonlyMap<string, string>): { ok: boolean; message: string } {
-  const rendered = renderContract(root, overrides);
+  let rendered: ReturnType<typeof renderContract>;
+  try {
+    rendered = renderContract(root, overrides);
+  } catch (error) {
+    if (!(error instanceof ContractValidationError)) throw error;
+    return {
+      ok: false,
+      message: `${error.message}\ncontract:check: cannot render ${JSON_REL} and ${MARKDOWN_REL}\ncontract:check: failed`,
+    };
+  }
   const problems: string[] = [];
   const files = [
     [JSON_REL, rendered.json],
