@@ -14,18 +14,21 @@ const lines = [
 
 // Render one synthetic command through the real extractor, independently of other commands'
 // help drift. The source is inspected as an AST; no command or vendor CLI is executed.
-function render(usage = lines, forms: Form[] = [local, remote]) {
+function render(usage = lines, forms: Form[] = [local, remote], subcommands: string[] = [], name = 'messages') {
   const command = `export const USAGE = ${JSON.stringify(`Usage: ${usage.join('\n       ')}`)};
     function parse(argv) {
       ${forms.map((form, at) => `const args${at} = readArgs(argv, ${JSON.stringify(form.valued)}, ${JSON.stringify(form.flags)});`).join('\n')}
+      const args = args0;
+      const sub = args.rest[0];
+      ${subcommands.map((sub) => `if (sub === ${JSON.stringify(sub)}) return;`).join('\n')}
     }`;
   const cli = `const USAGE = 'Usage: team <command>';
-    export const commands = { messages: () => import('./commands/messages.ts') };`;
+    export const commands = { ${name}: () => import('./commands/${name}.ts') };`;
   const contract = extract(root, new Map([
     ['src/cli.ts', cli],
-    ['src/commands/messages.ts', command],
+    [`src/commands/${name}.ts`, command],
   ]));
-  return contract.commands.find((node) => node.name === 'messages')!;
+  return contract.commands.find((node) => node.name === name)!;
 }
 
 test('one parser covers several mutually exclusive usage variants without combining their lines', () => {
@@ -92,4 +95,64 @@ test('pipes inside value placeholders are not usage alternatives', () => {
     lines[2]!,
   ], [{ valued: ['mode'], flags: ['request', 'json'] }, remote]);
   expect(command.flags.find((flag) => flag.name === '--mode')?.takesValue).toBe(true);
+});
+
+test('a seat or name addressed at a team is one required or optional positional token', () => {
+  for (const shape of ['<seat>@<team>', '<name>@<team>']) {
+    for (const optional of [false, true]) {
+      const command = render([
+        `team messages ${optional ? `[${shape}]` : shape} --machine <node> [--json]`,
+      ], [remote]);
+      expect(command.positionals).toEqual([{ name: shape, optional, repeatable: false }]);
+      expect(command.subcommands).toEqual([]);
+      expect(command.flags.find((flag) => flag.name === '--machine')?.takesValue).toBe(true);
+    }
+  }
+});
+
+test('a remote setup address stays one positional of the setup subcommand', () => {
+  const command = render(['team mcp setup <seat>@<team> --machine <node> [--json]'], [remote], ['setup'], 'mcp');
+  expect(command.positionals).toEqual([]);
+  expect(command.subcommands[0]?.positionals).toEqual([
+    { name: '<seat>@<team>', optional: false, repeatable: false },
+  ]);
+});
+
+test('a compound seat key is one positional before the value of set', () => {
+  const command = render(['team config set seats.<seat>.<key> <value> --machine <node> [--json]'], [remote], ['set'], 'config');
+  expect(command.subcommands[0]?.positionals).toEqual([
+    { name: 'seats.<seat>.<key>', optional: false, repeatable: false },
+    { name: 'value', optional: false, repeatable: false },
+  ]);
+  const optional = render(['team messages [seats.<seat>.<key>] [--json]'], [{ valued: [], flags: ['json'] }]);
+  expect(optional.positionals).toEqual([{ name: 'seats.<seat>.<key>', optional: true, repeatable: false }]);
+});
+
+test('composite positionals retain alternative boundaries and valued-option typing', () => {
+  const command = render(['team messages [--all | <seat>@<team>] [--target seats.<seat>.<key>] [--json]'],
+    [{ valued: ['target'], flags: ['all', 'json'] }]);
+  expect(command.positionals).toEqual([{ name: '<seat>@<team>', optional: true, repeatable: false }]);
+  expect(command.flags.find((flag) => flag.name === '--all')?.takesValue).toBe(false);
+  expect(command.flags.find((flag) => flag.name === '--target')?.takesValue).toBe(true);
+});
+
+test('unrecognized composite and compound shapes are refused rather than treated as arbitrary strings', () => {
+  for (const shape of [
+    '<seat>/<team>', '<seat>:<team>', '<team>@<seat>', '<seat>@<project>', '<Seat>@<team>',
+    '<seat>@<team>@<entity>', '<seat>@<team>/suffix', '<seat>@team>', '<seat>@<team>...',
+    'seats.<seat>.<other>', 'other.<seat>.<key>', 'seats.<seat>.<key>.extra',
+    'seats.<seat>.<key', 'seats.<>.<key>', 'unknown.value',
+  ]) {
+    expect(() => render([`team messages ${shape} [--json]`], [{ valued: [], flags: ['json'] }]), shape)
+      .toThrow(/cannot read/);
+  }
+});
+
+test('typed positional shapes do not waive parser, subcommand or trailing-literal proof', () => {
+  expect(() => render(['team messages <seat>@<team> --machine <node>'], [{ valued: [], flags: ['machine'] }]))
+    .toThrow(/--machine does not match/);
+  expect(() => render(['team messages setup <seat>@<team> [--json]'], [{ valued: [], flags: ['json'] }]))
+    .toThrow(/never compares its first positional/);
+  expect(() => render(['team messages <seat>@<team> extra [--json]'], [{ valued: [], flags: ['json'] }]))
+    .toThrow(/never compares args.rest\[1\]/);
 });

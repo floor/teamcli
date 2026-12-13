@@ -309,7 +309,12 @@ function piece(part: string, optional: boolean, rel: string, line: string): Piec
     return { kind: 'flag', name: part, optional, takesValue: false };
   }
   if (/^-[A-Za-z0-9]$/.test(part)) return { kind: 'flag', name: part, optional, takesValue: false };
-  if (part.startsWith('<') && part.endsWith('>') && part.length > 2 && !part.slice(1, -1).includes('<')) {
+  // These address and seat-key shapes each name one positional, not several words or an
+  // untyped literal. Preserve their separators and placeholders in the contract's name.
+  if (/^<(?:seat|name)>@<team>$/.test(part) || part === 'seats.<seat>.<key>') {
+    return { kind: 'positional', name: part, optional };
+  }
+  if (part.startsWith('<') && part.endsWith('>') && part.length > 2 && !/[<>]/.test(part.slice(1, -1))) {
     return { kind: 'positional', name: part.slice(1, -1), optional };
   }
   if (/^[A-Za-z0-9-]+$/.test(part)) return { kind: 'word', text: part, optional };
