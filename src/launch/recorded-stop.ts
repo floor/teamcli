@@ -1,6 +1,7 @@
 import type { DownSources } from '../commands/down.ts';
 import { stateOfPane } from '../commands/down.ts';
 import type { DownSeat } from './plan.ts';
+import { isBlockingDialogKind } from './stop-guard.ts';
 import { seatProcessVerdict } from './identity.ts';
 import { readState, type SeatState } from '../state.ts';
 import { profileFor } from '../profiles/index.ts';
@@ -21,10 +22,12 @@ export function recordedUnnamedStop(dir: string, session: string, name: string, 
   const process = sources.processes?.(session, held.pane) ?? null;
   if (process === null || seatProcessVerdict(held.launched, process) !== 'same') return null;
   const cwd = sources.foregroundCwd?.(session, held.pane) ?? null;
-  const state = stateOfPane(here[0]!.status, sources.screen(session, held.pane, cli, cwd), {
+  const shown = sources.screen(session, held.pane, cli, cwd);
+  const blockingDialog = isBlockingDialogKind(shown.kind) && !(shown.kind === 'login' && shown.composer === 'unsent');
+  const state = stateOfPane(here[0]!.status, shown, {
     cli, foreground: sources.foreground(session, held.pane), shellBack: sources.shellBack?.(session, held.pane) ?? null,
     processNames: profileFor(cli)?.processNames ?? [],
   });
-  if (state !== 'free' && state !== 'exited') return null;
-  return { name, cli, pane: held.pane, workspace: held.workspace, state, unnamed: true, proven: process };
+  if (state !== 'free' && state !== 'exited' && !(state === 'blocked' && blockingDialog)) return null;
+  return { name, cli, pane: held.pane, workspace: held.workspace, state, unnamed: true, proven: process, ...(blockingDialog ? { blockingDialog: true as const } : {}) };
 }

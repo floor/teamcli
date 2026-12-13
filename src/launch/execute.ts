@@ -122,9 +122,10 @@ export type ScreenKind =
  *  prompt, because a launch types its rules into the composer and a back-scrolled pane hides
  *  that composer. A pane scrolled back over its transcript — idle behind the scroll, returned to
  *  a typed prompt only by the wake's own guarded key — is the `unknown` a launch saw before the
- *  kind existed, so every launch decision keeps its conservative reading of it. */
+ *  kind existed, so every launch decision keeps its conservative reading of it. A home screen
+ *  has no composer either and never proves that an agent is ready for its launch brief. */
 export function launchKind(kind: Screen['kind']): ScreenKind {
-  if (kind === 'scroll back' || kind === 'feedback survey' || kind === 'dead connection') return 'unknown';
+  if (kind === 'home' || kind === 'scroll back' || kind === 'feedback survey' || kind === 'dead connection') return 'unknown';
   return kind;
 }
 

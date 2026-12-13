@@ -2658,7 +2658,7 @@ export interface DownSeat {
   cli: string;
   pane: string;
   workspace: string;
-  /** What the watch's reading says of the seat: only a free seat is stopped.
+  /** What the watch's reading says of the seat: a free seat or proven non-working dialog stops.
    *  `exited` comes from the process reading alone — the pane's own shell is back in front and
    *  no CLI process is in its foreground list — never from an unrecognised screen. */
   state: 'free' | 'working' | 'blocked' | 'unknown' | 'unsent' | 'exited';
@@ -2672,6 +2672,8 @@ export interface DownSeat {
   notStarted?: true;
   /** The pane already shows this CLI's framed exit question. This run did not ask it. */
   atExitQuestion?: boolean;
+  /** Fully read non-working CLI dialog; re-proven by the signal guard, never answered. */
+  blockingDialog?: true;
   /** Herdr has not named this pane. The state records it for this seat: close it, type nothing,
    *  unless `keep` names the seat. */
   unnamed?: boolean;
@@ -2881,7 +2883,7 @@ export function downPlan(input: DownInput): Step[] {
           do: { do: 'close', seat: seat.name, workspace: seat.workspace, ...vacated },
         });
         continue;
-      } else if (!(seat.state === 'unsent' && seat.exitInBox)) {
+      } else if (!(seat.state === 'unsent' && seat.exitInBox) && !(seat.state === 'blocked' && seat.blockingDialog)) {
         // A box holding exactly this CLI's exit text is TeamCLI's own leftover, never a
         // person's draft: the stop below ends the process with nothing typed, so it goes on.
         // A framed exit question already on screen is named for what it is: this run never

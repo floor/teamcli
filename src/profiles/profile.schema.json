@@ -481,6 +481,7 @@
         "provider_error": { "$ref": "#/$defs/stage" },
         "rate_limit": { "$ref": "#/$defs/rateLimitStage" },
         "working": { "$ref": "#/$defs/stage" },
+        "home": { "$ref": "#/$defs/stage", "description": "A complete idle landing screen with no composer, read after caution stages and a failed composer. Never an actionable box for typed wakes." },
         "draft": { "$ref": "#/$defs/stage", "description": "Captured drafts with unreadable folded text or a different input mode: status only, after caution stages and a failed composer. Never an actionable box for typed wakes." },
         "scroll_back": { "$ref": "#/$defs/scrollBack" },
         "feedback_survey": { "$ref": "#/$defs/feedbackSurvey" },
