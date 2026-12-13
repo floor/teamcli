@@ -86,6 +86,10 @@ export type CliHookSeat = {
    *  the direct route to Anthropic (`claudeRouteEnv`), so no lower settings file and no exported
    *  variable can send the CLI, and the token, to another endpoint. */
   claudeRoute?: boolean;
+  /** Validated declared briefs folder for the team's lead seat only. When the Claude Code lead
+   *  runs in `default` or `dontAsk` permission mode, its settings add this folder to
+   *  `permissions.additionalDirectories` and allow `Read`, `Edit` and `Write` scoped to it. */
+  briefsDir?: string;
 };
 
 /** Whether a seat's name can become a file name: the team file's own rule (one path segment,
@@ -848,11 +852,21 @@ function writeCliHooks(
     const shipped = shippedClaudeSettings(byName.get(seat)?.launcher, byName.get(seat)?.role, byName.get(seat)?.access, byName.get(seat)?.permissionMode);
     // A seat whose `desktop_control` is set false is denied the computer-use, browser-control and
     // claude.ai connector MCP tools in this same file: the CLI reads one --settings.
-    const claude = byName.get(seat)?.cli === 'claude-code';
-    const deny = claude ? claudeDesktopDeny(byName.get(seat)?.desktopControl) : [];
+    const declaration = byName.get(seat);
+    const claude = declaration?.cli === 'claude-code';
+    const deny = claude ? claudeDesktopDeny(declaration?.desktopControl) : [];
     const denied = withDeny(shipped, deny);
     const withLiteAllow = claude && lite ? withAllow(denied, CLAUDE_TEAM_ALLOW) : denied;
-    const declaration = byName.get(seat);
+    const withBriefs = claude && declaration?.briefsDir !== undefined && claudeUsesPermissionRules(declaration)
+      ? withAdditionalDirectories(
+        withAllow(withLiteAllow, [
+          `Read(${declaration.briefsDir}/**)`,
+          `Edit(${declaration.briefsDir}/**)`,
+          `Write(${declaration.briefsDir}/**)`,
+        ]),
+        [declaration.briefsDir],
+      )
+      : withLiteAllow;
     const account = guard !== undefined && declaration?.launcher === 'claude-code'
       && declaration.vendor !== undefined && declaration.vendor !== 'anthropic'
       ? launchAccountFor(guard.home, guard.entity, declaration.account, declaration.vendor) : null;
@@ -862,7 +876,7 @@ function writeCliHooks(
       ...(claude ? claudeDesktopSettings(declaration?.desktopControl) : {}),
       ...(claude && env !== undefined ? { env } : {}),
     };
-    const extra = Object.keys(off).length === 0 ? withLiteAllow : { ...(withLiteAllow ?? {}), ...off };
+    const extra = Object.keys(off).length === 0 ? withBriefs : { ...(withBriefs ?? {}), ...off };
     const text = extra === undefined ? base : `${JSON.stringify({ ...extra, ...(JSON.parse(base) as Record<string, unknown>) }, null, 2)}\n`;
     if (!writeSettings(settingsPath, text)) continue;
     landed[seat] = settingsPath;
@@ -877,6 +891,23 @@ function withAllow(settings: Record<string, unknown> | undefined, allow: readonl
   const permissions = (settings?.permissions ?? {}) as Record<string, unknown>;
   const held = Array.isArray(permissions.allow) ? (permissions.allow as string[]) : [];
   return { ...(settings ?? {}), permissions: { ...permissions, allow: [...new Set([...held, ...allow])] } };
+}
+
+/** The shipped settings with `dirs` added to `permissions.additionalDirectories`. */
+function withAdditionalDirectories(settings: Record<string, unknown> | undefined, dirs: readonly string[]): Record<string, unknown> | undefined {
+  if (dirs.length === 0) return settings;
+  const permissions = (settings?.permissions ?? {}) as Record<string, unknown>;
+  const held = Array.isArray(permissions.additionalDirectories) ? (permissions.additionalDirectories as string[]) : [];
+  return { ...(settings ?? {}), permissions: { ...permissions, additionalDirectories: [...new Set([...held, ...dirs])] } };
+}
+
+/** Whether a Claude Code seat launches in `default` or `dontAsk` permission mode (as opposed to
+ *  bypassing permissions). Only those modes need explicit `additionalDirectories` and scoped
+ *  `Read`/`Edit`/`Write` allows for a declared briefs folder. */
+function claudeUsesPermissionRules(seat: CliHookSeat): boolean {
+  if (seat.permissionMode === 'default') return true;
+  if (seat.permissionMode === 'bypass') return false;
+  return /(?:^|\s)--permission-mode(?:\s+|=)(?:default|dontAsk)(?=\s|$)/.test(seat.launch ?? '');
 }
 
 /** The shipped settings with `deny` added to their `permissions.deny`, or the deny alone when

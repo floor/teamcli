@@ -79,6 +79,87 @@ export function protectedLanding(root: string, folder: string, checkouts: readon
 
 export type StartFolder = { name: string; cli: string; cwd: string; stopped?: boolean; cwdDefaulted?: true };
 
+/** Resolves a seat's declared or recorded `worktree` relative to the project `root`.
+ *  Shared between `src/launch/plan.ts` and `src/file/briefs.ts` so both see the exact same path. */
+export function resolveSeatWorktreePath(root: string, worktree: string | undefined): string | undefined {
+  if (worktree === undefined || worktree === '') return undefined;
+  return isAbsolute(worktree) ? worktree : resolve(root, worktree);
+}
+
+export type EffectiveWorktreeSeat = {
+  name: string;
+  cli?: string;
+  cwd?: string;
+  cwdDefaulted?: true;
+  mode?: 'worktree' | 'shared';
+  worktree?: string;
+};
+
+/** Collects every effective seat worktree path (including not-yet-created worktrees derived from
+ *  `workspace.path` and recorded state worktrees/start folders) and the `workspace.path` parent
+ *  folder for one team. Paths are canonicalized through `realLanding` so symlinks in existing
+ *  ancestors are resolved even when the leaf directory does not exist yet. */
+export function effectiveTeamWorktreePaths(input: {
+  root: string;
+  project?: string;
+  workspaceMode?: 'worktree' | 'shared';
+  workspacePath?: string | null;
+  seats: readonly EffectiveWorktreeSeat[];
+  states?: readonly Pick<SessionState, 'seats' | 'worktrees'>[];
+}): { seatWorktrees: string[]; workspaceParents: string[] } {
+  const seatWorktrees = new Set<string>();
+  const workspaceParents = new Set<string>();
+  const addWorktree = (raw: string | undefined): void => {
+    if (raw === undefined || raw === '' || raw === '.') return;
+    seatWorktrees.add(realLanding(input.root, raw).real);
+  };
+
+  const startInputs: StartFolder[] = input.seats.map((seat) => ({
+    name: seat.name,
+    cli: seat.cli ?? '',
+    cwd: seat.cwd ?? '.',
+    ...(seat.cwdDefaulted ? { cwdDefaulted: true as const } : {}),
+  }));
+  for (const state of input.states ?? []) {
+    for (const placed of placedStartFolders(startInputs, state)) {
+      addWorktree(placed.cwd);
+    }
+    for (const seatState of Object.values(state.seats ?? {})) {
+      addWorktree(recordedStartFolder(seatState));
+    }
+    for (const wt of Object.values(state.worktrees ?? {})) {
+      if (typeof wt.path === 'string') {
+        addWorktree(resolveSeatWorktreePath(input.root, wt.path));
+      }
+    }
+  }
+  for (const seat of input.seats) {
+    addWorktree(seat.cwd);
+    addWorktree(resolveSeatWorktreePath(input.root, seat.worktree));
+  }
+
+  const wsPath = input.workspacePath ?? null;
+  if (wsPath !== null && wsPath !== '') {
+    const project = input.project ?? 'project';
+    const expandedPattern = wsPath.replaceAll('{repo}', project);
+    const parentRaw = expandedPattern.split('/').slice(0, -1).join('/');
+    if (parentRaw !== '' && parentRaw !== '.') {
+      workspaceParents.add(realLanding(input.root, parentRaw).real);
+    }
+    for (const seat of input.seats) {
+      const mode = seat.mode ?? input.workspaceMode ?? 'worktree';
+      if (mode === 'worktree') {
+        addWorktree(expandedPattern.replaceAll('{task}', seat.name));
+      }
+    }
+  }
+
+  return {
+    seatWorktrees: [...seatWorktrees],
+    workspaceParents: [...workspaceParents],
+  };
+}
+
 /** Occupied start folders come from the placement record, not a later file edit. Worktrees
  *  keyed by task are included too, even when a single-seat add or restart plans no peers. */
 export function placedStartFolders(

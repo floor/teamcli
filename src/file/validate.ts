@@ -3,7 +3,8 @@ import { YamlError, parseYaml } from '../yaml.ts';
 import type { YamlNode } from '../yaml.ts';
 import { homedir } from 'node:os';
 import { findSecrets } from './secrets.ts';
-import { fillRootWords, type FillOptions } from './root-word.ts';
+import { fillRootWords, hasRootWord, type FillOptions } from './root-word.ts';
+import { resolveBriefsDir } from './briefs.ts';
 import { Check } from './check.ts';
 import { isMigratedTrust } from './paths.ts';
 import { SECTIONS } from './sections/index.ts';
@@ -104,6 +105,38 @@ function readTeam(root: YamlNode, check: Check, home?: string, fs?: FsReader, ro
   }
   const policies = valueOf<TeamFile['policies'] | null>(ctx, 'policies');
   const bus = valueOf<TeamFile['bus'] | null>(ctx, 'bus');
+  const rawBriefs = valueOf<string | null>(ctx, 'briefs');
+  let resolvedBriefs: string | undefined;
+  if (rawBriefs !== null) {
+    if (hasRootWord(rawBriefs)) {
+      resolvedBriefs = rawBriefs;
+    } else {
+      const briefsEntry = top.get('briefs');
+      const ws = valueOf<TeamFile['workspace']>(ctx, 'workspace');
+      const checked = resolveBriefsDir({
+        raw: rawBriefs,
+        home: home ?? leadHome ?? homedir(),
+        entity: valueOf<string | null>(ctx, 'entity'),
+        ...(rootDir === undefined ? {} : { root: rootDir }),
+        project: valueOf<string>(ctx, 'project'),
+        workspaceMode: ws.mode,
+        workspacePath: ws.path,
+        seats: seats.map((seat) => ({
+          name: seat.name,
+          cli: seat.cli,
+          ...(seat.cwd === undefined ? {} : { cwd: seat.cwd }),
+          ...(seat.cwdDefaulted ? { cwdDefaulted: true as const } : {}),
+          ...(seat.mode === undefined ? {} : { mode: seat.mode }),
+        })),
+        mode: 'config',
+      });
+      if (checked.kind === 'refused') {
+        check.fail(briefsEntry?.value.line ?? root.line, checked.why);
+      } else if (checked.kind === 'ok') {
+        resolvedBriefs = checked.path;
+      }
+    }
+  }
 
   return {
     format: 1,
@@ -124,6 +157,7 @@ function readTeam(root: YamlNode, check: Check, home?: string, fs?: FsReader, ro
     ...(valueOf<boolean | null>(ctx, 'lite') === true ? { lite: true } : {}),
     ...(valueOf<'talkyai' | 'legacy' | null>(ctx, 'carrier') !== null ? { carrier: valueOf<'talkyai' | 'legacy'>(ctx, 'carrier') } : {}),
     ...(valueOf<boolean | null>(ctx, 'confinement') === true ? { confinement: true } : {}),
+    ...(resolvedBriefs !== undefined ? { briefs: resolvedBriefs } : {}),
     messaging: valueOf<TeamFile['messaging']>(ctx, 'messaging'),
     ...(policies !== null && policies !== undefined ? { policies } : {}),
     ...(bus !== null && bus !== undefined ? { bus } : {}),

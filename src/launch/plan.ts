@@ -18,6 +18,8 @@ import { profileFor } from '../profiles/index.ts';
 import type { Discovery, ResolveContext } from '../launchers/resolve.ts';
 import { seatEffortLine, cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, standingRulesText, supportsCliHook, withoutResume } from '../profiles/profile.ts';
 import { isLite } from '../lite.ts';
+import { resolveSeatWorktreePath } from '../worktree/place.ts';
+import { leadBriefsDirForLaunch } from '../file/briefs.ts';
 import { applyConfinementToLaunch, isConfinementEnabled } from './confinement.ts';
 import { seatTokenPath, talkySeatAddress } from '../send/talky-carrier.ts';
 import { isTalkyCarrierEnabled } from '../send/talky-route.ts';
@@ -161,7 +163,7 @@ export type Op =
       /** Verified team policy, regenerated and checked before each Cursor/Grok launch. */
       cursorCommandDeny?: Exclude<GrokCommandDeny, 'off'>;
       /** When set, materialize per-seat worktree confinement files before launching. */
-      confinement?: { root: string; cwd: string };
+      confinement?: { root: string; cwd: string; extraWritableRoots?: string[] };
       /** When set, symlink `<seat-cwd>/.claude/settings.json -> <project>/.claude/settings.local.json`
        *  only when absent or already our own link, and never inside the protected checkout. */
       claudeSettingsLink?: { linkPath: string; targetPath: string; root: string };
@@ -1603,8 +1605,9 @@ export function upPlan(input: UpInput): Step[] {
       continue;
     }
     const inPlace = reuse !== undefined || ownLine !== undefined || (!fresh && seat.pane !== undefined);
-    if (inPlace && (profile.cli === 'grok' || profile.cli === 'cursor') && (seat.cwd === '.' || seat.cwdDefaulted === true) && seat.worktree !== undefined) {
-      cwd = resolve(input.root, seat.worktree);
+    const resolvedSeatWorktree = resolveSeatWorktreePath(input.root, seat.worktree);
+    if (inPlace && (profile.cli === 'grok' || profile.cli === 'cursor') && (seat.cwd === '.' || seat.cwdDefaulted === true) && resolvedSeatWorktree !== undefined) {
+      cwd = resolvedSeatWorktree;
     }
     if (seat.launchProblem && wouldLaunch) {
       steps.push({
@@ -1730,9 +1733,7 @@ export function upPlan(input: UpInput): Step[] {
     // The profile belongs to the seat. A launch line that names its own `--sandbox` keeps it —
     // nothing is written for a profile this run did not name. A plan with no home or no team
     // file cannot place the file, and names no profile rather than one Grok could not find.
-    const sandboxWorktree = seat.worktree === undefined
-      ? undefined
-      : isAbsolute(seat.worktree) ? seat.worktree : resolve(input.root, seat.worktree);
+    const sandboxWorktree = resolveSeatWorktreePath(input.root, seat.worktree);
     const grokSandbox = profile.cli === 'grok' && input.home !== undefined && input.team !== undefined
       ? grokSandboxOf({
         home: input.home,
@@ -2309,7 +2310,14 @@ export function upPlan(input: UpInput): Step[] {
         .join('; ');
       let effectiveCommand = command;
       let effectiveSubmitted = submitted;
-      let confinementMeta: { root: string; cwd: string } | undefined;
+      let confinementMeta: { root: string; cwd: string; extraWritableRoots?: string[] } | undefined;
+      const briefsRes = leadBriefsDirForLaunch(input.team, input.home, input.root, seat.name);
+      const leadBriefsNote = briefsRes.kind === 'missing'
+        ? briefsRes.note
+        : briefsRes.kind === 'refused'
+          ? `briefs folder refused (${briefsRes.why}); not added to write roots`
+          : undefined;
+      const extraWritableRoots = briefsRes.kind === 'ok' ? [briefsRes.path] : undefined;
       if (confinementOn) {
         const confined = applyConfinementToLaunch({
           cli: profile.cli,
@@ -2319,10 +2327,15 @@ export function upPlan(input: UpInput): Step[] {
           session,
           seat: seat.name,
           writeFiles: false,
+          ...(extraWritableRoots === undefined ? {} : { extraWritableRoots }),
         });
         if (confined.applied) {
           effectiveCommand = confined.command;
-          confinementMeta = { root: input.root, cwd };
+          confinementMeta = {
+            root: input.root,
+            cwd,
+            ...(extraWritableRoots === undefined ? {} : { extraWritableRoots }),
+          };
           if (effectiveSubmitted !== undefined) {
             effectiveSubmitted = applyConfinementToLaunch({
               cli: profile.cli,
@@ -2332,10 +2345,17 @@ export function upPlan(input: UpInput): Step[] {
               session,
               seat: seat.name,
               writeFiles: false,
+              ...(extraWritableRoots === undefined ? {} : { extraWritableRoots }),
             }).command;
           }
         }
       }
+      const launchNoteWithBriefs = [launchNote === '' ? undefined : launchNote, leadBriefsNote]
+        .filter((part): part is string => part !== undefined)
+        .join('; ');
+      const noticeWithBriefs = [said, leadBriefsNote]
+        .filter((part): part is string => part !== undefined)
+        .join('; ') || undefined;
       // Generic Claude Code hook scope: a Claude seat whose cwd is outside the project does not
       // load <project>/.claude/settings.local.json automatically, and Claude only loads the last
       // --settings flag. Symlink <seat-cwd>/.claude/settings.json -> <project>/.claude/settings.local.json
@@ -2365,7 +2385,7 @@ export function upPlan(input: UpInput): Step[] {
       const claudeLinkNote = claudeSettingsLink === undefined
         ? undefined
         : `symlink ${claudeSettingsLink.linkPath} -> ${claudeSettingsLink.targetPath}`;
-      const fullLaunchNote = [launchNote, claudeLinkNote]
+      const fullLaunchNote = [launchNoteWithBriefs, claudeLinkNote]
         .filter((part): part is string => part !== undefined && part !== '')
         .join('; ');
       if (carrierOn) {
@@ -2382,7 +2402,7 @@ export function upPlan(input: UpInput): Step[] {
         kind: 'run',
         argv: herdr(session, 'pane', 'run', pane, previewLine),
         note: fullLaunchNote,
-        do: { do: 'launch', seat: seat.name, label: seat.label, command: effectiveCommand, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(seatTemp === undefined ? {} : { seatTemp }), ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(confinementMeta === undefined ? {} : { confinement: confinementMeta }), ...(claudeSettingsLink === undefined ? {} : { claudeSettingsLink }), ...(desktopControl ? {} : { desktopControl: false as const }) },
+        do: { do: 'launch', seat: seat.name, label: seat.label, command: effectiveCommand, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(noticeWithBriefs ? { notice: noticeWithBriefs } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(seatTemp === undefined ? {} : { seatTemp }), ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(confinementMeta === undefined ? {} : { confinement: confinementMeta }), ...(claudeSettingsLink === undefined ? {} : { claudeSettingsLink }), ...(desktopControl ? {} : { desktopControl: false as const }) },
       });
     }
     const rules = profile.rulesMode;

@@ -2436,6 +2436,7 @@ export async function executePlan(
             session,
             seat: op.seat,
             writeFiles: true,
+            ...(op.confinement.extraWritableRoots === undefined ? {} : { extraWritableRoots: op.confinement.extraWritableRoots }),
           });
         }
         // Under the TalkyAI carrier, TalkyAI's own SessionStart hook owns the seat's hub
