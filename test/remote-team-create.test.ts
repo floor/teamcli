@@ -134,6 +134,29 @@ async function setupServer() {
 }
 
 describe('remote team create (init, add, up)', () => {
+  test.each([false, true])('remote --cli is refused locally without transport (json=%s)', async (json) => {
+    const dir = tempDir('remote-cli-refusal-');
+    const home = join(dir, 'home');
+    mkdirSync(home);
+    const root = makeTeam(dir, home, 'sample', ['main-agent'], 'sample');
+    const policy = writePolicySet(home, { level: 'entity', target: 'sample', name: 'alarm-sources', value: 'peer=sample@peer' }, { now: NOW });
+    if (!policy.ok) throw new Error(policy.why);
+    let calls = 0;
+    const io = testIo(root, { kind: 'seat', name: 'main-agent', pane: 'pane-main-agent', session: 'sample' });
+    const code = await runAdd([
+      'review-seat@target-team', ...(json ? ['--machine=peer', '--json'] : ['--machine', 'peer']),
+      '--cli', 'claude-code', '--model', 'deepseek-flash', '--dry-run',
+    ], io, {
+      ...realAddSources, home, now: () => NOW,
+      remoteRun() { calls++; return { ok: true, code: 0, stdout: 'unexpected transport', stderr: '' }; },
+    });
+    expect(code).toBe(2);
+    const message = '--cli is not supported with --machine; use --like, --preset or --recipe for a remote add';
+    if (json) expect(JSON.parse(io.out).error).toMatchObject({ id: 'add.invocation', message });
+    else expect(io.err).toContain(message);
+    expect(calls).toBe(0);
+  });
+
   test('server remote-main team-init, team-add and team-up admit entity main only, create real team in entity+project, and refuse --for, owner flags and unadmitted callers', async () => {
     const srv = await setupServer();
     const added: Array<{ argv: string[]; cwd: string }> = [];

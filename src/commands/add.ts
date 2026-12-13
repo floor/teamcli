@@ -326,6 +326,11 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       refuse(out, wantsJson, 'add', { id: 'add.invocation', message: rargs.error ?? 'remote add needs <seat>@<team> --machine <node>', repair: null, usage: USAGE });
       return 2;
     }
+    if (rargs.values.cli !== undefined) {
+      // This remote refusal returns before the local JSON record collector is flushed.
+      refuse(cleanedIo(io), wantsJson, 'add', { id: 'add.invocation', message: '--cli is not supported with --machine; use --like, --preset or --recipe for a remote add', repair: null });
+      return 2;
+    }
     const spec = rargs.rest[0]!;
     const parsed = spec.includes('@') ? parseSpec(spec) : null;
     if (parsed !== null && ('error' in parsed || parsed.kind !== 'at' || parsed.target === '')) {
@@ -365,7 +370,6 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       '--seat', seatName,
       ...(rargs.values.preset === undefined ? [] : ['--preset', rargs.values.preset]),
       ...(rargs.values.recipe === undefined ? [] : ['--recipe', rargs.values.recipe]),
-      ...(rargs.values.cli === undefined ? [] : ['--cli', rargs.values.cli]),
       ...(rargs.values.vendor === undefined ? [] : ['--vendor', rargs.values.vendor]),
       ...(rargs.values.model === undefined ? [] : ['--model', rargs.values.model]),
       ...(rargs.values.version === undefined ? [] : ['--version', rargs.values.version]),
