@@ -77,6 +77,7 @@ export const EVENT_KINDS = [
   'seat.blocked',
   'seat.at-prompt',
   'seat.prompt-escalated',
+  'seat.dialog-blocked',
   'seat.unblocked',
   'seat.unreachable',
   'seat.done',
@@ -148,6 +149,7 @@ const OWNER_PROMPT_SET: ReadonlySet<string> = new Set<string>(OWNER_PROMPT_KINDS
 export const DEFAULT_PRIVILEGED_KINDS: readonly EventKind[] = [
   'seat.at-prompt',
   'seat.prompt-escalated',
+  'seat.dialog-blocked',
   'team.grant-issued',
   'team.grant-revoked',
   'team.grant-expired',

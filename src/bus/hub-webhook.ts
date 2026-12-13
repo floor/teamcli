@@ -1,3 +1,4 @@
+import { dialogPayloadAllowed } from './dialog-payload.ts';
 // Durable, explicitly allowlisted governance-event delivery. The signed bus log is the replay
 // source; an observed pending event also keeps its own copy until its delivery is settled.
 import { createHash, randomUUID } from 'node:crypto';
@@ -38,13 +39,7 @@ export function hubPayloadAllowed(payload: Record<string, unknown>): boolean {
     if (payload[field] !== undefined && (typeof payload[field] !== 'string' || payload[field] === '')) return false;
   }
   if (dialog) {
-    return typeof payload.seat === 'string' && payload.seat !== '' && typeof payload.role === 'string'
-      && ['permission', 'folder-trust', 'owner-reserved', 'other'].includes(String(payload.dialog_class))
-      && ['project', 'vault', 'outside', 'unknown'].includes(String(payload.scope_match))
-      && (payload.target_path === null || typeof payload.target_path === 'string')
-      && typeof payload.question_summary === 'string' && payload.question_summary.length <= 2048
-      && typeof payload.blocked_since === 'string' && Number.isFinite(Date.parse(payload.blocked_since))
-      && Number.isSafeInteger(payload.attempt) && (payload.attempt as number) > 0;
+    return dialogPayloadAllowed(payload);
   }
   const opened = payload.kind === 'cycle.milestone-opened';
   return payload.previous === (opened ? 'build' : 'milestone') && payload.cycle === (opened ? 'milestone' : 'build')

@@ -77,6 +77,7 @@ export type SegmentIndexEntry = {
   kind: string;
   record_id: string;
   session: string;
+  attempt?: number;
   seat?: string;
   ts?: string;
   from?: string;
@@ -268,6 +269,10 @@ export function buildSegmentIndex(bytes: Buffer): { text: string; entries: Segme
       record_id: record['record_id'],
       session: record['session'],
     };
+    if (record['kind'] === 'seat.dialog-blocked') {
+      if (!Number.isSafeInteger(record['attempt']) || (record['attempt'] as number) < 1) return null;
+      entry.attempt = record['attempt'] as number;
+    }
     for (const field of ['seat', 'ts', 'from', 'to'] as const) {
       const value = record[field];
       if (typeof value === 'string') entry[field] = value;

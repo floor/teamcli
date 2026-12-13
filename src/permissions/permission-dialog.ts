@@ -77,13 +77,21 @@ function canonicalVaultRoot(
   }
 }
 
-export function permissionPolicy(input: { home: string; root: string; team: TeamFile; cwd: string | null; prompt: PermissionPrompt; now?: Date }): PermissionVerdict {
+export type PermissionDetails = { policy: PermissionVerdict; scope_match: 'project' | 'vault' | 'outside' | 'unknown'; target_path: string | null; ownerReserved: boolean };
+export function permissionPolicy(input: Parameters<typeof permissionPolicyDetails>[0]): PermissionVerdict {
+  return permissionPolicyDetails(input).policy;
+}
+
+/** Scope metadata comes from the same verified decision, never from parsing its reason text. */
+export function permissionPolicyDetails(input: { home: string; root: string; team: TeamFile; cwd: string | null; prompt: PermissionPrompt; now?: Date }): PermissionDetails {
   const { prompt, team, home, root, cwd } = input;
+  let targetPath: string | null = null;
+  const result = (policy: PermissionVerdict, scope: PermissionDetails['scope_match'] = 'unknown', ownerReserved = false): PermissionDetails => ({ policy, scope_match: scope, target_path: ownerReserved ? null : targetPath, ownerReserved });
   if (prompt.kind === 'login' || /\b(login|log in|sign in|account|credential|password|api[ -]?key|oauth|subscription)\b/i.test(prompt.question)) {
-    return { verdict: 'owner', reason: 'login, account, subscription and credential dialogs are always the owner’s; never answered here' };
+    return result({ verdict: 'owner', reason: 'login, account, subscription and credential dialogs are always the owner’s; never answered here' }, 'unknown', true);
   }
-  if (prompt.kind === 'trust') return { verdict: 'trust', reason: 'existing folder-trust rule and team answer <seat> trust apply' };
-  const no = (reason: string): PermissionVerdict => ({ verdict: 'refuse', reason });
+  if (prompt.kind === 'trust') return result({ verdict: 'trust', reason: 'existing folder-trust rule and team answer <seat> trust apply' });
+  const no = (reason: string, scope: PermissionDetails['scope_match'] = 'unknown', ownerReserved = false): PermissionDetails => result({ verdict: 'refuse', reason }, scope, ownerReserved);
   if (!prompt.complete || !prompt.target || !cwd || !isAbsolute(cwd)) return no('the complete action and its scope cannot be verified');
   if (!team.entity) return no('the target has no verifiable entity');
   try {
@@ -95,7 +103,8 @@ export function permissionPolicy(input: { home: string; root: string; team: Team
     const chain = loadAndResolvePolicyChain({ home, entity: team.entity, projectId, teamRoot: root, team }, { now: input.now ?? new Date() });
     if (!chain.ok || chain.policies['leads.authority']?.value === 'owner-asks') return no('the policy chain does not admit the lead');
     const target = canonicalTarget(prompt.target.startsWith('~/') ? resolve(home, prompt.target.slice(2)) : resolve(cwd, prompt.target));
-    if (/(?:^|[/\\])(?:\.env(?:\.[^/\\]+)?|\.ssh|\.aws|credentials?|secrets?)(?:[/\\]|$)/i.test(target.path)) return no('credential material is reserved');
+    if (/(?:^|[/\\])(?:\.env(?:\.[^/\\]+)?|\.ssh|\.aws|credentials?|secrets?)(?:[/\\]|$)/i.test(target.path)) return no('credential material is reserved', 'unknown', true);
+    targetPath = target.path;
     const contains = (base: string): boolean => isInsideBase(base, target.path, target.isDir);
     const declared = entityProjectsRoot(home, team.entity);
     if (!declared.ok) return no('the entity roots cannot be verified');
@@ -105,30 +114,30 @@ export function permissionPolicy(input: { home: string; root: string; team: Team
     const scopes = placedGrantRoots(home, team.entity);
     if (scopes.length > 0) {
       if (scopes.some(contains)) {
-        return { verdict: 'lead', reason: 'one-time permission inside the declared entity roots; entity main answers (placed lead or coordinator may answer)' };
+        return result({ verdict: 'lead', reason: 'one-time permission inside the declared entity roots; entity main answers (placed lead or coordinator may answer)' }, 'project');
       }
       if (vaultRoot !== null && contains(vaultRoot)) {
-        return { verdict: 'lead', reason: 'one-time permission inside resolved vault-root; entity main answers (placed lead or coordinator may answer)' };
+        return result({ verdict: 'lead', reason: 'one-time permission inside resolved vault-root; entity main answers (placed lead or coordinator may answer)' }, 'vault');
       }
       if (scopes.some((scope) => isInsideBase(scope, canonicalRoot, true)) && worktrees.some(contains)) {
-        return { verdict: 'lead', reason: 'one-time permission inside team worktree; entity main answers (placed lead or coordinator may answer)' };
+        return result({ verdict: 'lead', reason: 'one-time permission inside team worktree; entity main answers (placed lead or coordinator may answer)' }, 'project');
       }
-      return no('the action is outside the declared entity roots');
+      return no('the action is outside the declared entity roots', 'outside');
     }
     if (declared.root !== null || !noDeclaredProjectScopes(home)) return no('the entity roots cannot be verified');
     if (vaultRoot !== null && contains(vaultRoot)) {
-      return { verdict: 'lead', reason: 'one-time permission inside resolved vault-root; entity main answers (placed lead or coordinator may answer)' };
+      return result({ verdict: 'lead', reason: 'one-time permission inside resolved vault-root; entity main answers (placed lead or coordinator may answer)' }, 'vault');
     }
     if (worktrees.some(contains)) {
-      return { verdict: 'lead', reason: 'one-time permission inside team worktree; entity main answers (placed lead or coordinator may answer)' };
+      return result({ verdict: 'lead', reason: 'one-time permission inside team worktree; entity main answers (placed lead or coordinator may answer)' }, 'project');
     }
     for (const record of Object.values(records)) {
       if (record.entity !== team.entity) continue;
       const loaded = readTeamConfig(record.root, { home });
       if (!loaded.ok || loaded.team.entity !== team.entity) continue;
       const base = realpathSync(loaded.root);
-      if (contains(base)) return { verdict: 'lead', reason: 'one-time file permission inside the entity; entity main answers (placed lead or coordinator may answer)' };
+      if (contains(base)) return result({ verdict: 'lead', reason: 'one-time file permission inside the entity; entity main answers (placed lead or coordinator may answer)' }, 'project');
     }
   } catch { return no('the entity or filesystem scope could not be verified'); }
-  return no('the action is outside the entity');
+  return no('the action is outside the entity', 'outside');
 }
