@@ -1,4 +1,5 @@
 import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
+import type { SendHost } from './send.ts';
 import { grokLaunchFrame, linuxGrokProcesses, proveGrokProcess } from '../launch/linux-grok.ts';
 import { proveCodexFolder } from '../launch/codex-folder.ts';
 import { freshFolderTrustChoice } from '../launch/fresh-folder-trust.ts';
@@ -204,6 +205,8 @@ export type RestartSources = RemoveSources & {
   codexThreads?: (endpoint: string) => Promise<CodexLoadedThreadsRead>;
   /** The automatic order pass after a ready restart. Absent: the real one. */
   autoOrder?: typeof maybeAutoOrder;
+  /** Injected send host for general seat brief delivery walks in tests. */
+  briefSendHost?: SendHost;
 };
 
 function aim(session: string): string | undefined {
@@ -2253,7 +2256,19 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       onlyAttributed: true,
       ...(handoverSentence === undefined ? {} : { handover: handoverSentence }),
     });
-    await walkBriefDeliveries(briefs, { dir, home });
+    const briefWalkOpts = {
+      dir,
+      home,
+      ...(sources.briefSendHost === undefined ? {} : { sendHost: sources.briefSendHost }),
+    };
+    // Walk any peer seats now; defer the restarted seat's own brief walk until after executePlan
+    // brings the relaunched CLI to ready, so the stopped shell pane does not fail with "no CLI".
+    const allWalks = briefs.walks ?? [];
+    const peerWalks = allWalks.filter((walk) => walk.seat !== planSeat.name);
+    const targetWalks = allWalks.filter((walk) => walk.seat === planSeat.name);
+    if (peerWalks.length > 0) {
+      await walkBriefDeliveries({ deliveries: briefs.deliveries, walks: peerWalks }, briefWalkOpts);
+    }
     const briefLine = (said: string): void => {
       if (json) notes.push(said);
       else out.stderr(`team ${input.command}: ${plainText(said)}\n`);
@@ -2536,6 +2551,15 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const record = nativePushBindingFor(launching.cli) === 'conversation'
       ? recordedSeatSession(lookedUp)
       : recordedSeatRecord(lookedUp);
+    const pendingTargetWalks = targetWalks.filter((walk) => briefs.deliveries.some((d) => d.ok && d.seat === walk.seat));
+    if (pendingTargetWalks.length > 0) {
+      const targetReport = { deliveries: briefs.deliveries, walks: pendingTargetWalks };
+      await walkBriefDeliveries(targetReport, briefWalkOpts);
+      for (const delivery of targetReport.deliveries) {
+        if (delivery.seat !== planSeat.name || delivery.ok) continue;
+        briefLine(`${delivery.seat}: the general seat brief was not delivered (${delivery.reason})`);
+      }
+    }
     for (const note of await armManagedRestore({
       root, dir, session, team, only: new Set([name]),
       sources: { home, launch: sources.upLaunch, codexThreads: sources.codexThreads },
