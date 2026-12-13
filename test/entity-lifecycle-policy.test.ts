@@ -9,6 +9,8 @@ import { realSources as realDownSources, runDown } from '../src/commands/down.ts
 import { runPolicy } from '../src/commands/policy.ts';
 import { realSources as realRemoveSources, runRemove } from '../src/commands/remove.ts';
 import { realSources as realRestartSources, runRestart } from '../src/commands/restart.ts';
+import { readTeamConfig } from '../src/file/team-config.ts';
+import { entityLifecyclePolicyOf } from '../src/policy/lifecycle.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { emptySession, updateState } from '../src/state.ts';
@@ -301,17 +303,60 @@ describe('entity lifecycle policy defaults and narrow overrides', () => {
     expect(grantAsked).toBe(0);
   });
 
-  test('changing any of the four keys is owner-only (coordinator is refused)', async () => {
+  test('changing or unsetting any of the four keys is owner-only even with dev mode on (env and signed policy)', async () => {
     const w = makeWorld();
-    for (const [key, val] of [
-      ['coordinator-lead-management', 'off'],
-      ['seat-self-restart', 'off'],
-      ['lead-orchestrator-edit', 'owner-only'],
+    // Pre-populate restrictive values so we can verify both set and unset leave them unchanged.
+    setEntityPolicy(w.home, 'coordinator-lead-management', 'off');
+    setEntityPolicy(w.home, 'seat-self-restart', 'off');
+    setEntityPolicy(w.home, 'lead-orchestrator-edit', 'owner-only');
+    setEntityPolicy(w.home, 'down-grant-required', 'when-declared');
+
+    const keys = [
+      ['coordinator-lead-management', 'on'],
+      ['seat-self-restart', 'on'],
+      ['lead-orchestrator-edit', 'owner-or-coordinator'],
       ['down-grant-required', 'off'],
+    ] as const;
+
+    // 1. Env fallback: TEAMCLI_DEV_MODE=1 for placed coordinator and placed lead.
+    for (const [cwd, caller] of [
+      [w.headRoot, w.coordCaller],
+      [w.subRoot, w.leadCaller],
     ] as const) {
-      const io = testIo(w.headRoot, w.coordCaller);
-      const code = await runPolicy(['set', 'entity', key, val, '--entity', 'acme'], io, { home: w.home, now: () => NOW });
-      expect(code, `${key}: ${io.out}\n${io.err}`).toBe(1);
+      for (const [key, val] of keys) {
+        const setIo = testIo(cwd, caller);
+        setIo.env = { ...setIo.env, TEAMCLI_DEV_MODE: '1' };
+        expect(await runPolicy(['set', 'entity', key, val, '--entity', 'acme'], setIo, { home: w.home, now: () => NOW })).toBe(1);
+
+        const unsetIo = testIo(cwd, caller);
+        unsetIo.env = { ...unsetIo.env, TEAMCLI_DEV_MODE: '1' };
+        expect(await runPolicy(['unset', 'entity', key, '--entity', 'acme'], unsetIo, { home: w.home, now: () => NOW })).toBe(1);
+      }
     }
+
+    // 2. Signed entity dev-mode=on policy for placed coordinator and placed lead.
+    setEntityPolicy(w.home, 'dev-mode', 'on');
+    for (const [cwd, caller] of [
+      [w.headRoot, w.coordCaller],
+      [w.subRoot, w.leadCaller],
+    ] as const) {
+      for (const [key, val] of keys) {
+        const setIo = testIo(cwd, caller);
+        expect(await runPolicy(['set', 'entity', key, val, '--entity', 'acme'], setIo, { home: w.home, now: () => NOW })).toBe(1);
+
+        const unsetIo = testIo(cwd, caller);
+        expect(await runPolicy(['unset', 'entity', key, '--entity', 'acme'], unsetIo, { home: w.home, now: () => NOW })).toBe(1);
+      }
+    }
+
+    // Effective policy remains unchanged (all restrictive values intact).
+    const loaded = readTeamConfig(w.subRoot, { home: w.home });
+    if (!loaded.ok) throw new Error('load failed');
+    expect(entityLifecyclePolicyOf(w.home, w.subRoot, NOW, loaded.team)).toEqual({
+      coordinatorLeadManagement: 'off',
+      seatSelfRestart: 'off',
+      leadOrchestratorEdit: 'owner-only',
+      downGrantRequired: 'when-declared',
+    });
   });
 });

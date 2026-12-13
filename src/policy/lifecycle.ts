@@ -13,6 +13,19 @@ export type EntityLifecyclePolicy = {
   downGrantRequired: DownGrantRequiredValue;
 };
 
+export const ENTITY_LIFECYCLE_POLICY_KEYS: ReadonlySet<string> = new Set([
+  'coordinator-lead-management',
+  'seat-self-restart',
+  'lead-orchestrator-edit',
+  'down-grant-required',
+]);
+
+/** Whether `name` is one of the four owner-only entity lifecycle policy keys that never accept any
+ *  non-owner lift (including development mode) on set or unset. */
+export function isEntityLifecyclePolicyKey(name: string): boolean {
+  return ENTITY_LIFECYCLE_POLICY_KEYS.has(name.trim());
+}
+
 export const ENTITY_LIFECYCLE_DEFAULTS: Readonly<EntityLifecyclePolicy> = {
   coordinatorLeadManagement: 'on',
   seatSelfRestart: 'on',
