@@ -14,6 +14,8 @@ import { readArgs } from '../args.ts';
 import { callerOf, describeCaller } from '../caller.ts';
 import { withoutFileOffer } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
+import { teamCyclePhase } from '../policy/cycle.ts';
+import { refuseCycleBuild } from '../policy/cycle-gate.ts';
 import { placedCallerTeam } from '../registry/binding.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import type { Command, Io } from '../io.ts';
@@ -176,6 +178,21 @@ export async function runWait(argv: string[], io: Io, sources: WaitSources = rea
     const [, number, head] = args.rest;
     if (args.rest.length !== 3 || number === undefined || head === undefined || !/^[1-9][0-9]{0,8}$/.test(number) || !COMMIT_SHA.test(head)
       || args.values.repo !== undefined || args.values.run !== undefined) return usage(io, 'use team wait ci-lane <pr> <full-head-sha>');
+    const placed = placedCallerTeam(sources.home, io);
+    const loaded = readTeamConfig(placed === null ? io.cwd : placed.root, { home: sources.home });
+    if (loaded.ok && teamCyclePhase(sources.home, loaded.root, sources.now(), loaded.team) === 'build') {
+      return refuseCycleBuild({
+        io,
+        json: false,
+        command: 'wait ci-lane',
+        id: 'wait.cycle-blocked',
+        project: loaded.team.project,
+        target: `pr #${number}`,
+        caller: describeCaller(callerOf(io)),
+        dir: dirname(loaded.path),
+        now: sources.now(),
+      });
+    }
     const { ciLaneMergeGate } = await import('../ci/lane-runtime.ts');
     let why: string | null;
     try {

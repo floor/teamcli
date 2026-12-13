@@ -73,6 +73,8 @@ import { markAfterReading, tokenMark } from '../quota/out-of-tokens.ts';
 import { messageKeyOf } from '../store/keys.ts';
 import { seatCanWork, type CantWorkReason } from '../watch/seat-can-work.ts';
 import { briefTransportOf, MEMORY_TRANSPORT_UNSUPPORTED } from '../policy/brief-transport.ts';
+import { teamCyclePhase } from '../policy/cycle.ts';
+import { isCycleGatedRole, refuseCycleBuild } from '../policy/cycle-gate.ts';
 import { codexDaemonForSeat } from '../policy/codex-daemon.ts';
 import { contextLine, hasJsonFlag, jsonError, pluralCount, renderTable, writeJson, writeJsonError, type PlanStep } from '../output/index.ts';
 import { profileFor, type TypedWake } from '../profiles/index.ts';
@@ -2128,6 +2130,23 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   if (report.holdScope !== undefined && !report.holdScope.dry) {
     const problem = clearPreflightReports({ ...report.holdScope, home: host.home, seat: to.seat, at: host.now().toISOString() });
     if (problem !== null) io.stderr(`team send: held-send reporting: ${problem}\n`);
+  }
+  const recipientRole = registeredTarget?.signing.role ?? declared?.role;
+  const isOwnerTerminal = caller.kind === 'owner' && host.remoteMain === undefined && host.daemon === undefined && host.watch === undefined;
+  const isLifecycleNotice = (host.daemon !== undefined && host.daemon.reminder !== 'ci-lane') || host.watch !== undefined;
+  if (isCycleGatedRole(recipientRole) && !isOwnerTerminal && !isLifecycleNotice
+    && teamCyclePhase(host.home, to.root, host.now(), receiving.ok ? receiving.team : null) === 'build') {
+    return refuseCycleBuild({
+      io,
+      json: report.json,
+      command: 'send',
+      id: 'send.cycle-blocked',
+      project: to.project,
+      target: brief !== undefined ? `brief -> ${to.seat}` : to.seat,
+      caller: who,
+      dir: to.dir,
+      now: host.now(),
+    });
   }
   // A seat that cannot take work is not refused here. The body has not been read yet, and
   // the message has to stay in the recipient's inbox: the walk's gate, once the record

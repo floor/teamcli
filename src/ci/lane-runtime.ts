@@ -10,6 +10,8 @@ import { readTeamConfig } from '../file/team-config.ts';
 import { agentListAsync } from '../herdr.ts';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from '../host/guarded-fs.ts';
 import { acquireLockAt } from '../launch/seat-lock.ts';
+import { teamCyclePhase } from '../policy/cycle.ts';
+import { logCycleRefusal } from '../policy/cycle-gate.ts';
 import { readNoFollow } from '../send/history.ts';
 import { readState, writeAtomic } from '../state.ts';
 import type { CiGitHub, GitHubRun } from './github-read.ts';
@@ -273,6 +275,16 @@ export async function ciLaneBeat(input: {
     if (state === null || (state.polled !== undefined && now - state.polled < CI_WAIT_INTERVAL_MS)) return;
     state.polled = now;
     const save = () => writeAtomic(statePath, JSON.stringify(state));
+    if (teamCyclePhase(input.home, root, input.now, team) === 'build') {
+      if (state.cycleBuildLogged !== true) {
+        state.cycleBuildLogged = true;
+        input.log(`ci lane: team ${team.project} is in cycle=build; skipping automatic reviewer asks`);
+        logCycleRefusal(dirname(loaded.path), 'ci-lane', 'reviewer-asks', 'daemon', input.now);
+      }
+      save();
+      return;
+    }
+    if (state.cycleBuildLogged === true) delete state.cycleBuildLogged;
     save();
     const session = team.session;
     const stored = readState(dirname(loaded.path));

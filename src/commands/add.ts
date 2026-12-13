@@ -6,6 +6,8 @@ import { syncChildTimeout } from '../child.ts';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import { leadsAuthorityOf } from '../leads-authority.ts';
 import { entityLifecyclePolicyOf } from '../policy/lifecycle.ts';
+import { teamCyclePhase } from '../policy/cycle.ts';
+import { isCycleGatedRole, refuseCycleBuild } from '../policy/cycle-gate.ts';
 import { reportAgentPresent, reportRestoreHandoff } from '../herdr.ts';
 import { linuxGrokProcesses } from '../launch/linux-grok.ts';
 import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
@@ -973,6 +975,20 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     // exit: add.worktree-missing
     // exit: add.worktree-failed
     return 1;
+  }
+  if (built.temporary && isCycleGatedRole(built.seat.role)
+    && teamCyclePhase(sources.home, root, sources.now(), team) === 'build') {
+    return refuseCycleBuild({
+      io,
+      json,
+      command: 'add',
+      id: 'add.cycle-blocked',
+      project: team.project,
+      target: `--temporary ${built.name} (${built.seat.role})`,
+      caller: describeCaller(caller),
+      dir,
+      now: sources.now(),
+    });
   }
   // The pane is the seat only while the process team launched is still in it. A recorded seat
   // whose pane runs no CLI is not "already running": its own pane is launched in again, and

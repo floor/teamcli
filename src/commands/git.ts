@@ -6,13 +6,17 @@
 // platform's own (src/secrets/store.ts); the identity names the token's entry, never the token.
 import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { join, sep } from 'node:path';
-import { userInfo } from 'node:os';
+import { dirname, join, sep } from 'node:path';
+import { homedir, userInfo } from 'node:os';
+import { callerOf, describeCaller } from '../caller.ts';
 import type { Command, Io } from '../io.ts';
 import { runtimeDir } from '../daemon/paths.ts';
 import { loadTeamFile } from '../file/load.ts';
+import { readTeamConfig } from '../file/team-config.ts';
 import { readGitHubAppConfig } from '../github-app/config.ts';
 import { readSeatHostsToken } from '../github-app/hosts.ts';
+import { teamCyclePhase } from '../policy/cycle.ts';
+import { refuseCycleBuild } from '../policy/cycle-gate.ts';
 import { systemSecretStore, type SecretStore } from '../secrets/store.ts';
 import { parseYaml, toValue } from '../yaml.ts';
 import { hostedCommit } from '../host/request-scope.ts';
@@ -226,6 +230,25 @@ export async function runGitHub(tool: 'git' | 'gh', argv: string[], io: Io, sour
     io.stderr(`team ${tool}: refused: ${refused}\n`);
     // exit: git.refused
     return 1;
+  }
+  if (tool === 'gh' && argv[0] === 'pr' && (argv[1] === 'create' || argv[1] === 'review')) {
+    const resolvedHome = home || homedir();
+    const teamCfg = readTeamConfig(io.cwd, { home: resolvedHome });
+    if (teamCfg.ok && teamCyclePhase(resolvedHome, teamCfg.root, new Date(), teamCfg.team) === 'build') {
+      const caller = callerOf(io, teamCfg.team.session);
+      if (caller.kind !== 'owner') {
+        return refuseCycleBuild({
+          io,
+          json: false,
+          command: 'gh',
+          id: 'gh.cycle-blocked',
+          project: teamCfg.team.project,
+          target: `pr ${argv[1]}`,
+          caller: describeCaller(caller),
+          dir: dirname(teamCfg.path),
+        });
+      }
+    }
   }
   const entity = entityOf(home, io.cwd);
   if (entity === null) {
