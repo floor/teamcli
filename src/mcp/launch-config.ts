@@ -849,6 +849,12 @@ export function planChannelPair(input: ChannelPairScope, privateFolder = true): 
   const mcp = channelDocument(join(input.cwd, '.mcp.json'));
   const servers = mcp.value.mcpServers === undefined ? {} : mcp.value.mcpServers;
   if (!object(servers)) throw new ConfigRefusal('the channel project config has invalid mcpServers');
+  if (privateFolder && mcp.before !== undefined) {
+    const extraTop = Object.keys(mcp.value).filter((k) => k !== 'mcpServers');
+    if (extraTop.length > 0) throw new ConfigRefusal('the private seat channel config may only hold mcpServers');
+    const extraServers = Object.keys(servers).filter((k) => k !== CHANNEL_SERVER);
+    if (extraServers.length > 0) throw new ConfigRefusal('the private seat channel config may only declare the team-inbox server');
+  }
   const carrierOn = isTalkyCarrierEnabled({ home: input.home, root: input.root, ...(input.env === undefined ? {} : { env: input.env }) });
   const ownerOf = (session: string) => JSON.stringify({ v: 1, team: teamIdOf(input.root), seat: input.seat, session });
   const owner = ownerOf(input.session);
@@ -882,6 +888,14 @@ export function planChannelPair(input: ChannelPairScope, privateFolder = true): 
     } };
   const approval = channelDocument(join(approvalDir, 'settings.local.json'));
   approveChannel(approval.value); // Validate rejection switches and both approval lists first.
+  if (privateFolder && approval.before !== undefined) {
+    const extraSettings = Object.keys(approval.value).filter((k) => k !== 'enabledMcpjsonServers');
+    if (extraSettings.length > 0) throw new ConfigRefusal('the private seat local settings may only hold enabledMcpjsonServers');
+    const enabled = Array.isArray(approval.value.enabledMcpjsonServers) ? approval.value.enabledMcpjsonServers : [];
+    if (enabled.some((name) => name !== CHANNEL_SERVER)) {
+      throw new ConfigRefusal('the private seat local settings may only approve the team-inbox server');
+    }
+  }
   return { cwd: input.cwd, ...(input.home === undefined ? {} : { home: input.home }), privateFolder, folder, approvalFolder, documents: [
     { doc: mcp, text: setJsonValue(mcp.before ?? '{}\n', ['mcpServers', CHANNEL_SERVER], JSON.stringify(entry)) },
     { doc: approval, text: addJsonName(approval.before ?? '{}\n', 'enabledMcpjsonServers', CHANNEL_SERVER) },
@@ -1034,7 +1048,7 @@ export function prepareChannelConfig(
       }
       return publishChannelPair(planChannelPair(scope, false), stillCurrent);
     }
-    const gate = verifyLobby(home, { lobby, create: false, projectRoot: loaded.root, lite: liteProject, ...(input.env === undefined ? {} : { env: input.env }) });
+    const gate = verifyLobby(home, { lobby, create: false, projectRoot: loaded.root, lite: liteProject, seatFolders: loaded.team.seats.map((s) => s.name), ...(input.env === undefined ? {} : { env: input.env }) });
     if (!gate.ok || !('path' in gate)) throw new ConfigRefusal('the registered channel lobby is unsafe or missing');
     const lobbySeen = channelDirectory(lobby);
     const claimMatches = () => {

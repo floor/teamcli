@@ -195,6 +195,10 @@ trust_answer:
 startup_reads:
   - AGENTS.md
   - GEMINI.md
+  - .agents/
+  - .agent/
+  - _agents/
+  - _agent/
 models:
   option:
     - --model

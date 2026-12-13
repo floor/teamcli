@@ -129,8 +129,10 @@ startup_reads:
   - CLAUDE.md
   - CLAUDE.local.md
   - AGENTS.md
+  - .agents/skills/
   - .cursorrules
   - .cursor/rules/
+  - .cursor/skills/
 # The team inbox registers in the seat's own `.cursor/mcp.json`: cursor-agent has no `mcp
 # add` (2026.10.14 `mcp --help` lists login, list, list-tools, enable, disable), so team
 # merges the server into that file. Measured on 2026.10.14-0f9edde in a scratch folder: with

@@ -1535,6 +1535,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       create: false, getuid: sources.getuid, fs: sources.fs,
       reads: intoLobby ? startupReads : [], lobby,
       projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team: prepared.team }), env: io.env,
+      seatFolders: [...new Set([...prepared.team.seats.map((s) => s.name), built.name])],
     });
     if (!gate.ok) return refuseLobby(io, json, built.name, gate.text, dry);
     if ('path' in gate) {
@@ -1674,7 +1675,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       if (line?.level === 'note') records.detail(`  note ${built.name}: ${line.why}`);
     }
     if (intoLobby) {
-      const gate = verifyLobby(sources.home, { create: true, getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby, projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team: prepared.team }), env: io.env });
+      const gate = verifyLobby(sources.home, { create: true, getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby, projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team: prepared.team }), env: io.env, seatFolders: [...new Set([...prepared.team.seats.map((s) => s.name), built.name])] });
       if (!gate.ok) return refuseLobby(io, json, built.name, gate.text, false);
       if ('path' in gate) {
         verifiedLobby = gate.path;
@@ -1901,7 +1902,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       // it allowed still the file it read. The declared files travel with it, so the recheck
       // walks the same closed tree the gate did.
       confirmLobby() {
-        return lobbySeen ? recheckLobby(sources.home, lobbySeen, { getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby, projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team: prepared.team }), env: io.env }) : null;
+        return lobbySeen ? recheckLobby(sources.home, lobbySeen, { getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby, projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team: prepared.team }), env: io.env, seatFolders: [...new Set([...prepared.team.seats.map((s) => s.name), built.name])] }) : null;
       },
     });
     // The roster line this launch needs before its CLI starts when it starts from the registry's

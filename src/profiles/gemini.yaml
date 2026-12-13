@@ -59,7 +59,9 @@ question_answer:
 # `.gemini/settings.json` from the working directory at start.
 startup_reads:
   - GEMINI.md
+  - .agents/skills/
   - .gemini/settings.json
+  - .gemini/skills/
 # The team inbox registers through Gemini's own project-scope add. Measured in a scratch
 # folder on 0.64.0: `gemini mcp add -s project team-inbox <command> -- <entry> mcp serve
 # --seat helper --session acme` exited 0, printed

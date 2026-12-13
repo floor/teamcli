@@ -234,11 +234,14 @@ export type Finding = {
   text: string;
   /** A failed process-side version probe, not proof that the terminal host cannot launch it. */
   cliVersionUnavailable?: { binary: string; seats: string[] };
+  /** A shared-lobby finding outside this team's scoped tree (another team's seat subfolder):
+   *  reported by `team doctor`, never blocking this team's own launch, add, or restart. */
+  nonBlocking?: true;
 };
 
 // A missing or stale watch is not a reason for `up` to refuse: `up` starts the watch itself.
 export function blocksLaunch(finding: Finding): boolean {
-  if (finding.level !== 'miss') return false;
+  if (finding.level !== 'miss' || finding.nonBlocking === true) return false;
   // A watch with no pane is `up`'s to repair: refusing the launch would make the repair impossible.
   return !finding.text.startsWith('no watch has run')
     && !finding.text.startsWith("the watch's heartbeat")
@@ -1001,9 +1004,27 @@ export function doctorFindings(
   // The same walk `up` and `add` use before a launch into the lobby: a path a shipped CLI
   // reads at start is a miss. A file a CLI only writes is named afterwards, so an owner
   // still sees whose lock is sitting in the folder.
-  const gate = verifyLobby(sources.home, { create: false, getuid: sources.getuid, reads: shippedStartupReads(), lobby, projectRoot: root, lite: isLite({ home: sources.home, root, team, env: sources.env }), env: sources.env });
+  const gateOpts = {
+    create: false as const,
+    getuid: sources.getuid,
+    reads: shippedStartupReads(),
+    lobby,
+    projectRoot: root,
+    lite: isLite({ home: sources.home, root, team, env: sources.env }),
+    env: sources.env,
+  };
+  const gate = verifyLobby(sources.home, gateOpts);
   if (!gate.ok) {
-    findings.push({ level: 'miss', text: gate.text });
+    const scoped = verifyLobby(sources.home, {
+      ...gateOpts,
+      seatFolders: team.seats.map((seat) => seat.name),
+    });
+    if (scoped.ok) {
+      findings.push({ level: 'miss', text: gate.text, nonBlocking: true });
+    } else {
+      findings.push({ level: 'miss', text: gate.text });
+      if (scoped.text !== gate.text) findings.push({ level: 'miss', text: scoped.text });
+    }
   } else if ('missing' in gate) {
     findings.push({ level: 'ok', text: `the lobby ${lobby}: will be created at the first launch` });
   } else {

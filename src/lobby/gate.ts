@@ -1,9 +1,13 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isBriefEpoch } from '../launch/brief-id.ts';
+import { seatRunner } from '../launch/seat-program.ts';
 import { isLite } from '../lite.ts';
+import { assertNoDuplicateJsonKeys } from '../mcp/json-text.ts';
+import { shippedStartupReads } from '../profiles/profile.ts';
 
 /** The machine-global lobby path for a given user home: `<home>/.config/team/lobby`. This is the
  *  lobby a team that sets neither `entity` nor `lobby` uses, the shape every team used before
@@ -192,6 +196,10 @@ export interface VerifyLobbyOptions {
   env?: Record<string, string | undefined>;
   /** Optional project root to pin the allowed `<project>/.claude/settings.local.json` symlink target. */
   projectRoot?: string;
+  /** When set, top-level directory recursion in a shared lobby is scoped to these seat subfolder
+   *  names (plus any top-level startup-read directories). Top-level entries (symlinks, ownership,
+   *  startup-read files) and the lobby root chain are always verified. Omitted keeps the full walk. */
+  seatFolders?: readonly string[];
 }
 
 function isOwnClaudeSettingsSymlink(
@@ -236,6 +244,121 @@ function isOwnClaudeSettingsSymlink(
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readOwnedRegularJson(path: string, myUid: number, fs: FsReader): Record<string, unknown> | null {
+  try {
+    const st = fs.lstat(path);
+    if (st.isSymbolicLink() || !st.isFile() || st.uid !== myUid) return null;
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const fst = fstatSync(fd);
+      if (!fst.isFile() || fst.uid !== myUid || fst.nlink !== 1 || fst.size > 64 * 1024) return null;
+      const raw = readFileSync(fd, 'utf8');
+      assertNoDuplicateJsonKeys(raw);
+      const parsed: unknown = JSON.parse(raw);
+      return isPlainObject(parsed) ? parsed : null;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** Admits ONLY a TeamCLI-generated per-seat channel pair (`lobby/<seat>/.mcp.json` paired with
+ *  `lobby/<seat>/.claude/settings.local.json`) for the seat being checked:
+ *  - strictly `<seat>/.mcp.json` (never root `.mcp.json`, never deeper, never a symlink);
+ *  - when `scopedSeats` is set, `<seat>` must belong to the launched team and its channel scope
+ *    must match `options.projectRoot`;
+ *  - `.mcp.json` holds ONLY `mcpServers['team-inbox']` invoking TeamCLI's own runner for `<seat>`;
+ *  - `.claude/settings.local.json` holds ONLY `enabledMcpjsonServers: ['team-inbox']`. */
+function isOwnGeneratedChannelPair(
+  lobby: string,
+  childRel: string,
+  full: string,
+  myUid: number,
+  home: string,
+  fs: FsReader,
+  scopedSeats: ReadonlySet<string> | null,
+  foldName: (segment: string) => string,
+  options?: VerifyLobbyOptions,
+): boolean {
+  const parts = childRel.split('/');
+  if (parts.length !== 2 || parts[1] !== '.mcp.json') return false;
+  const seat = parts[0]!;
+  if (seat === '' || seat === '.' || seat === '..') return false;
+  if (scopedSeats !== null && !scopedSeats.has(foldName(seat))) return false;
+
+  const mcp = readOwnedRegularJson(full, myUid, fs);
+  if (mcp === null) return false;
+  const topKeys = Object.keys(mcp);
+  if (topKeys.length !== 1 || topKeys[0] !== 'mcpServers') return false;
+  const servers = mcp.mcpServers;
+  if (!isPlainObject(servers)) return false;
+  const serverKeys = Object.keys(servers);
+  if (serverKeys.length !== 1 || serverKeys[0] !== 'team-inbox') return false;
+
+  const entry = servers['team-inbox'];
+  if (!isPlainObject(entry) || Object.keys(entry).sort().join(',') !== 'args,command,env') return false;
+  const runner = seatRunner(home);
+  if (entry.command !== runner.command) return false;
+  if (!Array.isArray(entry.args) || entry.args.some((word) => typeof word !== 'string')) return false;
+  const args = entry.args as string[];
+  if ((args.length !== 7 && args.length !== 9)
+    || args[0] !== runner.entry
+    || args[1] !== 'mcp' || args[2] !== 'serve'
+    || args[3] !== '--seat' || args[4] !== seat
+    || args[5] !== '--session' || args[6] === ''
+    || (args.length === 9 && (args[7] !== '--epoch' || !isBriefEpoch(args[8])))) {
+    return false;
+  }
+
+  const env = entry.env;
+  if (!isPlainObject(env) || typeof env.TEAMCLI_CHANNEL_SCOPE !== 'string') return false;
+  const envKeys = Object.keys(env).sort().join(',');
+  const envAllowed = envKeys === 'TEAMCLI_CHANNEL_SCOPE'
+    || (envKeys === 'TALKYAI_CARRIER,TALKY_SEAT,TALKY_TOKEN_FILE,TEAMCLI_CHANNEL_SCOPE'
+      && env.TALKYAI_CARRIER === '1'
+      && typeof env.TALKY_SEAT === 'string' && env.TALKY_SEAT !== ''
+      && typeof env.TALKY_TOKEN_FILE === 'string' && env.TALKY_TOKEN_FILE !== '');
+  if (!envAllowed) return false;
+
+  let scope: unknown;
+  try {
+    assertNoDuplicateJsonKeys(env.TEAMCLI_CHANNEL_SCOPE);
+    scope = JSON.parse(env.TEAMCLI_CHANNEL_SCOPE);
+  } catch { return false; }
+  if (!isPlainObject(scope) || scope.v !== 1 || scope.seat !== seat || scope.session !== args[6]
+    || typeof scope.team !== 'string' || scope.team === '') {
+    return false;
+  }
+  if (options?.projectRoot !== undefined && scopedSeats !== null) {
+    let realProjectDir: string;
+    try { realProjectDir = fs.realpath(options.projectRoot); }
+    catch { realProjectDir = resolve(options.projectRoot); }
+    const expectedTeam = createHash('sha256').update(realProjectDir).digest('hex').slice(0, 12);
+    if (scope.team !== expectedTeam) return false;
+  }
+
+  const claudeDir = join(lobby, seat, '.claude');
+  try {
+    const dirStat = fs.lstat(claudeDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory() || dirStat.uid !== myUid) return false;
+  } catch {
+    return false;
+  }
+  const settings = readOwnedRegularJson(join(claudeDir, 'settings.local.json'), myUid, fs);
+  if (settings === null) return false;
+  const settingKeys = Object.keys(settings);
+  if (settingKeys.length !== 1 || settingKeys[0] !== 'enabledMcpjsonServers') return false;
+  const enabled = settings.enabledMcpjsonServers;
+  if (!Array.isArray(enabled) || enabled.length !== 1 || enabled[0] !== 'team-inbox') return false;
+  return true;
+}
+
 type CompCheck = { ok: true; stat: FsStats } | { ok: false; problem: string; text: string; words: string; component?: string };
 
 type TreeCheck = { ok: true; files: LobbyFileSeen[] } | { ok: false; problem: string; text: string; words: string };
@@ -276,6 +399,21 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
     text: `the lobby ${lobby}: ${rel} is read at start by ${cliList(clis)}`,
     words: `the lobby: ${rel} is read at start by ${cliList(clis)}`,
   });
+  const foldName = (segment: string): string => segment.normalize('NFC').toLowerCase();
+  const scopedSeats = options?.seatFolders === undefined
+    ? null
+    : new Set(
+        options.seatFolders
+          .filter((s) => s !== '' && s !== '.' && s !== '..' && !s.includes('/') && !s.includes('\\'))
+          .map(foldName),
+      );
+  const foldedReadPrefixes = scopedSeats === null
+    ? null
+    : new Set(
+        [...reads, ...shippedStartupReads()]
+          .map((r) => foldName(r.path.split('/')[0] ?? ''))
+          .filter((prefix) => prefix !== ''),
+      );
 
   const walk = (rel: string, checkReads: boolean): TreeCheck | null => {
     let entries: string[];
@@ -319,12 +457,21 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
       // A directory is walked first, so a file under a read directory is named itself.
       // An empty directory that is itself a read is named after the walk finds nothing.
       const ownCheckout = checkReads && stat.isDirectory() && checkout?.(full, stat) === true;
-      if (stat.isDirectory()) {
+      const foldedName = foldName(name);
+      const isReadPrefix = foldedReadPrefixes !== null && foldedReadPrefixes.has(foldedName);
+      const inScope = rel !== '' || scopedSeats === null || scopedSeats.has(foldedName) || isReadPrefix || readBy(childRel, reads).length > 0;
+      if (stat.isDirectory() && inScope) {
         const down = walk(childRel, checkReads && !ownCheckout);
         if (down !== null) return down;
       }
       const clis = checkReads && !ownCheckout ? readBy(childRel, reads) : [];
-      if (clis.length) return refuseRead(childRel, clis);
+      if (clis.length) {
+        if (childRel.endsWith('/.mcp.json')
+          && isOwnGeneratedChannelPair(lobby, childRel, full, myUid, home, fs, scopedSeats, foldName, options)) {
+          continue;
+        }
+        return refuseRead(childRel, clis);
+      }
     }
     return null;
   };
