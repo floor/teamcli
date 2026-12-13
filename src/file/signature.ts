@@ -15,13 +15,17 @@ export function renderSignature(template: string, seat: Signer): string {
   return pattern.replace(/\{(display|model|version|effort|role)\}/g, (_, name: keyof Signer) => seat[name] ?? '');
 }
 
-// Only documented vendor identities. CLI names do not identify the model's vendor: a Claude
+// Only listed public identities. CLI names do not identify the model's vendor: a Claude
 // Code seat using another provider must not get Anthropic's trailer.
 // https://code.claude.com/docs/en/settings-reference#attributioncommit
 // https://github.com/openai/codex/blob/e4a3612/codex-rs/core/src/commit_attribution.rs
+// https://openreview.net/pdf?id=qDJ2v0ky6A
+// https://github.com/google-gemini/gemini-cli/discussions/11447
 const CO_AUTHORS: Readonly<Record<string, { name: string; email: string }>> = {
   anthropic: { name: 'Claude', email: 'noreply@anthropic.com' },
   openai: { name: 'Codex', email: 'noreply@openai.com' },
+  cursor: { name: 'Cursor Agent', email: 'cursoragent@cursor.com' },
+  google: { name: 'gemini-code-assist[bot]', email: '176961590+gemini-code-assist[bot]@users.noreply.github.com' },
 };
 
 export function vendorCoAuthor(vendor: string): string | null {

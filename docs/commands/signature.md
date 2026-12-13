@@ -1,6 +1,6 @@
 # team signature
 
-Print the current seat's commit signature, pull request signature and documented vendor co-author
+Print the current seat's commit signature, pull request signature and listed vendor co-author
 trailer. The command and the rules renderer use the same team record and rendering function.
 
 ## Synopsis
@@ -29,13 +29,15 @@ A failure to refresh an existing rules file reports that the setting was saved a
 
 ## Vendor identities
 
-Only documented noreply identities are included. The model's vendor decides the trailer even
+Only the four listed public identities are included. The model's vendor decides the trailer even
 when its CLI also supports other vendors.
 
 | Vendor | Co-author | Documentation |
 | --- | --- | --- |
 | `anthropic` | `Claude <noreply@anthropic.com>` | [Claude Code attribution setting](https://code.claude.com/docs/en/settings-reference#attributioncommit) |
 | `openai` | `Codex <noreply@openai.com>` | [Codex attribution source at a pinned revision](https://github.com/openai/codex/blob/e4a3612/codex-rs/core/src/commit_attribution.rs) |
+| `cursor` | `Cursor Agent <cursoragent@cursor.com>` | [Published attribution study](https://openreview.net/pdf?id=qDJ2v0ky6A) |
+| `google` | `gemini-code-assist[bot] <176961590+gemini-code-assist[bot]@users.noreply.github.com>` | [Gemini attribution discussion](https://github.com/google-gemini/gemini-cli/discussions/11447) |
 
 A vendor without an entry has no co-author line.
 
@@ -43,12 +45,15 @@ A vendor without an entry has no co-author line.
 
 `--json` returns `team.signature` with `format`, `seat`, `vendor`, `model`, `version`, `display`,
 `role`, `commit`, `pullRequest` and `coAuthor`. `effort` is present only when recorded. `coAuthor`
-is null when the vendor has no documented address.
+is null when the vendor has no listed address.
 
 ## Access and exits
 
 The owner, a placed seat of this team or an admitted delegate may read signatures. The command
 changes nothing.
+`seat@team` selects the registered team by id, name or session before applying the same read gate.
+`lead@team` selects that team's lead. An unknown or ambiguous team is refused without falling
+back to the current folder's team.
 
 | Code | Outcome |
 | --- | --- |
