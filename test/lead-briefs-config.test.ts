@@ -113,8 +113,8 @@ function makeFixture() {
       sessions: {
         'proj-sess': {
           seats: {
-            lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1', cli: 'claude-code' },
-            'builder-1': { stage: 'ready', pane: 'w1:p2', workspace: 'w1', cli: 'claude-code' },
+            lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1', cli: 'claude-code' },
+            'builder-1': { stage: 'ready', pane: 'pane-1-2', workspace: 'w1', cli: 'claude-code' },
           },
           worktrees: {},
         },
@@ -128,7 +128,7 @@ function makeFixture() {
       sessions: {
         'acme-sess': {
           seats: {
-            coord: { stage: 'ready', pane: 'w2:p1', workspace: 'w2', cli: 'claude-code' },
+            coord: { stage: 'ready', pane: 'pane-2', workspace: 'w2', cli: 'claude-code' },
           },
           worktrees: {},
         },
@@ -196,7 +196,7 @@ describe('team.yaml briefs key validation and config authority', () => {
     const f = makeFixture();
 
     // 1. Placed team lead -> refused (existing top-level allowlist).
-    const leadCaller: Caller = { kind: 'seat', name: 'lead', session: 'proj-sess', pane: 'w1:p1' };
+    const leadCaller: Caller = { kind: 'seat', name: 'lead', session: 'proj-sess', pane: 'pane-1' };
     const leadRun = makeIo(f.projRoot, leadCaller);
     const leadCode = await runConfig(
       ['set', 'briefs', '{worktrees}/proj/briefs'],
@@ -207,7 +207,7 @@ describe('team.yaml briefs key validation and config authority', () => {
     expect(leadRun.err()).toMatch(/only the owner edits/i);
 
     // 2. Placed entity coordinator -> succeeds for valid briefs path.
-    const coordCaller: Caller = { kind: 'seat', name: 'coord', session: 'acme-sess', pane: 'w2:p1' };
+    const coordCaller: Caller = { kind: 'seat', name: 'coord', session: 'acme-sess', pane: 'pane-2' };
     const coordRun = makeIo(f.projRoot, coordCaller);
     const coordCode = await runConfig(
       ['set', 'briefs', '{worktrees}/proj/briefs'],

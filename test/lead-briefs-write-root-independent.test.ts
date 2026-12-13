@@ -185,8 +185,8 @@ function makeFixture(): Fixture {
     sessions: {
       'proj-sess': {
         seats: {
-          lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1', cli: 'claude-code' },
-          'builder-1': { stage: 'ready', pane: 'w1:p2', workspace: 'w1', cli: 'claude-code' },
+          lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1', cli: 'claude-code' },
+          'builder-1': { stage: 'ready', pane: 'pane-1-2', workspace: 'w1', cli: 'claude-code' },
         },
         worktrees: {},
       },
@@ -196,7 +196,7 @@ function makeFixture(): Fixture {
     format: 1,
     sessions: {
       'acme-sess': {
-        seats: { coord: { stage: 'ready', pane: 'w2:p1', workspace: 'w2', cli: 'claude-code' } },
+        seats: { coord: { stage: 'ready', pane: 'pane-2', workspace: 'w2', cli: 'claude-code' } },
         worktrees: {},
       },
     },
@@ -205,7 +205,7 @@ function makeFixture(): Fixture {
     format: 1,
     sessions: {
       'side-sess': {
-        seats: { 'other-lead': { stage: 'ready', pane: 'w3:p1', workspace: 'w3', cli: 'claude-code' } },
+        seats: { 'other-lead': { stage: 'ready', pane: 'pane-3', workspace: 'w3', cli: 'claude-code' } },
         worktrees: {},
       },
     },
@@ -450,8 +450,8 @@ function cased(name: string): string {
   return flipped + name.slice(1);
 }
 
-const leadCaller: Caller = { kind: 'seat', name: 'lead', session: 'proj-sess', pane: 'w1:p1' };
-const otherCaller: Caller = { kind: 'seat', name: 'other-lead', session: 'side-sess', pane: 'w3:p1' };
+const leadCaller: Caller = { kind: 'seat', name: 'lead', session: 'proj-sess', pane: 'pane-1' };
+const otherCaller: Caller = { kind: 'seat', name: 'other-lead', session: 'side-sess', pane: 'pane-3' };
 const ownerCaller: Caller = { kind: 'owner' };
 const ownerNeedle = /only the owner edits/i;
 

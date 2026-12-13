@@ -75,7 +75,7 @@ beforeEach(() => {
   mkdirSync(home, { recursive: true });
   execFileSync('git', ['init', '-q'], { cwd: root });
   writeFileSync(teamFile, teamYaml());
-  // State records lead (w1:p1) and writer-1 (w2:p1) from before reboot, omitting reviewer-1.
+  // State records lead (pane-1) and writer-1 (pane-2) from before reboot, omitting reviewer-1.
   writeFileSync(
     join(stateDir, 'team.state.json'),
     JSON.stringify({
@@ -83,8 +83,8 @@ beforeEach(() => {
       sessions: {
         market: {
           seats: {
-            lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1', cli: 'claude-code', launched: { shell: 100, cli: [101] } },
-            'writer-1': { stage: 'ready', pane: 'w2:p1', workspace: 'w2', cli: 'claude-code', launched: { shell: 200, cli: [201] } },
+            lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1', cli: 'claude-code', launched: { shell: 100, cli: [101] } },
+            'writer-1': { stage: 'ready', pane: 'pane-2', workspace: 'w2', cli: 'claude-code', launched: { shell: 200, cli: [201] } },
           },
           worktrees: {},
         },
@@ -126,25 +126,25 @@ function makeWorld(unrecorded: {
     { id: unrecorded.agent.workspace, label: unrecorded.wsLabel ?? 'extra' },
   ];
   const panesByWs = new Map<string, string[]>([
-    ['w1', ['w1:p1']],
-    ['w2', ['w2:p1']],
+    ['w1', ['pane-1']],
+    ['w2', ['pane-2']],
     [unrecorded.agent.workspace, [unrecorded.agent.pane]],
   ]);
-  // After reboot: w1:p1 and w2:p1 are bare zsh shells (no CLI); only the unrecorded agent runs.
+  // After reboot: pane-1 and pane-2 are bare zsh shells (no CLI); only the unrecorded agent runs.
   const agents: HerdrAgent[] = [unrecorded.agent];
   const procsByPane = new Map<string, PaneProcesses>([
-    ['w1:p1', { shell: 1100, foreground: [1100], foregroundNames: ['zsh'] }],
-    ['w2:p1', { shell: 1200, foreground: [1200], foregroundNames: ['zsh'] }],
+    ['pane-1', { shell: 1100, foreground: [1100], foregroundNames: ['zsh'] }],
+    ['pane-2', { shell: 1200, foreground: [1200], foregroundNames: ['zsh'] }],
     [unrecorded.agent.pane, unrecorded.procs],
   ]);
   const fgByPane = new Map<string, string[]>([
-    ['w1:p1', ['zsh']],
-    ['w2:p1', ['zsh']],
+    ['pane-1', ['zsh']],
+    ['pane-2', ['zsh']],
     [unrecorded.agent.pane, unrecorded.fg],
   ]);
   const cwdByPane = new Map<string, string>([
-    ['w1:p1', root],
-    ['w2:p1', root],
+    ['pane-1', root],
+    ['pane-2', root],
     ...(unrecorded.cwd === undefined ? [] : [[unrecorded.agent.pane, unrecorded.cwd] as const]),
   ]);
   const world: FakeWorld = {
@@ -235,7 +235,7 @@ function makeSources(world: FakeWorld): UpSources {
 describe('boot restore with an unrecorded running agent', () => {
   test('unproven unrecorded agent does not block restore of other seats; it is named and left untouched', async () => {
     const world = makeWorld({
-      agent: { name: null, agent: 'claude', pane: 'w6:p1', workspace: 'w6', status: 'idle', cwd: null },
+      agent: { name: null, agent: 'claude', pane: 'pane-6', workspace: 'w6', status: 'idle', cwd: null },
       procs: { shell: 600, foreground: [600, 601] },
       fg: ['claude'],
       wsLabel: 'reviewer-1',
@@ -254,19 +254,19 @@ describe('boot restore with an unrecorded running agent', () => {
     if (outcome.kind !== 'ran') return;
     // The other declared seats were restored (lead and writer-1 relaunched; reviewer-1 launched).
     expect(world.runs.length, outcome.summary.line).toBeGreaterThanOrEqual(2);
-    // The unrecorded agent at w6:p1 was NEVER killed and NEVER typed into.
+    // The unrecorded agent at pane-6 was NEVER killed and NEVER typed into.
     expect(world.closes).not.toContain('w6');
-    expect(world.runs.some((r) => r.pane === 'w6:p1')).toBe(false);
+    expect(world.runs.some((r) => r.pane === 'pane-6')).toBe(false);
     // And it is named in the restore result summary.
-    expect(outcome.summary.line).toContain('w6:p1');
-    // And state does NOT adopt w6:p1.
+    expect(outcome.summary.line).toContain('pane-6');
+    // And state does NOT adopt pane-6.
     const state = readState(stateDir).sessions.market?.seats ?? {};
-    expect(Object.values(state).some((s) => s.pane === 'w6:p1')).toBe(false);
+    expect(Object.values(state).some((s) => s.pane === 'pane-6')).toBe(false);
   });
 
   test('proven unrecorded agent matching a declared seat (pane, process, CLI) is adopted without relaunching or touching it', async () => {
     const world = makeWorld({
-      agent: { name: 'reviewer-1', agent: 'claude', pane: 'w6:p1', workspace: 'w6', status: 'idle', cwd: null },
+      agent: { name: 'reviewer-1', agent: 'claude', pane: 'pane-6', workspace: 'w6', status: 'idle', cwd: null },
       procs: { shell: 600, foreground: [600, 601] },
       fg: ['claude'],
       wsLabel: 'reviewer-1',
@@ -283,12 +283,12 @@ describe('boot restore with an unrecorded running agent', () => {
 
     expect(outcome.kind, JSON.stringify(outcome)).toBe('ran');
     if (outcome.kind !== 'ran') return;
-    // w6:p1 was never killed and never typed into.
+    // pane-6 was never killed and never typed into.
     expect(world.closes).not.toContain('w6');
-    expect(world.runs.some((r) => r.pane === 'w6:p1')).toBe(false);
-    // reviewer-1 was adopted in place in team.state.json at w6:p1!
+    expect(world.runs.some((r) => r.pane === 'pane-6')).toBe(false);
+    // reviewer-1 was adopted in place in team.state.json at pane-6!
     const state = readState(stateDir).sessions.market?.seats ?? {};
-    expect(state['reviewer-1']).toMatchObject({ stage: 'ready', pane: 'w6:p1', workspace: 'w6' });
+    expect(state['reviewer-1']).toMatchObject({ stage: 'ready', pane: 'pane-6', workspace: 'w6' });
     // lead and writer-1 were restored.
     expect(state.lead?.stage).toBe('ready');
     expect(state['writer-1']?.stage).toBe('ready');
@@ -297,7 +297,7 @@ describe('boot restore with an unrecorded running agent', () => {
   test('unrecorded agent whose CLI does not match the declared seat is NOT adopted and is left untouched', async () => {
     writeFileSync(teamFile, teamYaml('codex'));
     const world = makeWorld({
-      agent: { name: 'reviewer-1', agent: 'claude', pane: 'w6:p1', workspace: 'w6', status: 'idle', cwd: null },
+      agent: { name: 'reviewer-1', agent: 'claude', pane: 'pane-6', workspace: 'w6', status: 'idle', cwd: null },
       procs: { shell: 600, foreground: [600, 601] },
       fg: ['claude'],
       wsLabel: 'reviewer-1',
@@ -315,15 +315,15 @@ describe('boot restore with an unrecorded running agent', () => {
     expect(outcome.kind, JSON.stringify(outcome)).toBe('ran');
     if (outcome.kind !== 'ran') return;
     expect(world.closes).not.toContain('w6');
-    expect(world.runs.some((r) => r.pane === 'w6:p1')).toBe(false);
-    expect(outcome.summary.line).toContain('w6:p1');
+    expect(world.runs.some((r) => r.pane === 'pane-6')).toBe(false);
+    expect(outcome.summary.line).toContain('pane-6');
     const state = readState(stateDir).sessions.market?.seats ?? {};
-    expect(state['reviewer-1']?.pane).not.toBe('w6:p1');
+    expect(state['reviewer-1']?.pane).not.toBe('pane-6');
   });
 
   test('normal team up (non-restore) still refuses on an unrecorded running agent', async () => {
     const world = makeWorld({
-      agent: { name: null, agent: 'claude', pane: 'w6:p1', workspace: 'w6', status: 'idle', cwd: null },
+      agent: { name: null, agent: 'claude', pane: 'pane-6', workspace: 'w6', status: 'idle', cwd: null },
       procs: { shell: 600, foreground: [600, 601] },
       fg: ['claude'],
     });

@@ -17,7 +17,7 @@ describe('launched shell pid recording and lite restart recovery with refreshed 
       startServer: () => true,
       createWorkspace: () => {
         createCalls++;
-        return { workspace: 'w9', pane: 'w9:p1' };
+        return { workspace: 'w9', pane: 'pane-9' };
       },
       paneRun: () => true,
       sendText: () => true,
@@ -60,7 +60,7 @@ describe('launched shell pid recording and lite restart recovery with refreshed 
 
     const launchedWrites = writes.filter((w) => w.seat === 's-deepseek' && w.fields.stage === 'launched');
     const last = launchedWrites[launchedWrites.length - 1];
-    expect(last?.fields.pane).toBe('w9:p1');
+    expect(last?.fields.pane).toBe('pane-9');
     expect(last?.fields.pane_shell).toBe(3266274);
     expect(last?.fields.pane_shell_start).toBe(1_699_999_990_000);
   });
@@ -82,7 +82,7 @@ describe('launched shell pid recording and lite restart recovery with refreshed 
 
     const recorded: SeatState = {
       stage: 'launched',
-      pane: 'w9:p1',
+      pane: 'pane-9',
       pane_shell: 2932186,
       pane_shell_start: 1700000000000,
     };

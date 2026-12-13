@@ -99,12 +99,12 @@ describe('lite policy rules (R1/R2) and rules envelope edit', () => {
       join(root, '.agents', 'team.state.json'),
       `${JSON.stringify({
         format: 1,
-        sessions: { demo: { seats: { lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1' } } } },
+        sessions: { demo: { seats: { lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1' } } } },
       })}\n`,
     );
 
-    const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'w1:p1', name: 'lead' };
-    const agents = () => [{ pane: 'w1:p1', workspace: 'w1', name: 'lead', agent: 'claude-code', status: 'idle', cwd: root }];
+    const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'pane-1', name: 'lead' };
+    const agents = () => [{ pane: 'pane-1', workspace: 'w1', name: 'lead', agent: 'claude-code', status: 'idle', cwd: root }];
 
     const offIo = testIo(root, leadCaller);
     const offCode = await runConfig(['set', 'rules.1', 'Updated rule one.'], offIo, { home, now: () => NOW, agents });

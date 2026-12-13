@@ -90,8 +90,8 @@ function makeFormat3DevModeScene() {
       sessions: {
         demo: {
           seats: {
-            lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1' },
-            worker: { stage: 'ready', pane: 'w1:p2', workspace: 'w1' },
+            lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1' },
+            worker: { stage: 'ready', pane: 'pane-1-2', workspace: 'w1' },
           },
           worktrees: {},
         },
@@ -99,8 +99,8 @@ function makeFormat3DevModeScene() {
     })}\n`,
   );
 
-  const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'w1:p1', name: 'lead' };
-  const agents = () => [{ pane: 'w1:p1', workspace: 'w1', name: 'lead', agent: 'claude-code', status: 'idle', cwd: root }];
+  const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'pane-1', name: 'lead' };
+  const agents = () => [{ pane: 'pane-1', workspace: 'w1', name: 'lead', agent: 'claude-code', status: 'idle', cwd: root }];
   return { home, root, store, teamPath, teamText, leadCaller, agents };
 }
 

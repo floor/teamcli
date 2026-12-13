@@ -147,7 +147,7 @@ for (const dev of [false, true]) {
       home: w.home,
       now,
       sessionRunning: () => { stopChecked = true; return true; },
-      agents: () => [{ name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: w.root }],
+      agents: () => [{ name: 'lead', agent: 'claude', pane: 'pane-1', workspace: 'w1', status: 'idle', cwd: w.root }],
       alive: () => true,
       workspacePanes: (_s, ws) => [`${ws}:p1`],
       screen: () => ({ kind: 'idle', text: '❯ ' } as ReturnType<RemoveSources['screen']>),

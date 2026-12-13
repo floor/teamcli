@@ -160,8 +160,8 @@ describe('lead briefs write-root containment findings', () => {
         sessions: {
           'proj-a': {
             seats: {
-              lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1' },
-              'builder-1': { stage: 'ready', pane: 'w1:p2', workspace: 'w1', worktree: recordedWt },
+              lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1' },
+              'builder-1': { stage: 'ready', pane: 'pane-1-2', workspace: 'w1', worktree: recordedWt },
             },
             worktrees: {
               'task-recorded': { path: recordedWt, branch: 'task-recorded', seat: 'builder-1' },

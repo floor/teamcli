@@ -90,7 +90,7 @@ describe('lite swap cwd preservation and launched-pane restart without herdr age
 
     const recorded: SeatState = {
       stage: 'launched',
-      pane: 'w2:p1',
+      pane: 'pane-2',
       pane_shell: 4242,
       pane_shell_start: 1700000000000,
     };
@@ -122,13 +122,13 @@ describe('lite swap cwd preservation and launched-pane restart without herdr age
     expect(on.kind).toBe('ok');
     if (on.kind === 'ok') {
       expect(on.liteUnknownIdle).toBe(true);
-      expect(on.agent?.pane).toBe('w2:p1');
+      expect(on.agent?.pane).toBe('pane-2');
     }
 
     // Lite ON but another seat is named on that pane: still refuses
     const competing = inspectSeat(
       '/tmp', 'demo', 's-vibe', seat, recorded,
-      [{ pane: 'w2:p1', workspace: 'w2', name: 'other-seat', agent: 'claude-code', status: 'idle', cwd: '/tmp/other' }],
+      [{ pane: 'pane-2', workspace: 'w2', name: 'other-seat', agent: 'claude-code', status: 'idle', cwd: '/tmp/other' }],
       false, false, sources, false, true, undefined, { 's-vibe': recorded }, undefined, undefined, false, true,
     );
     expect(competing.kind).toBe('busy');

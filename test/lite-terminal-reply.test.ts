@@ -62,7 +62,7 @@ describe('lite terminal reply drop folder and inspectSeat diagnostic reasons', (
       join(root, '.agents', 'team.state.json'),
       `${JSON.stringify({
         format: 1,
-        sessions: { demo: { seats: { lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1' } } } },
+        sessions: { demo: { seats: { lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1' } } } },
       })}\n`,
     );
 
@@ -87,7 +87,7 @@ describe('lite terminal reply drop folder and inspectSeat diagnostic reasons', (
     const written = writeRecord(leadDropDir, signRecord(pingPayload, home));
     expect(written.ok).toBe(true);
 
-    const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'w1:p1', name: 'lead' };
+    const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'pane-1', name: 'lead' };
     const unplaced = { kind: 'unplaced' as const, reason: 'no pane' };
 
     // Lite OFF: reply refuses because 'unplaced' is not a declared seat
@@ -141,7 +141,7 @@ describe('lite terminal reply drop folder and inspectSeat diagnostic reasons', (
 
     const recorded: SeatState = {
       stage: 'launched',
-      pane: 'w2:p1',
+      pane: 'pane-2',
       pane_shell: 4242,
       pane_shell_start: 1700000000000,
     };
@@ -161,7 +161,7 @@ describe('lite terminal reply drop folder and inspectSeat diagnostic reasons', (
     // Missing / unreadable pane
     const missing = inspectSeat('/tmp', 'demo', 's-deepseek', seat, recorded, [], false, false, makeSources(null), false, true, undefined, { 's-deepseek': recorded }, undefined, undefined, false, true);
     expect(missing.kind).toBe('busy');
-    if (missing.kind === 'busy') expect(missing.message).toContain('recorded pane w2:p1 is missing or its process info is unreadable');
+    if (missing.kind === 'busy') expect(missing.message).toContain('recorded pane pane-2 is missing or its process info is unreadable');
 
     // Shell pid differs from recorded: under lite, adopts pane's current shell for SIGTERM recovery
     const newShell = inspectSeat('/tmp', 'demo', 's-deepseek', seat, recorded, [], false, false, makeSources({ shell: 9999, foreground: [9999] }), false, true, undefined, { 's-deepseek': recorded }, undefined, undefined, false, true);
@@ -172,13 +172,13 @@ describe('lite terminal reply drop folder and inspectSeat diagnostic reasons', (
     }
 
     // Another agent named on the pane
-    const otherAgent = inspectSeat('/tmp', 'demo', 's-deepseek', seat, recorded, [{ pane: 'w2:p1', workspace: 'w2', name: 'other-seat', agent: 'claude-code', status: 'idle', cwd: '/tmp/other' }], false, false, makeSources({ shell: 4242, foreground: [4300] }), false, true, undefined, { 's-deepseek': recorded }, undefined, undefined, false, true);
+    const otherAgent = inspectSeat('/tmp', 'demo', 's-deepseek', seat, recorded, [{ pane: 'pane-2', workspace: 'w2', name: 'other-seat', agent: 'claude-code', status: 'idle', cwd: '/tmp/other' }], false, false, makeSources({ shell: 4242, foreground: [4300] }), false, true, undefined, { 's-deepseek': recorded }, undefined, undefined, false, true);
     expect(otherAgent.kind).toBe('busy');
-    if (otherAgent.kind === 'busy') expect(otherAgent.message).toContain('another agent "other-seat" is named on pane w2:p1');
+    if (otherAgent.kind === 'busy') expect(otherAgent.message).toContain('another agent "other-seat" is named on pane pane-2');
 
     // Another seat also records the pane
-    const otherSeat = inspectSeat('/tmp', 'demo', 's-deepseek', seat, recorded, [], false, false, makeSources({ shell: 4242, foreground: [4300] }), false, true, undefined, { 's-deepseek': recorded, peer: { stage: 'ready', pane: 'w2:p1' } }, undefined, undefined, false, true);
+    const otherSeat = inspectSeat('/tmp', 'demo', 's-deepseek', seat, recorded, [], false, false, makeSources({ shell: 4242, foreground: [4300] }), false, true, undefined, { 's-deepseek': recorded, peer: { stage: 'ready', pane: 'pane-2' } }, undefined, undefined, false, true);
     expect(otherSeat.kind).toBe('busy');
-    if (otherSeat.kind === 'busy') expect(otherSeat.message).toContain('other seat "peer" also records pane w2:p1');
+    if (otherSeat.kind === 'busy') expect(otherSeat.message).toContain('other seat "peer" also records pane pane-2');
   });
 });

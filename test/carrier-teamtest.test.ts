@@ -90,7 +90,7 @@ describe('carrier teamtest fixes (UUIDv7, TALKY_SEAT, lite launcher cover)', () 
     const makeIo = (seat: string): Io => ({
       cwd: root,
       env,
-      caller: { kind: 'seat', name: seat, pane: 'w1:p1', session: 'demo' },
+      caller: { kind: 'seat', name: seat, pane: 'pane-1', session: 'demo' },
       stdout: () => {},
       stderr: () => {},
       stdinIsTTY: false,
@@ -144,13 +144,13 @@ describe('carrier teamtest fixes (UUIDv7, TALKY_SEAT, lite launcher cover)', () 
     const steps: Step[] = [
       {
         kind: 'run',
-        argv: ['herdr', 'pane', 'run', 'w1:p1', 'vibe'],
+        argv: ['herdr', 'pane', 'run', 'pane-1', 'vibe'],
         do: {
           do: 'launch',
           seat: 's-vibe',
           label: 'Vibe',
           command: 'VIBE_ACTIVE_MODEL=mistral-medium-3.5 vibe --trust --auto-approve',
-          pane: 'w1:p1',
+          pane: 'pane-1',
           workspace: 'w1',
           cli: 'vibe',
           cwd: '/tmp/repo',
@@ -167,7 +167,7 @@ describe('carrier teamtest fixes (UUIDv7, TALKY_SEAT, lite launcher cover)', () 
           cli: 'vibe',
           seconds: 30,
           command: 'VIBE_ACTIVE_MODEL=mistral-medium-3.5 vibe --trust --auto-approve',
-          pane: 'w1:p1',
+          pane: 'pane-1',
           workspace: 'w1',
           model: 'Mistral Medium',
           version: '3.5',
@@ -180,7 +180,7 @@ describe('carrier teamtest fixes (UUIDv7, TALKY_SEAT, lite launcher cover)', () 
       allow: () => null,
       now: () => t,
       sleep: async (ms: number) => { t += ms; },
-      createWorkspace: () => ({ pane: 'w1:p1', workspace: 'w1' }),
+      createWorkspace: () => ({ pane: 'pane-1', workspace: 'w1' }),
       closeWorkspace: () => true,
       run: () => true,
       paneRun: () => true,
