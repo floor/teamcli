@@ -1149,7 +1149,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     });
     return 1; // exit: add.override-owner
   };
-  const checkCopyLimits = (declaredCopy || presetOrRecipeAdd || (leadOverride && !lite)) && !ownerRun && !ownerAnswered;
+  const checkCopyLimits = (declaredCopy || presetOrRecipeAdd || (leadOverride && !lite) || (temporary && overrides && !lite)) && !ownerRun && !ownerAnswered;
   const copyLimit = checkCopyLimits ? copyPolicyProblem() : null;
   if (copyLimit !== null && !requesting) return refuseCopyLimit(copyLimit);
 

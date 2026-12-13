@@ -623,8 +623,10 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       }, { checkSeats: path[0] === 'seats' });
       if (!checked.ok) return { policyRefused: checked.why };
     }
+    let beforeTeam: TeamFile | undefined;
     if (namesAfter.ok) {
       const again = validateTeamFile(text, { home, root });
+      if (again.ok) beforeTeam = again.team;
       const names = nicknameChangeGate({ home, teamId: teamIdOf(root), root, before: again.ok ? again.team : null, after: namesAfter.team });
       if (!names.ok) return { taken: names.message };
     }
@@ -632,6 +634,9 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     if (newEffortProblem) return { policyRefused: newEffortProblem };
     if (auditRule.startsWith('leads-own-team:') && namesAfter.ok) {
       if (path[0] === 'seats' && typeof path[1] === 'string') {
+        if (beforeTeam === undefined) {
+          return { policyRefused: 'the team record before this edit could not be validated to check staffing limits' };
+        }
         const editedIdx = resolveNamedListIndex(namesAfter.team.seats, path[1]);
         const editedSeat = editedIdx >= 0 ? namesAfter.team.seats[editedIdx] : undefined;
         if (editedSeat !== undefined) {
@@ -649,6 +654,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
             home,
             root,
             team: namesAfter.team,
+            baselineTeam: beforeTeam,
             seat: editedSeat,
             now: sources.now?.() ?? new Date(),
             running: liveRunning,

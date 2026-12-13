@@ -19,6 +19,7 @@ import { createOwnerActionRequest, readOwnerActionRecord } from '../src/client/o
 import { approveOwnerAction } from '../src/client/owner-action.ts';
 import { ownerAdmitsRecord, ownerSeatRuleAdmits } from '../src/client/owner-action-step.ts';
 import { runAdd, type AddSources } from '../src/commands/add.ts';
+import { writePolicySet } from '../src/policy/index.ts';
 import { runClient } from '../src/commands/client.ts';
 import { runConfig, type ConfigSources } from '../src/commands/config.ts';
 import type { DoctorSources } from '../src/commands/doctor.ts';
@@ -240,6 +241,7 @@ describe('a team record changed without a card', () => {
 
   test('the placed lead changes its own team\'s seat as its own team\'s power: no dev-mode warning, no card', async () => {
     const at = world();
+    expect(writePolicySet(at.home, { level: 'entity', target: 'floor', name: 'allowed-models', value: '*' }, { now: NOW }).ok).toBe(true);
     const ran = await config(at, LEAD, 'seats.worker.model', 'Claude Sonnet');
     expect(ran.code).toBe(0);
     // The team's own record is the lead's (`leads.authority: own-team`, the default): dev mode
@@ -510,8 +512,10 @@ describe('team add under the same lift', () => {
     // f02bd84b3: a placed own-team lead is admitted with no dev-lift warning; the one line is the
     // name the new seat was handed (its entity hands out names).
     expect(io.err).toBe('team add: apprentice is named Perseus\n');
-    expect(readFileSync(at.file, 'utf8')).toContain('    name: apprentice\n');
-    expect(made.creates).toEqual(['Perseus · implementer']);
+    const saved = readFileSync(at.file, 'utf8');
+    expect(saved).toContain('    name: apprentice\n');
+    expect(saved).toContain('    nickname: Perseus\n');
+    expect(made.creates).toEqual(['Perseus · builder']);
     expect(logOf(at)).not.toContain('dev mode continues');
     expect(cards(at.home)).toEqual([]);
   });

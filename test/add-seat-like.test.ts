@@ -468,7 +468,7 @@ describe('a declared copy writes one entry and leaves the rest', () => {
 
       expect(existsSync(teamPath())).toBe(false);
       const stored = readTeamText(teamPath(), { home });
-      expect(stored).toContain('  -\n    role: implementer\n    name: apprentice\n    label: "apprentice"\n    cli: claude-code\n');
+      expect(stored).toContain('  -\n    role: builder\n    name: apprentice\n    label: "apprentice"\n    cli: claude-code\n');
       expect(stored.match(/nickname: skip/g)).toHaveLength(1);
       expect(takeOut(stored, 'apprentice')).toBe(registryText);
       const loaded = readTeamConfig(project, { home });
@@ -513,7 +513,7 @@ describe('the lead adds a declared seat within owner policy', () => {
     const saved = loadTeamFile(project, { home });
     expect(saved.ok && saved.team.operator).toBe('spare');
     expect(saved.ok && saved.team.orchestrator).toBe('lead');
-    expect(saved.ok && saved.team.seats.find((seat) => seat.name === 'operator-copy')?.role).toBe('operator');
+    expect(saved.ok && saved.team.seats.find((seat) => seat.name === 'operator-copy')?.role).toBe('builder');
     expect(made.creates).toEqual(['operator-copy']);
   });
 
@@ -581,12 +581,12 @@ describe('the lead adds a declared seat within owner policy', () => {
 
   test('a higher effort names the new role and cap before writing or launching', async () => {
     placeLead();
-    cap('implementer=low');
+    cap('builder=low');
     const before = readFileSync(teamPath(), 'utf8');
     const io = testIo(project, lead);
     const made = world();
     expect(await runAdd(args, io, sources(made))).toBe(1);
-    expect(io.err).toContain('seat-effort-max of low for implementer');
+    expect(io.err).toContain('seat-effort-max of low for builder');
     expect(io.err).toContain('--request');
     expect(readFileSync(teamPath(), 'utf8')).toBe(before);
     expect(made.creates).toEqual([]);
@@ -685,7 +685,7 @@ describe('the lead adds a declared seat within owner policy', () => {
     expect(registerOwnerSeat(home, { team: 'acme', signer: 'test-key' }, store, NOW).ok).toBe(true);
     expect(writePolicySet(home, { level: 'entity', target: 'acme', name: 'owner-signers', value: ['test-key'] }, { now: NOW }).ok).toBe(true);
     placeLead();
-    cap('implementer=low');
+    cap('builder=low');
     const made = world({ screen: IDLE.replaceAll('Opus', 'Sonnet') });
     const inputs = sources(made, { ownerSeatStore: store });
     const request = testIo(project, lead);
@@ -805,7 +805,7 @@ describe('a delegated copy writes the live source and nothing else', () => {
     // The entry written is exactly what copying the live source produces; the source's stanza
     // was the record's, hash for hash.
     const text = readFileSync(teamPath(), 'utf8');
-    expect(text).toBe(copySeat(before, 'spare', 'apprentice'));
+    expect(text).toBe(copySeat(before, 'spare', 'apprentice', 'builder'));
     expect(takeOut(text, 'apprentice')).toBe(before);
     expect(recordBytes()).toBe(record);
     expect(made.creates).toEqual(['apprentice']);
@@ -1027,9 +1027,9 @@ describe('a seat of an entity team is named at its add', () => {
     // `skip` is another seat's nickname in this team, so the list's next name is taken.
     expect(io.err).toContain('team add: apprentice is named Ada\n');
     const text = readFileSync(teamPath(), 'utf8');
-    expect(text).toContain('    name: apprentice\n    label: "Ada · implementer"\n');
+    expect(text).toContain('    name: apprentice\n    label: "Ada · builder"\n');
     expect(text).toContain('    nickname: Ada\n');
-    expect(made.creates).toEqual(['Ada · implementer']);
+    expect(made.creates).toEqual(['Ada · builder']);
   });
 
   test('a name handed to an approved seat keeps the approval bound to it, so a delegate may still copy it', async () => {

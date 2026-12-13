@@ -15,6 +15,7 @@ import { readTeamConfig } from '../src/file/team-config.ts';
 import { readState } from '../src/state.ts';
 import { seatStart } from '../src/worktree/place.ts';
 import type { Io } from '../src/io.ts';
+import { writePolicySet } from '../src/policy/index.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { installKey } from '../src/store/keys.ts';
 import { runPresetSwap } from '../src/swap/preset.ts';
@@ -573,6 +574,8 @@ seats:
       lobby: join(home, '.config', 'team', 'lobbies', 'subproj'),
       lifecycle: 'defined', roster: [],
     });
+    // Explicitly widen allowed-models so this test exercises the unreadable-agents and not-up swap/add paths.
+    expect(writePolicySet(home, { level: 'entity', target: 'acme', name: 'allowed-models', value: '*' }, { now: NOW }).ok).toBe(true);
 
     const coordCaller = { kind: 'seat' as const, name: 'lead', pane: 'pane-1', session: 'acme' };
 
