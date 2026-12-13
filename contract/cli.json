@@ -78,7 +78,19 @@
       "flags": [
         {
           "hidden": false,
+          "name": "--access",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--approval",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--cli",
           "repeatable": false,
           "takesValue": true
         },
@@ -138,7 +150,19 @@
         },
         {
           "hidden": false,
+          "name": "--machine",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--model",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--preset",
           "repeatable": false,
           "takesValue": true
         },
@@ -150,9 +174,21 @@
         },
         {
           "hidden": false,
+          "name": "--recipe",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--request",
           "repeatable": false,
           "takesValue": false
+        },
+        {
+          "hidden": false,
+          "name": "--role",
+          "repeatable": false,
+          "takesValue": true
         },
         {
           "hidden": false,
@@ -180,6 +216,18 @@
         },
         {
           "hidden": false,
+          "name": "--vendor",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--version",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--worktree",
           "repeatable": false,
           "takesValue": true
@@ -202,12 +250,14 @@
       ],
       "subcommands": [],
       "usage": [
-        "team add <name> [--like <seat>] [--model <model>] [--effort <effort>] [--dry-run] [--session <name>] [--file <path>] [--json]",
+        "team add <name> [--like <seat> | --preset <preset> | --recipe <recipe>] [--model <model>] [--effort <effort>] [--dry-run] [--session <name>] [--file <path>] [--json]",
+        "team add <name> --cli <cli> --model <model> [--vendor <vendor>] [--version <version>] [--role <role>] [--access <access>] [--dry-run] [--json]",
         "team add --temporary --like <seat> --until <result:path|merged:branch> [--worktree <task>] [--model <model>] [--effort <effort>] [--dry-run] [--session <name>] [--file <path>] [--json]",
         "team add <name> [--like <seat>] --client <grant-file> --key <client-key> --team <team> [--dry-run] [--json]",
         "team add --temporary --like <seat> --until <result:path|merged:branch> --client <grant-file> --key <client-key> --team <team> [--dry-run] [--json]",
         "team add <name> [--like <seat>] --request [--reason <text>] [--json]",
-        "team add <name> [--like <seat>] --approval <request-id> [--dry-run] [--json]"
+        "team add <name> [--like <seat>] --approval <request-id> [--dry-run] [--json]",
+        "team add <name> --machine <node> --team <team> [--like <seat>] [--preset <preset>] [--recipe <recipe>] [--vendor <vendor>] [--model <model>] [--version <version>] [--role <role>] [--access <access>] [--effort <effort>] [--worktree <task>] [--temporary] [--until <condition>] [--dry-run] [--json]"
       ],
       "who": {
         "gate": "owner-only",
@@ -471,14 +521,15 @@
           ],
           "who": {
             "gate": "any-caller",
-            "why": "it reads another machine's alarm outbox over this user's own ssh access and writes only alarms whose signature verifies against the pinned machine key, as runtime records in the entity orchestrator's mailbox"
+            "why": "it reads another machine's alarm outbox over this user's own ssh access and writes only alarms whose signature verifies against the pinned machine key, as runtime records in the project grand orchestrator's or entity orchestrator's mailbox"
           }
         }
       ],
       "usage": [
         "team alarms export [--json]",
         "team alarms ack <id...> [--json]",
-        "team alarms pull [--node <name>] [--from <ssh-target>] [--json]"
+        "team alarms pull [--node <name>] [--from <ssh-target>] [--json]",
+        "team alarms list [--json]"
       ],
       "who": {
         "gate": "any-caller",
@@ -570,6 +621,12 @@
         },
         {
           "hidden": false,
+          "name": "--notice",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--session",
           "repeatable": false,
           "takesValue": true
@@ -592,12 +649,18 @@
           "name": "seat",
           "optional": false,
           "repeatable": false
+        },
+        {
+          "name": "option",
+          "optional": true,
+          "repeatable": false
         }
       ],
       "subcommands": [],
       "usage": [
         "team answer <seat> trust [--session <name>] [--file <path>] [--json]",
-        "team answer <seat> question [--session <name>] [--file <path>] [--json]"
+        "team answer <seat> question [--session <name>] [--file <path>] [--json]",
+        "team answer <seat> <option> --notice <id> [--session <name>] [--file <path>] [--json]"
       ],
       "who": {
         "gate": "pane-authority",
@@ -2361,6 +2424,12 @@
             },
             {
               "hidden": false,
+              "name": "--machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
               "name": "--reason",
               "repeatable": false,
               "takesValue": true
@@ -2370,6 +2439,12 @@
               "name": "--request",
               "repeatable": false,
               "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--team",
+              "repeatable": false,
+              "takesValue": true
             },
             {
               "hidden": false,
@@ -2416,6 +2491,21 @@
               "name": "more-assignments",
               "optional": true,
               "repeatable": false
+            },
+            {
+              "name": "seats.<seat>.<key>",
+              "optional": true,
+              "repeatable": false
+            },
+            {
+              "name": "entity-folder-key",
+              "optional": true,
+              "repeatable": false
+            },
+            {
+              "name": "absolute-path",
+              "optional": true,
+              "repeatable": false
             }
           ],
           "subcommands": [],
@@ -2426,7 +2516,10 @@
             "team config set --from <yaml> [--dry-run] [--when-idle | --live] [--json]",
             "team config set <path> <value> --request [--reason <text>] [--json]",
             "team config set <path> <value> --approval <request-id> [--json]",
-            "team config set <path> <value> --general <grant.json> --key <client.key> [--json]"
+            "team config set <path> <value> --general <grant.json> --key <client.key> [--json]",
+            "team config set seats.<seat>.<key> <value> --machine <node> --team <team> [--dry-run] [--json]",
+            "team config set <entity-folder-key> <absolute-path> --machine <node> [--dry-run] [--json]",
+            "team config set <assignment> [<more-assignments>] --machine <node> --team <team> [--dry-run] [--json]"
           ],
           "who": {
             "gate": "owner-only",
@@ -2521,7 +2614,10 @@
         "team config unset <path> --approval <request-id> [--json]",
         "team config set <path> <value> --general <grant.json> --key <client.key> [--json]",
         "team config unset <path> --general <grant.json> --key <client.key> [--json]",
-        "team config edit"
+        "team config edit",
+        "team config set seats.<seat>.<key> <value> --machine <node> --team <team> [--dry-run] [--json]",
+        "team config set <entity-folder-key> <absolute-path> --machine <node> [--dry-run] [--json]",
+        "team config set <assignment> [<more-assignments>] --machine <node> --team <team> [--dry-run] [--json]"
       ],
       "who": {
         "gate": "any-caller",
@@ -2798,6 +2894,18 @@
           "flags": [
             {
               "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--general",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -2807,6 +2915,18 @@
               "name": "--json",
               "repeatable": false,
               "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--key",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--machine",
+              "repeatable": false,
+              "takesValue": true
             },
             {
               "hidden": true,
@@ -2876,6 +2996,63 @@
           "who": {
             "gate": "owner-only",
             "why": "restarting the daemon the installed unit runs is the owner's act; a verified general grant whose ops name `daemon`, or the owner's dev-mode admission for a placed lead, is the other way; the restart writes nothing"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--general",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--key",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--team",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "restore",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team daemon restore [--team <name>] [--dry-run] [--json]"
+          ],
+          "who": {
+            "gate": "owner-only",
+            "why": "running a reboot-restore pass is the owner's act under the daemon gate (the owner, or the owner's dev-mode admission for a placed lead); --dry-run inspects the plan and changes nothing for any caller"
           }
         },
         {
@@ -3067,8 +3244,10 @@
         "team daemon run [--root <folder>] [--started-by <source>] [--presence] [--watch] [--send-server]",
         "team daemon install [--home <folder>] [--root <folder>] [--presence] [--watch] [--send-server] [--no-presence] [--no-watch] [--no-send-server] [--dry-run] [--request] [--reason <text>] [--approval <request-id>] [--json]",
         "team daemon restart [--dry-run] [--json]",
+        "team daemon refresh --machine <node> [--dry-run] [--json]",
         "team daemon uninstall [--home <folder>] [--request] [--reason <text>] [--approval <request-id>] [--json]",
-        "team daemon fault-watch --root <folder> --route <routeId> [--dry-run] [--json]"
+        "team daemon fault-watch --root <folder> --route <routeId> [--dry-run] [--json]",
+        "team daemon restore [--team <name>] [--dry-run] [--json]"
       ],
       "who": {
         "gate": "owner-only",
@@ -3343,6 +3522,79 @@
       "flags": [
         {
           "hidden": false,
+          "name": "--file",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--general",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--help",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
+          "name": "--json",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
+          "name": "--key",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--seat",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--summary",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": true,
+          "name": "-h",
+          "repeatable": false,
+          "takesValue": false
+        }
+      ],
+      "hidden": false,
+      "name": "done",
+      "positionals": [
+        {
+          "name": "taskId",
+          "optional": false,
+          "repeatable": false
+        }
+      ],
+      "subcommands": [],
+      "usage": [
+        "team done <taskId> [--seat <name>] [--summary <text>] [--file <path>] [--json]"
+      ],
+      "who": {
+        "gate": "owner-or-own-team",
+        "terminal": {
+          "where": "a terminal outside the pane host or its own pane",
+          "who": "the owner or a placed seat of this team"
+        },
+        "why": "a placed seat of this team records completion for itself, and a lead or the owner may pass --seat for any declared seat of this team"
+      }
+    },
+    {
+      "flags": [
+        {
+          "hidden": false,
           "name": "--abandon",
           "repeatable": false,
           "takesValue": false
@@ -3397,6 +3649,12 @@
         },
         {
           "hidden": false,
+          "name": "--machine",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--reason",
           "repeatable": false,
           "takesValue": true
@@ -3409,9 +3667,27 @@
         },
         {
           "hidden": false,
+          "name": "--seat",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--self",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
           "name": "--session",
           "repeatable": false,
           "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--stop-unlaunched",
+          "repeatable": false,
+          "takesValue": false
         },
         {
           "hidden": false,
@@ -3434,10 +3710,20 @@
       ],
       "hidden": false,
       "name": "down",
-      "positionals": [],
+      "positionals": [
+        {
+          "name": "seat",
+          "optional": true,
+          "repeatable": false
+        }
+      ],
       "subcommands": [],
       "usage": [
-        "team down [--dry-run] [--wait] [--abandon] [--session <name>] [--file <path>] [--json]",
+        "team down [<seat>] [--dry-run] [--wait] [--abandon] [--stop-unlaunched] [--session <name>] [--file <path>] [--json]",
+        "team down --seat <seat> [--dry-run] [--wait] [--abandon] [--file <path>] [--json]",
+        "team down --team <team> [<seat> | --seat <seat>] [--dry-run] [--wait] [--json]",
+        "team down --machine <machine> --team <team> [<seat> | --seat <seat>] [--wait] [--dry-run] [--json]",
+        "team down <seat> --self [--json]",
         "team down --client <grant-file> --key <client-key> [--team <team>] [--dry-run] [--wait] [--abandon] [--json]",
         "team down --request [--reason <text>] [--dry-run] [--wait] [--json]",
         "team down --approval <request-id> [--dry-run] [--wait] [--abandon] [--json]"
@@ -3600,6 +3886,125 @@
       "who": {
         "gate": "seat-only",
         "why": "a drop folder is one seat's mailbox: the seat the team declares, on the pane the state records for it, and never the owner; --read is the launch line's own invocation and asks for no caller"
+      }
+    },
+    {
+      "flags": [
+        {
+          "hidden": false,
+          "name": "--general",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--help",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
+          "name": "--key",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": true,
+          "name": "-h",
+          "repeatable": false,
+          "takesValue": false
+        }
+      ],
+      "hidden": false,
+      "name": "envelope",
+      "positionals": [],
+      "subcommands": [
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--approval",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--general",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--key",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--reason",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--request",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "sign",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team envelope sign --entity <entity> --dry-run [--json]",
+            "team envelope sign --entity <entity> --request [--reason <text>] [--json]",
+            "team envelope sign --entity <entity> --approval <request-id> [--json]"
+          ],
+          "who": {
+            "gate": "admission",
+            "why": "any caller may inspect entity envelopes with --dry-run or record an owner approval card with --request; --approval requires the signed, single-use owner answer and unchanged targets. The command's owner-action gate decides, and this map admits no one to it"
+          }
+        }
+      ],
+      "usage": [
+        "team envelope sign --entity <entity> --dry-run [--json]",
+        "team envelope sign --entity <entity> --request [--reason <text>] [--json]",
+        "team envelope sign --entity <entity> --approval <request-id> [--json]"
+      ],
+      "who": {
+        "gate": "admission",
+        "why": "any caller may inspect entity envelopes with --dry-run or record an owner approval card with --request; --approval requires the signed, single-use owner answer and unchanged targets. The command's owner-action gate decides, and this map admits no one to it"
       }
     },
     {
@@ -4618,6 +5023,18 @@
         },
         {
           "hidden": false,
+          "name": "--machine",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--project",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--reason",
           "repeatable": false,
           "takesValue": true
@@ -4637,6 +5054,12 @@
         {
           "hidden": false,
           "name": "--revoke-approval",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--root",
           "repeatable": false,
           "takesValue": true
         },
@@ -4684,7 +5107,8 @@
         "team init --approvals [--json]",
         "team init --revoke-approval <rule-id> [--json]",
         "team init --approval-mode <none|always-rule|per-action> --scope <folder> [--signer <name>] [--assertion <file>] [--json]",
-        "team init --approval-modes [--json]"
+        "team init --approval-modes [--json]",
+        "team init --machine <node> --root <absolute-path> [--project <project>] [--json]"
       ],
       "who": {
         "gate": "owner-only",
@@ -4845,6 +5269,18 @@
         },
         {
           "hidden": false,
+          "name": "--legacy-trust",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
+          "name": "--machine",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--seats",
           "repeatable": false,
           "takesValue": false
@@ -4867,7 +5303,8 @@
       "positionals": [],
       "subcommands": [],
       "usage": [
-        "team list [--all] [--seats] [--watch] [--json]"
+        "team list [--all] [--seats] [--watch] [--json]",
+        "team list --legacy-trust --machine <node> [--json]"
       ],
       "who": {
         "gate": "seat-record",
@@ -5110,9 +5547,21 @@
             },
             {
               "hidden": false,
+              "name": "--machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
               "name": "--off",
               "repeatable": false,
               "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--team",
+              "repeatable": false,
+              "takesValue": true
             },
             {
               "hidden": true,
@@ -5126,13 +5575,20 @@
           "positionals": [
             {
               "name": "seat",
-              "optional": false,
+              "optional": true,
+              "repeatable": false
+            },
+            {
+              "name": "<seat>@<team>",
+              "optional": true,
               "repeatable": false
             }
           ],
           "subcommands": [],
           "usage": [
-            "team mcp setup <seat> [--off] [--dry-run] [--json]"
+            "team mcp setup <seat> [--off] [--dry-run] [--json]",
+            "team mcp setup <seat>@<team> --machine <node> [--dry-run] [--json]",
+            "team mcp setup <seat> --machine <node> --team <team> [--dry-run] [--json]"
           ],
           "who": {
             "gate": "owner-only",
@@ -5189,7 +5645,9 @@
         "team mcp status [--json]",
         "team mcp doctor [--json]",
         "team mcp setup <seat> [--off] [--dry-run] [--json]",
-        "team mcp serve --seat <seat> [--session <session>] [--file <path>] [--epoch <run_id>]"
+        "team mcp serve --seat <seat> [--session <session>] [--file <path>] [--epoch <run_id>]",
+        "team mcp setup <seat>@<team> --machine <node> [--dry-run] [--json]",
+        "team mcp setup <seat> --machine <node> --team <team> [--dry-run] [--json]"
       ],
       "who": {
         "gate": "any-caller",
@@ -6171,6 +6629,12 @@
         },
         {
           "hidden": false,
+          "name": "--machine",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--reason",
           "repeatable": false,
           "takesValue": true
@@ -6206,6 +6670,7 @@
       "subcommands": [],
       "usage": [
         "team pause [<name>] [--seat <seat>] [--team <team>] [--reason <text>] [--all] [--json]",
+        "team pause --machine <node> --team <team> [--seat <seat>] [--reason <text>] [--json]",
         "team pause --client <grant-file> --key <client-key> [--team <team>] [--reason <text>] [--json]"
       ],
       "who": {
@@ -7029,6 +7494,18 @@
           "flags": [
             {
               "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--general",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -7038,6 +7515,30 @@
               "name": "--json",
               "repeatable": false,
               "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--key",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--project",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--team",
+              "repeatable": false,
+              "takesValue": true
             },
             {
               "hidden": true,
@@ -7051,7 +7552,7 @@
           "positionals": [],
           "subcommands": [],
           "usage": [
-            "team projects join <team> <project> [--machine <node>] [--dry-run] [--json]"
+            "team projects join --machine <node> --team <team> --project <project> [--dry-run] [--json]"
           ],
           "who": {
             "gate": "any-caller",
@@ -7060,7 +7561,8 @@
         }
       ],
       "usage": [
-        "team projects [--json]"
+        "team projects [--json]",
+        "team projects join --machine <node> --team <team> --project <project> [--dry-run] [--json]"
       ],
       "who": {
         "gate": "any-caller",
@@ -7850,6 +8352,12 @@
     {
       "flags": [
         {
+          "hidden": true,
+          "name": "--for",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
           "hidden": false,
           "name": "--help",
           "repeatable": false,
@@ -8016,6 +8524,30 @@
           "flags": [
             {
               "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -8025,6 +8557,18 @@
               "name": "--json",
               "repeatable": false,
               "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--seat",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--team",
+              "repeatable": false,
+              "takesValue": true
             },
             {
               "hidden": true,
@@ -8047,6 +8591,30 @@
         },
         {
           "flags": [
+            {
+              "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
             {
               "hidden": false,
               "name": "--help",
@@ -8082,6 +8650,30 @@
           "flags": [
             {
               "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -8091,6 +8683,18 @@
               "name": "--json",
               "repeatable": false,
               "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--key",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--value",
+              "repeatable": false,
+              "takesValue": true
             },
             {
               "hidden": true,
@@ -8173,6 +8777,24 @@
           "flags": [
             {
               "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -8206,6 +8828,30 @@
           "flags": [
             {
               "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -8215,6 +8861,111 @@
               "name": "--json",
               "repeatable": false,
               "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--level",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--name",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--seat",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--team",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--until",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--value",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "policy-set",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main policy-set --entity <entity> --as <address> --from-machine <name> --team <team> --name <cycle|codex-thread-isolation> --value <value> [--level <entity|project|team|seat>] [--seat <seat>] [--until <iso>] [--dry-run] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted by sshd ancestry and the owner-signed remote-main record for the entity main only; sets only cycle for a bound team of that entity (no --for origin or owner flags)"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--project",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--team",
+              "repeatable": false,
+              "takesValue": true
             },
             {
               "hidden": true,
@@ -8346,6 +9097,30 @@
           "flags": [
             {
               "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -8355,6 +9130,162 @@
               "name": "--json",
               "repeatable": false,
               "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--seat",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--team",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--value",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "seat-config-set",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main seat-config-set --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --value <settings-json> [--dry-run] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted by sshd ancestry and the owner-signed remote-main record for the entity main only; edits allowlisted seat launch and display settings in a checked target of the admitted entity (no --for origin or owner flags)"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--seat",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--team",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "seat-remove",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main seat-remove --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no --abandon or --keep, orchestrator and operator seats refused); removes an ordinary seat of a team of the entity on this machine"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--seat",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--team",
+              "repeatable": false,
+              "takesValue": true
             },
             {
               "hidden": true,
@@ -8379,6 +9310,36 @@
           "flags": [
             {
               "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--effort",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -8388,6 +9349,48 @@
               "name": "--json",
               "repeatable": false,
               "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--model",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--plain-launch",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--preset",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--seat",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--team",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--vendor",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--version",
+              "repeatable": false,
+              "takesValue": true
             },
             {
               "hidden": true,
@@ -8401,7 +9404,7 @@
           "positionals": [],
           "subcommands": [],
           "usage": [
-            "team remote-main seat-swap --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --preset <preset> [--vendor <v>] [--model <m>] [--version <v>] [--effort <e>] [--dry-run] [--json]"
+            "team remote-main seat-swap --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --preset <preset> [--vendor <v>] [--model <m>] [--version <v>] [--effort <e>] [--plain-launch] [--dry-run] [--json]"
           ],
           "who": {
             "gate": "any-caller",
@@ -8415,6 +9418,12 @@
               "name": "--as",
               "repeatable": false,
               "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
             },
             {
               "hidden": false,
@@ -8481,7 +9490,7 @@
           ],
           "subcommands": [],
           "usage": [
-            "team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--json]",
+            "team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--dry-run] [--json]",
             "team remote-main send <address> --entity <entity> --as <address> --from-machine <name> --lead --stdin"
           ],
           "who": {
@@ -8610,6 +9619,42 @@
           "flags": [
             {
               "hidden": false,
+              "name": "--access",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--effort",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -8619,6 +9664,78 @@
               "name": "--json",
               "repeatable": false,
               "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--like",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--model",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--preset",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--recipe",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--role",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--seat",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--team",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--temporary",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--until",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--vendor",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--version",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--worktree",
+              "repeatable": false,
+              "takesValue": true
             },
             {
               "hidden": true,
@@ -8643,6 +9760,30 @@
           "flags": [
             {
               "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -8650,6 +9791,24 @@
             {
               "hidden": false,
               "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--seat",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--team",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--wait",
               "repeatable": false,
               "takesValue": false
             },
@@ -8665,7 +9824,7 @@
           "positionals": [],
           "subcommands": [],
           "usage": [
-            "team remote-main team-down --entity <entity> --as <address> --from-machine <name> --team <team> [--wait] [--dry-run] [--json]"
+            "team remote-main team-down --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--wait] [--dry-run] [--json]"
           ],
           "who": {
             "gate": "any-caller",
@@ -8674,6 +9833,24 @@
         },
         {
           "flags": [
+            {
+              "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
             {
               "hidden": false,
               "name": "--help",
@@ -8685,6 +9862,18 @@
               "name": "--json",
               "repeatable": false,
               "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--project",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--root",
+              "repeatable": false,
+              "takesValue": true
             },
             {
               "hidden": true,
@@ -8709,6 +9898,24 @@
           "flags": [
             {
               "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -8718,6 +9925,213 @@
               "name": "--json",
               "repeatable": false,
               "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--reason",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--seat",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--team",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "team-pause",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main team-pause --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--reason <text>] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); pauses a team or seat of the entity on this machine"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--seat",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--team",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "team-resume",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main team-resume --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); resumes a team or seat of the entity on this machine"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--team",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "team-status",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main team-status --entity <entity> --as <address> --from-machine <name> --team <team> [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted by sshd ancestry and the owner-signed remote-main record for the entity main only; reads status of a bound team of the admitted entity without writing or waking (no --for origin or owner flags)"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--seat",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--team",
+              "repeatable": false,
+              "takesValue": true
             },
             {
               "hidden": true,
@@ -8744,10 +10158,27 @@
         "team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--lead-key <sha256>] [--local-lead-key <sha256>] [--json]",
         "team remote-main show --entity <entity> [--json]",
         "team remote-main revoke --entity <entity> [--json]",
-        "team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--json]",
+        "team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--dry-run] [--json]",
         "team remote-main reply <id> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--json]",
         "team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]",
         "team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]",
+        "team remote-main daemon-refresh --entity <entity> --as <address> --from-machine <name> [--dry-run] [--json]",
+        "team remote-main policy-set --entity <entity> --as <address> --from-machine <name> --team <team> --name <cycle|codex-thread-isolation> --value <value> [--level <entity|project|team|seat>] [--seat <seat>] [--until <iso>] [--dry-run] [--json]",
+        "team remote-main project-join --entity <entity> --as <address> --from-machine <name> --team <team> --project <project> [--dry-run] [--json]",
+        "team remote-main seat-restart --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]",
+        "team remote-main seat-swap --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --preset <preset> [--vendor <v>] [--model <m>] [--version <v>] [--effort <e>] [--plain-launch] [--dry-run] [--json]",
+        "team remote-main seat-config-set --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --value <settings-json> [--dry-run] [--json]",
+        "team remote-main team-status --entity <entity> --as <address> --from-machine <name> --team <team> [--json]",
+        "team remote-main channel-setup --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]",
+        "team remote-main team-init --entity <entity> --as <address> --from-machine <name> --root <path> [--project <project>] [--json]",
+        "team remote-main team-add --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--preset <p>] [--recipe <r>] [--vendor <v>] [--model <m>] [--version <v>] [--role <r>] [--access <a>] [--effort <e>] [--like <l>] [--worktree <w>] [--until <u>] [--temporary] [--dry-run] [--json]",
+        "team remote-main team-up --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--dry-run] [--json]",
+        "team remote-main team-down --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--wait] [--dry-run] [--json]",
+        "team remote-main team-pause --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--reason <text>] [--json]",
+        "team remote-main team-resume --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--json]",
+        "team remote-main seat-remove --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]",
+        "team remote-main entity-config-set --entity <entity> --as <address> --from-machine <name> --key <worktrees|root> --value <folder> [--dry-run] [--json]",
+        "team remote-main legacy-trust --entity <entity> --as <address> --from-machine <name> [--json]",
         "team remote-main send <address> --entity <entity> --as <address> --from-machine <name> --lead --stdin",
         "team remote-main export --entity <entity> --as <address> --from-machine <name> --lead",
         "team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> --lead",
@@ -8817,6 +10248,12 @@
         },
         {
           "hidden": false,
+          "name": "--machine",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--session",
           "repeatable": false,
           "takesValue": true
@@ -8839,14 +10276,20 @@
       "positionals": [
         {
           "name": "name",
-          "optional": false,
+          "optional": true,
+          "repeatable": false
+        },
+        {
+          "name": "<name>@<team>",
+          "optional": true,
           "repeatable": false
         }
       ],
       "subcommands": [],
       "usage": [
         "team remove <name> [--dry-run] [--keep] [--abandon] [--session <name>] [--file <path>] [--json]",
-        "team remove <name> --client <grant-file> --key <client-key> --team <team> [--dry-run] [--json]"
+        "team remove <name> --client <grant-file> --key <client-key> --team <team> [--dry-run] [--json]",
+        "team remove <name>@<team> --machine <node> [--dry-run] [--json]"
       ],
       "who": {
         "gate": "owner-or-leads",
@@ -9080,6 +10523,12 @@
         },
         {
           "hidden": false,
+          "name": "--machine",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--resolve-launch",
           "repeatable": false,
           "takesValue": false
@@ -9124,6 +10573,11 @@
           "repeatable": false
         },
         {
+          "name": "<seat>@<team>",
+          "optional": true,
+          "repeatable": false
+        },
+        {
           "name": "own-seat",
           "optional": true,
           "repeatable": false
@@ -9132,6 +10586,7 @@
       "subcommands": [],
       "usage": [
         "team restart <seat> [--abandon] [--fresh] [--resume <cli-session-id>] [--resolve-launch] [--dry-run] [--session <name>] [--file <path>] [--json]",
+        "team restart <seat>@<team> --machine <node> [--dry-run] [--json]",
         "team restart <seat> --client <grant-file> --key <client-key> [--team <team>] [--dry-run] [--json]",
         "team restart <own-seat> --self"
       ],
@@ -9180,6 +10635,12 @@
         },
         {
           "hidden": false,
+          "name": "--machine",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--quota",
           "repeatable": false,
           "takesValue": false
@@ -9215,6 +10676,7 @@
       "subcommands": [],
       "usage": [
         "team resume [<name>] [--seat <seat>] [--team <team>] [--all] [--json]",
+        "team resume --machine <node> --team <team> [--seat <seat>] [--json]",
         "team resume --quota --seat <seat> [--json]",
         "team resume --client <grant-file> --key <client-key> [--team <team>] [--json]"
       ],
@@ -10620,6 +12082,12 @@
         },
         {
           "hidden": false,
+          "name": "--machine",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--project",
           "repeatable": false,
           "takesValue": true
@@ -10656,6 +12124,7 @@
       "usage": [
         "team status [--session <name>] [--file <path>] [--project <name>] [--all] [--json]",
         "team status --project <name> --watch",
+        "team status --machine <node> --team <team> [--json]",
         "team status --client <grant-file> --key <client-key> [--team <team>] [--json]"
       ],
       "who": {
@@ -10709,9 +12178,21 @@
         },
         {
           "hidden": false,
+          "name": "--machine",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--model",
           "repeatable": false,
           "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--plain-launch",
+          "repeatable": false,
+          "takesValue": false
         },
         {
           "hidden": false,
@@ -10724,6 +12205,12 @@
           "name": "--run",
           "repeatable": false,
           "takesValue": false
+        },
+        {
+          "hidden": false,
+          "name": "--team",
+          "repeatable": false,
+          "takesValue": true
         },
         {
           "hidden": false,
@@ -10754,6 +12241,11 @@
         },
         {
           "name": "preset",
+          "optional": true,
+          "repeatable": false
+        },
+        {
+          "name": "<seat>@<team>",
           "optional": true,
           "repeatable": false
         }
@@ -10942,7 +12434,9 @@
         }
       ],
       "usage": [
-        "team swap <seat> <preset> [--model <model>] [--version <version>] [--vendor <vendor>] [--effort <effort>] [--dry-run] [--file <path>] [--json]",
+        "team swap <seat> <preset> [--model <model>] [--version <version>] [--vendor <vendor>] [--effort <effort>] [--plain-launch] [--dry-run] [--file <path>] [--json]",
+        "team swap <seat>@<team> <preset> --machine <machine> [--model <model>] [--version <version>] [--vendor <vendor>] [--effort <effort>] [--plain-launch] [--dry-run] [--json]",
+        "team swap <seat> <preset> --machine <machine> --team <team> [--model <model>] [--version <version>] [--vendor <vendor>] [--effort <effort>] [--plain-launch] [--dry-run] [--json]",
         "team swap [--rule | --run] [--file <path>] [--json]",
         "team swap queue <seat> [--to <target>] [--file <path>] [--json]",
         "team swap now <seat> [--file <path>] [--json]",
@@ -11164,6 +12658,12 @@
         },
         {
           "hidden": false,
+          "name": "--machine",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--no-launch",
           "repeatable": false,
           "takesValue": false
@@ -11230,12 +12730,19 @@
           "name": "seat...",
           "optional": true,
           "repeatable": false
+        },
+        {
+          "name": "seat",
+          "optional": true,
+          "repeatable": false
         }
       ],
       "subcommands": [],
       "usage": [
         "team up [--dry-run] [--serial] [--no-launch] [--resolve-launch] [--session <name>] [--file <path>] [--json]",
         "team up <seat...> [--dry-run] [--serial] [--session <name>] [--file <path>] [--json]",
+        "team up --team <team> [<seat...>] [--dry-run] [--serial] [--json]",
+        "team up --machine <machine> --team <team> [<seat>] [--dry-run] [--json]",
         "team up --rebind <seat> [--dry-run] [--session <name>] [--file <path>] [--json]",
         "team up --retie [--dry-run] [--session <name>] [--file <path>] [--json]",
         "team up --all [--dry-run] [--serial] [--no-launch] [--resolve-launch] [--json]",

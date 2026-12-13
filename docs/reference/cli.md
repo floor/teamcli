@@ -67,12 +67,14 @@ Hidden: no
 
 Usage:
 
-    team add <name> [--like <seat>] [--model <model>] [--effort <effort>] [--dry-run] [--session <name>] [--file <path>] [--json]
+    team add <name> [--like <seat> | --preset <preset> | --recipe <recipe>] [--model <model>] [--effort <effort>] [--dry-run] [--session <name>] [--file <path>] [--json]
+    team add <name> --cli <cli> --model <model> [--vendor <vendor>] [--version <version>] [--role <role>] [--access <access>] [--dry-run] [--json]
     team add --temporary --like <seat> --until <result:path|merged:branch> [--worktree <task>] [--model <model>] [--effort <effort>] [--dry-run] [--session <name>] [--file <path>] [--json]
     team add <name> [--like <seat>] --client <grant-file> --key <client-key> --team <team> [--dry-run] [--json]
     team add --temporary --like <seat> --until <result:path|merged:branch> --client <grant-file> --key <client-key> --team <team> [--dry-run] [--json]
     team add <name> [--like <seat>] --request [--reason <text>] [--json]
     team add <name> [--like <seat>] --approval <request-id> [--dry-run] [--json]
+    team add <name> --machine <node> --team <team> [--like <seat>] [--preset <preset>] [--recipe <recipe>] [--vendor <vendor>] [--model <model>] [--version <version>] [--role <role>] [--access <access>] [--effort <effort>] [--worktree <task>] [--temporary] [--until <condition>] [--dry-run] [--json]
 
 ### Who may run it
 
@@ -82,7 +84,9 @@ Usage:
 
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
+| `--access` | yes | no | no |
 | `--approval` | yes | no | no |
+| `--cli` | yes | no | no |
 | `--client` | yes | no | no |
 | `--dry-run` | no | no | no |
 | `--effort` | yes | no | no |
@@ -92,13 +96,19 @@ Usage:
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
 | `--like` | yes | no | no |
+| `--machine` | yes | no | no |
 | `--model` | yes | no | no |
+| `--preset` | yes | no | no |
 | `--reason` | yes | no | no |
+| `--recipe` | yes | no | no |
 | `--request` | no | no | no |
+| `--role` | yes | no | no |
 | `--session` | yes | no | no |
 | `--team` | yes | no | no |
 | `--temporary` | no | no | no |
 | `--until` | yes | no | no |
+| `--vendor` | yes | no | no |
+| `--version` | yes | no | no |
 | `--worktree` | yes | no | no |
 | `-h` | no | no | yes |
 
@@ -169,6 +179,7 @@ Usage:
     team alarms export [--json]
     team alarms ack <id...> [--json]
     team alarms pull [--node <name>] [--from <ssh-target>] [--json]
+    team alarms list [--json]
 
 ### Who may run it
 
@@ -235,6 +246,30 @@ Usage:
 
 None.
 
+### `list`
+
+Hidden: no
+
+Usage:
+
+    team alarms list [--json]
+
+#### Who may run it
+
+`any-caller` — read-only listing of pulled alarms recorded on this machine
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
 ### `pull`
 
 Hidden: no
@@ -245,7 +280,7 @@ Usage:
 
 #### Who may run it
 
-`any-caller` — it reads another machine's alarm outbox over this user's own ssh access and writes only alarms whose signature verifies against the pinned machine key, as runtime records in the entity orchestrator's mailbox
+`any-caller` — it reads another machine's alarm outbox over this user's own ssh access and writes only alarms whose signature verifies against the pinned machine key, as runtime records in the project grand orchestrator's or entity orchestrator's mailbox
 
 #### Flags
 
@@ -297,6 +332,7 @@ Usage:
 
     team answer <seat> trust [--session <name>] [--file <path>] [--json]
     team answer <seat> question [--session <name>] [--file <path>] [--json]
+    team answer <seat> <option> --notice <id> [--session <name>] [--file <path>] [--json]
 
 Literal: `question`, `trust`
 
@@ -313,6 +349,7 @@ Literal: `question`, `trust`
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
+| `--notice` | yes | no | no |
 | `--session` | yes | no | no |
 | `-h` | no | no | yes |
 
@@ -321,6 +358,7 @@ Literal: `question`, `trust`
 | Name | Optional | Repeatable |
 | --- | --- | --- |
 | `seat` | no | no |
+| `option` | yes | no |
 
 ## `approvals`
 
@@ -1065,6 +1103,9 @@ Usage:
     team config set <path> <value> --general <grant.json> --key <client.key> [--json]
     team config unset <path> --general <grant.json> --key <client.key> [--json]
     team config edit
+    team config set seats.<seat>.<key> <value> --machine <node> --team <team> [--dry-run] [--json]
+    team config set <entity-folder-key> <absolute-path> --machine <node> [--dry-run] [--json]
+    team config set <assignment> [<more-assignments>] --machine <node> --team <team> [--dry-run] [--json]
 
 ### Who may run it
 
@@ -1203,6 +1244,9 @@ Usage:
     team config set <path> <value> --request [--reason <text>] [--json]
     team config set <path> <value> --approval <request-id> [--json]
     team config set <path> <value> --general <grant.json> --key <client.key> [--json]
+    team config set seats.<seat>.<key> <value> --machine <node> --team <team> [--dry-run] [--json]
+    team config set <entity-folder-key> <absolute-path> --machine <node> [--dry-run] [--json]
+    team config set <assignment> [<more-assignments>] --machine <node> --team <team> [--dry-run] [--json]
 
 #### Who may run it
 
@@ -1220,8 +1264,10 @@ Usage:
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
 | `--live` | no | no | no |
+| `--machine` | yes | no | no |
 | `--reason` | yes | no | no |
 | `--request` | no | no | no |
+| `--team` | yes | no | no |
 | `--when-idle` | no | no | no |
 | `-h` | no | no | yes |
 
@@ -1235,6 +1281,9 @@ Usage:
 | `level` | yes | no |
 | `assignment` | yes | no |
 | `more-assignments` | yes | no |
+| `seats.<seat>.<key>` | yes | no |
+| `entity-folder-key` | yes | no |
+| `absolute-path` | yes | no |
 
 ### `unset`
 
@@ -1298,8 +1347,10 @@ Usage:
     team daemon run [--root <folder>] [--started-by <source>] [--presence] [--watch] [--send-server]
     team daemon install [--home <folder>] [--root <folder>] [--presence] [--watch] [--send-server] [--no-presence] [--no-watch] [--no-send-server] [--dry-run] [--request] [--reason <text>] [--approval <request-id>] [--json]
     team daemon restart [--dry-run] [--json]
+    team daemon refresh --machine <node> [--dry-run] [--json]
     team daemon uninstall [--home <folder>] [--request] [--reason <text>] [--approval <request-id>] [--json]
     team daemon fault-watch --root <folder> --route <routeId> [--dry-run] [--json]
+    team daemon restore [--team <name>] [--dry-run] [--json]
 
 ### Who may run it
 
@@ -1409,6 +1460,34 @@ Usage:
 
 None.
 
+### `refresh`
+
+Hidden: no
+
+Usage:
+
+    team daemon refresh --machine <node> [--dry-run] [--json]
+
+#### Who may run it
+
+`any-caller` — only the placed entity main orchestrator runs it, forwarding `team remote-main daemon-refresh` over ssh to a machine listed in the entity's alarm-sources policy
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--dry-run` | no | no | no |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `--machine` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
 ### `restart`
 
 Hidden: no
@@ -1430,6 +1509,34 @@ Usage:
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `restore`
+
+Hidden: no
+
+Usage:
+
+    team daemon restore [--team <name>] [--dry-run] [--json]
+
+#### Who may run it
+
+`owner-only` — running a reboot-restore pass is the owner's act under the daemon gate (the owner, or the owner's dev-mode admission for a placed lead); --dry-run inspects the plan and changes nothing for any caller
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--dry-run` | no | no | no |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `--team` | yes | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals
@@ -1646,13 +1753,50 @@ Usage:
 
 None.
 
+## `done`
+
+Hidden: no
+
+Usage:
+
+    team done <taskId> [--seat <name>] [--summary <text>] [--file <path>] [--json]
+
+### Who may run it
+
+`owner-or-own-team` — a placed seat of this team records completion for itself, and a lead or the owner may pass --seat for any declared seat of this team
+
+A run with no terminal is refused: only the owner or a placed seat of this team runs this, from a terminal outside the pane host or its own pane
+
+### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--file` | yes | no | no |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `--seat` | yes | no | no |
+| `--summary` | yes | no | no |
+| `-h` | no | no | yes |
+
+### Positionals
+
+| Name | Optional | Repeatable |
+| --- | --- | --- |
+| `taskId` | no | no |
+
 ## `down`
 
 Hidden: no
 
 Usage:
 
-    team down [--dry-run] [--wait] [--abandon] [--session <name>] [--file <path>] [--json]
+    team down [<seat>] [--dry-run] [--wait] [--abandon] [--stop-unlaunched] [--session <name>] [--file <path>] [--json]
+    team down --seat <seat> [--dry-run] [--wait] [--abandon] [--file <path>] [--json]
+    team down --team <team> [<seat> | --seat <seat>] [--dry-run] [--wait] [--json]
+    team down --machine <machine> --team <team> [<seat> | --seat <seat>] [--wait] [--dry-run] [--json]
+    team down <seat> --self [--json]
     team down --client <grant-file> --key <client-key> [--team <team>] [--dry-run] [--wait] [--abandon] [--json]
     team down --request [--reason <text>] [--dry-run] [--wait] [--json]
     team down --approval <request-id> [--dry-run] [--wait] [--abandon] [--json]
@@ -1674,16 +1818,22 @@ Usage:
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
+| `--machine` | yes | no | no |
 | `--reason` | yes | no | no |
 | `--request` | no | no | no |
+| `--seat` | yes | no | no |
+| `--self` | no | no | no |
 | `--session` | yes | no | no |
+| `--stop-unlaunched` | no | no | no |
 | `--team` | yes | no | no |
 | `--wait` | no | no | no |
 | `-h` | no | no | yes |
 
 ### Positionals
 
-None.
+| Name | Optional | Repeatable |
+| --- | --- | --- |
+| `seat` | yes | no |
 
 ## `drops`
 
@@ -1745,6 +1895,66 @@ Usage:
 | `--key` | yes | no | no |
 | `--seat` | yes | no | no |
 | `--unread` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+## `envelope`
+
+Hidden: no
+
+Usage:
+
+    team envelope sign --entity <entity> --dry-run [--json]
+    team envelope sign --entity <entity> --request [--reason <text>] [--json]
+    team envelope sign --entity <entity> --approval <request-id> [--json]
+
+### Who may run it
+
+`admission` — any caller may inspect entity envelopes with --dry-run or record an owner approval card with --request; --approval requires the signed, single-use owner answer and unchanged targets. The command's owner-action gate decides, and this map admits no one to it
+
+### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--key` | yes | no | no |
+| `-h` | no | no | yes |
+
+### Positionals
+
+None.
+
+### `sign`
+
+Hidden: no
+
+Usage:
+
+    team envelope sign --entity <entity> --dry-run [--json]
+    team envelope sign --entity <entity> --request [--reason <text>] [--json]
+    team envelope sign --entity <entity> --approval <request-id> [--json]
+
+#### Who may run it
+
+`admission` — any caller may inspect entity envelopes with --dry-run or record an owner approval card with --request; --approval requires the signed, single-use owner answer and unchanged targets. The command's owner-action gate decides, and this map admits no one to it
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--approval` | yes | no | no |
+| `--dry-run` | no | no | no |
+| `--entity` | yes | no | no |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `--reason` | yes | no | no |
+| `--request` | no | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals
@@ -2163,6 +2373,7 @@ Usage:
     team init --revoke-approval <rule-id> [--json]
     team init --approval-mode <none|always-rule|per-action> --scope <folder> [--signer <name>] [--assertion <file>] [--json]
     team init --approval-modes [--json]
+    team init --machine <node> --root <absolute-path> [--project <project>] [--json]
 
 ### Who may run it
 
@@ -2183,10 +2394,13 @@ Usage:
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
+| `--machine` | yes | no | no |
+| `--project` | yes | no | no |
 | `--reason` | yes | no | no |
 | `--request` | no | no | no |
 | `--restore` | no | no | no |
 | `--revoke-approval` | yes | no | no |
+| `--root` | yes | no | no |
 | `--scope` | yes | no | no |
 | `--signer` | yes | no | no |
 | `--then-up` | no | no | no |
@@ -2283,6 +2497,7 @@ Hidden: no
 Usage:
 
     team list [--all] [--seats] [--watch] [--json]
+    team list --legacy-trust --machine <node> [--json]
 
 ### Who may run it
 
@@ -2297,6 +2512,8 @@ Usage:
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
+| `--legacy-trust` | no | no | no |
+| `--machine` | yes | no | no |
 | `--seats` | no | no | no |
 | `--watch` | no | no | no |
 | `-h` | no | no | yes |
@@ -2345,6 +2562,8 @@ Usage:
     team mcp doctor [--json]
     team mcp setup <seat> [--off] [--dry-run] [--json]
     team mcp serve --seat <seat> [--session <session>] [--file <path>] [--epoch <run_id>]
+    team mcp setup <seat>@<team> --machine <node> [--dry-run] [--json]
+    team mcp setup <seat> --machine <node> --team <team> [--dry-run] [--json]
 
 ### Who may run it
 
@@ -2425,6 +2644,8 @@ Hidden: no
 Usage:
 
     team mcp setup <seat> [--off] [--dry-run] [--json]
+    team mcp setup <seat>@<team> --machine <node> [--dry-run] [--json]
+    team mcp setup <seat> --machine <node> --team <team> [--dry-run] [--json]
 
 #### Who may run it
 
@@ -2439,14 +2660,17 @@ Usage:
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
+| `--machine` | yes | no | no |
 | `--off` | no | no | no |
+| `--team` | yes | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals
 
 | Name | Optional | Repeatable |
 | --- | --- | --- |
-| `seat` | no | no |
+| `seat` | yes | no |
+| `<seat>@<team>` | yes | no |
 
 ### `status`
 
@@ -2947,6 +3171,7 @@ Hidden: no
 Usage:
 
     team pause [<name>] [--seat <seat>] [--team <team>] [--reason <text>] [--all] [--json]
+    team pause --machine <node> --team <team> [--seat <seat>] [--reason <text>] [--json]
     team pause --client <grant-file> --key <client-key> [--team <team>] [--reason <text>] [--json]
 
 ### Who may run it
@@ -2965,6 +3190,7 @@ A run with no terminal is refused: only the owner or the orchestrator runs this,
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
+| `--machine` | yes | no | no |
 | `--reason` | yes | no | no |
 | `--seat` | yes | no | no |
 | `--team` | yes | no | no |
@@ -3384,6 +3610,7 @@ Hidden: no
 Usage:
 
     team projects [--json]
+    team projects join --machine <node> --team <team> --project <project> [--dry-run] [--json]
 
 ### Who may run it
 
@@ -3400,6 +3627,36 @@ Usage:
 | `-h` | no | no | yes |
 
 ### Positionals
+
+None.
+
+### `join`
+
+Hidden: no
+
+Usage:
+
+    team projects join --machine <node> --team <team> --project <project> [--dry-run] [--json]
+
+#### Who may run it
+
+`any-caller` — only the placed entity main orchestrator runs it, forwarding `team remote-main project-join` over ssh to a machine listed in the entity's alarm-sources policy
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--dry-run` | no | no | no |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `--machine` | yes | no | no |
+| `--project` | yes | no | no |
+| `--team` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
 
 None.
 
@@ -3856,10 +4113,27 @@ Usage:
     team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--lead-key <sha256>] [--local-lead-key <sha256>] [--json]
     team remote-main show --entity <entity> [--json]
     team remote-main revoke --entity <entity> [--json]
-    team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--json]
+    team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--dry-run] [--json]
     team remote-main reply <id> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--json]
     team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]
     team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]
+    team remote-main daemon-refresh --entity <entity> --as <address> --from-machine <name> [--dry-run] [--json]
+    team remote-main policy-set --entity <entity> --as <address> --from-machine <name> --team <team> --name <cycle|codex-thread-isolation> --value <value> [--level <entity|project|team|seat>] [--seat <seat>] [--until <iso>] [--dry-run] [--json]
+    team remote-main project-join --entity <entity> --as <address> --from-machine <name> --team <team> --project <project> [--dry-run] [--json]
+    team remote-main seat-restart --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
+    team remote-main seat-swap --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --preset <preset> [--vendor <v>] [--model <m>] [--version <v>] [--effort <e>] [--plain-launch] [--dry-run] [--json]
+    team remote-main seat-config-set --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --value <settings-json> [--dry-run] [--json]
+    team remote-main team-status --entity <entity> --as <address> --from-machine <name> --team <team> [--json]
+    team remote-main channel-setup --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
+    team remote-main team-init --entity <entity> --as <address> --from-machine <name> --root <path> [--project <project>] [--json]
+    team remote-main team-add --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--preset <p>] [--recipe <r>] [--vendor <v>] [--model <m>] [--version <v>] [--role <r>] [--access <a>] [--effort <e>] [--like <l>] [--worktree <w>] [--until <u>] [--temporary] [--dry-run] [--json]
+    team remote-main team-up --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--dry-run] [--json]
+    team remote-main team-down --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--wait] [--dry-run] [--json]
+    team remote-main team-pause --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--reason <text>] [--json]
+    team remote-main team-resume --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--json]
+    team remote-main seat-remove --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
+    team remote-main entity-config-set --entity <entity> --as <address> --from-machine <name> --key <worktrees|root> --value <folder> [--dry-run] [--json]
+    team remote-main legacy-trust --entity <entity> --as <address> --from-machine <name> [--json]
     team remote-main send <address> --entity <entity> --as <address> --from-machine <name> --lead --stdin
     team remote-main export --entity <entity> --as <address> --from-machine <name> --lead
     team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> --lead
@@ -3874,6 +4148,7 @@ Usage:
 
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
+| `--for` | yes | no | yes |
 | `--help` | no | no | no |
 | `-h` | no | no | yes |
 
@@ -3945,6 +4220,94 @@ Usage:
 
 None.
 
+### `channel-setup`
+
+Hidden: no
+
+Usage:
+
+    team remote-main channel-setup --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); writes the project channel pair (.mcp.json and .claude/settings.local.json) for a Claude channel seat
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--dry-run` | no | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--seat` | yes | no | no |
+| `--team` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `daemon-refresh`
+
+Hidden: no
+
+Usage:
+
+    team remote-main daemon-refresh --entity <entity> --as <address> --from-machine <name> [--dry-run] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); refreshes the machine daemon unit keeping its current opt-ins
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--dry-run` | no | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `entity-config-set`
+
+Hidden: no
+
+Usage:
+
+    team remote-main entity-config-set --entity <entity> --as <address> --from-machine <name> --key <worktrees|root> --value <folder> [--dry-run] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); sets the entity worktrees or root folder on this machine
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--dry-run` | no | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `--value` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
 ### `export`
 
 Hidden: no
@@ -3968,6 +4331,97 @@ Usage:
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--lead` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `legacy-trust`
+
+Hidden: no
+
+Usage:
+
+    team remote-main legacy-trust --entity <entity> --as <address> --from-machine <name> [--json]
+
+#### Who may run it
+
+`any-caller` — admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); read-only list of the entity's teams whose trust is still legacy
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `policy-set`
+
+Hidden: no
+
+Usage:
+
+    team remote-main policy-set --entity <entity> --as <address> --from-machine <name> --team <team> --name <cycle|codex-thread-isolation> --value <value> [--level <entity|project|team|seat>] [--seat <seat>] [--until <iso>] [--dry-run] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted by sshd ancestry and the owner-signed remote-main record for the entity main only; sets only cycle for a bound team of that entity (no --for origin or owner flags)
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--dry-run` | no | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--level` | yes | no | no |
+| `--name` | yes | no | no |
+| `--seat` | yes | no | no |
+| `--team` | yes | no | no |
+| `--until` | yes | no | no |
+| `--value` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `project-join`
+
+Hidden: no
+
+Usage:
+
+    team remote-main project-join --entity <entity> --as <address> --from-machine <name> --team <team> --project <project> [--dry-run] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); puts a team of its entity on this machine into a project of that entity
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--dry-run` | no | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--project` | yes | no | no |
+| `--team` | yes | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals
@@ -4030,13 +4484,140 @@ Usage:
 
 None.
 
+### `seat-config-set`
+
+Hidden: no
+
+Usage:
+
+    team remote-main seat-config-set --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --value <settings-json> [--dry-run] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted by sshd ancestry and the owner-signed remote-main record for the entity main only; edits allowlisted seat launch and display settings in a checked target of the admitted entity (no --for origin or owner flags)
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--dry-run` | no | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--seat` | yes | no | no |
+| `--team` | yes | no | no |
+| `--value` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `seat-remove`
+
+Hidden: no
+
+Usage:
+
+    team remote-main seat-remove --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no --abandon or --keep, orchestrator and operator seats refused); removes an ordinary seat of a team of the entity on this machine
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--dry-run` | no | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--seat` | yes | no | no |
+| `--team` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `seat-restart`
+
+Hidden: no
+
+Usage:
+
+    team remote-main seat-restart --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); restarts a seat of a team of its entity on this machine
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--dry-run` | no | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--seat` | yes | no | no |
+| `--team` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `seat-swap`
+
+Hidden: no
+
+Usage:
+
+    team remote-main seat-swap --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --preset <preset> [--vendor <v>] [--model <m>] [--version <v>] [--effort <e>] [--plain-launch] [--dry-run] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); swaps a seat of a team of its entity onto a shipped launcher or recipe
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--dry-run` | no | no | no |
+| `--effort` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--model` | yes | no | no |
+| `--plain-launch` | no | no | no |
+| `--preset` | yes | no | no |
+| `--seat` | yes | no | no |
+| `--team` | yes | no | no |
+| `--vendor` | yes | no | no |
+| `--version` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
 ### `send`
 
 Hidden: no
 
 Usage:
 
-    team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--json]
+    team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--dry-run] [--json]
     team remote-main send <address> --entity <entity> --as <address> --from-machine <name> --lead --stdin
 
 #### Who may run it
@@ -4048,6 +4629,7 @@ Usage:
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
 | `--as` | yes | no | no |
+| `--dry-run` | no | no | no |
 | `--entity` | yes | no | no |
 | `--from-machine` | yes | no | no |
 | `--help` | no | no | no |
@@ -4139,6 +4721,225 @@ Usage:
 
 None.
 
+### `team-add`
+
+Hidden: no
+
+Usage:
+
+    team remote-main team-add --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--preset <p>] [--recipe <r>] [--vendor <v>] [--model <m>] [--version <v>] [--role <r>] [--access <a>] [--effort <e>] [--like <l>] [--worktree <w>] [--until <u>] [--temporary] [--dry-run] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); adds a seat to a team of the entity on this machine
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--access` | yes | no | no |
+| `--as` | yes | no | no |
+| `--dry-run` | no | no | no |
+| `--effort` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--like` | yes | no | no |
+| `--model` | yes | no | no |
+| `--preset` | yes | no | no |
+| `--recipe` | yes | no | no |
+| `--role` | yes | no | no |
+| `--seat` | yes | no | no |
+| `--team` | yes | no | no |
+| `--temporary` | no | no | no |
+| `--until` | yes | no | no |
+| `--vendor` | yes | no | no |
+| `--version` | yes | no | no |
+| `--worktree` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `team-down`
+
+Hidden: no
+
+Usage:
+
+    team remote-main team-down --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--wait] [--dry-run] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted by sshd ancestry and the owner-signed remote-main record for the entity main or project grand orchestrator (--for within project, no owner flags); stops a team of the entity on this machine
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--dry-run` | no | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--seat` | yes | no | no |
+| `--team` | yes | no | no |
+| `--wait` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `team-init`
+
+Hidden: no
+
+Usage:
+
+    team remote-main team-init --entity <entity> --as <address> --from-machine <name> --root <path> [--project <project>] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); creates a new team of the entity on this machine
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--project` | yes | no | no |
+| `--root` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `team-pause`
+
+Hidden: no
+
+Usage:
+
+    team remote-main team-pause --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--reason <text>] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); pauses a team or seat of the entity on this machine
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--reason` | yes | no | no |
+| `--seat` | yes | no | no |
+| `--team` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `team-resume`
+
+Hidden: no
+
+Usage:
+
+    team remote-main team-resume --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); resumes a team or seat of the entity on this machine
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--seat` | yes | no | no |
+| `--team` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `team-status`
+
+Hidden: no
+
+Usage:
+
+    team remote-main team-status --entity <entity> --as <address> --from-machine <name> --team <team> [--json]
+
+#### Who may run it
+
+`any-caller` — admitted by sshd ancestry and the owner-signed remote-main record for the entity main only; reads status of a bound team of the admitted entity without writing or waking (no --for origin or owner flags)
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--team` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `team-up`
+
+Hidden: no
+
+Usage:
+
+    team remote-main team-up --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--dry-run] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted by sshd ancestry and the owner-signed remote-main record for the entity main or project grand orchestrator (--for within project, no owner flags); starts a team of the entity on this machine
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--dry-run` | no | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--seat` | yes | no | no |
+| `--team` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
 ## `remove`
 
 Hidden: no
@@ -4147,6 +4948,7 @@ Usage:
 
     team remove <name> [--dry-run] [--keep] [--abandon] [--session <name>] [--file <path>] [--json]
     team remove <name> --client <grant-file> --key <client-key> --team <team> [--dry-run] [--json]
+    team remove <name>@<team> --machine <node> [--dry-run] [--json]
 
 ### Who may run it
 
@@ -4165,6 +4967,7 @@ Usage:
 | `--json` | no | no | no |
 | `--keep` | no | no | no |
 | `--key` | yes | no | no |
+| `--machine` | yes | no | no |
 | `--session` | yes | no | no |
 | `--team` | yes | no | no |
 | `-h` | no | no | yes |
@@ -4173,7 +4976,8 @@ Usage:
 
 | Name | Optional | Repeatable |
 | --- | --- | --- |
-| `name` | no | no |
+| `name` | yes | no |
+| `<name>@<team>` | yes | no |
 
 ## `rename`
 
@@ -4252,6 +5056,7 @@ Hidden: no
 Usage:
 
     team restart <seat> [--abandon] [--fresh] [--resume <cli-session-id>] [--resolve-launch] [--dry-run] [--session <name>] [--file <path>] [--json]
+    team restart <seat>@<team> --machine <node> [--dry-run] [--json]
     team restart <seat> --client <grant-file> --key <client-key> [--team <team>] [--dry-run] [--json]
     team restart <own-seat> --self
 
@@ -4272,6 +5077,7 @@ Usage:
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
+| `--machine` | yes | no | no |
 | `--resolve-launch` | no | no | no |
 | `--resume` | yes | no | no |
 | `--self` | no | no | no |
@@ -4284,6 +5090,7 @@ Usage:
 | Name | Optional | Repeatable |
 | --- | --- | --- |
 | `seat` | yes | no |
+| `<seat>@<team>` | yes | no |
 | `own-seat` | yes | no |
 
 ## `resume`
@@ -4293,6 +5100,7 @@ Hidden: no
 Usage:
 
     team resume [<name>] [--seat <seat>] [--team <team>] [--all] [--json]
+    team resume --machine <node> --team <team> [--seat <seat>] [--json]
     team resume --quota --seat <seat> [--json]
     team resume --client <grant-file> --key <client-key> [--team <team>] [--json]
 
@@ -4312,6 +5120,7 @@ A run with no terminal is refused: only the owner or the orchestrator runs this,
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
+| `--machine` | yes | no | no |
 | `--quota` | no | no | no |
 | `--seat` | yes | no | no |
 | `--team` | yes | no | no |
@@ -4945,6 +5754,7 @@ Usage:
 
     team status [--session <name>] [--file <path>] [--project <name>] [--all] [--json]
     team status --project <name> --watch
+    team status --machine <node> --team <team> [--json]
     team status --client <grant-file> --key <client-key> [--team <team>] [--json]
 
 ### Who may run it
@@ -4962,6 +5772,7 @@ Usage:
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
+| `--machine` | yes | no | no |
 | `--project` | yes | no | no |
 | `--session` | yes | no | no |
 | `--team` | yes | no | no |
@@ -4978,7 +5789,9 @@ Hidden: no
 
 Usage:
 
-    team swap <seat> <preset> [--model <model>] [--version <version>] [--vendor <vendor>] [--effort <effort>] [--dry-run] [--file <path>] [--json]
+    team swap <seat> <preset> [--model <model>] [--version <version>] [--vendor <vendor>] [--effort <effort>] [--plain-launch] [--dry-run] [--file <path>] [--json]
+    team swap <seat>@<team> <preset> --machine <machine> [--model <model>] [--version <version>] [--vendor <vendor>] [--effort <effort>] [--plain-launch] [--dry-run] [--json]
+    team swap <seat> <preset> --machine <machine> --team <team> [--model <model>] [--version <version>] [--vendor <vendor>] [--effort <effort>] [--plain-launch] [--dry-run] [--json]
     team swap [--rule | --run] [--file <path>] [--json]
     team swap queue <seat> [--to <target>] [--file <path>] [--json]
     team swap now <seat> [--file <path>] [--json]
@@ -4999,9 +5812,12 @@ Usage:
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
+| `--machine` | yes | no | no |
 | `--model` | yes | no | no |
+| `--plain-launch` | no | no | no |
 | `--rule` | no | no | no |
 | `--run` | no | no | no |
+| `--team` | yes | no | no |
 | `--vendor` | yes | no | no |
 | `--version` | yes | no | no |
 | `-h` | no | no | yes |
@@ -5012,6 +5828,7 @@ Usage:
 | --- | --- | --- |
 | `seat` | yes | no |
 | `preset` | yes | no |
+| `<seat>@<team>` | yes | no |
 
 ### `cancel`
 
@@ -5195,6 +6012,8 @@ Usage:
 
     team up [--dry-run] [--serial] [--no-launch] [--resolve-launch] [--session <name>] [--file <path>] [--json]
     team up <seat...> [--dry-run] [--serial] [--session <name>] [--file <path>] [--json]
+    team up --team <team> [<seat...>] [--dry-run] [--serial] [--json]
+    team up --machine <machine> --team <team> [<seat>] [--dry-run] [--json]
     team up --rebind <seat> [--dry-run] [--session <name>] [--file <path>] [--json]
     team up --retie [--dry-run] [--session <name>] [--file <path>] [--json]
     team up --all [--dry-run] [--serial] [--no-launch] [--resolve-launch] [--json]
@@ -5220,6 +6039,7 @@ Usage:
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
+| `--machine` | yes | no | no |
 | `--no-launch` | no | no | no |
 | `--reason` | yes | no | no |
 | `--rebind` | yes | no | no |
@@ -5236,6 +6056,7 @@ Usage:
 | Name | Optional | Repeatable |
 | --- | --- | --- |
 | `seat...` | yes | no |
+| `seat` | yes | no |
 
 ## `usage`
 
