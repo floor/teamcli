@@ -31,7 +31,7 @@ import type { SelfRequest } from './restart.ts';
 
 export async function runDownSeat(name: string, args: Args, io: Io, sources: DownSources, internal: { selfRequest?: SelfRequest }): Promise<number> {
   const json = args.flags.has('json'); const dry = args.flags.has('dry-run');
-  const fail = (id: string, message: string, code = 1): number => { refuse(io, json, 'down', { id, message, repair: null }); return code; };
+  const fail = (id: string, message: string, code = 1, repair: string | null = null): number => { refuse(io, json, 'down', { id, message, repair }); return code; };
   const fileProblem = fileOwnerRefusal(io, args.values.file);
   if (fileProblem !== undefined) return fail('down.file-owner', fileProblem);
   if (args.values.session !== undefined && !isOwner(walkCaller(io))) return fail('down.session-owner', sessionOwnerRefusal(walkCaller(io)));
@@ -75,39 +75,63 @@ export async function runDownSeat(name: string, args: Args, io: Io, sources: Dow
     if (json) writeJson(io, 'team.down', { format: 1, dry_run: dry, status, action_summary: summary, project: team.project, session, seats: [name], notes: [] });
     else io.stdout(`${summary}\n`);
   };
-  if (dry) { output('dry-run'); return 0; }
+  // One read-only eligibility decision for the preview and the locked live run. None of the
+  // draft saves, stopping marks, signals or registry writes belongs in this check.
+  const inspect = async (held: typeof original) => {
+    const no = (message: string, id = queued === undefined ? 'down.held' : 'down.deferred', repair: string | null = null) => ({ ok: false as const, id, message, repair });
+    if (queued !== undefined && (queued.seat !== name || held?.pane !== queued.pane || JSON.stringify(held?.launched ?? null) !== queued.launched || (held?.agent_session ?? '') !== queued.conversation)) return no(`${name}: its self-stop request names an earlier launch`, 'down.deferred');
+    if (held?.pane !== original?.pane || JSON.stringify(held?.launched ?? null) !== JSON.stringify(original?.launched ?? null)) return no(`${name}: its launch changed while planning; nothing was stopped`, 'down.deferred');
+    if (held?.pane === undefined || held.workspace === undefined) {
+      return held === undefined ? { ok: true as const, seen: undefined, unnamed: null }
+        : no(`${name}: its pane or workspace cannot be verified; nothing was stopped`, 'down.held');
+    }
+    const pane = held.pane;
+    const read = () => {
+      const agents = sources.agents(session);
+      const listed = agents?.filter(agent => agent.pane === pane);
+      if (listed?.length !== 1) return { state: 'unknown' as const, agent: undefined, blockingDialog: false, kind: undefined };
+      const agent = listed[0]!; const profile = profileFor(seat.cli);
+      const cwd = sources.foregroundCwd?.(session, pane) ?? null;
+      const screen = sources.screen(session, pane, seat.cli, cwd);
+      const blockingDialog = isBlockingDialogKind(screen.kind) && !(screen.kind === 'login' && screen.composer === 'unsent');
+      let state = stateOfPane(agent.status, screen, { cli: seat.cli, foreground: sources.foreground(session, pane), shellBack: sources.shellBack?.(session, pane) ?? null, processNames: profile?.processNames ?? [] });
+      if (state === 'unsent' && restingStatus(agent.status, seat.cli) && boxHoldsOwnExit(seat.cli, sources.screenText(session, pane, seat.cli), { home, cwd: cwd ?? undefined })) state = 'free';
+      return { state, agent, blockingDialog, kind: screen.kind };
+    };
+    let seen = read();
+    if (args.flags.has('wait') && seen.state === 'working') {
+      const deadline = sources.now().getTime() + WAIT_SECONDS * 1000;
+      const sleep = sources.sleep ?? sources.launch?.sleep;
+      while (sleep && seen.state === 'working' && sources.now().getTime() < deadline) {
+        const before = sources.now().getTime(); await sleep(1000);
+        if (sources.now().getTime() <= before) break;
+        seen = read();
+      }
+    }
+    if (!abandon && seen.state !== 'free' && seen.state !== 'exited' && !(seen.state === 'blocked' && seen.blockingDialog)) {
+      if (seen.state === 'blocked') {
+        return no(`${name}: blocked${seen.kind === undefined ? '' : ` (${seen.kind})`}; left as it is; the owner must inspect the pane and resolve its dialog, then retry team down ${name}; only the owner may choose team down ${name} --abandon to discard the pane`, undefined, owner ? `team down ${name} --abandon` : null);
+      }
+      return no(`${name}: ${seen.state}; left as it is`);
+    }
+    const unnamed = seen.agent?.name === null ? recordedUnnamedStop(dir, session, name, seat.cli, sources, held) : null;
+    if (!abandon && seen.agent?.name === null && unnamed === null) return no(`${name}: its unnamed CLI is not the recorded launch; left as it is`, 'down.held');
+    return { ok: true as const, seen, unnamed };
+  };
+  if (dry) {
+    const checked = await inspect(readState(dir).sessions[session]?.seats[name]);
+    if (!checked.ok) return fail(checked.id, checked.message, 1, checked.repair);
+    output('dry-run'); return 0;
+  }
   const lock = acquireRunLock(dir, session);
   if ('held' in lock) return fail('down.run-lock', runLockText(lock.held, session, dir, lock.startedAt));
   try {
     const held = readState(dir).sessions[session]?.seats[name];
-    if (queued !== undefined && (queued.seat !== name || held?.pane !== queued.pane || JSON.stringify(held?.launched ?? null) !== queued.launched || (held?.agent_session ?? '') !== queued.conversation)) return fail('down.deferred', `${name}: its self-stop request names an earlier launch`);
-    if (held?.pane !== original?.pane || JSON.stringify(held?.launched ?? null) !== JSON.stringify(original?.launched ?? null)) return fail('down.deferred', `${name}: its launch changed while planning; nothing was stopped`);
+    const checked = await inspect(held);
+    if (!checked.ok) return fail(checked.id, checked.message, 1, checked.repair);
     if (held?.pane !== undefined && held.workspace !== undefined) {
       const pane = held.pane;
-      const read = () => {
-        const agents = sources.agents(session);
-        if (agents === null) return { state: 'unknown' as const, agent: undefined };
-        const listed = agents.filter((agent) => agent.pane === pane);
-        if (listed.length !== 1) return { state: 'unknown' as const, agent: undefined };
-        const agent = listed[0]!; const profile = profileFor(seat.cli);
-        const cwd = sources.foregroundCwd?.(session, pane) ?? null;
-        const screen = sources.screen(session, pane, seat.cli, cwd);
-        const blockingDialog = isBlockingDialogKind(screen.kind) && !(screen.kind === 'login' && screen.composer === 'unsent');
-        let state = stateOfPane(agent.status, screen, { cli: seat.cli, foreground: sources.foreground(session, pane), shellBack: sources.shellBack?.(session, pane) ?? null, processNames: profile?.processNames ?? [] });
-        if (state === 'unsent' && restingStatus(agent.status, seat.cli) && boxHoldsOwnExit(seat.cli, sources.screenText(session, pane, seat.cli), { home, cwd: cwd ?? undefined })) state = 'free';
-        return { state, agent, blockingDialog };
-      };
-      let seen = read();
-      if (args.flags.has('wait') && seen.state === 'working') {
-        const deadline = sources.now().getTime() + WAIT_SECONDS * 1000;
-        const sleep = sources.sleep ?? sources.launch?.sleep;
-        while (sleep && seen.state === 'working' && sources.now().getTime() < deadline) {
-          const before = sources.now().getTime(); await sleep(1000);
-          if (sources.now().getTime() <= before) break;
-          seen = read();
-        }
-      }
-      if (!abandon && seen.state !== 'free' && seen.state !== 'exited' && !(seen.state === 'blocked' && seen.blockingDialog)) return fail(queued === undefined ? 'down.held' : 'down.deferred', `${name}: ${seen.state}; left as it is`);
+      const seen = checked.seen!;
       if (abandon && seen.state === 'unsent') {
         const draft = captureDraft(seat.cli, sources.screenText(session, pane, seat.cli) ?? '');
         if ('text' in draft && draft.text !== '') {
@@ -119,8 +143,7 @@ export async function runDownSeat(name: string, args: Args, io: Io, sources: Dow
       if (queued?.stopping !== undefined && !queued.stopping()) return fail('down.deferred', `${name}: its stopping mark could not be written`);
       const notes: string[] = [];
       const stopIo = json ? { ...io, stdout: (text: string) => notes.push(text), stderr: (text: string) => notes.push(text) } : io;
-      const unnamed = seen.agent?.name === null ? recordedUnnamedStop(dir, session, name, seat.cli, sources, held) : null;
-      if (!abandon && seen.agent?.name === null && unnamed === null) return fail('down.held', `${name}: its unnamed CLI is not the recorded launch; left as it is`);
+      const unnamed = checked.unnamed;
       const stopped = await stopRunning({ io: stopIo, dir, session, caller: describeCaller(caller), logCommand: 'down', sources,
         seat: unnamed ?? { name, cli: seat.cli, pane, workspace: held.workspace, state: seen.state, ...(seen.blockingDialog ? { blockingDialog: true as const } : {}) }, keep: true, abandon, allowBlockingDialog: true,
         ...(unnamed === null ? {} : { unnamed: () => recordedUnnamedStop(dir, session, name, seat.cli, sources, held) !== null }),
