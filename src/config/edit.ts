@@ -268,6 +268,10 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   if (rawIo.general !== undefined) auditRule = `general-grant:${rawIo.general.grantId}`;
   // A request is checked whole before its card is recorded: a path the record cannot take, or a
   // record the change would leave invalid, is refused here, and the owner is never asked about it.
+  // Also check whether the change touches an owner-reserved envelope field on a signed Format 3
+  // team (the exact predicate enforced on the write path below): dev mode cannot lift that check,
+  // so `ownerSeatStep` must not take its dev-mode shortcut and must record the owner card instead.
+  let reservedEnvelope = false;
   if (args.flags.has('request') && (verb === 'set' || verb === 'unset') && parsed !== null) {
     const value: YamlValue | undefined = verb === 'set' ? parseValue(rawValue as string) : undefined;
     const pre = withValue(parsed, path, value);
@@ -283,10 +287,11 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
         // exit: config.invalid
         return 1;
       }
+      reservedEnvelope = modifiesOwnerReservedEnvelope(root, home, after.team, rawIo.env);
     }
   }
   if (args.flags.has('request') || args.values.approval !== undefined) {
-    const step = ownerSeatStep('config', 'team-config', argv, { request: args.flags.has('request'), approval: args.values.approval, dry: false, json, reason: args.values.reason, devGate: path[0] === 'trust' ? 'trust' : 'record' }, io, { home, root, ...(sources.now ? { now: sources.now } : {}), ...(sources.ownerSeatStore ? { ownerSeatStore: sources.ownerSeatStore } : {}), ...(sources.present !== undefined ? { present: sources.present } : {}) }, [root]);
+    const step = ownerSeatStep('config', 'team-config', argv, { request: args.flags.has('request'), approval: args.values.approval, dry: false, json, reason: args.values.reason, ...(reservedEnvelope ? {} : { devGate: path[0] === 'trust' ? 'trust' : 'record' }) }, io, { home, root, ...(sources.now ? { now: sources.now } : {}), ...(sources.ownerSeatStore ? { ownerSeatStore: sources.ownerSeatStore } : {}), ...(sources.present !== undefined ? { present: sources.present } : {}) }, [root]);
     if (step.kind === 'requested') {
       // exit: config.approval-requested
       return 0;
@@ -680,15 +685,12 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
         }
       }
     }
-    if ((auditRule.startsWith('leads-own-team:') || auditRule.startsWith('dev-mode:')) && namesAfter.ok && !isLite({ home, root, env: rawIo.env, team: namesAfter.team })) {
-      const standing = approvalStanding(root, home);
-      if (standing.kind === 'verified' && standing.record.approval.format === 3 && !envelopeMatchesStanding(standing, namesAfter.team, home)) {
-        return {
-          policyRefused: auditRule.startsWith('dev-mode:')
-            ? 'this change modifies an owner-reserved envelope field on a signed Format 3 team; request an owner card instead of dev-mode lift'
-            : 'this change modifies an owner-reserved envelope field',
-        };
-      }
+    if ((auditRule.startsWith('leads-own-team:') || auditRule.startsWith('dev-mode:')) && namesAfter.ok && modifiesOwnerReservedEnvelope(root, home, namesAfter.team, rawIo.env)) {
+      return {
+        policyRefused: auditRule.startsWith('dev-mode:')
+          ? 'this change modifies an owner-reserved envelope field on a signed Format 3 team; request an owner card instead of dev-mode lift'
+          : 'this change modifies an owner-reserved envelope field',
+      };
     }
     const wrote = writeTeamText(file, next, {
       home, env, command: `config ${verb}`, ...(now !== undefined ? { now } : {}),
@@ -913,6 +915,22 @@ function syncSeatNames(
  * other team's record: the proof is this record's own seat on the pane its state records.
  * `owner-asks` restores the owner door. Return the caller proved in the team session for audit.
  */
+/** Whether `team` modifies an owner-reserved envelope field on a signed Format 3 team (non-lite).
+ *  Shared between the `--request` dev-mode shortcut guard and the locked write check so `--request`
+ *  never tells a caller to run without `--request` when the plain dev-mode call would be refused. */
+function modifiesOwnerReservedEnvelope(
+  root: string,
+  home: string,
+  team: TeamFile,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  if (isLite({ home, root, env, team })) return false;
+  const standing = approvalStanding(root, home);
+  return standing.kind === 'verified'
+    && standing.record.approval.format === 3
+    && !envelopeMatchesStanding(standing, team, home);
+}
+
 const LEAD_ALLOWED_TOP_KEYS: ReadonlySet<string> = new Set([
   'rules', 'operator', 'seats',
 ]);
