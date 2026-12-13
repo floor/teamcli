@@ -348,4 +348,75 @@ describe('scoped lobby verification for shared lobbies', () => {
     expect(findings.length).toBeGreaterThan(0);
     expect(findings.some((f) => blocksLaunch(f))).toBe(true);
   });
+
+  for (const alias of ['.agent', '_agents', '_agent']) {
+    test(`a root ${alias}/skills symlink is refused with seatFolders set and stays blocking in doctor`, () => {
+      const s = makeSharedLobbyScene();
+      const extSkill = join(s.base, 'external-skill');
+      mkdirSync(extSkill, { recursive: true, mode: 0o700 });
+      writeFileSync(join(extSkill, 'SKILL.md'), '---\nname: ext\n---\n');
+
+      mkdirSync(join(s.lobby, alias, 'skills'), { recursive: true, mode: 0o700 });
+      symlinkSync(extSkill, join(s.lobby, alias, 'skills', 'fixture-skill'));
+
+      const scoped = verifyLobby(s.home, {
+        create: false,
+        lobby: s.lobby,
+        projectRoot: s.projectA,
+        lite: false,
+        reads: shippedStartupReads(),
+        seatFolders: ['orchestrator', 'builder-1'],
+      });
+      expect(scoped.ok).toBe(false);
+      if (!scoped.ok) expect(scoped.text).toContain(alias);
+
+      const team = {
+        format: 1,
+        project: 'proj-a',
+        entity: null,
+        visibility: 'private',
+        session: 'sess',
+        orchestrator: 'orchestrator',
+        operator: 'orchestrator',
+        deliveryOrder: null,
+        senderName: null,
+        tools: {},
+        rules: [],
+        trust: [s.lobby],
+        workspace: { mode: 'worktree', path: null, branch: 'main', base: null, setup: [], remove: 'manual', protected: [], limit: 1 },
+        seats: [{
+          role: 'lead',
+          name: 'orchestrator',
+          cli: 'antigravity',
+          vendor: 'google',
+          model: 'm',
+          version: '1',
+          display: 'm 1',
+          launch: 'agy',
+          cwd: '.',
+          label: 'm 1',
+          mode: 'shared',
+          parked: false,
+          stopped: true,
+          count: 1,
+        }],
+      } as unknown as TeamFile;
+      const sources: DoctorSources = {
+        version: () => null,
+        onPath: () => false,
+        loggedIn: () => null,
+        herdrVersion: () => '9.9.9',
+        sessionRunning: () => false,
+        now: () => new Date('2026-12-13T06:00:00Z'),
+        home: s.home,
+        env: { TEAMCLI_LITE: '0' },
+        getuid: () => process.getuid?.() ?? 0,
+      };
+
+      const findings = doctorFindings(team, s.projectA, join(s.projectA, '.agents'), 'sess', sources, [], { kind: 'none' })
+        .filter((f) => f.text.includes('symbolic link') || f.text.includes(alias));
+      expect(findings.length).toBeGreaterThan(0);
+      expect(findings.some((f) => blocksLaunch(f))).toBe(true);
+    });
+  }
 });
