@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readTeamConfig } from '../src/file/team-config.ts';
 import { upPlan, type Step, type UpSeat } from '../src/launch/plan.ts';
+import { channelApprovalCommand } from '../src/mcp/channel-approval.ts';
 import { channelLaunchFallback } from '../src/mcp/launch-config.ts';
 
 const FLAG = '--dangerously-load-development-channels';
@@ -430,6 +431,20 @@ test('contract-v1 wrappers (DeepSeek, GLM, Kimi) pass proof and receive --mcp-co
     expect(result.command, providerFile).toContain(`zsh ~/.config/team/acme/tools/as-account.sh zsh ~/.config/team/acme/tools/${providerFile}`);
     expect(result.command, providerFile).toContain(`${FLAG} server:team-inbox`);
     expect(result.command, providerFile).toContain(`--mcp-config ${expectedMcpConfig}`);
+    const previous = process.env.TEAM_HOOKS_HOME;
+    process.env.TEAM_HOOKS_HOME = 'project';
+    try {
+      const folder = join(w.root, '.agents/hooks', SESSION);
+      mkdirSync(folder, { recursive: true });
+      const settings = join(folder, 'worker.json');
+      writeFileSync(settings, '{"enabledMcpjsonServers":["team-inbox"],"hooks":{"Stop":[]}}');
+      const approved = channelApprovalCommand(`${result.command} --settings ${settings}`, w.root, SESSION, seat.name, expectedMcpConfig);
+      expect(approved.command).toContain(settings);
+      approved.check();
+    } finally {
+      if (previous === undefined) delete process.env.TEAM_HOOKS_HOME;
+      else process.env.TEAM_HOOKS_HOME = previous;
+    }
     expect(result.command, providerFile).toContain(`--resume ${RESUME_ID}`);
     expect(result.command, providerFile).not.toContain(SENTINEL);
     expect(JSON.stringify(steps), providerFile).not.toContain(SENTINEL);

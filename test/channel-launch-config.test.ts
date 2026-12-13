@@ -17,6 +17,10 @@ import { readListener, writeListener } from '../src/mcp/inbox.ts';
 import { runMcpServe } from '../src/mcp/serve.ts';
 import { selfRunner } from '../src/mcp/register.ts';
 import { upsertTeam, teamIdOf } from '../src/registry/teams.ts';
+import { channelApprovalCommand } from '../src/mcp/channel-approval.ts';
+import { cliWordList } from '../src/profiles/profile.ts';
+import { namedLaunchDialog } from '../src/launch/named-dialog.ts';
+import { readScreen } from '../src/watch/screen.ts';
 import { seatStart } from '../src/worktree/place.ts';
 import { testIo } from './helpers.ts';
 
@@ -163,17 +167,13 @@ function host(w: World, onRun: () => boolean = () => true, pair = true) {
   };
   return { fake, calls, patches, out, logs, command: () => ran };
 }
-/** A refused channel still creates and launches, once, without the flag. */
-function expectAsideLaunch(h: ReturnType<typeof host>, report: { dropped: readonly string[] }) {
-  expect(report.dropped).toEqual([]);
-  expect(h.calls).toEqual(['create', 'register', 'spawn']);
-  expect(h.command()).toContain('claude');
-  expect(h.command()).not.toContain(FLAG);
-  expect(h.command()).not.toContain('server:team-inbox');
-  expect(h.out.filter((line) => line.includes('its channel was not prepared') && line.includes('Launching without the channel'))).toHaveLength(1);
-  expect(h.logs).toHaveLength(1);
-  expect(h.logs[0]).toContain('its channel was not prepared');
-  expect(h.logs[0]).toContain('Launching without the channel');
+/** Unsafe channel configuration stops before a workspace is created. */
+function expectChannelRefusal(h: ReturnType<typeof host>, report: { dropped: readonly string[] }) {
+  expect(report.dropped).toEqual(['alpha']);
+  expect(h.calls).toEqual([]);
+  expect(h.command()).toBe('');
+  expect(h.out.filter((line) => line.includes('its channel could not be prepared'))).toHaveLength(1);
+  expect(h.out.join('')).not.toContain('Launching without');
 }
 
 test.each(['fresh folder', 'selected frame unclassified', 'delayed redraw', 'first key ignored', 'keys ignored', 'pre-existing folder', 'foreign path', 'replaced process', 'planted file'] as const)(
@@ -666,7 +666,7 @@ describe('named project channel approval', () => {
       const planted = '{"keep":"unchanged"}';
       const h = host(w, () => true, false);
       const report = await executePlan(plan(w).filter((step) => step.do?.do === 'create' || step.do?.do === 'launch'), SESSION, h.fake);
-      expectAsideLaunch(h, report);
+      expectChannelRefusal(h, report);
       plantedBytes(w, text, planted);
       expect(existsSync(join(w.lobby, 'alpha/.team-channel.lock'))).toBe(false);
     });
@@ -823,7 +823,7 @@ describe('claim, config, create and spawn ordering', () => {
     expect(readState(join(w.root, '.agents')).sessions[SESSION]?.prepared_lobby_folders?.alpha).toBeUndefined();
   });
 
-  test('claim changes between create and spawn launch without the channel and do not rebind', async () => {
+  test('claim changes between create and spawn refuse without rebinding', async () => {
     const w = world();
     const h = host(w);
     const create = h.fake.createWorkspace;
@@ -836,12 +836,11 @@ describe('claim, config, create and spawn ordering', () => {
     };
     const steps = plan(w).filter((step) => step.do?.do === 'create' || step.do?.do === 'launch');
     const report = await executePlan(steps, SESSION, h.fake);
-    expect(report.dropped).toEqual([]);
-    expect(h.calls).toEqual(['create', 'register', 'spawn']);
+    expect(report.dropped).toEqual(['alpha']);
+    expect(h.calls).toEqual(['create']);
     expect(entry(w).args.at(-1)).toBe(FIRST);
-    expect(ran).not.toContain('server:team-inbox');
-    expect(h.out.filter((line) => line.includes('its channel was not prepared'))).toHaveLength(1);
-    expect(h.out.join('')).toContain('channel: off');
+    expect(ran).toBe('');
+    expect(h.out.filter((line) => line.includes('its channel could not be prepared'))).toHaveLength(1);
   });
 
   test('failed spawn releases only its claim and preserves unrelated files', async () => {
@@ -893,6 +892,152 @@ describe('claim, config, create and spawn ordering', () => {
     expect(readFileSync(w.config(), 'utf8')).toBe(conflict);
     if (approval !== null) expect(readFileSync(w.approval(), 'utf8')).toBe(approval);
     expect(existsSync(join(w.lobby, 'alpha/.team-channel.lock'))).toBe(false);
-    expectAsideLaunch(h, report);
+    expectChannelRefusal(h, report);
   });
+});
+
+// Regression: the captured native MCP approval must never become a generic startup timeout.
+const MCP_APPROVAL = readFileSync(new URL('./fixtures/claude-code/2.1.346/mcp-project-approval.txt', import.meta.url), 'utf8');
+test('the captured MCP project approval is classified and named', () => {
+  expect(readScreen('claude-code', MCP_APPROVAL).kind).toBe('confirmation');
+  expect(namedLaunchDialog('claude-code', MCP_APPROVAL)?.name).toContain('MCP server approval');
+});
+test('a channel launch carries the named approval explicitly, without approving future servers', async () => {
+  const w = world(); const h = host(w);
+  await executePlan(plan(w).filter((step) => step.do?.do === 'create' || step.do?.do === 'launch'), SESSION, h.fake);
+  const words = cliWordList('claude-code', h.command())!;
+  const at = words.indexOf('--settings');
+  expect(at).toBeGreaterThanOrEqual(0);
+  expect(JSON.parse(words[at + 1]!)).toEqual({ enabledMcpjsonServers: ['team-inbox'] });
+});
+test('a private channel with a missing legacy approval is repaired through the lobby gate', () => {
+  const w = world(); prepare(w).release();
+  fs.unlinkSync(w.approval());
+  const result = prepareChannelConfig(w.input());
+  expect(result.ok, result.ok ? '' : result.reason).toBe(true);
+  if (result.ok) result.lease.release();
+  expect(JSON.parse(readFileSync(w.approval(), 'utf8'))).toEqual({ enabledMcpjsonServers: ['team-inbox'] });
+});
+test('a foreign private approval refuses before any workspace or process is created', async () => {
+  const w = world(); prepare(w).release();
+  writeFileSync(w.approval(), JSON.stringify({ enabledMcpjsonServers: ['team-inbox', 'foreign'] }));
+  const h = host(w, () => true, false);
+  const report = await executePlan(plan(w).filter((step) => step.do?.do === 'create' || step.do?.do === 'launch'), SESSION, h.fake);
+  expect(report.dropped).toEqual(['alpha']);
+  expect(h.calls).toEqual([]);
+  expect(h.out.join('')).toContain('channel could not be prepared');
+  expect(h.out.join('')).not.toContain('Launching without');
+});
+
+test('the ready check names the captured MCP approval and sends no dialog input', async () => {
+  const w = world(); const h = host(w); const keys: string[] = [];
+  h.fake.paneText = () => h.command() ? MCP_APPROVAL : 'fixture % ';
+  h.fake.classify = () => 'confirmation';
+  h.fake.sendKey = (_session, _pane, key) => { keys.push(key); return true; };
+  await executePlan(plan(w).filter((step) => ['create', 'launch', 'idle'].includes(step.do?.do ?? '')), SESSION, h.fake);
+  expect(h.out.join('')).toContain('MCP server approval (team-inbox)');
+  expect(h.out.join('')).not.toContain('did not reach a ready prompt');
+  expect(keys).toEqual([]);
+});
+test.each(['claude', 'env FIXTURE=1 claude', "sh -c 'exec claude'", 'claude -- "fixture prompt"'])(
+  'the explicit approval reaches Claude through %s', (command) => {
+    const result = channelApprovalCommand(command, '/synthetic', SESSION, 'alpha');
+    const words = cliWordList('claude-code', result.command)!;
+    expect(words[words.indexOf('--settings') + 1]).toBe('{"enabledMcpjsonServers":["team-inbox"]}');
+    const delimiter = words.indexOf('--');
+    if (delimiter !== -1) expect(words.indexOf('--settings')).toBeLessThan(delimiter);
+  });
+test.each(['claude --settings /unread/foreign.json', 'claude --mcp-config /unread/foreign.json',
+  `claude --settings='{"enableAllProjectMcpServers":true}'`, 'claude --settings x --settings y'])(
+  'foreign launch sources fail closed without reading them: %s', (command) => {
+    expect(() => channelApprovalCommand(command, '/synthetic', SESSION, 'alpha')).toThrow();
+  });
+test('generated launch settings retain hooks and are checked again before submission', () => {
+  const w = world();
+  const before = process.env.TEAM_HOOKS_HOME;
+  process.env.TEAM_HOOKS_HOME = 'project';
+  try {
+    const path = join(w.root, '.agents/hooks', SESSION, 'alpha.json');
+    mkdirSync(join(path, '..'), { recursive: true });
+    const body = JSON.stringify({ enabledMcpjsonServers: ['team-inbox'], hooks: { Stop: [] } });
+    writeFileSync(path, body);
+    const command = `claude --settings ${path}`;
+    const result = channelApprovalCommand(command, w.root, SESSION, 'alpha');
+    expect(result.command).toBe(command);
+    result.check();
+    writeFileSync(path, '{"enabledMcpjsonServers":[]}');
+    expect(() => result.check()).toThrow('changed');
+  } finally {
+    if (before === undefined) delete process.env.TEAM_HOOKS_HOME;
+    else process.env.TEAM_HOOKS_HOME = before;
+  }
+});
+
+test('a stable project pair is still leased, and a missing older approval is repaired', () => {
+  const w = world();
+  writeFileSync(w.file, readFileSync(w.file, 'utf8').replace(/    cwd: [^\n]+\n/, '    cwd: .\n'));
+  const input = { ...w.input(), cwd: w.root };
+  const published = publishChannelPair(planChannelPair(input, false), () => {});
+  if (!published.ok) throw new Error(published.reason);
+  published.lease.release();
+  const approval = join(w.root, '.claude/settings.local.json');
+  fs.unlinkSync(approval);
+  const repaired = prepareChannelConfig(input);
+  if (!repaired.ok) throw new Error(repaired.reason);
+  expect(JSON.parse(readFileSync(approval, 'utf8'))).toEqual({ enabledMcpjsonServers: ['team-inbox'] });
+  repaired.lease.release();
+  const ready = prepareChannelConfig(input);
+  if (!ready.ok) throw new Error(ready.reason);
+  try {
+    writeFileSync(join(w.root, '.mcp.json'), '{"mcpServers":{}}');
+    expect(() => ready.lease.check()).toThrow();
+  } finally { ready.lease.release(); }
+});
+
+test('a channel can name exactly its leased MCP configuration', () => {
+  const path = '/synthetic/seat/.mcp.json';
+  const result = channelApprovalCommand(`claude --strict-mcp-config --mcp-config ${path}`, '/synthetic', SESSION, 'alpha', path);
+  expect(cliWordList('claude-code', result.command)).toContain(path);
+  expect(cliWordList('claude-code', result.command)).toContain('{"enabledMcpjsonServers":["team-inbox"]}');
+});
+test.each(['--mcp-config /synthetic/seat/.mcp.json /unread/foreign.json',
+  '--mcp-config=/synthetic/seat/.mcp.json /unread/foreign.json',
+  '--mcp-config /synthetic/seat/.mcp.json --mcp-config /unread/foreign.json',
+  '--strict-mcp-config'])(
+  'extra or absent strict MCP sources refuse: %s', (flags) => {
+    expect(() => channelApprovalCommand(`claude ${flags}`, '/synthetic', SESSION, 'alpha', '/synthetic/seat/.mcp.json')).toThrow();
+  });
+
+test.each(['vendor-wrapper', 'vendor-wrapper claude'])(
+  'a wrapper without generated launch settings refuses instead of replacing its unseen settings: %s', (command) => {
+    expect(() => channelApprovalCommand(command, '/synthetic', SESSION, 'alpha')).toThrow();
+  });
+
+
+test('execute passes only the leased MCP path to the channel launch', async () => {
+  const w = world(); const h = host(w);
+  const steps = plan(w).filter((step) => step.do?.do === 'create' || step.do?.do === 'launch');
+  for (const step of steps) if (step.do?.do === 'launch') step.do.command += ` --mcp-config ${w.config()}`;
+  const report = await executePlan(steps, SESSION, h.fake);
+  expect(report.dropped).toEqual([]);
+  expect(h.calls).toContain('spawn');
+  expect(cliWordList('claude-code', h.command())).toContain(w.config());
+});
+
+
+test.each([
+  { file: 'folder-trust-repository.txt', kind: 'question' as const, name: 'folder trust for /workspace/project/reviewer' },
+  { file: 'mcp-project-approval.txt', kind: 'confirmation' as const, name: "Claude Code's MCP server approval (team-inbox)" },
+])('an up prompt carries the concrete dialog name from $file', async ({ file, kind, name }) => {
+  const w = world(); const h = host(w);
+  const frame = readFileSync(new URL(`./fixtures/claude-code/2.1.346/${file}`, import.meta.url), 'utf8');
+  const seen: string[] = [];
+  h.fake.paneText = () => h.command() ? frame : 'fixture % ';
+  h.fake.classify = () => kind;
+  h.fake.dialog = { mode: 'prompt', run: async (input) => {
+    seen.push(input.dialogName ?? 'unnamed');
+    return { kind: 'left out', reason: 'its input ended', detail: '' };
+  } };
+  await executePlan(plan(w).filter((step) => ['create', 'launch', 'idle'].includes(step.do?.do ?? '')), SESSION, h.fake);
+  expect(seen).toEqual([name]);
 });

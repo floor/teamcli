@@ -801,3 +801,30 @@ describe('the polled prompt (coordinator policy)', () => {
     expect(f.calls.filter((call) => call.startsWith('close:')).length).toBe(0);
   });
 });
+
+
+test.each(['folder trust for /workspace/project', 'development channels', 'MCP server approval'])(
+  'an unattended up names %s in its prompt and final reason without changing the waiting policy', async (dialogName) => {
+    const f = fake({ keys: ['eof'] });
+    const result = await runPause(input({ classification: 'question', dialogName }), f.host);
+    expect(f.calls).toContain(`prompt:beta is waiting at ${dialogName}: [o] open pane, [s] skip seat, [q] stop cleanly`);
+    expect(result).toMatchObject({ kind: 'left out', reason: `its input ended at ${dialogName}; left as it is` });
+    expect(f.state.current?.waiting?.classification).toBe('question');
+    expect(f.calls.some((call) => call.startsWith('focus') || call.startsWith('close'))).toBe(false);
+  });
+test('a named dialog never hides an answer recovery record', async () => {
+  const f = fake({ keys: ['eof'] });
+  const recorded: WaitingRecord = { state: 'question-sent-recovery', classification: 'question' };
+  await runPause(input({ classification: 'question', dialogName: 'development channels', recorded }), f.host);
+  expect(f.calls).toContain('prompt:beta is waiting at question sent; recovery required: [o] open pane, [s] skip seat, [q] stop cleanly');
+});
+
+
+test('a named dialog is discarded when a fresh reading replaces the initial screen', async () => {
+  OWN_CLOCK.reset();
+  const f = fake({ keys: ['o', 'eof'], readings: ['question'] });
+  const result = await runPause(input({ classification: 'question', dialogName: 'development channels' }), f.host);
+  expect(f.calls).toContain('prompt:beta is waiting at development channels: [o] open pane, [s] skip seat, [q] stop cleanly');
+  expect(f.calls).toContain('prompt:beta is waiting at question: [o] open pane, [s] skip seat, [q] stop cleanly');
+  expect(result).toMatchObject({ kind: 'left out', reason: 'its input ended; left as it is' });
+});
