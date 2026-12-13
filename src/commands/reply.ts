@@ -128,6 +128,8 @@ record holds <id>, 2 when the invocation or the team file can't be read.
 `;
 
 export type ReplyHost = {
+  /** Trusted inline entry used by the seat-bound MCP server, never parsed as CLI options. */
+  inlineMessage?: string;
   home: string;
   now: () => Date;
   /** The id a reply record is written under; the real host mints a UUID, a test pins one. */
@@ -538,7 +540,7 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
   if (id === undefined) return usage(io, json, '<id> is required');
   if (!recordNameOk(id)) return usage(io, json, `"${id}" is not a record id`);
   if (close && args.rest.length > 1) return usage(io, json, '--close takes no text');
-  const text = args.rest.slice(1).join(' ');
+  const text = host.inlineMessage ?? args.rest.slice(1).join(' ');
   if (!close && text.trim() === '') return usage(io, json, 'a reply text is required');
 
   // The walk decides the one detached refusal — the owner with no terminal. It places a caller

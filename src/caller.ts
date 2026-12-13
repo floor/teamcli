@@ -278,7 +278,7 @@ export function sharedCodexServer(ancestors: readonly Process[]): boolean {
 
 export const UNREAD_WALK_REASON = 'its parent processes can\'t be read to the top';
 export const SANDBOXED_WALK_REASON = 'it runs inside a command sandbox that hides its parent processes, so no seat can be proved; '
-  + 'run the team command as a command of its own, not chained with other shell commands, so the CLI runs it outside its sandbox';
+  + 'use the seat-bound team-inbox MCP tools inbox_ack, inbox_reply and inbox_send for mail; if they are unavailable, ask a lead to restart the managed inbox';
 
 /** Why a caller whose parent walk could not be read stays unplaced. Inside a sandbox the walk is
  *  refused by design and the remedy is different, so the reason says so; the caller is unplaced

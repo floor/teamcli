@@ -1,9 +1,11 @@
+import { isMailTool, MAIL_TOOL_SCHEMAS, runInboxMail, type MailContext } from './mail-tools.ts';
+import { realHost as realSendHost, type SendHost } from '../commands/send.ts';
 import { carriedPointer, carrierDeliveryOf, recordDeliveredBody } from '../send/readable-wake.ts';
 // `team mcp serve`: one seat's inbox, spoken to its CLI as MCP over stdio.
 //
 // The server is started by the seat's own launch line, so the seat, session, team file and root
 // are the launch's and never a tool argument's. It writes `.inbox-listener` into the seat's drop
-// folder while it runs, serves two tools (`inbox_check`, `inbox_read`), and removes the marker
+// folder while it runs, serves inbox read and inline mail tools, and removes the marker
 // when its stdin closes. A read verifies the record's signature with the message key before it
 // shows the body, and writes `<id>.read.json` before the body is returned; that receipt is the
 // only proof of delivery this leg has, and it means the message was read, not acted on.
@@ -162,6 +164,8 @@ export type ServeOptions = {
  *  `restart` stands in for the fresh process in a test; the launch starts the real one. */
 export type ServeHost = {
   home: string;
+  /** Synthetic delivery host for inline-mail command tests; production uses team send's host. */
+  send?: SendHost;
   build?: BuildIdentity;
   installed?: () => InstallIdentity;
   restart?: (installed: InstallIdentity, epoch: string | undefined) => void | Promise<void>;
@@ -185,6 +189,7 @@ function installChanged(running: BuildIdentity, onDisk: InstallIdentity): boolea
 const PLACEMENT_REFRESHING = 'the terminal host placement is being refreshed; try again';
 
 type Serving = {
+  mail?: MailContext;
   project: string;
   seat: string;
   session: string;
@@ -260,6 +265,7 @@ function toolList(serving: Serving): unknown[] {
       },
     },
   ];
+  tools.push(...MAIL_TOOL_SCHEMAS);
   if (serving.channel) {
     tools.push({
       name: 'ack',
@@ -1262,6 +1268,7 @@ function callTool(params: unknown, serving: Serving): unknown {
   const named = params as Record<string, unknown>;
   const name = named.name;
   const args = named.arguments;
+  if (isMailTool(name)) return serving.mail === undefined ? toolError('the inbox server cannot prove its bound seat; nothing was written') : runInboxMail(name, args, serving.mail);
   if (isTalkyCarrierEnabled({ home: serving.home, root: serving.root, team: serving.team, env: serving.env ?? process.env }) && typeof name === 'string') {
     return callToolTalky(name, args, serving);
   }
@@ -2355,7 +2362,25 @@ export async function runMcpServe(
     }
     return declarationRefusal(file.team, team.session, seat.name);
   };
+  const mail: MailContext = {
+    root: loaded.root, home: host.home, session: team.session, seat: seat.name, dropDir,
+    alive: proveAlive,
+    loadTeam: () => { const file = readTeamFresh(); return file.ok && sameFolder(file.root, loaded.root) && dirname(file.path) === stateDir ? file.team : null; },
+    send: { ...(host.send ?? realSendHost), home: host.home },
+    commandIo: () => {
+      const sources = placement?.get();
+      if (sources === null) return null;
+      const placedIo = sources === undefined ? io : { ...io, callerSources: () => sources };
+      try {
+        const seats = readState(stateDir).sessions[team.session]?.seats ?? {};
+        const caller = callerOf(placedIo, team.session, { seatAtPane: pane => seatAtPaneOf(seats, pane) });
+        if (callerVerdict(caller, seat.name, { session: team.session, recordedPane: seats[seat.name]?.pane }).kind !== 'ok') return null;
+        return { ...placedIo, caller, cwd: loaded.root };
+      } catch { return null; }
+    },
+  };
   const serving: Serving = {
+    mail,
     project: team.project,
     seat: seat.name,
     session: team.session,

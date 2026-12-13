@@ -257,7 +257,7 @@ describe('the channel declaration', () => {
       // answers in the same one: the channel is loaded on 2024-11-05, never a newer revision.
       expect(replies[0]!.result.protocolVersion).toBe('2024-11-05');
       expect(replies[0]!.result.instructions).toContain('call the ack tool');
-      expect(replies[1]!.result.tools.map((tool: { name: string }) => tool.name)).toEqual(['inbox_check', 'inbox_read', 'ack']);
+      expect(replies[1]!.result.tools.map((tool: { name: string }) => tool.name)).toEqual(['inbox_check', 'inbox_read', 'inbox_ack', 'inbox_reply', 'inbox_send', 'ack']);
     } finally {
       at.cleanup();
     }
@@ -273,7 +273,7 @@ describe('the channel declaration', () => {
       ]);
       expect(replies[0]!.result.capabilities).toEqual({ tools: {} });
       expect(replies[0]!.result).not.toHaveProperty('instructions');
-      expect(replies[1]!.result.tools.map((tool: { name: string }) => tool.name)).toEqual(['inbox_check', 'inbox_read']);
+      expect(replies[1]!.result.tools.map((tool: { name: string }) => tool.name)).toEqual(['inbox_check', 'inbox_read', 'inbox_ack', 'inbox_reply', 'inbox_send']);
     } finally {
       at.cleanup();
     }

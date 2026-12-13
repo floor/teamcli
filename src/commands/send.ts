@@ -474,6 +474,8 @@ export type RemoteMainSendPrincipal = {
 };
 
 export type SendHost = {
+  /** Trusted inline entry used by the seat-bound MCP server, never parsed as CLI options. */
+  inlineMessage?: string;
   /** The live agents of a session; null when herdr can't be reached. `cli` is the agent herdr
    *  reads on the pane (`claude`, `codex`, …), the process name a CLI profile names — null or
    *  absent when herdr reported none. */
@@ -1767,7 +1769,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   if (args.values.key !== undefined || args.values['request-id'] !== undefined) {
     return usage(io, '--key and --request-id are only meaningful with --client', report);
   }
-  const words = args.rest.slice(1);
+  const words = host.inlineMessage === undefined ? args.rest.slice(1) : [host.inlineMessage];
   const file = args.values.file;
   const brief = args.values.brief;
   if (args.flags.has('request')) {
