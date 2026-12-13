@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { blocksLaunch, doctorFindings, type DoctorSources } from '../src/commands/doctor.ts';
+import type { TeamFile } from '../src/file/types.ts';
 import { verifyLobby } from '../src/lobby/gate.ts';
+import { verifyLaunchLobby } from '../src/lobby/launch-gate.ts';
 
 const created: string[] = [];
 afterEach(() => {
@@ -157,5 +160,109 @@ describe('scoped lobby verification for shared lobbies', () => {
     });
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.problem).toBe('symlink');
+  });
+
+  test('scoped walk with no reads (restart/reload shape) and empty seatFolders still walks startup-read prefixes including case variants', () => {
+    for (const rel of [
+      '.claude/settings.json',
+      '.claude/rules/evil.md',
+      '.codex/config.toml',
+      '.cursor/rules/evil.mdc',
+      '.gemini/settings.json',
+      '.Claude/settings.json',
+    ]) {
+      const s = makeSharedLobbyScene();
+      const target = join(s.base, 'outside.txt');
+      writeFileSync(target, 'x\n');
+      const full = join(s.lobby, rel);
+      mkdirSync(dirname(full), { recursive: true, mode: 0o700 });
+      symlinkSync(target, full);
+
+      const resScoped = verifyLaunchLobby(s.home, {
+        create: false,
+        lobby: s.lobby,
+        projectRoot: s.projectA,
+        lite: false,
+        env: { TEAMCLI_LITE: '0' },
+        seatFolders: ['orchestrator', 'builder-1'],
+      });
+      expect(resScoped.ok, rel).toBe(false);
+      if (!resScoped.ok) expect(resScoped.problem).toBe('symlink');
+
+      const resEmpty = verifyLaunchLobby(s.home, {
+        create: false,
+        lobby: s.lobby,
+        projectRoot: s.projectA,
+        lite: false,
+        env: { TEAMCLI_LITE: '0' },
+        seatFolders: [],
+      });
+      expect(resEmpty.ok, `${rel} (empty seatFolders)`).toBe(false);
+      if (!resEmpty.ok) expect(resEmpty.problem).toBe('symlink');
+    }
+  });
+
+  test('doctorFindings reports a stale other-team symlink as miss without blocking launch, while own-seat symlinks still block', () => {
+    const s = makeSharedLobbyScene();
+    const team = {
+      format: 1,
+      project: 'scopedwalk',
+      inProject: null,
+      projectLead: false,
+      entity: null,
+      lobby: s.lobby,
+      lite: false,
+      visibility: 'private',
+      session: 'sess',
+      orchestrator: 'orchestrator',
+      operator: 'orchestrator',
+      deliveryOrder: null,
+      senderName: null,
+      tools: {},
+      rules: [],
+      trust: [s.lobby],
+      workspace: { mode: 'worktree', path: null, branch: 'main', base: null, setup: [], remove: 'manual', protected: [], limit: 1 },
+      seats: [{
+        role: 'lead',
+        name: 'orchestrator',
+        cli: 'codex',
+        vendor: 'openai',
+        model: 'm',
+        version: '1',
+        display: 'm 1',
+        launch: 'codex',
+        cwd: '.',
+        label: 'm 1',
+        mode: 'shared',
+        parked: false,
+        stopped: true,
+        count: 1,
+      }],
+    } as unknown as TeamFile;
+    const sources: DoctorSources = {
+      version: () => null,
+      onPath: () => false,
+      loggedIn: () => null,
+      herdrVersion: () => '9.9.9',
+      sessionRunning: () => false,
+      now: () => new Date('2026-12-13T06:00:00Z'),
+      home: s.home,
+      env: { TEAMCLI_LITE: '0' },
+      getuid: () => process.getuid?.() ?? 0,
+    };
+
+    const stale = doctorFindings(team, s.projectA, join(s.projectA, '.agents'), 'sess', sources, [], { kind: 'none' })
+      .filter((f) => f.text.includes('s-deepseek') && f.text.includes('symbolic link'));
+    expect(stale.length).toBeGreaterThan(0);
+    expect(stale.every((f) => f.level === 'miss')).toBe(true);
+    expect(stale.some((f) => blocksLaunch(f))).toBe(false);
+
+    // Planting a symlink in our own seat folder MUST still produce a launch-blocking finding.
+    const target = join(s.base, 'outside.txt');
+    writeFileSync(target, 'x\n');
+    symlinkSync(target, join(s.lobby, 'orchestrator', 'stray'));
+    const own = doctorFindings(team, s.projectA, join(s.projectA, '.agents'), 'sess', sources, [], { kind: 'none' })
+      .filter((f) => f.text.includes('symbolic link'));
+    expect(own.some((f) => blocksLaunch(f))).toBe(true);
   });
 });

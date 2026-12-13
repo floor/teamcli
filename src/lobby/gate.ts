@@ -4,6 +4,7 @@ import { mkdirSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isLite } from '../lite.ts';
+import { shippedStartupReads } from '../profiles/profile.ts';
 
 /** The machine-global lobby path for a given user home: `<home>/.config/team/lobby`. This is the
  *  lobby a team that sets neither `entity` nor `lobby` uses, the shape every team used before
@@ -288,6 +289,13 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
           .filter((s) => s !== '' && s !== '.' && s !== '..' && !s.includes('/') && !s.includes('\\'))
           .map(foldName),
       );
+  const foldedReadPrefixes = scopedSeats === null
+    ? null
+    : new Set(
+        [...reads, ...shippedStartupReads()]
+          .map((r) => foldName(r.path.split('/')[0] ?? ''))
+          .filter((prefix) => prefix !== ''),
+      );
 
   const walk = (rel: string, checkReads: boolean): TreeCheck | null => {
     let entries: string[];
@@ -332,10 +340,7 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
       // An empty directory that is itself a read is named after the walk finds nothing.
       const ownCheckout = checkReads && stat.isDirectory() && checkout?.(full, stat) === true;
       const foldedName = foldName(name);
-      const isReadPrefix = reads.some((r) => {
-        const first = r.path.split('/')[0] ?? '';
-        return foldName(first) === foldedName;
-      });
+      const isReadPrefix = foldedReadPrefixes !== null && foldedReadPrefixes.has(foldedName);
       const inScope = rel !== '' || scopedSeats === null || scopedSeats.has(foldedName) || isReadPrefix || readBy(childRel, reads).length > 0;
       if (stat.isDirectory() && inScope) {
         const down = walk(childRel, checkReads && !ownCheckout);
