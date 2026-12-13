@@ -161,7 +161,7 @@ import {
   keepSeatNoticeRemote,
 } from '../watch/status-events.ts';
 import { deliverStreamAlarm } from '../watch/state-stream.ts';
-import { mailTreeIn, seatMailDirIn } from '../queue/mail-tree.ts';
+import { mailTreeIn, seatMailDirIn, stampedListing } from '../queue/mail-tree.ts';
 import { floorState } from '../queue/floor.ts';
 
 export {
@@ -3317,6 +3317,22 @@ async function sendSeatNotices(
       main: () => readEntityOrchestrator(home, teamIdOf(root)),
       keepRemote: (seat, body, id) => keepSeatNoticeRemote({ home, root, project: team.project, seat, id, text: body, at: now().toISOString() }),
       walled: (seat) => walledSeat(dir, session, seat),
+      unreadOf: (seat) => {
+        try {
+          const listed = stampedListing(seatMailDirIn(dir, session, seat));
+          if (listed === null || listed === 'unreadable' || listed.names.length === 0) return null;
+          let oldestMs = Number.POSITIVE_INFINITY;
+          for (const name of listed.names) {
+            try {
+              const mtime = statSync(join(listed.folder, name)).mtimeMs;
+              if (mtime < oldestMs) oldestMs = mtime;
+            } catch { /* ignore vanished drop */ }
+          }
+          return Number.isFinite(oldestMs) ? { count: listed.names.length, oldestMs } : null;
+        } catch {
+          return null;
+        }
+      },
       toldElsewhere: (seat, cause) => {
         const held = cause === 'dialog' || cause === 'login' ? prompted?.[seat] : blocked?.[seat];
         return held?.sent === true ? true : held?.kept === true ? 'kept' : false;

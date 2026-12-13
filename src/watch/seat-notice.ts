@@ -20,6 +20,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { renameSync, writeFileSync } from '../host/guarded-fs.ts';
+import { EVENT_THRESHOLDS } from '../policy/events.ts';
 import { resetInstant, resetKey } from '../quota/limit-reset.ts';
 import type { Reset } from './screen.ts';
 import type { HistoryEntry } from '../send/history.ts';
@@ -38,8 +39,11 @@ export const EXITED_CONFIRM_MS = 10_000;
 export const BOOT_WINDOW_MS = 120_000;
 /** How many passes try one undelivered notice before it is logged and dropped. */
 export const NOTICE_TRIES = 3;
+/** Bound after which a seat sitting idle with unread mail is reported as possibly stuck:
+ *  sourced from `EVENT_THRESHOLDS.idle_threshold_seconds` (300 s, `src/policy/events.ts`). */
+export const IDLE_UNREAD_STUCK_MS = EVENT_THRESHOLDS.idle_threshold_seconds * 1000;
 
-export type StuckCause = 'unsent' | 'dialog' | 'login' | 'limit' | 'api-error' | 'exited' | 'machine-restart';
+export type StuckCause = 'unsent' | 'dialog' | 'login' | 'limit' | 'api-error' | 'exited' | 'machine-restart' | 'idle-unread' | 'dead-connection';
 
 const CLI_ABSENT: ReadonlySet<StuckCause> = new Set(['exited', 'machine-restart']);
 
@@ -140,6 +144,8 @@ export type SeatEntry = {
   launch?: number;
   /** The next turn may be the launch's own: it counts only if a message reached the seat since. */
   boot?: true;
+  /** Durable episode tracker for a seat sitting idle with unread mail past `IDLE_UNREAD_STUCK_MS`. */
+  idleUnread?: { since: number; told?: true };
 };
 
 /** Non-quota limit screens and repeated API errors can persist across reported turns. */
@@ -351,11 +357,21 @@ export type SeatNoticeInput = {
   /** Whether the seat's recorded pane still runs a CLI that herdr lists without another seat's
    *  name. A seat the pass found by no name is not exited while this holds. */
   recordedPaneRunsCli?(seat: string): boolean;
+  /** Unread drop count and oldest unread timestamp (ms) for a seat, for the idle-with-unread bound. */
+  unreadOf?(seat: string): { count: number; oldestMs: number } | null;
   send(target: NoticeTarget, body: string, id: string): Promise<{ ok: boolean; text: string }>;
   log(line: string): void;
 };
 
 const clock = (at: number): string => `${new Date(at).toISOString().slice(11, 19)}Z`;
+
+function formatElapsed(ms: number): string {
+  const totalMin = Math.max(1, Math.floor(ms / 60_000));
+  if (totalMin < 60) return `${String(totalMin)} min`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return m === 0 ? `${String(h)} h` : `${String(h)} h ${String(m)} min`;
+}
 
 function preview(body: string): string {
   const flat = body.replace(/\s+/g, ' ').trim();
@@ -445,6 +461,48 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
   const lines: Due[] = [];
   const toMain: Due[] = [];
   const keptForLead: Due[] = [];
+
+  // Generic idle-with-unread-mail bound: a seat sitting idle with unread mail past
+  // `IDLE_UNREAD_STUCK_MS` (EVENT_THRESHOLDS.idle_threshold_seconds) is reported once per episode
+  // to its lead (or directly to the entity coordinator when the seat is the lead, and escalated
+  // to the entity coordinator when the lead is unreachable).
+  if (input.unreadOf !== undefined) {
+    for (const [name, entry] of Object.entries(seats)) {
+      const reading = readings.get(name);
+      if (reading?.kind === 'idle' && delayOf(name) !== null) {
+        const unread = input.unreadOf(name);
+        if (unread !== null && unread.count > 0) {
+          const prior = held[name]?.idleUnread;
+          const since = prior !== undefined
+            ? prior.since
+            : Math.min(input.now, Math.max(entry.idleSince ?? unread.oldestMs, unread.oldestMs));
+          entry.idleUnread = prior !== undefined ? prior : { since };
+          if (entry.idleUnread.told !== true) {
+            const elapsed = input.now - entry.idleUnread.since;
+            if (elapsed >= IDLE_UNREAD_STUCK_MS) {
+              const countWords = `${String(unread.count)} unread message${unread.count === 1 ? '' : 's'}`;
+              const due: Due = {
+                seat: name,
+                key: `idle-unread:${name}:${String(entry.idleUnread.since)}`,
+                line: `${name} has been idle with ${countWords} for ${formatElapsed(elapsed)} and may be stuck. To restart it, in team ${input.project}: team restart ${name}`,
+                mark: (e) => { if (e.idleUnread !== undefined) e.idleUnread.told = true; },
+              };
+              if (name === input.lead) toMain.push(due);
+              else lines.push(due);
+            } else {
+              dueAt(entry.idleUnread.since + IDLE_UNREAD_STUCK_MS);
+            }
+          }
+        } else {
+          delete entry.idleUnread;
+        }
+      } else if (reading?.kind === 'working' || reading?.kind === 'off') {
+        delete entry.idleUnread;
+      } else if (held[name]?.idleUnread !== undefined) {
+        entry.idleUnread = held[name]!.idleUnread;
+      }
+    }
+  }
   if (idleDue.length > 0 || stuckDue.length > 0) {
     const entries = input.history();
     for (const [name, one] of idleDue) {
