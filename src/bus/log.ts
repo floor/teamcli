@@ -89,6 +89,17 @@ export type EventPayload = {
    *  no history. */
   config_old?: string;
   config_new?: string;
+  /** Cycle transitions carry their real setter and the exact repository head. */
+  entity?: string;
+  project?: string;
+  team_id?: string;
+  integration_branch?: string;
+  integration_head?: string;
+  opened_by?: string;
+  closed_by?: string;
+  previous?: string;
+  cycle?: string;
+  until?: string | null;
   /** On `presence.changed`: one applied, current-runtime-binding transition from a seat's
    *  presence log. The four presence words and the event that establishes them are carried
    *  exactly; `presence_seq` is the per-seat presence log's own sequence and `presence_event_id`
@@ -840,6 +851,8 @@ const OPTIONAL_STRING_FIELDS = [
   'config_level',
   'config_old',
   'config_new',
+  'entity', 'project', 'team_id', 'integration_branch', 'integration_head',
+  'opened_by', 'closed_by', 'previous', 'cycle',
   'reconciled',
   'outcome',
   'presence_state',
@@ -874,6 +887,7 @@ const ALLOWED_PAYLOAD_KEYS = new Set<string>([
   'kind',
   'session',
   'record_id',
+  'until',
   ...OPTIONAL_STRING_FIELDS,
   ...OPTIONAL_SEQUENCE_FIELDS,
   ...OPTIONAL_MEASURE_FIELDS,
@@ -905,6 +919,10 @@ export function parseEventPayload(value: unknown): EventPayload | null {
       if (typeof obj[field] !== 'string' || obj[field] === '') return null;
       payload[field] = obj[field] as string;
     }
+  }
+  if ('until' in obj) {
+    if (obj.until !== null && (typeof obj.until !== 'string' || !Number.isFinite(Date.parse(obj.until)))) return null;
+    payload.until = obj.until as string | null;
   }
   for (const field of OPTIONAL_SEQUENCE_FIELDS) {
     if (field in obj && obj[field] !== undefined) {
@@ -3706,6 +3724,7 @@ function eventPayloadOf(input: EventAppendInput, seq: number): EventPayload | nu
     session: input.session,
     record_id: input.record_id,
   };
+  if (input.until !== undefined) candidate.until = input.until;
   for (const field of OPTIONAL_STRING_FIELDS) {
     if (input[field] !== undefined && input[field] !== '') {
       candidate[field] = input[field];

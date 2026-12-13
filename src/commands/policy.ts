@@ -48,6 +48,13 @@ import { findAgent, getAgent, isAgentId } from '../registry/agents.ts';
 import { ofTeam as projectOfTeam, projectIdOf } from '../registry/projects.ts';
 import { teamIdOf } from '../registry/teams.ts';
 import { seatNumberingOf } from '../settings/inherit.ts';
+import { placedEntityMain } from '../remote-main/route.ts';
+import { get as getProject } from '../registry/projects.ts';
+import { getTeam } from '../registry/teams.ts';
+import { withRegistryLock } from '../registry/locks.ts';
+import { currentRunMemo } from '../run-memo.ts';
+import { captureCycleTeams, emitCycleTransitions } from '../policy/cycle-events.ts';
+import type { Policy } from '../policy/types.ts';
 
 export const USAGE = `Usage: team policy [--seat <name>] [--file <path>] [--json]
        team policy keys [--json]
@@ -55,6 +62,8 @@ export const USAGE = `Usage: team policy [--seat <name>] [--file <path>] [--json
        team policy unset <level> <name> [--entity <id>] [--project <id>] [--seat <name>] [--file <path>] [--dry-run] [--json]
 
 Exits 0 when policies are listed, updated, or planned, 1 when refused, 2 when the invocation or team file is invalid.
+Only the owner or placed entity main orchestrator switches cycle. Close a milestone explicitly
+with team policy set team cycle build; --until expiry restores the inherited/default value and does not schedule an automatic close.
 `;
 
 export type PolicyCommandOptions = {
@@ -64,6 +73,8 @@ export type PolicyCommandOptions = {
   ownerSeatStore?: OwnerSeatKeyStore;
   /** The approved pane's read gate's own reads; the real ones when absent. */
   gate?: DelegateSources;
+  /** The target configuration already bound to the admitted entity by remote-main. */
+  boundTarget?: { root: string; team: TeamFile };
 };
 
 function resolveNow(now: Date | (() => Date) | undefined): Date {
@@ -500,6 +511,63 @@ type TargetContext = {
   team?: TeamFile | null;
 };
 
+type EntityMainPolicySetter = { tag: string; said: string };
+
+/** Operational cycle changes alone are delegated to the placed entity main. Client grants,
+ * project grand orchestrators, and unrelated or unregistered target teams gain no admission. */
+function entityMainPolicyAdmits(io: Io, home: string, name: string, level: PolicyLevel, ctx: TargetContext): EntityMainPolicySetter | null {
+  if (normalizePolicyName(name) !== 'cycle' || io.general !== undefined) return null;
+  try {
+    const caller = walkCaller(io);
+    const main = caller.kind === 'remote-main'
+      ? caller.origin === undefined ? caller : null
+      : placedEntityMain(home, io);
+    if (main === null) return null;
+    const entity = level === 'entity' ? ctx.target
+      : level === 'project' ? getProject(home, ctx.target)?.entity
+      : ctx.team?.entity;
+    if (!entity || entity !== main.entity) return null;
+    if (level === 'team') {
+      if (!ctx.teamRoot) return null;
+      const record = getTeam(home, teamIdOf(ctx.teamRoot));
+      if (record?.entity !== entity || !sameRecordRoot(record.root, ctx.teamRoot)) return null;
+      const current = readTeamConfig(ctx.teamRoot, { home });
+      if (!current.ok || current.team.entity !== entity || !sameRecordRoot(current.root, ctx.teamRoot)) return null;
+    }
+    if (level !== 'entity' && level !== 'project' && level !== 'team') return null;
+    const tag = `${main.seat}@${main.team}`;
+    return { tag, said: `${tag}, entity main orchestrator${caller.kind === 'remote-main' ? ` on ${caller.machine}` : ''}` };
+  } catch { return null; }
+}
+
+/** Cycle mutations across all levels share the registry lock. The phase comparison and event
+ * append see one transition, even if an owner and entity main submit the same switch together. */
+function cycleMutation<T>(home: string, level: PolicyLevel, ctx: TargetContext, now: Date,
+  setter: EntityMainPolicySetter, mainCheck: (() => boolean) | null, change: () => { result: T; identity: string; until: string | null },
+  candidate?: Policy): T {
+  return withRegistryLock(home, 'teams', () => {
+    const memo = currentRunMemo();
+    memo?.teamsStrict.clear(); memo?.teamsTolerant.clear(); memo?.projects.clear(); memo?.projectsRaw.clear();
+    if (mainCheck !== null && !mainCheck()) throw new Error('the entity main placement or target binding changed; no cycle policy was written');
+    if (candidate) {
+      const sources = readPolicyChain({ home, entity: level === 'entity' ? ctx.target : ctx.team?.entity,
+        projectId: level === 'project' ? ctx.target : ctx.teamRoot && ctx.team ? resolveProjectIdForTeam(home, ctx.teamRoot, ctx.team) : null,
+        teamRoot: ctx.teamRoot, team: ctx.team ? { ...ctx.team, policies: undefined } : null });
+      const previous = sources[level];
+      if (previous && !previous.ok) throw new Error(previous.why);
+      sources[level] = { ok: true, level, target: ctx.target,
+        policies: [...(previous?.ok ? previous.policies.filter((policy) => policy.name !== 'cycle') : []), candidate] };
+      const checked = resolvePolicyChain(sources, { now, upToLevel: level });
+      if (!checked.ok) throw new Error(checked.refusals[0]?.message ?? 'the cycle chain cannot be verified');
+    }
+    const snapshots = captureCycleTeams(home, level, ctx.target, now,
+      ctx.teamRoot && ctx.team ? { root: ctx.teamRoot, team: ctx.team } : undefined);
+    const changed = change();
+    emitCycleTransitions(home, snapshots, now, setter.tag, changed.until, changed.identity);
+    return changed.result;
+  });
+}
+
 function resolveWriteTarget(
   home: string,
   level: PolicyLevel,
@@ -507,6 +575,7 @@ function resolveWriteTarget(
   policyName: string,
   values: Record<string, string | undefined>,
   cwd: string,
+  boundTarget?: PolicyCommandOptions['boundTarget'],
 ): { ok: true; ctx: TargetContext } | { ok: false; why: string } {
   const canonical = normalizePolicyName(policyName);
   const spec = POLICY_CATALOGUE[canonical as keyof typeof POLICY_CATALOGUE];
@@ -517,7 +586,8 @@ function resolveWriteTarget(
     };
   }
 
-  const loaded = readTeamConfig(cwd, { file: values.file, home });
+  const loaded = boundTarget === undefined ? readTeamConfig(cwd, { file: values.file, home })
+    : { ok: true as const, root: boundTarget.root, team: boundTarget.team };
   const team = loaded.ok ? loaded.team : null;
   const root = loaded.ok ? loaded.root : undefined;
   const logDir = root ? join(root, '.agents') : undefined;
@@ -642,7 +712,8 @@ function resolveWriteTarget(
  *  admitted is the client, with the grant it verified; a run dev mode lifted is the seat it
  *  placed; a run the default rule admitted is the lead seat it placed. The signed record says
  *  `setter: owner` on every path — the declaration is the owner's — and only the log says who ran it. */
-function policyWriter(io: Io, lifted: DevModeOwnerLift | null, lead: LeadsAdmission | null): { tag: string; said: string } {
+function policyWriter(io: Io, lifted: DevModeOwnerLift | null, lead: LeadsAdmission | null, main: EntityMainPolicySetter | null = null): { tag: string; said: string } {
+  if (main !== null) return main;
   const general = io.general;
   if (general !== undefined) {
     return { tag: `client:${general.clientId}`, said: `client ${general.clientId}, grant ${general.grantId}` };
@@ -702,18 +773,29 @@ function executePolicySet(
   }
 
   const caller = walkCaller(rawIo);
+  const cycle = normalizePolicyName(rest[1] ?? '') === 'cycle';
+  const cycleTarget = cycle && ['entity', 'project', 'team'].includes(rest[0] ?? '')
+    ? resolveWriteTarget(options.home ?? homedir(), rest[0] as PolicyLevel, undefined, rest[1]!, values, rawIo.cwd, options.boundTarget) : null;
+  const cycleMain = cycleTarget?.ok && values.file === undefined && values.seat === undefined
+    ? entityMainPolicyAdmits(rawIo, options.home ?? homedir(), rest[1]!, rest[0] as PolicyLevel, cycleTarget.ctx) : null;
+  if (cycle && rawIo.general !== undefined) {
+    if (json) writeJsonError(rawIo, 'policy.refused', 'client grants never switch cycle; only the owner or placed entity main orchestrator may do so', null);
+    else io.stderr('team policy: client grants never switch cycle; only the owner or placed entity main orchestrator may do so\n');
+    return 'refused';
+  }
   let lifted: DevModeOwnerLift | null = null;
   const leadSet = rest[1] !== undefined ? leadPolicyRun(rawIo, options, rest[0] ?? '', rest[1], values.seat, values.file) : null;
   if (leadSet !== null) io.stderr(`team policy: ${leadSet.warning}\n`);
   // A dry run prints the plan and writes nothing, so it never asks for Touch ID.
-  if (!flags.has('dry-run') && !isOwner(caller) && leadSet === null) {
-    const msg = `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
+  if ((!flags.has('dry-run') || cycle) && !isOwner(caller) && leadSet === null && cycleMain === null) {
+    const msg = cycle ? `only the owner or placed entity main orchestrator may switch cycle; this call is ${describeCaller(caller)}`
+      : `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
     // The owner's dev-mode admission for exactly this gate, skipped for owner-only lifecycle keys.
-    const lift = isEntityLifecyclePolicyKey(rest[1] ?? '')
+    const lift = cycle || isEntityLifecyclePolicyKey(rest[1] ?? '')
       ? null
       : devModeOwnerLiftAtCwd(rawIo, { command: 'policy', gate: 'set', refusal: msg, home: options.home ?? homedir(), admitsOperator: true });
     // Without the owner terminal, the owner's device: once an owner seat exists, one Touch ID from it.
-    const consent = (lift === null || !lift.lifted) && (flags.has('owner-device') || readOwnerSeat(options.home ?? homedir()) !== null)
+    const consent = !flags.has('dry-run') && (!cycle || caller.kind !== 'remote-main') && (lift === null || !lift.lifted) && (flags.has('owner-device') || readOwnerSeat(options.home ?? homedir()) !== null)
       ? ownerDeviceConsent(options.home ?? homedir(), options.ownerSeatStore ?? systemOwnerSeatKeyStore(ownerSeatHelperPath(options.home ?? homedir())), { act: 'policy set', args: rest }, `TeamCLI: policy set ${rest.join(' ')}`)
       : null;
     if ((lift === null || !lift.lifted) && consent?.ok !== true) {
@@ -763,13 +845,14 @@ function executePolicySet(
 
   const home = options.home ?? homedir();
   const now = resolveNow(options.now);
-  const resolvedTarget = resolveWriteTarget(
+  const resolvedTarget = cycleTarget ?? resolveWriteTarget(
     home,
     parsedLevel.level,
     parsedLevel.seatName,
     rawName,
     values,
     rawIo.cwd,
+    options.boundTarget,
   );
   if (!resolvedTarget.ok) {
     if (json) {
@@ -873,7 +956,19 @@ function executePolicySet(
     return 'ok';
   }
 
-  const written = writePolicySet(home, request, { now });
+  const by = policyWriter(rawIo, lifted, leadSet, cycleMain);
+  let written: ReturnType<typeof writePolicySet>;
+  try {
+    written = cycle ? cycleMutation(home, parsedLevel.level, ctx, now, by,
+      cycleMain === null ? null : () => entityMainPolicyAdmits(rawIo, home, rawName, parsedLevel.level, ctx) !== null,
+      () => {
+        const result = writePolicySet(home, request, { now });
+        if (!result.ok) throw new Error(result.why);
+        if (ctx.logDir) logLine(ctx.logDir, 'policy', by.tag,
+          `level ${parsedLevel.level} (${ctx.target}) cycle: ${result.previous ? formatValueCell(result.previous.value) : 'unset'} -> ${nextStr}${untilSuffix} (setter: ${by.said})`, now);
+        return { result, identity: result.policy.signature!, until: result.policy.expiry ?? null };
+      }, plan.policy) : writePolicySet(home, request, { now });
+  } catch (error) { written = { ok: false, why: (error as Error).message }; }
   if (!written.ok) {
     if (json) {
       writeJsonError(rawIo, 'policy.invalid', plainText(written.why), null);
@@ -883,8 +978,7 @@ function executePolicySet(
     return 'invalid';
   }
 
-  if (ctx.logDir) {
-    const by = policyWriter(rawIo, lifted, leadSet);
+  if (ctx.logDir && !cycle) {
     logLine(
       ctx.logDir,
       'policy',
@@ -945,18 +1039,29 @@ function executePolicyUnset(
   }
 
   const caller = walkCaller(rawIo);
+  const cycle = normalizePolicyName(rest[1] ?? '') === 'cycle';
+  const cycleTarget = cycle && ['entity', 'project', 'team'].includes(rest[0] ?? '')
+    ? resolveWriteTarget(options.home ?? homedir(), rest[0] as PolicyLevel, undefined, rest[1]!, values, rawIo.cwd, options.boundTarget) : null;
+  const cycleMain = cycleTarget?.ok && values.file === undefined && values.seat === undefined
+    ? entityMainPolicyAdmits(rawIo, options.home ?? homedir(), rest[1]!, rest[0] as PolicyLevel, cycleTarget.ctx) : null;
+  if (cycle && rawIo.general !== undefined) {
+    if (json) writeJsonError(rawIo, 'policy.refused', 'client grants never switch cycle; only the owner or placed entity main orchestrator may do so', null);
+    else io.stderr('team policy: client grants never switch cycle; only the owner or placed entity main orchestrator may do so\n');
+    return 'refused';
+  }
   let lifted: DevModeOwnerLift | null = null;
   const leadUnset = rest[1] !== undefined ? leadPolicyRun(rawIo, options, rest[0] ?? '', rest[1], values.seat, values.file) : null;
   if (leadUnset !== null) io.stderr(`team policy: ${leadUnset.warning}\n`);
   // A dry run prints the plan and writes nothing, so it never asks for Touch ID.
-  if (!flags.has('dry-run') && !isOwner(caller) && leadUnset === null) {
-    const msg = `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
+  if ((!flags.has('dry-run') || cycle) && !isOwner(caller) && leadUnset === null && cycleMain === null) {
+    const msg = cycle ? `only the owner or placed entity main orchestrator may switch cycle; this call is ${describeCaller(caller)}`
+      : `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
     // The owner's dev-mode admission for exactly this gate, skipped for owner-only lifecycle keys.
-    const lift = isEntityLifecyclePolicyKey(rest[1] ?? '')
+    const lift = cycle || isEntityLifecyclePolicyKey(rest[1] ?? '')
       ? null
       : devModeOwnerLiftAtCwd(rawIo, { command: 'policy', gate: 'unset', refusal: msg, home: options.home ?? homedir(), admitsOperator: true });
     // Without the owner terminal, the owner's device: once an owner seat exists, one Touch ID from it.
-    const consent = (lift === null || !lift.lifted) && (flags.has('owner-device') || readOwnerSeat(options.home ?? homedir()) !== null)
+    const consent = !flags.has('dry-run') && (!cycle || caller.kind !== 'remote-main') && (lift === null || !lift.lifted) && (flags.has('owner-device') || readOwnerSeat(options.home ?? homedir()) !== null)
       ? ownerDeviceConsent(options.home ?? homedir(), options.ownerSeatStore ?? systemOwnerSeatKeyStore(ownerSeatHelperPath(options.home ?? homedir())), { act: 'policy unset', args: rest }, `TeamCLI: policy unset ${rest.join(' ')}`)
       : null;
     if ((lift === null || !lift.lifted) && consent?.ok !== true) {
@@ -992,13 +1097,14 @@ function executePolicyUnset(
 
   const home = options.home ?? homedir();
   const now = resolveNow(options.now);
-  const resolvedTarget = resolveWriteTarget(
+  const resolvedTarget = cycleTarget ?? resolveWriteTarget(
     home,
     parsedLevel.level,
     parsedLevel.seatName,
     rawName,
     values,
     rawIo.cwd,
+    options.boundTarget,
   );
   if (!resolvedTarget.ok) {
     if (json) {
@@ -1052,7 +1158,19 @@ function executePolicyUnset(
     return 'ok';
   }
 
-  const written = writePolicyUnset(home, request);
+  const by = policyWriter(rawIo, lifted, leadUnset, cycleMain);
+  let written: ReturnType<typeof writePolicyUnset>;
+  try {
+    written = cycle ? cycleMutation(home, parsedLevel.level, ctx, now, by,
+      cycleMain === null ? null : () => entityMainPolicyAdmits(rawIo, home, rawName, parsedLevel.level, ctx) !== null,
+      () => {
+        const result = writePolicyUnset(home, request);
+        if (!result.ok) throw new Error(result.why);
+        if (ctx.logDir) logLine(ctx.logDir, 'policy', by.tag,
+          `level ${parsedLevel.level} (${ctx.target}) cycle: ${result.previous ? formatValueCell(result.previous.value) : 'unset'} -> unset (setter: ${by.said})`, now);
+        return { result, identity: `unset:${result.previous?.signature ?? 'unset'}:${now.toISOString()}`, until: null };
+      }) : writePolicyUnset(home, request);
+  } catch (error) { written = { ok: false, why: (error as Error).message }; }
   if (!written.ok) {
     if (json) {
       writeJsonError(rawIo, 'policy.invalid', plainText(written.why), null);
@@ -1062,8 +1180,7 @@ function executePolicyUnset(
     return 'invalid';
   }
 
-  if (ctx.logDir) {
-    const by = policyWriter(rawIo, lifted, leadUnset);
+  if (ctx.logDir && !cycle) {
     logLine(
       ctx.logDir,
       'policy',

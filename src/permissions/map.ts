@@ -666,6 +666,10 @@ function buildGates(): Record<string, Gate> {
       kind: 'any-caller',
       why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); puts a team of its entity on this machine into a project of that entity',
     },
+    'remote-main:policy-set': {
+      kind: 'any-caller',
+      why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only; sets only cycle for a bound team of that entity (no --for origin or owner flags)',
+    },
     'remote-main:seat-restart': {
       kind: 'any-caller',
       why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); restarts a seat of a team of its entity on this machine',
