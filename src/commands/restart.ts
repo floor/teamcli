@@ -2485,7 +2485,8 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       ...(deadShell === undefined ? {} : { beforeLaunchLine: (_seat, pane) => {
         const latest = readState(dir).sessions[session]?.seats ?? {};
         const agents = agentsNow(sources, session);
-        const shell = agents === null ? undefined : repairableLaunchShell(session, name, latest[name], agents, sources, latest, declared.cli === 'grok');
+        const proof = agents === null ? undefined : repairableLaunchShell(session, name, latest[name], agents, sources, latest, declared.cli === 'grok');
+        const shell = proof?.ok === true ? proof.shell : undefined;
         if (shell?.pane !== deadShell.pane || pane !== deadShell.pane || shell.shell !== deadShell.shell || shell.born !== deadShell.born) {
           return 'its recorded shell or another pane changed before the launch line';
         }
@@ -2949,27 +2950,60 @@ async function adoptGrokLaunch(input: PerformInput): Promise<PerformResult | und
 function repairableLaunchShell(
   session: string, name: string, recorded: SeatState | undefined, agents: readonly HerdrAgent[],
   sources: RestartSources, records: Readonly<Record<string, SeatState>>, grok: boolean,
-): DeadLaunchShell | undefined {
+): { ok: true; shell: DeadLaunchShell } | { ok: false; why: string } {
+  const fail = (why: string): { ok: false; why: string } => ({ ok: false, why });
   if (recorded?.stage !== 'launched' || recorded.waiting !== undefined
-    || (recorded.launched !== undefined && (!grok || recorded.launched.shell !== recorded.pane_shell))) return undefined;
+    || (recorded.launched !== undefined && (!grok || recorded.launched.shell !== recorded.pane_shell))) {
+    return fail('its record is not an interrupted launch with a reusable shell');
+  }
   const { pane, workspace, pane_shell: shell, pane_shell_start: born } = recorded;
   const launch = sources.upLaunch;
-  if (pane === undefined || workspace === undefined || shell === undefined || born === undefined) return undefined;
-  if (Object.entries(records).some(([other, seat]) => other !== name && seat.pane === pane)
-    || agents.some((agent) => agent.pane === pane && ((agent.name !== null && agent.name !== name) || agent.workspace !== workspace))) return undefined;
+  if (pane === undefined || workspace === undefined || shell === undefined || born === undefined) {
+    return fail('its record is missing the pane, workspace, shell PID or shell start time');
+  }
+  const otherSeat = Object.entries(records).find(([other, seat]) => other !== name && seat.pane === pane);
+  if (otherSeat !== undefined) return fail(`${pane} is also recorded by seat ${otherSeat[0]}`);
+  const otherAgent = agents.find((agent) => agent.pane === pane && agent.name !== null && agent.name !== name);
+  if (otherAgent !== undefined) return fail(`${pane} is named ${otherAgent.name} by the terminal host`);
+  if (agents.some((agent) => agent.pane === pane && agent.workspace !== workspace)) {
+    return fail(`${pane} is no longer in recorded workspace ${workspace}`);
+  }
   const panes = launch.workspacePanes?.(session, workspace);
-  if (panes?.length !== 1 || panes[0] !== pane) return undefined;
+  if (panes == null) return fail(`panes of recorded workspace ${workspace} could not be read`);
+  if (panes.length !== 1 || panes[0] !== pane) return fail(`recorded workspace ${workspace} does not contain only ${pane}`);
   // A stale agent title can point to another shell. A live or unreadable competitor is enough
   // to refuse the start. No effect ever goes to one of these other panes.
   for (const agent of agents) {
-    if (agent.name === name && agent.pane !== pane && !paneHoldsOnlyShell(launch.processInfo?.(session, agent.pane, true))) return undefined;
+    if (agent.name !== name || agent.pane === pane) continue;
+    const process = launch.processInfo?.(session, agent.pane, true);
+    if (process == null) return fail(`${agent.pane} is also named ${name}, and its process information could not be read`);
+    if (!paneHoldsOnlyShell(process)) return fail(`${agent.pane} is also named ${name}, and is not at a verified bare shell`);
   }
   const startOf = launch.processStartOf ?? processStartOf;
-  const still = () => cliExitedInRecordedShell(recorded, launch.processInfo?.(session, pane, true), startOf);
-  if (!still()) return undefined;
+  const problem = (): string | null => {
+    const process = launch.processInfo?.(session, pane, true);
+    if (process == null) return `process information for ${pane} could not be read`;
+    if (process.shell !== shell) return `${pane}'s shell changed from ${shell} to ${process.shell}`;
+    const liveBirth = startOf(shell);
+    if (liveBirth === null) return `start time of shell ${shell} in ${pane} could not be read`;
+    if (liveBirth !== born) return `${pane}'s shell ${shell} no longer has its recorded start time`;
+    if (process.foreground.length === 0) return `${pane} reports no foreground process, so its bare shell could not be verified`;
+    if (process.foreground.some((pid) => pid !== shell)) {
+      // An idle screen and a same-named host row do not replace the missing historical PID.
+      // Nothing ties an arbitrary current CLI to the launch that left only its shell record.
+      return recorded.launched === undefined
+        ? `${pane} still holds foreground processes, but no CLI process identity was recorded at launch`
+        : `${pane} still holds foreground processes; the recorded CLI has not exited to its shell`;
+    }
+    return paneHoldsOnlyShell(process) ? null : `${pane}'s foreground process names do not prove a bare shell`;
+  };
+  const before = problem();
+  if (before !== null) return fail(before);
   const cwd = launch.paneCwd?.(session, pane) ?? null;
-  if (!bareShellEmptyPrompt(launch.paneText(session, pane), undefined, cwd) || !still()) return undefined;
-  return { pane, workspace, shell, born, cwd };
+  if (!bareShellEmptyPrompt(launch.paneText(session, pane), undefined, cwd)) return fail(`${pane} has no verified empty shell prompt`);
+  const after = problem();
+  if (after !== null) return fail(after);
+  return { ok: true, shell: { pane, workspace, shell, born, cwd } };
 }
 
 type RestoredPane = {
@@ -3140,8 +3174,8 @@ export function inspectSeat(
       && cliExitedInRecordedShell(recorded, sources.upLaunch.processInfo?.(session, recorded.pane, true),
         sources.upLaunch.processStartOf ?? processStartOf)))) {
     const deadShell = repairableLaunchShell(session, name, recorded, agents, sources, records, declared.cli === 'grok');
-    if (deadShell !== undefined) {
-      return { kind: 'ok', agent: undefined, where: 'free', exitInBox: false, atExitQuestion: false, brokenScreen: false, deadShell };
+    if (deadShell.ok) {
+      return { kind: 'ok', agent: undefined, where: 'free', exitInBox: false, atExitQuestion: false, brokenScreen: false, deadShell: deadShell.shell };
     }
     // Under lite mode, when the pane is recorded for this non-human seat (never another seat's
     // pane) and holds an agent TeamCLI launched in the recorded shell that restart cannot classify
@@ -3217,9 +3251,7 @@ export function inspectSeat(
     }
     return {
       kind: 'busy',
-      message: liteWhy === null
-        ? `${name}: its recorded launch shell or a competing pane could not be proven safe; left as it is`
-        : `${name}: its recorded launch shell or a competing pane could not be proven safe (${liteWhy}); left as it is`,
+      message: `${name}: restart could not be proven safe (${liteWhy ?? deadShell.why}); left as it is. Inspect the named pane and record; only after verifying it is this seat's own, exit the CLI by hand, then run team restart ${name}`,
     };
   }
   const proc = recorded?.launched && recorded.pane && sources.upLaunch.processInfo
