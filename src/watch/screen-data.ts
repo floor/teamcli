@@ -201,6 +201,17 @@ type TwoRules = {
 
 export type Composer = Box | StatusLast | StatusThenOne | TwoRules;
 
+export type DeadConnectionAction = 'alert' | 'restart';
+
+/** Profile-declared dead-connection banner markers. Read only on an otherwise idle or unknown
+ *  screen (never overriding working or a dialog). `action` chooses whether the watch alerts the
+ *  lead/coordinator or attempts a plain restart first (never --fresh or --abandon), falling back
+ *  to alerting if plain restart is unavailable or fails. */
+export type DeadConnectionSpec = {
+  action: DeadConnectionAction;
+  patterns: RegExp[];
+};
+
 export type ScreenData = {
   chrome: RegExp[];
   /** The CLI's shipped quota patterns, attached by the screen loader. A limit line above a
@@ -262,6 +273,8 @@ export type ScreenData = {
    *  `statusFooter` row beneath them, and the single Skip key (`'0'`) the typed wake sends at
    *  most once before re-reading for an empty idle prompt. */
   feedbackSurvey?: { prompt: RegExp; choices: RegExp; statusFooter?: RegExp; skipKey: string };
+  /** Profile-declared dead-connection screen markers. */
+  deadConnection?: DeadConnectionSpec;
   /** Where the question text of a dialog sits, for the three kinds that carry one. Absent: the
    *  reader returns null and the report names the dialog without quoting it. */
   questionText?: QuestionText;

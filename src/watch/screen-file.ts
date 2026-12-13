@@ -3,7 +3,7 @@
 // because the package does not carry a schema validator.
 import { DialectError, compilePattern } from './dialect.ts';
 import { loadProfileModule } from '../profiles/module-loader.ts';
-import type { BlockStep, Border, Composer, FallbackRule, LinePattern, Placeholder, QuestionText, Rule, ScreenData, Stage, StatusBelow, TextSpec, VersionRange, Wrap } from './screen-data.ts';
+import type { BlockStep, Border, Composer, DeadConnectionAction, DeadConnectionSpec, FallbackRule, LinePattern, Placeholder, QuestionText, Rule, ScreenData, Stage, StatusBelow, TextSpec, VersionRange, Wrap } from './screen-data.ts';
 import type { ScreenProfile } from './screen-profile.ts';
 import type { Screen } from './screen.ts';
 import { YamlError, parseYaml, type YamlEntry, type YamlNode } from '../yaml.ts';
@@ -116,7 +116,7 @@ function loadScreenModule(specifier: string, baseDir: string | undefined, line: 
 
 function screenOf(node: YamlNode, topScreenModule?: YamlEntry, baseDir?: string, profileFile?: string): ScreenData {
   const entries = mapping(node, 'screen');
-  only(entries, ['chrome', 'turn_end', 'composer', 'screen_module', 'question_text', 'scroll_back', 'feedback_survey', ...STAGES]);
+  only(entries, ['chrome', 'turn_end', 'composer', 'screen_module', 'question_text', 'scroll_back', 'feedback_survey', 'dead_connection', ...STAGES]);
   const chrome = optional(entries, 'chrome');
   const screenScreenModule = optional(entries, 'screen_module');
   const moduleEntry = screenScreenModule ?? topScreenModule;
@@ -164,7 +164,33 @@ function screenOf(node: YamlNode, topScreenModule?: YamlEntry, baseDir?: string,
   if (scrollBack) data.scrollBack = scrollBackOf(scrollBack);
   const feedbackSurvey = optional(entries, 'feedback_survey');
   if (feedbackSurvey) data.feedbackSurvey = feedbackSurveyOf(feedbackSurvey);
+  const deadConnection = optional(entries, 'dead_connection');
+  if (deadConnection) data.deadConnection = deadConnectionOf(deadConnection);
   return data;
+}
+
+const DEAD_CONNECTION_ACTIONS: readonly DeadConnectionAction[] = ['alert', 'restart'];
+
+function deadConnectionOf(entry: YamlEntry): DeadConnectionSpec {
+  const entries = mapping(entry.value, 'dead_connection');
+  only(entries, ['action', 'patterns']);
+  const actionEntry = required(entries, 'action', entry.line);
+  const actionText = stringOf(actionEntry.value);
+  if (actionText === null) fail(actionEntry.line, '"dead_connection.action" must be a string');
+  if (!(DEAD_CONNECTION_ACTIONS as readonly string[]).includes(actionText)) {
+    fail(actionEntry.line, `"dead_connection.action" must be one of ${DEAD_CONNECTION_ACTIONS.join(', ')}`);
+  }
+  const patternsEntry = required(entries, 'patterns', entry.line);
+  if (patternsEntry.value.kind !== 'seq' || patternsEntry.value.items.length === 0) {
+    fail(patternsEntry.line, '"dead_connection.patterns" must be a non-empty list of strings');
+  }
+  const patterns: RegExp[] = [];
+  for (const item of patternsEntry.value.items) {
+    const text = stringOf(item);
+    if (text === null || text === '') fail(item.line, '"dead_connection.patterns" entries must be non-empty strings');
+    patterns.push(patternOf(text, false, item.line));
+  }
+  return { action: actionText as DeadConnectionAction, patterns };
 }
 
 /** The only answer the product ever sends to a feedback survey: `'0'` (`Skip`), once. */

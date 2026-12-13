@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { stripSgr } from '../ansi.ts';
 import { modelFaultTail, outOfTokensReset, outOfTokensTail, repeatedApiErrorTail } from '../quota/token-fallback.ts';
 import { classifyLines, composerBox, composeLines, foldMarked, foldOf, questionTextOf, statusRowOf, type Box, type Fold, type QuestionReading, type ReadClock, type ScreenOptions } from './screen-core.ts';
-import type { ScreenData, VersionRange } from './screen-data.ts';
+import type { DeadConnectionAction, ScreenData, VersionRange } from './screen-data.ts';
 import { quotaFor } from '../profiles/profile.ts';
 import { figuresOf } from '../profiles/quota.ts';
 import { loadScreen } from './screen-file.ts';
@@ -65,6 +65,9 @@ export type Screen =
   | { kind: 'rate limit'; reset: Reset | null; reason?: string; line?: string } // a usage limit, with the reset the
                                      // screen names and how it words it, or null when it names none;
                                      // a matched rule may also name an action the screen requires
+  | { kind: 'dead connection'; line?: string; action?: DeadConnectionAction } // a profile-declared
+                                     // dead-connection banner on an otherwise idle or unknown screen;
+                                     // carries the matched screen line and the profile's action
   | { kind: 'unknown'; matched?: string; provenance?: 'profile' | 'custom' | 'floor' } // no shape this CLI's profile reads.
                                      // `matched` is the safety floor's own line when one is on the
                                      // screen — the one piece of an unrecognised prompt a reader
@@ -293,8 +296,21 @@ export function readScreen(cli: string | ScreenData, screen: string | undefined,
       .find((row) => /You hit your weekly limit/i.test(row));
     if (matched !== undefined) return { ...read, line: matched };
   }
-  if (typeof cli !== 'string') return read;
-  return withOutOfTokens(cli, screen, read, options);
+  const resolved = typeof cli === 'string' ? withOutOfTokens(cli, screen, read, options) : read;
+  const data = typeof cli === 'string' ? DATA[cli] : cli;
+  if (
+    data?.deadConnection !== undefined
+    && (resolved.kind === 'idle' || (resolved.kind === 'unknown' && resolved.provenance === undefined && resolved.matched === undefined))
+  ) {
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const plain = stripSgr(lines[i]!).trim();
+      if (plain === '') continue;
+      if (data.deadConnection.patterns.some((re) => re.test(plain))) {
+        return { kind: 'dead connection', line: plain, action: data.deadConnection.action };
+      }
+    }
+  }
+  return resolved;
 }
 
 /** The reading a stop acts on. A CLI that is only signed out still has its own prompt under the

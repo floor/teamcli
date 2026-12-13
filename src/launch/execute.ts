@@ -122,7 +122,7 @@ export type ScreenKind =
  *  a typed prompt only by the wake's own guarded key — is the `unknown` a launch saw before the
  *  kind existed, so every launch decision keeps its conservative reading of it. */
 export function launchKind(kind: Screen['kind']): ScreenKind {
-  if (kind === 'scroll back' || kind === 'feedback survey') return 'unknown';
+  if (kind === 'scroll back' || kind === 'feedback survey' || kind === 'dead connection') return 'unknown';
   return kind;
 }
 

@@ -23,6 +23,7 @@ import { renameSync, writeFileSync } from '../host/guarded-fs.ts';
 import { EVENT_THRESHOLDS } from '../policy/events.ts';
 import { resetInstant, resetKey } from '../quota/limit-reset.ts';
 import type { Reset } from './screen.ts';
+import type { DeadConnectionAction } from './screen-data.ts';
 import type { HistoryEntry } from '../send/history.ts';
 import type { SeatObservation } from './check.ts';
 
@@ -57,6 +58,7 @@ export type SeatReading =
     kind: 'stuck'; cause: StuckCause; text: string; turn?: { from: number; to: number };
     draftSince?: number;
     quota?: { reset: Reset | null; vendor: string };
+    deadConnectionAction?: DeadConnectionAction;
   };
 
 /** What one observation says about the seat, for this module alone. A stopped or parked seat is
@@ -92,6 +94,13 @@ export function seatReadingOf(
       return { kind: 'stuck', cause: 'login', text: 'a login screen is up' };
     case 'resume picker':
       return { kind: 'stuck', cause: 'dialog', text: 'a session-not-found resume picker is up' };
+    case 'dead connection':
+      return {
+        kind: 'stuck',
+        cause: 'dead-connection',
+        text: screen.line === undefined ? 'dead connection' : `dead connection: ${screen.line}`,
+        deadConnectionAction: screen.action ?? 'alert',
+      };
     default:
       break;
   }
@@ -359,6 +368,9 @@ export type SeatNoticeInput = {
   recordedPaneRunsCli?(seat: string): boolean;
   /** Unread drop count and oldest unread timestamp (ms) for a seat, for the idle-with-unread bound. */
   unreadOf?(seat: string): { count: number; oldestMs: number } | null;
+  /** Plain restart (never --fresh or --abandon) for a seat whose profile declares
+   *  `dead_connection.action: restart`. Absent or returning `{ ok: false }` falls back to alerting. */
+  restartPlain?(seat: string): Promise<{ ok: boolean; text?: string }>;
   send(target: NoticeTarget, body: string, id: string): Promise<{ ok: boolean; text: string }>;
   log(line: string): void;
 };
@@ -548,9 +560,24 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
         if (stuck.cause === 'limit' && one.quota !== undefined) one.quota.told = true;
         continue;
       }
+      if (stuck.cause === 'dead-connection') {
+        const reading = readings.get(name);
+        const action = reading?.kind === 'stuck' ? reading.deadConnectionAction : undefined;
+        if (action === 'restart' && input.restartPlain !== undefined) {
+          const restarted = await input.restartPlain(name);
+          if (restarted.ok) {
+            stuck.told = true;
+            input.log(`${name}: ${stuck.text}; restarted plainly`);
+            continue;
+          }
+          input.log(`${name}: ${stuck.text}; plain restart failed (${restarted.text ?? 'refused'}), alerting instead`);
+        }
+      }
       const restart = stuck.cause === 'exited'
         ? `It was not restarted, since a person may have stopped it. To restart it, in team ${input.project}: team restart ${name}`
-        : '';
+        : stuck.cause === 'dead-connection'
+          ? `To restart it, in team ${input.project}: team restart ${name}`
+          : '';
       const due: Due = {
         seat: name,
         key: `stuck:${name}:${stuck.cause}:${String(stuck.since)}`,

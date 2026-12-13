@@ -471,6 +471,7 @@
         "working": { "$ref": "#/$defs/stage" },
         "scroll_back": { "$ref": "#/$defs/scrollBack" },
         "feedback_survey": { "$ref": "#/$defs/feedbackSurvey" },
+        "dead_connection": { "$ref": "#/$defs/deadConnection" },
         "question_text": { "$ref": "#/$defs/questionText" },
         "composer": { "$ref": "#/$defs/composer" },
         "screen_module": { "$ref": "#/$defs/screenModule" }
@@ -500,6 +501,20 @@
         "choices": { "type": "string", "minLength": 1, "description": "The CLI's feedback survey choices row as the whole row it draws, \"^…$\", immediately below \"prompt\" at the bottom of the pane." },
         "status_footer": { "type": "string", "minLength": 1, "description": "Optional whole-row pattern, \"^…$\", for the CLI's own status/shortcuts footer row when it remains drawn on the last non-blank row beneath the two survey rows." },
         "skip_key": { "enum": ["0"], "description": "The key the survey's own Skip option names ('0'). Only '0' is permitted, and it is sent at most once before re-reading for an empty idle prompt." }
+      }
+    },
+    "deadConnection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "patterns"],
+      "properties": {
+        "action": { "enum": ["alert", "restart"], "description": "What the watch does when a dead-connection marker matches: alert the lead/coordinator, or attempt a plain restart first (never --fresh or --abandon) and alert on failure." },
+        "patterns": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Patterns matching a dead-connection banner line on an otherwise idle or unknown screen."
+        }
       }
     },
     "questionText": {
