@@ -1,4 +1,5 @@
 // The owner’s model and role-effort limits for a declared launch.
+import { readTeamConfig } from '../file/team-config.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
 import { launchAccountFor } from '../launchers/accounts.ts';
 import { shippedLauncher } from '../launchers/shipped.ts';
@@ -7,6 +8,7 @@ import { DEFAULT_ALLOWED_ROLES } from '../policy/types.ts';
 import { effortRank, seatEffortCap } from '../profiles/efforts.ts';
 import { profileFor } from '../profiles/index.ts';
 import { explicitSeatModel, supportsEffortLaunch } from '../profiles/profile.ts';
+import { readTeams } from '../registry/teams.ts';
 import { launchEffortWord } from './seat-effort.ts';
 import { checkSeatModelPolicy } from './value.ts';
 
@@ -14,9 +16,59 @@ function entityFlag(team: TeamFile): string {
   return team.entity ? `--entity ${team.entity}` : '--team';
 }
 
+function seatModelTupleKey(seat: Pick<Seat, 'cli' | 'vendor' | 'model' | 'version'>): string {
+  const cli = seat.cli.trim().toLowerCase();
+  const vendor = seat.vendor.trim().toLowerCase();
+  const model = seat.model.trim().toLowerCase();
+  const version = (seat.version ?? '').trim().toLowerCase();
+  return `${cli}\0${vendor}\0${model}\0${version}`;
+}
+
+function seatModelTupleLabel(seat: Pick<Seat, 'cli' | 'vendor' | 'model' | 'version'>): string {
+  const version = (seat.version ?? '').trim();
+  return `${seat.cli}/${seat.vendor}/${seat.model}${version ? `@${version}` : ''}`;
+}
+
+/** Collects the `(cli, vendor, model, version)` tuples and explicit launch model IDs already
+ *  declared by seats across the entity's teams (always including `baselineTeam` for the current
+ *  team's pre-edit state). */
+export function entityInUseModelTuples(home: string, root: string, baselineTeam: TeamFile): {
+  tuples: Map<string, string>;
+  modelIds: Set<string>;
+} {
+  const tuples = new Map<string, string>();
+  const modelIds = new Set<string>();
+  const recordSeat = (seat: Seat, seatTeam: TeamFile) => {
+    const key = seatModelTupleKey(seat);
+    if (!tuples.has(key)) tuples.set(key, seatModelTupleLabel(seat));
+    const id = declarationModelId(seat, seatTeam, home);
+    if (id) modelIds.add(id.trim().toLowerCase());
+  };
+  for (const seat of baselineTeam.seats) recordSeat(seat, baselineTeam);
+  if (baselineTeam.entity) {
+    try {
+      const teams = readTeams(home);
+      for (const entry of Object.values(teams)) {
+        if (entry.entity !== baselineTeam.entity || entry.root === root) continue;
+        const loaded = readTeamConfig(entry.root, { home });
+        if (!loaded.ok) continue;
+        for (const seat of loaded.team.seats) recordSeat(seat, loaded.team);
+      }
+    } catch {
+      // Single-team or unreadable registry falls back to baselineTeam's own seats.
+    }
+  }
+  return { tuples, modelIds };
+}
+
 export function seatDeclarationPolicyProblem(input: {
   home: string; root: string; team: TeamFile; seat: Seat; projectId?: string | null; now: Date;
   accountModels?: readonly string[];
+  /** Pre-edit team record used to compute the entity's in-use model tuples when `allowed-models` is unset. */
+  baselineTeam?: TeamFile;
+  /** When true and no explicit `allowed-models` policy is set, restrict non-owner leads to the
+   *  `(cli, vendor, model, version)` tuples already declared across the entity's teams (never `*`). */
+  enforceInUseModelDefault?: boolean;
 }): string | null {
   const { home, root, team, seat, projectId, now } = input;
   const chain = loadAndResolvePolicyChain({ home, team, teamRoot: root, projectId }, { now, upToLevel: 'team' });
@@ -34,6 +86,20 @@ export function seatDeclarationPolicyProblem(input: {
   }
 
   const modelId = declarationModelId(seat, team, home);
+  if (input.enforceInUseModelDefault === true && chain.policies['allowed-models']?.level === 'default') {
+    const inUse = entityInUseModelTuples(home, root, input.baselineTeam ?? team);
+    const tupleAllowed = inUse.tuples.has(seatModelTupleKey(seat));
+    const launchIdAllowed = modelId === undefined || inUse.modelIds.size === 0 || inUse.modelIds.has(modelId.trim().toLowerCase());
+    if (!tupleAllowed || !launchIdAllowed) {
+      const version = (seat.version ?? '').trim();
+      const requested = !tupleAllowed
+        ? `${seat.model}${version ? ` ${version}` : ''} (${seat.cli}/${seat.vendor})`
+        : `${modelId} (${seat.cli}/${seat.vendor})`;
+      const inUseList = [...new Set(inUse.tuples.values())].sort().join(', ') || 'none';
+      const modelHint = modelId ?? seat.model;
+      return `${requested} is outside entity limit allowed-models (in use: ${inUseList}); owner widens: team policy set ${scope} allowed-models ${modelHint}`;
+    }
+  }
   if (!modelId && chain.policies['allowed-models']?.value !== '*') {
     return `allowed-models in force requires a verifiable launch model ID; owner widens: team policy set ${scope} allowed-models "*"`;
   }
