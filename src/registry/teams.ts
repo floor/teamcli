@@ -541,13 +541,14 @@ export type TeamSeed = {
 
 /**
  * Records a team from its file: registers it, or brings the registered record in line with the
- * file, with the lifecycle given. The roster is kept as it is. A seed that names the project its
- * file points to also joins it: the project record is made if the registry has none, gains the
+ * file, with the lifecycle given. Preparation can preserve the lifecycle read under the registry
+ * lock instead; a new record then uses the given lifecycle. The roster is kept as it is. A seed
+ * that names the project its file points to also joins it: the project record is made if the registry has none, gains the
  * team, and loses it if the file moves the team or stops naming a project. Never throws: the
  * registry is a record of what the commands did, so a registry that cannot be written is a line
  * for the caller to say, not a reason for the command to fail. Returns that line, or null.
  */
-export function noteTeam(home: string, root: string, seed: TeamSeed, lifecycle: TeamLifecycle, by: string, options: { owner?: boolean; bootstrap?: TeamBootstrap } = {}): string | null {
+export function noteTeam(home: string, root: string, seed: TeamSeed, lifecycle: TeamLifecycle, by: string, options: { owner?: boolean; bootstrap?: TeamBootstrap; preserveLifecycle?: boolean } = {}): string | null {
   const real = realRoot(root);
   const teamId = teamIdOf(real);
   const inProject = seed.inProject;
@@ -605,7 +606,7 @@ export function noteTeam(home: string, root: string, seed: TeamSeed, lifecycle: 
         root: real,
         lobby: current,
         lobbies,
-        lifecycle,
+        lifecycle: options.preserveLifecycle === true ? earlier?.lifecycle ?? lifecycle : lifecycle,
         ...(options.bootstrap !== undefined && earlier === null ? { bootstrap: options.bootstrap } : {}),
         by,
       });

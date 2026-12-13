@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DoctorSources } from '../src/commands/doctor.ts';
 import { runDown, type DownLaunch, type DownSources } from '../src/commands/down.ts';
-import { registerEnd, registerLaunch, registerRun, type RegistryTeam } from '../src/registry/sync.ts';
+import { ensureTeam, registerEnd, registerLaunch, registerRun, type RegistryTeam } from '../src/registry/sync.ts';
+import { enterRunMemo, leaveRunMemo } from '../src/run-memo.ts';
 import { runRestart, type RestartSources } from '../src/commands/restart.ts';
 import type { Launch } from '../src/commands/up.ts';
 import { noteLaunchedPane } from '../src/file/launched-file.ts';
@@ -105,6 +106,38 @@ function teamOf(fixture: Fixture) {
 function registryOf(fixture: Fixture): RegistryTeam {
   return { home: fixture.home, team: teamOf(fixture), root: fixture.root, by: 'owner' };
 }
+
+describe('preparing a team preserves lifecycle', () => {
+  test.each([undefined, 'defined', 'stopped', 'running', 'archived'] as const)('preserves %s without claiming a start', (lifecycle) => {
+    const fixture = makeFixture();
+    const id = teamIdOf(fixture.root);
+    if (lifecycle !== undefined) upsertTeam(fixture.home, id, { root: fixture.root, project: 'acme', session: 'acme', lifecycle });
+    expect(ensureTeam(registryOf(fixture))).toBeNull();
+    expect(getTeam(fixture.home, id)?.lifecycle).toBe(lifecycle ?? 'defined');
+  });
+
+  test('a start published by another process beats a preparation run with a cached defined record', () => {
+    const fixture = makeFixture();
+    const id = teamIdOf(fixture.root);
+    upsertTeam(fixture.home, id, { root: fixture.root, project: 'acme', session: 'acme', lifecycle: 'defined' });
+    const roster = [{ agent: 'agt_000000000001', seat: 'lead', role: 'coordinator' }];
+    enterRunMemo();
+    try {
+      expect(getTeam(fixture.home, id)?.lifecycle).toBe('defined');
+      // A separate ordinary writer commits a confirmed start while this run retains its old
+      // read. Preparation must choose the current lifecycle under the registry lock.
+      execFileSync(process.execPath, ['-e', `
+        const { upsertTeam } = await import(process.argv[3]);
+        upsertTeam(process.argv[1], process.argv[2], JSON.parse(process.argv[4]));
+      `, fixture.home, id, new URL('../src/registry/teams.ts', import.meta.url).href,
+      JSON.stringify({ lifecycle: 'running', roster })], { env: gitEnv(), stdio: 'pipe' });
+      expect(getTeam(fixture.home, id)?.lifecycle).toBe('defined');
+      expect(ensureTeam(registryOf(fixture))).toBeNull();
+      expect(getTeam(fixture.home, id)?.lifecycle).toBe('running');
+      expect(getTeam(fixture.home, id)?.roster).toEqual(roster);
+    } finally { leaveRunMemo(); }
+  });
+});
 
 describe('registry writers: the shared register-or-repoint rule', () => {
   test('the first launch registers the agent and the roster; a relaunch keeps its id and re-points the pane', () => {

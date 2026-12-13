@@ -56,9 +56,10 @@ function noteOf(error: unknown): string {
   return `registry not written: ${error instanceof Error ? error.message : String(error)}`;
 }
 
-/** The team's record, made when the registry has none, and set running: a seat is launching in it.
+/** Prepare the team's record without claiming a start: a new team is defined, and an existing
+ *  lifecycle is preserved under the registry lock. Only a confirmed start passes `running`.
  *  `noteTeam` never throws; the line it returns is why the record was not written. */
-export function ensureTeam(input: RegistryTeam): string | null {
+export function ensureTeam(input: RegistryTeam, lifecycle: 'preserve' | 'running' = 'preserve'): string | null {
   const { team, root, home, by } = input;
   const membership = membershipsOfFile(team);
   // `up --session alt` records the session it launches; the file's own session records the same
@@ -74,7 +75,8 @@ export function ensureTeam(input: RegistryTeam): string | null {
     ...(membership.home === null ? {} : { inProject: membership.home, alsoIn: membership.served }),
     aliasSession: team.session,
   };
-  return noteTeam(home, root, seed, 'running', by, {
+  return noteTeam(home, root, seed, lifecycle === 'running' ? 'running' : 'defined', by, {
+    preserveLifecycle: lifecycle === 'preserve',
     owner: input.owner === true && input.devMode !== true && input.delegated === undefined,
   });
 }
@@ -182,7 +184,10 @@ function recordProjectLead(input: RegistryTeam, teamId: string): void {
  * Returns the agent's id, or the note to log.
  */
 export function registerLaunch(
-  input: RegistryTeam,
+  input: RegistryTeam & {
+    /** False for a provisional pane before its launch line succeeds. */
+    started?: boolean;
+  },
   seat: Seat,
   pane: string,
   handle?: string,
@@ -191,7 +196,7 @@ export function registerLaunch(
   try {
     const { home, team, by } = input;
     const teamId = teamIdOf(input.root);
-    const unrecorded = ensureTeam(input);
+    const unrecorded = ensureTeam(input, input.started === false ? 'preserve' : 'running');
     if (unrecorded) return { note: unrecorded };
     const known = findAgent(home, {
       team: teamId,
