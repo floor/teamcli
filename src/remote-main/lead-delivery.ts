@@ -3,6 +3,8 @@ import { announceArrival, stageSendRecord, walkReplyDelivery, type SendHost } fr
 import { readTeamConfigForMail } from '../file/team-config.ts';
 import type { Io } from '../io.ts';
 import { createExclusive } from '../queue/durable.ts';
+import { cycleBuildRefusalMessage, cycleSendBlockedKind, logCycleRefusal } from '../policy/cycle-gate.ts';
+import { teamCyclePhase } from '../policy/cycle.ts';
 import { seatDropDir } from '../queue/mail-tree.ts';
 import { findTeams, teamIdOf } from '../registry/teams.ts';
 import { defaultNaming } from '../send/names.ts';
@@ -35,12 +37,17 @@ export async function deliverLeadMessage(input: {
       && loaded.team.entity === p.entity && loaded.team.project === p.to.team && loaded.team.orchestrator === p.to.seat
       ? loaded.team.seats.find((row) => row.name === p.to.seat && !row.stopped) : undefined;
     if (!loaded.ok || seat === undefined) return { ok: false, why: 'the receiving lead declaration could not be verified' };
+    const from = `${p.seat}@${p.project} (${p.machine})`;
+    const blockedKind = cycleSendBlockedKind(lead[0].role, p.body);
+    if (blockedKind !== null && teamCyclePhase(host.home, team.root, host.now(), loaded.team) === 'build') {
+      logCycleRefusal(join(team.root, '.agents'), 'send', seat.name, from, host.now(), blockedKind);
+      return { ok: false, why: cycleBuildRefusalMessage(team.project, blockedKind) };
+    }
     const id = leadInboxId(p.machine, p.id);
     const made = createExclusive(leadOriginPath(host.home, id), `${JSON.stringify(verified.message)}\n`);
     if (made !== 'created' && (made !== 'exists' || readLeadOrigin(host.home, id, route)?.signature !== verified.message.signature)) {
       return { ok: false, why: 'the signed return route could not be stored under its id' };
     }
-    const from = `${p.seat}@${p.project} (${p.machine})`;
     const payload: RecordPayload = {
       kind: 'message', id, to: seat.name, to_id: lead[0].agent, root: team.root, session: team.session,
       from, from_id: null, at: p.at, body: p.body, rule: REMOTE_LEAD_RULE, thread: p.thread,
