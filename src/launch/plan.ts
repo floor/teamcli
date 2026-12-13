@@ -2347,12 +2347,14 @@ export function upPlan(input: UpInput): Step[] {
       let effectiveCommand = command;
       let effectiveSubmitted = submitted;
       let confinementMeta: { root: string; cwd: string; extraWritableRoots?: string[] } | undefined;
-      const briefsRes = leadBriefsDirForLaunch(input.team, input.home, input.root, seat.name);
-      const leadBriefsNote = briefsRes.kind === 'missing'
+      const briefsNotes: string[] = [];
+      const briefsRes = leadBriefsDirForLaunch(input.team, input.home, input.root, seat.name, note => briefsNotes.push(note));
+      const briefsProblem = briefsRes.kind === 'missing'
         ? briefsRes.note
         : briefsRes.kind === 'refused'
           ? `briefs folder refused (${briefsRes.why}); not added to write roots`
           : undefined;
+      const leadBriefsNote = [...new Set([...briefsNotes, ...(briefsProblem === undefined ? [] : [briefsProblem])])].join('; ') || undefined;
       const extraWritableRoots = briefsRes.kind === 'ok' ? [briefsRes.path] : undefined;
       if (confinementOn) {
         const confined = applyConfinementToLaunch({
