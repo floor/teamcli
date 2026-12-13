@@ -369,6 +369,14 @@ screen:
     marker: '^\s*↓ Back to bottom · esc\s*$'
     status_footer: '^\s*Earlier messages available\.\s+enter/esc latest · \? shortcuts(?:\s+⚠ \d+ warnings? · f2 to view)?\s*$'
     return_key: escape
+  # Dead-connection screen after automatic reconnect times out (captured read-only from a
+  # remote server orchestrator pane, 2026-12-13). Uses alert rather than auto-restart so the
+  # lead or entity coordinator decides and any editable draft is not discarded silently.
+  dead_connection:
+    action: alert
+    patterns:
+      - '■ Automatic reconnect timed out while connecting to the server\.'
+      - '• Reconnect failed — check the endpoint, then relaunch'
   # The question each answerable dialog carries, as the 0.161.0 captures draw it: the question
   # dialog's own text row under its `Question N/N (N unanswered)` header, and the plan approval's
   # one-line headline. Each reading is the dialog's words, not the transcript above it.

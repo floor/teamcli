@@ -27,7 +27,7 @@ import { isParseError, launchTeamFile, loadTeamFile } from '../file/load.ts';
 import { saveMachineReadings } from '../information/machine-readings.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
 import { sameFolder } from '../send/record.ts';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir, uptime } from 'node:os';
 import { join } from 'node:path';
@@ -161,7 +161,7 @@ import {
   keepSeatNoticeRemote,
 } from '../watch/status-events.ts';
 import { deliverStreamAlarm } from '../watch/state-stream.ts';
-import { mailTreeIn, seatMailDirIn } from '../queue/mail-tree.ts';
+import { mailTreeIn, seatMailDirIn, stampedListing } from '../queue/mail-tree.ts';
 import { floorState } from '../queue/floor.ts';
 
 export {
@@ -2053,7 +2053,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
                   const pane = state.seats[seat]?.pane;
                   return pane !== undefined && observedLive.agents.some((agent) => agent.pane === pane && agent.agent !== ''
                     && (agent.name === null || agent.name === undefined || agent.name === '' || agent.name === seat));
-                }, active);
+                }, active, sources.restartSeat === undefined ? undefined : (seat) => sources.restartSeat!(seat, io));
               if (active()) noticeTimer.schedule(dueAt, sources.now().getTime(), () => hosted.nudge?.());
             }
           });
@@ -3296,6 +3296,7 @@ async function sendSeatNotices(
   launchOf: (seat: string) => number | null,
   recordedPaneRunsCli: ((seat: string) => boolean) | undefined,
   active: () => boolean,
+  restartSeat?: (seat: string) => Promise<number>,
 ): Promise<number | null> {
   const blocked = memory.slots['blocked-notice'] as Record<string, PendingBlockedNotice> | undefined;
   const prompted = memory.slots['prompt-notice'] as Record<string, PendingPromptNotice> | undefined;
@@ -3317,10 +3318,37 @@ async function sendSeatNotices(
       main: () => readEntityOrchestrator(home, teamIdOf(root)),
       keepRemote: (seat, body, id) => keepSeatNoticeRemote({ home, root, project: team.project, seat, id, text: body, at: now().toISOString() }),
       walled: (seat) => walledSeat(dir, session, seat),
+      unreadOf: (seat) => {
+        try {
+          const listed = stampedListing(seatMailDirIn(dir, session, seat));
+          if (listed === null || listed === 'unreadable' || listed.names.length === 0) return null;
+          let oldestMs = Number.POSITIVE_INFINITY;
+          for (const name of listed.names) {
+            try {
+              const mtime = statSync(join(listed.folder, name)).mtimeMs;
+              if (mtime < oldestMs) oldestMs = mtime;
+            } catch { /* ignore vanished drop */ }
+          }
+          return Number.isFinite(oldestMs) ? { count: listed.names.length, oldestMs } : null;
+        } catch {
+          return null;
+        }
+      },
       toldElsewhere: (seat, cause) => {
         const held = cause === 'dialog' || cause === 'login' ? prompted?.[seat] : blocked?.[seat];
         return held?.sent === true ? true : held?.kept === true ? 'kept' : false;
       },
+      ...(restartSeat === undefined ? {} : {
+        restartPlain: async (seat: string) => {
+          if (!active()) return { ok: false, text: 'the watch stopped' };
+          try {
+            const code = await restartSeat(seat);
+            return code === 0 ? { ok: true } : { ok: false, text: `restart exited ${String(code)}` };
+          } catch (error) {
+            return { ok: false, text: (error as Error).message };
+          }
+        },
+      }),
       send: async (target, body, id) => {
         if (!active()) return { ok: false, text: 'the watch stopped' };
         const sent = await sendWatchNotice(

@@ -298,6 +298,7 @@ const SCREEN_KINDS: ReadonlySet<string> = new Set<Screen['kind']>([
   'vendor notice',
   'provider error',
   'rate limit',
+  'dead connection',
   'unknown',
 ]);
 
