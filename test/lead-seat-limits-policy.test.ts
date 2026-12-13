@@ -207,4 +207,45 @@ describe('lead seat limits: allowed-roles, churn_per_hour, and owner widening co
     expect(tempRefusal).toContain('limits.temporary');
     expect(tempRefusal).toContain('owner widens: team config set limits.temporary=2');
   });
+
+  test('allowed-roles skip applies only when !isAdd and role matches baselineSeat exactly, while keeping other checks active', () => {
+    const { root, home, team } = makeScene();
+    const leadSeat = team.seats.find((s) => s.name === 'lead')!;
+    const worker = team.seats.find((s) => s.name === 'worker')!;
+
+    // (a) Unchanged role (coordinator) on swap (!isAdd) skips allowed-roles, but still enforces seat-effort-max & allowed-models
+    expect(writePolicySet(home, {
+      level: 'team', target: teamIdOf(root), teamRoot: root, name: 'seat-effort-max', value: 'coordinator=low',
+    }, { now: NOW }).ok).toBe(true);
+    const effortStillChecked = checkStaffingLimits({
+      home, root, team, baselineTeam: team, seat: { ...leadSeat, effort: 'high' }, now: NOW, isAdd: false,
+    });
+    expect(effortStillChecked).toContain('seat-effort-max');
+    const modelStillChecked = checkStaffingLimits({
+      home, root, team, baselineTeam: team,
+      seat: { ...leadSeat, effort: 'low', model: 'Claude Sonnet', launch: 'claude --model claude-sonnet-5-5' },
+      now: NOW, isAdd: false,
+    });
+    expect(modelStillChecked).toContain('allowed-models');
+    const unchangedAllowed = checkStaffingLimits({
+      home, root, team, baselineTeam: team, seat: { ...leadSeat, effort: 'low' }, now: NOW, isAdd: false,
+    });
+    expect(unchangedAllowed).toBeNull();
+
+    // (b) Changing role to a different disallowed role is refused (exact role-string equality required)
+    const changedRole = checkStaffingLimits({
+      home, root, team, baselineTeam: team, seat: { ...worker, role: 'coordinator' }, now: NOW, isAdd: false,
+    });
+    expect(changedRole).toContain('allowed-roles');
+
+    // (c) Seat absent from baselineTeam (or isAdd: true) always runs full allowed-roles check
+    const absentFromBaseline = checkStaffingLimits({
+      home, root, team, baselineTeam: team, seat: { ...leadSeat, name: 'brand-new' }, now: NOW, isAdd: false,
+    });
+    expect(absentFromBaseline).toContain('allowed-roles');
+    const addedSeat = checkStaffingLimits({
+      home, root, team, baselineTeam: team, seat: { ...leadSeat, effort: 'low' }, now: NOW, isAdd: true,
+    });
+    expect(addedSeat).toContain('allowed-roles');
+  });
 });
