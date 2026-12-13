@@ -255,7 +255,7 @@ export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io,
         const inUseProblem = seatInUseModelDefaultProblem({
           home, root, baselineTeam: team, seat: afterSeat, modelId: model.id, chain: policy,
         });
-        if (inUseProblem !== null) return `${inUseProblem}; run it with --request`;
+        if (inUseProblem !== null) return inUseProblem;
       }
     }
     return model.effort === undefined ? null : effortProblem(policy, seat, model.effort);

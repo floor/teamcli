@@ -295,12 +295,13 @@ seats:
     writeFileSync(yamlPath, baseYaml);
     const opts = { home, now: () => NOW, modelCatalogue: () => ['gemini-4-neon-medium'] };
 
-    // Unused Google model (same cost class) is refused for lead and offers --request
+    // Unused Google model (same cost class) is refused for lead with owner widening command (no invalid --request hint)
     const denied = testIo(root, LEAD);
     const deniedCode = await runConfig(['set', 'seats.argon.model=Gemini 4 Neon', '.version=4'], denied, opts);
     expect(deniedCode).toBe(1);
     expect(denied.err).toContain('is outside entity limit allowed-models (in use:');
-    expect(denied.err).toContain('--request');
+    expect(denied.err).toContain('owner widens: team policy set --entity acme-ent allowed-models');
+    expect(denied.err).not.toContain('--request');
 
     // Once another seat uses Gemini Neon 4 (gemini-4-neon-medium), migrating argon passes
     writeFileSync(yamlPath, `${baseYaml}  - role: builder
