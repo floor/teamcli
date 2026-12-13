@@ -579,13 +579,15 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   // `up` launched from. A `--file` names its file, and is read as that file. A pane that
   // records this caller, or a cwd inside a registered root, does not consult the pointer:
   // the seat is read only in that team.
-  const namedFile = args.values.file !== undefined
-    ? readTeamConfig(io.cwd, { ...readOptions, file: args.values.file })
-    : placed !== undefined
-      ? readTeamConfig(placed.team.root, readOptions)
-      : launched !== undefined
-        ? readLaunchedTeam(launched, readOptions)
-        : readTeamConfig(io.cwd, readOptions);
+  const namedFile = sources.boundConfig !== undefined
+    ? sources.boundConfig
+    : args.values.file !== undefined
+      ? readTeamConfig(io.cwd, { ...readOptions, file: args.values.file })
+      : placed !== undefined
+        ? readTeamConfig(placed.team.root, readOptions)
+        : launched !== undefined
+          ? readLaunchedTeam(launched, readOptions)
+          : readTeamConfig(io.cwd, readOptions);
   // The pointer names a place, not a frozen definition: a file retired when the team moved on
   // (or an older copy left behind) must not undeclare a seat the team's current record holds. A
   // declaration is proven by any of three authorities, in order — the team this run named, the
