@@ -223,6 +223,8 @@ type Parsed = {
   inherited: string | undefined;
   /** `--machine <node>`: target machine for `team daemon refresh`. */
   machine: string | undefined;
+  /** The restore filter from the command's shared option parse. */
+  team: string | undefined;
   error: string | null;
 };
 
@@ -280,6 +282,7 @@ function parse(argv: string[]): Parsed {
     extra: args.rest[1],
     inherited: args.values['inherited'],
     machine: args.values['machine'],
+    team: args.values['team'],
     error: args.error ?? null,
   };
 }
@@ -1843,7 +1846,7 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
   }
 
   if (parsed.verb === 'restore' && parsed.dryRun) {
-    const teamFilter = readArgs(argv, ['home', 'root', 'started-by', 'route', 'inherited', 'approval', 'reason', 'machine', 'team'], ['json', 'dry-run', 'presence', 'watch', 'send-server', 'no-presence', 'no-watch', 'no-send-server', 'request']).values['team'];
+    const teamFilter = parsed.team;
     const deps = defaultRebootRestoreDeps(home, { io });
     const out = await runRebootRestorePass(deps, {
       dryRun: true,
@@ -1881,7 +1884,7 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
   }
 
   if (parsed.verb === 'restore') {
-    const teamFilter = readArgs(argv, ['home', 'root', 'started-by', 'route', 'inherited', 'approval', 'reason', 'machine', 'team'], ['json', 'dry-run', 'presence', 'watch', 'send-server', 'no-presence', 'no-watch', 'no-send-server', 'request']).values['team'];
+    const teamFilter = parsed.team;
     const deps = defaultRebootRestoreDeps(home, {
       io,
       log: (line) => { if (!parsed.json) io.stdout(`${line}\n`); },

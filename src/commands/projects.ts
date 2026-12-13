@@ -85,10 +85,13 @@ function unreadable(io: Io, out: Io, reason: string, json: boolean): number {
 export async function runProjects(argv: string[], io: Io, sources: ProjectSources): Promise<number> {
   const out = cleanedIo(io);
   const json = hasJsonFlag(argv);
-  if (argv[0] === 'join') {
-    const args = readArgs(argv.slice(1), ['machine', 'team', 'project'], ['dry-run', 'json']);
-    if (args.error || args.rest.length) {
-      const why = plainText(args.error ?? `unexpected "${args.rest[0]}"`);
+  const args = readArgs(argv, ['machine', 'team', 'project'], ['dry-run', 'json']);
+  const verb = args.rest[0];
+  // Keep the existing verb-first grammar: options before join still take the list parser's
+  // refusals. The shared first positional supplies the dispatcher's subcommand metadata.
+  if (verb === 'join' && argv.indexOf(verb) === 0) {
+    if (args.error || args.rest.length !== 1) {
+      const why = plainText(args.error ?? `unexpected "${args.rest[1]}"`);
       if (json) writeJsonError(io, 'projects.invocation', why, null);
       else out.stderr(`team projects: ${why}\n${USAGE}`);
       // exit: projects.invocation
@@ -144,9 +147,9 @@ export async function runProjects(argv: string[], io: Io, sources: ProjectSource
     const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgv, '');
     return reportRemote(out, 'projects', found.node, ran);
   }
-  const args = readArgs(argv, [], ['json']);
-  if (args.error || args.rest.length) {
-    const why = plainText(args.error ?? `unexpected "${args.rest[0]}"`);
+  const listArgs = readArgs(argv, [], ['json']);
+  if (listArgs.error || listArgs.rest.length) {
+    const why = plainText(listArgs.error ?? `unexpected "${listArgs.rest[0]}"`);
     if (json) {
       writeJsonError(io, 'projects.invocation', why, null);
     } else {
