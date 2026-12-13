@@ -107,7 +107,7 @@ seats:
 const leadCaller = { kind: 'seat' as const, name: 'lead', pane: 'pane-1', session: SESSION };
 
 describe('Lead team config on non-reserved keys (P1.6)', () => {
-  test('placed lead can edit non-reserved seat fields and rules while keeping Format 3 envelope valid', async () => {
+  test('placed lead can edit non-reserved seat fields while keeping Format 3 envelope valid', async () => {
     const { home, root, file } = fixtureWorld();
     const agents = () => [
       { name: 'lead', agent: 'claude', cwd: root, pane: 'pane-1', workspace: 'w1', status: 'idle' },
@@ -133,6 +133,7 @@ describe('Lead team config on non-reserved keys (P1.6)', () => {
     const before = readFileSync(file, 'utf8');
 
     const forbidden: [string, string][] = [
+      ['rules.0', 'loosen the rules'],
       ['limits.seats', '20'],
       ['budgets.check_every', '120'],
       ['trust', '/tmp'],
@@ -175,7 +176,7 @@ describe('Lead team config on non-reserved keys (P1.6)', () => {
     if (!parsed.ok) throw new Error(parsed.errors.map((e) => e.message).join('; '));
 
     const allReservedTopKeys = [
-      'trust', 'orchestrator', 'coordinator', 'limits', 'budgets', 'delegates',
+      'rules', 'trust', 'orchestrator', 'coordinator', 'limits', 'budgets', 'delegates',
       'entity', 'project', 'session', 'lobby', 'workspace', 'machine', 'grant', 'clients',
       'identity', 'policies', 'visibility', 'in_project', 'format',
     ];

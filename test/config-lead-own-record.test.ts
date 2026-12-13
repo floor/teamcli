@@ -1,5 +1,5 @@
 // A team's own record is the team's (`leads.authority`, default `own-team`): its placed lead
-// sets and unsets the record's rules and seats with no owner card and no dev mode, on a machine
+// sets and unsets ordinary seat fields with no owner card and no dev mode, on a machine
 // with a local owner and on one pinned from another machine alike. `trust` and the
 // `orchestrator` key stay the owner's, a worker stays refused, and `owner-asks` restores the
 // owner door. Every file, caller, key and pane below is synthetic.
@@ -9,10 +9,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ownerSeatPinFile } from '../src/client/owner-pin-path.ts';
+import { approveOwnerAction, readOwnerActionRecord } from '../src/client/owner-action.ts';
 import { runConfig } from '../src/commands/config.ts';
 import { writePolicySet } from '../src/policy/index.ts';
 import { keyOf } from '../src/store/keys.ts';
+import { approvalStanding } from '../src/store/store.ts';
 import { gitEnv, testIo } from './helpers.ts';
+import { seatOwner } from './helpers/owner-seat.ts';
 
 const NOW = new Date('2026-11-27T21:00:00Z');
 const LEAD = { kind: 'seat' as const, name: 'lead', pane: 'pane1', session: 'acme' };
@@ -80,16 +83,54 @@ async function config(root: string, home: string, caller: object, argv: string[]
 for (const pinned of [false, true]) {
   const where = pinned ? 'on a pinned machine' : 'on a machine with a local owner';
 
-  test(`${where}: the placed lead sets its team's rules and a seat key with dev mode off, no card`, async () => {
+  test.each(['set', 'unset'] as const)(`${where}: a placed lead cannot %s unsigned team rules`, async (verb) => {
     const { root, home } = repo({ pinned });
-    const rule = await config(root, home, LEAD, ['set', 'rules.0', 'merge commits only']);
-    expect(rule.code).toBe(0);
-    expect(rule.err).not.toContain('dev mode continues');
-    expect(rule.err).not.toContain(REFUSAL);
-    expect(teamFile(root)).toContain('merge commits only');
+    expect(approvalStanding(root, home).kind).toBe('none');
+    const before = teamFile(root);
+    const rule = await config(root, home, LEAD, [verb, 'rules.0', ...(verb === 'set' ? ['merge commits only'] : [])]);
+    expect(rule.code, rule.err).toBe(1);
+    expect(rule.err).toContain(REFUSAL);
+    expect(teamFile(root)).toBe(before);
+  });
+
+  test(`${where}: the placed lead still sets ordinary seat fields with dev mode off, no card`, async () => {
+    const { root, home } = repo({ pinned });
+    expect(writePolicySet(home, { level: 'team', target: root, teamRoot: root, name: 'allowed-models',
+      value: ['claude-opus-5-5', 'claude-sonnet-5-5'] }, { now: NOW }).ok).toBe(true);
     const seat = await config(root, home, LEAD, ['set', 'seats.worker.inbound', 'accept']);
     expect(seat.code).toBe(0);
     expect(teamFile(root)).toContain('inbound: accept');
+    const model = await config(root, home, LEAD, ['set', 'seats.worker.model', 'Claude Sonnet']);
+    expect(model.code, model.err).toBe(0);
+    expect(model.err).not.toContain('dev mode continues');
+    expect(model.err).not.toContain(REFUSAL);
+    expect(teamFile(root)).toContain('model: Claude Sonnet');
+  });
+
+  if (!pinned) test.each(['set', 'unset'] as const)(`${where}: a rules %s request records the owner card and needs its signed answer`, async (verb) => {
+    const { root, home } = repo();
+    const store = seatOwner(home);
+    const before = teamFile(root);
+    const words = [verb, 'rules.0', ...(verb === 'set' ? ['merge commits only'] : [])];
+    const sources = { home, now: () => NOW, ownerSeatStore: store, present: false };
+    const request = testIo(root, LEAD);
+    expect(await runConfig([...words, '--request', '--json'], request, sources), request.err).toBe(0);
+    const id = (JSON.parse(request.out) as { request_id: string }).request_id;
+    expect(typeof id).toBe('string');
+    const record = readOwnerActionRecord(home, id);
+    expect(typeof record).not.toBe('string');
+    if (typeof record === 'string') throw new Error(record);
+    expect(record.params.words?.['team-config']).toEqual(words);
+    expect(teamFile(root)).toBe(before);
+    const unanswered = testIo(root, LEAD);
+    expect(await runConfig([...words, '--approval', id], unanswered, sources)).toBe(1);
+    expect(teamFile(root)).toBe(before);
+    expect(approveOwnerAction(home, id, 'yes', store, NOW).ok).toBe(true);
+    const apply = testIo(root, LEAD);
+    expect(await runConfig([...words, '--approval', id], apply, sources), apply.err).toBe(0);
+    expect(teamFile(root)).not.toBe(before);
+    if (verb === 'set') expect(teamFile(root)).toContain('merge commits only');
+    else expect(teamFile(root)).not.toContain('never squash');
   });
 
   test(`${where}: a worker is refused, and trust and the orchestrator key stay the owner's for the lead`, async () => {
@@ -111,9 +152,18 @@ test('leads.authority owner-asks restores the owner door for the lead', async ()
   const asks = writePolicySet(home, { level: 'team', target: root, teamRoot: root, name: 'leads.authority', value: 'owner-asks' }, { now: NOW });
   expect(asks.ok).toBe(true);
   const before = teamFile(root);
-  const ran = await config(root, home, LEAD, ['set', 'rules.0', 'anything']);
+  const ran = await config(root, home, LEAD, ['set', 'seats.worker.label', 'renamed']);
   expect(ran.code).toBe(1);
   expect(ran.err).toContain(REFUSAL);
   expect(teamFile(root)).toBe(before);
   expect(existsSync(join(root, '.agents', 'team.yaml'))).toBe(true);
+});
+
+test('the owner terminal still sets and unsets unsigned team rules directly', async () => {
+  const { root, home } = repo();
+  const owner = { kind: 'owner' };
+  expect((await config(root, home, owner, ['set', 'rules.0', 'owner rule'])).code).toBe(0);
+  expect(teamFile(root)).toContain('owner rule');
+  expect((await config(root, home, owner, ['unset', 'rules.0'])).code).toBe(0);
+  expect(teamFile(root)).not.toContain('owner rule');
 });

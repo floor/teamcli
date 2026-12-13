@@ -72,6 +72,11 @@ reach makes the command rewrite the record whole, which does not keep its commen
 command says so on stderr (comments_kept: false in --json). edit keeps the comments it
 leaves.
 
+Team rules (rules and rules.<index>) are owner-reserved on unsigned, legacy and signed teams.
+Ordinary lead admission cannot set or unset them: use the owner terminal, or --request then
+--approval. Explicit owner-enabled dev/lite lifts and local skeleton bootstrap keep their
+existing behavior. Ordinary seat fields, including model, keep their existing lead admission.
+
 A seat effort path is seats.<seat>.effort. An effort assignment is that path followed by = and its level. --from reads the same paths and levels from a small YAML map.
 --live saves the effort first, then applies it if the running seat and profile can prove the change. It reports saved, not applied when it cannot read back the effort. It sends no keys to human panes and cannot be combined with --when-idle.
 

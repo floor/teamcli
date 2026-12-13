@@ -934,9 +934,9 @@ function syncSeatNames(
  */
 /**
  * The team's own record is the team's (`leads.authority`, default `own-team`): its placed lead
- * and operator set and unset its rules, seats, labels and launch lines with no owner card and no
+ * and operator set and unset ordinary seats, labels and launch lines with no owner card and no
  * dev mode, on every machine (owner, 2026-11-27: "a lead should be able to edit its own team even
- * when dev mode is off"). `trust` and the `orchestrator` key stay the owner's, as does every
+ * when dev mode is off"). Team `rules`, `trust` and the `orchestrator` key stay the owner's, as does every
  * other team's record: the proof is this record's own seat on the pane its state records.
  * `owner-asks` restores the owner door. Return the caller proved in the team session for audit.
  */
@@ -957,7 +957,7 @@ function modifiesOwnerReservedEnvelope(
 }
 
 const LEAD_ALLOWED_TOP_KEYS: ReadonlySet<string> = new Set([
-  'rules', 'operator', 'seats',
+  'operator', 'seats',
 ]);
 
 const OWNER_RESERVED_SEAT_FIELDS: ReadonlySet<string> = new Set([
@@ -965,8 +965,8 @@ const OWNER_RESERVED_SEAT_FIELDS: ReadonlySet<string> = new Set([
 ]);
 
 /** Whether a `team config set`/`unset` path is owner-reserved:
- *  - Top-level allowlist: only `rules`, `operator` (set-only by lead, depth 1), and `seats`.
- *    Every other top-level key (`lite`, `confinement`, `carrier`, `bus`, `tools`, `releases`,
+ *  - Top-level allowlist: only `operator` (set-only by lead, depth 1), and `seats`.
+ *    Every other top-level key (`rules`, `lite`, `confinement`, `carrier`, `bus`, `tools`, `releases`,
  *    `tempo`, `installer`, `desktop_control`, `dialogs`, `messaging`, `watch`, and any unknown
  *    key) is reserved for the owner.
  *  - Under `seats`: resolves `path[1]` with `resolveNamedListIndex` (name match first, then

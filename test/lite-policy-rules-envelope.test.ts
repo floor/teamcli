@@ -43,7 +43,7 @@ describe('lite policy rules (R1/R2) and rules envelope edit', () => {
     expect(onLines.some((l) => l.includes('no relay carries it'))).toBe(false);
   });
 
-  test('under lite, a lead may edit rules.<n> on a signed Format 3 team without owner-reserved envelope refusal', async () => {
+  test('the explicit lite owner lift still permits rules.<n> while ordinary lead admission refuses it', async () => {
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'lite-rules-envelope-')));
     dirs.push(base);
     const home = join(base, 'home');
@@ -108,8 +108,8 @@ describe('lite policy rules (R1/R2) and rules envelope edit', () => {
 
     const offIo = testIo(root, leadCaller);
     const offCode = await runConfig(['set', 'rules.1', 'Updated rule one.'], offIo, { home, now: () => NOW, agents });
-    expect(offCode, offIo.out + offIo.err).toBe(2);
-    expect(offIo.err).toContain('modifies an owner-reserved envelope field');
+    expect(offCode, offIo.out + offIo.err).toBe(1);
+    expect(offIo.err).toContain('only the owner edits');
 
     const onIo = testIo(root, leadCaller);
     onIo.env = { ...onIo.env, TEAMCLI_LITE: '1' };
