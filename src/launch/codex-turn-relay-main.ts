@@ -3,6 +3,7 @@ import { readProcessParent } from '../process-parent-adapter.ts';
 import { readStateShared, updateState } from '../state.ts';
 import { isSocketFile, ownedSocketPath, processStartOf, recordStartMatches } from './codex-endpoint.ts';
 import { activeNativeEffort, confirmNativeEffort, relaySocket, withNativeEffort, type NativeEffortRequest } from './codex-live-effort.ts';
+import { createCodexThreadRelayFilter, readSeatThreadAllowlist, type CodexThreadRelayFilter } from './codex-thread-isolation.ts';
 import { codexRpcSession } from './codex-thread-release.ts';
 
 type Client = {
@@ -15,6 +16,7 @@ type Connection = {
   waiting: Array<string | Uint8Array>;
   bytes: number;
   overridden: Map<string | number, NativeEffortRequest>;
+  threadFilter?: CodexThreadRelayFilter;
 };
 type Server = { upgrade(request: Request, options: { data: Connection }): boolean; stop(close?: boolean): void };
 type Serve = (options: {
@@ -26,8 +28,10 @@ type Serve = (options: {
   };
 }) => Server;
 
-const [dir, session, seat, binding] = process.argv.slice(2);
-if (!dir || !session || !seat || !binding || process.platform !== 'linux') process.exit(2);
+const [dir, session, seat, binding, threadsFileArg] = process.argv.slice(2);
+const threadsFile = threadsFileArg && threadsFileArg !== '' ? threadsFileArg : undefined;
+if (!dir || !session || !seat || !binding || (process.platform !== 'linux' && process.platform !== 'darwin')) process.exit(2);
+if (threadsFile !== undefined && !readSeatThreadAllowlist(threadsFile).ok) process.exit(2);
 const target = { dir, session, seat };
 const stateOf = () => readStateShared(dir).sessions[session]?.seats[seat];
 const endpoint = stateOf()?.codex_endpoint;
@@ -63,10 +67,7 @@ async function readBack(wanted: NativeEffortRequest): Promise<void> {
 }
 
 const runtime = globalThis as unknown as { Bun: { serve: Serve } };
-const send = (client: Client, bytes: string | Uint8Array): void => {
-  if (!current()) { client.close(1012); return; }
-  const upstream = client.data.upstream;
-  if (!upstream || upstream.readyState !== WebSocket.OPEN) { client.close(1011); return; }
+const forwardUpstream = (client: Client, upstream: WebSocket, bytes: string | Uint8Array): void => {
   if (typeof bytes === 'string' && bytes.includes('turn/start')) {
     const wanted = activeNativeEffort(target, binding);
     const next = withNativeEffort(bytes, wanted);
@@ -79,13 +80,34 @@ const send = (client: Client, bytes: string | Uint8Array): void => {
   upstream.send(bytes);
 };
 
+const send = (client: Client, bytes: string | Uint8Array): void => {
+  if (!current()) { client.close(1012); return; }
+  const upstream = client.data.upstream;
+  if (!upstream || upstream.readyState !== WebSocket.OPEN) { client.close(1011); return; }
+  const filter = client.data.threadFilter;
+  if (filter !== undefined && typeof bytes === 'string') {
+    const action = filter.onClientFrame(bytes);
+    for (const reply of action.toClient) client.send(reply);
+    for (const out of action.toUpstream) forwardUpstream(client, upstream, out);
+    return;
+  }
+  forwardUpstream(client, upstream, bytes);
+};
+
 process.umask(0o077);
 hostedCommit('Bun.serve');
 const server = runtime.Bun.serve({
   unix: path,
   fetch(request, server) {
     if (new URL(request.url).pathname !== '/rpc' || !current()) return new Response(null, { status: 404 });
-    if (server.upgrade(request, { data: { waiting: [], bytes: 0, overridden: new Map() } })) return;
+    if (server.upgrade(request, {
+      data: {
+        waiting: [],
+        bytes: 0,
+        overridden: new Map(),
+        ...(threadsFile === undefined ? {} : { threadFilter: createCodexThreadRelayFilter({ threadsFile }) }),
+      },
+    })) return;
     return new Response(null, { status: 400 });
   },
   websocket: {
@@ -102,6 +124,25 @@ const server = runtime.Bun.serve({
       ws.onerror = () => client.close(1011);
       ws.onclose = () => client.close();
       ws.onmessage = ({ data }) => {
+        const filter = client.data.threadFilter;
+        if (filter !== undefined && typeof data === 'string') {
+          const action = filter.onUpstreamFrame(data);
+          for (const out of action.toUpstream) {
+            if (ws.readyState === WebSocket.OPEN) ws.send(out);
+          }
+          for (const frame of action.toClient) {
+            client.send(frame);
+            if (client.data.overridden.size === 0) continue;
+            try {
+              const value = JSON.parse(frame);
+              const wanted = client.data.overridden.get(value.id);
+              if (wanted === undefined) continue;
+              client.data.overridden.delete(value.id);
+              if (value.result?.turn?.id && !value.error) void readBack(wanted).catch(() => {});
+            } catch { /* forwarding an unfamiliar message never confirms an effort */ }
+          }
+          return;
+        }
         client.send(typeof data === 'string' ? data : new Uint8Array(data));
         if (typeof data !== 'string' || client.data.overridden.size === 0) return;
         try {
@@ -127,7 +168,7 @@ const server = runtime.Bun.serve({
 const claimed = updateState(dir, (state) => {
   const live = state.sessions[session]?.seats[seat];
   if (live?.presence_binding !== binding || live.codex_endpoint?.url !== endpoint.url) return false;
-  live.codex_turn_relay = { binding, pid: process.pid, birth: born };
+  live.codex_turn_relay = { binding, pid: process.pid, birth: born, ...(threadsFile === undefined ? {} : { threadsFile }) };
   return true;
 }, { writeWhen: (wrote) => wrote });
 const stop = () => { server.stop(true); process.exit(0); };

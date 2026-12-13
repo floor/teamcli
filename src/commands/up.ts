@@ -307,7 +307,7 @@ export type Launch = {
    *  launch surface; a fake launch that omits it plans no endpoint, so no scene reaches a real
    *  process. */
   codexEndpoint?: {
-    managed(input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string }): Promise<ManagedEndpointRead>;
+    managed(input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string; threadIsolation?: { threadsFile: string } }): Promise<ManagedEndpointRead>;
     stop(input: { dir: string; session: string; seat: string; expectedUrl?: string }): EndpointStopRead;
     /** What would stop the managed endpoint from starting, read before an in-place exit. */
     preflight?(input: { dir: string; session: string; seat: string }): string | null;
@@ -5295,7 +5295,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       ...(launch.codexEndpoint === undefined
         ? {}
         : {
-            managedCodexEndpoint: (input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string }) => launch.codexEndpoint!.managed(input),
+            managedCodexEndpoint: (input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string; threadIsolation?: { threadsFile: string } }) => launch.codexEndpoint!.managed(input),
             stopManagedCodexEndpoint: (input: { dir: string; session: string; seat: string; expectedUrl?: string }) => launch.codexEndpoint!.stop(input),
             ...(launch.codexEndpoint!.preflight === undefined ? {} : { codexEndpointProblem: (input: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.preflight!(input) }),
           }),

@@ -23,7 +23,7 @@ import { missingInboxFiles } from './inbox-program.ts';
 import { cliHookLegacySettingsPath, cliHookSettingsPath } from '../launch/cli-hook.ts';
 import { existsSync, readdirSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, isAbsolute, relative, resolve } from 'node:path';
+import { dirname, join, isAbsolute, relative, resolve } from 'node:path';
 import { notInForce, sessionDefaultMoveNotes } from '../approve/approval.ts';
 import { isLite, noteLiteOnce } from '../lite.ts';
 import { inspectRecordedCodexEndpoint, readRecordedCodexEndpoint } from '../daemon/presence/endpoint-record.ts';
@@ -35,6 +35,7 @@ import {
 } from '../launch/codex-endpoint.ts';
 import { launchLineProblem, realLaunchPlace, type LaunchPlace } from '../launch/launcher-home.ts';
 import { codexCommandHasFlag, codexCommandRemoteUrl, codexEndpointStartConfig, managedCodexLaunch } from '../launch/plan.ts';
+import { codexThreadIsolationForSeat } from '../policy/codex-thread-isolation.ts';
 import { unfinishedWebhookNotes, webhookDeliveryNotes } from '../bus/webhook-notes.ts';
 import { sandboxUnappliedNotes } from '../launch/grok-sandbox.ts';
 import { rulesOriginOf } from '../launch/rules.ts';
@@ -2385,7 +2386,9 @@ function unmanagedCodexServerDifferences(
       });
       continue;
     }
-    const plannedFlags = codexEndpointStartConfig(lineText, desktopOf(seat.name));
+    const isolateThreads = sources.home !== undefined
+      && codexThreadIsolationForSeat({ home: sources.home, root: dirname(dir), team, seat: seat.name, session }) === 'on';
+    const plannedFlags = codexEndpointStartConfig(lineText, desktopOf(seat.name), isolateThreads);
     if (!endpointContainsConfig(record.config, plannedFlags)) {
       out.push({
         what: `${seat.name}: running against an unmanaged Codex server (its recorded endpoint config lacks the seat's start flags)`,

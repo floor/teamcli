@@ -13,7 +13,7 @@ import { readState, readStateShared, updateState, type SeatState } from '../stat
 import { parseYaml, toValue } from '../yaml.ts';
 import type { LaunchedIdentity } from './identity.ts';
 
-export type CodexTurnRelay = { binding: string; pid: number; birth: number };
+export type CodexTurnRelay = { binding: string; pid: number; birth: number; threadsFile?: string };
 export type CodexTurnAttachment = CodexTurnRelay & { pane: string; process: string; url: string };
 export type NativeEffortRequest = {
   binding: string; thread: string; effort: string; generation: string; home: string;
@@ -128,24 +128,32 @@ export function queueNativeEffort(target: CodexTurnSeat, seat: SeatState, wanted
 }
 
 /** The app-server stays the owned control endpoint. Its TUI attaches through this separate,
- *  equally private socket so it can add a per-turn override without replacing the conversation. */
-export async function startCodexTurnRelay(target: CodexTurnSeat, url: string): Promise<string | null> {
+ *  equally private socket so it can add a per-turn override and, when `threadsFile` is given,
+ *  enforce per-seat thread isolation without replacing the conversation. */
+export async function startCodexTurnRelay(
+  target: CodexTurnSeat,
+  url: string,
+  options?: { threadsFile?: string },
+): Promise<string | null> {
   const socket = relaySocket(url);
-  if (process.platform !== 'linux' || process.versions.bun === undefined || socket === null) return null;
+  if ((process.platform !== 'linux' && process.platform !== 'darwin') || process.versions.bun === undefined || socket === null) return null;
   const before = readState(target.dir).sessions[target.session]?.seats[target.seat];
   const binding = before?.presence_binding;
   if (!binding || before.codex_endpoint?.url !== url || before.codex_endpoint.binding !== binding) return null;
   const already = before.codex_turn_relay;
-  if (already?.binding === binding && readProcessParent(already.pid)?.birth === already.birth && privateSocket(socket)) return `unix://${socket}`;
+  if (already?.binding === binding && already.threadsFile === options?.threadsFile
+    && readProcessParent(already.pid)?.birth === already.birth && privateSocket(socket)) return `unix://${socket}`;
   const module = import.meta.url.endsWith('.ts') ? './codex-turn-relay-main.ts' : './codex-turn-relay-main.js';
+  const relayArgs = [fileURLToPath(new URL(module, import.meta.url)), target.dir, target.session, target.seat, binding];
+  if (options?.threadsFile !== undefined) relayArgs.push(options.threadsFile);
   hostedCommit('node:child_process.spawn');
-  const child = spawn(process.execPath, [fileURLToPath(new URL(module, import.meta.url)), target.dir, target.session, target.seat, binding], { detached: true, stdio: 'ignore' });
+  const child = spawn(process.execPath, relayArgs, { detached: true, stdio: 'ignore' });
   child.on('error', () => {});
   child.unref();
   for (let attempt = 0; attempt < 20; attempt += 1) {
     await new Promise<void>((done) => setTimeout(done, 50));
     const ready = readState(target.dir).sessions[target.session]?.seats[target.seat]?.codex_turn_relay;
-    if (ready?.pid === child.pid && ready?.binding === binding && privateSocket(socket)) return `unix://${socket}`;
+    if (ready?.pid === child.pid && ready?.binding === binding && ready.threadsFile === options?.threadsFile && privateSocket(socket)) return `unix://${socket}`;
     if (child.exitCode !== null) return null;
   }
   hostedCommit('process.kill');

@@ -181,6 +181,7 @@ export const ENFORCED_POLICY_NAMES = [
   'lead-orchestrator-edit',
   'down-grant-required',
   'cycle',
+  'codex-thread-isolation',
 ] as const;
 
 export type EnforcedPolicyName = (typeof ENFORCED_POLICY_NAMES)[number];
@@ -364,6 +365,7 @@ export const POLICY_NAME_ALIASES: Readonly<Record<string, CataloguePolicyName>> 
   owner_reply_to: 'owner-reply-to',
   alarm_sources: 'alarm-sources',
   codex_daemon: 'codex-daemon',
+  codex_thread_isolation: 'codex-thread-isolation',
   grok_command_deny: 'grok-command-deny',
   idle_threshold: 'idle-threshold',
   watch_read_budget_ms: 'watch-read-budget-ms',
@@ -2008,6 +2010,17 @@ export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<a
     parseValue: parseOnOff,
     // 'off' is the opt-out and is always within; 'on' is only within an inherited 'on'.
     isWithin: (lower: 'on' | 'off', higher: 'on' | 'off') => lower === 'off' || higher === 'on',
+  },
+  'codex-thread-isolation': {
+    name: 'codex-thread-isolation',
+    kind: 'enforced',
+    levels: ['entity', 'project', 'team', 'seat'],
+    defaultValue: 'off',
+    gateLifting: false,
+    needsOwner: true,
+    parseValue: parseOnOff,
+    // Lower levels may turn isolation on (tighten), never relax an inherited 'on' back to 'off'.
+    isWithin: (lower: 'on' | 'off', higher: 'on' | 'off') => lower === higher || lower === 'on',
   },
   'grok-command-deny': {
     name: 'grok-command-deny',
