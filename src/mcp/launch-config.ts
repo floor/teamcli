@@ -162,7 +162,7 @@ const CONTRACT_V1_FINAL_LINE =
   'exec claude "${own_flags[@]}" --strict-mcp-config --mcp-config "$mcp_config" --append-system-prompt "$rules" "${args[@]}"';
 const CONTRACT_V1_MARKERS = /(?:^|\s)(?:while\b|args=\(\)|mcp_config=|--strict-mcp-config\b|"\$\{args\[@\]\}"|own_flags=)/;
 const OWN_FLAGS_ASSIGN = new RegExp(
-  `${CMD_BOUNDARY}(?:(?:local|typeset|declare|export|readonly)\\s+(?:-[A-Za-z]+\\s+)*)*own_flags(?:\\[[^\\]]*\\])?\\+?=`,
+  `${CMD_BOUNDARY}(?:(?:local|typeset|declare|export|readonly)\\s+(?:-[A-Za-z]+\\s+)*)*own_flags(?:\\[[^\\]]*\\])?(\\+?=)`,
 );
 const VENDOR_WRAPPERS = new Set(['claude-deepseek.sh', 'claude-glm.sh', 'claude-kimi.sh']);
 const CLAUDE_VALUED_FLAGS = new Set([
@@ -184,7 +184,7 @@ function normalizeContractV1Loop(loopLines: string[]): string {
 }
 
 function ownFlagsLineFailure(line: string): string | null {
-  const match = /^own_flags=\((.*)\)$/.exec(line);
+  const match = /^own_flags\+?=\((.*)\)$/.exec(line);
   if (match === null) return 'preamble: invalid own_flags assignment';
   const inner = match[1]!.trim();
   if (inner.length === 0) return null;
@@ -302,9 +302,13 @@ function wrapperPassthroughFailure(path: string, kind: 'exec-args' | 'exec-claud
       const line = lines[i]!;
       const fail = preambleLineFailure(line);
       if (fail !== null) return fail;
-      if (OWN_FLAGS_ASSIGN.test(line)) {
-        ownFlagsCount += 1;
-        if (ownFlagsCount > 1) return 'preamble: duplicate own_flags assignment';
+      const ownFlagsWrite = OWN_FLAGS_ASSIGN.exec(line);
+      if (ownFlagsWrite !== null) {
+        // Exactly one initializer; every append still proves its literal words and flags.
+        if (ownFlagsWrite[1] === '=') {
+          ownFlagsCount += 1;
+          if (ownFlagsCount > 1) return 'preamble: duplicate own_flags assignment';
+        }
         const ownFail = ownFlagsLineFailure(line);
         if (ownFail !== null) return ownFail;
       }
