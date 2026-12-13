@@ -4486,7 +4486,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(run.did.closed).toEqual([]);
     expect(run.did.created).toBe(0);
     expect(run.did.typed).toEqual([]);
-    expect(io.err).toContain('worker: its launch line itself names a conversation, so --abandon cannot start a fresh one; left as it is (clear the resume selection from its launch line for a fresh start)');
+    expect(io.err).toContain("worker: the agent record's recorded launch pins a conversation, so --abandon cannot start a fresh one; left as it is (try team restart worker --abandon --fresh; if the resume selection cannot be stripped, correct the agent record's recorded launch)");
   });
 
   test('--abandon refuses a launch line that itself names the recorded conversation, before the stop', async () => {
@@ -4507,7 +4507,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(code).toBe(1);
     expect(run.did.closed).toEqual([]);
     expect(run.did.created).toBe(0);
-    expect(io.err).toContain('worker: its launch line itself names a conversation, so --abandon cannot start a fresh one; left as it is (clear the resume selection from its launch line for a fresh start)');
+    expect(io.err).toContain("worker: the agent record's recorded launch pins a conversation, so --abandon cannot start a fresh one; left as it is (try team restart worker --abandon --fresh; if the resume selection cannot be stripped, correct the agent record's recorded launch)");
   });
 
   test('--abandon on a plain launch line starts the seat fresh: no recorded id is added', async () => {
@@ -4596,7 +4596,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
 
     const code = await runRestart(['worker', '--fresh'], io, run.sources);
     expect(code, io.err + io.out).toBe(1);
-    expect(io.err).toContain('worker: its launch line itself names a conversation, so --fresh cannot start a new one; left as it is (clear the resume selection from its launch line for a fresh start)');
+    expect(io.err).toContain("worker: the agent record's recorded launch pins a conversation, so --fresh cannot start a new one; left as it is (try team restart worker --abandon --fresh; if the resume selection cannot be stripped, correct the agent record's recorded launch)");
     expect(run.did.runs).toEqual([]);
     expect(run.did.closed).toEqual([]);
     expect(run.did.created).toBe(0);
