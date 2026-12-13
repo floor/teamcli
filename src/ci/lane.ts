@@ -54,6 +54,7 @@ type Review = { head: string; asks: Ask[]; preferred?: string[]; signed?: boolea
 type Merge = { number: number; base: string; sha: string };
 export type LaneState = {
   started: number; polled?: number; next?: NextVerdict; warned?: number; auditedHead?: string;
+  cycleBuildLogged?: boolean;
   reviews: Record<string, Review>; pending: Record<string, Merge>; measured: Record<string, true>;
 };
 export const newLaneState = (started: number): LaneState => ({ started, reviews: {}, pending: {}, measured: {} });

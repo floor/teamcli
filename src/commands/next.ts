@@ -28,6 +28,10 @@ import type { Command, Io } from '../io.ts';
 import { seatDeliveryClass, wakeableWhileIdle, type DeliveryClass } from '../launch/delivery-class.ts';
 import { plainText } from '../launch/plain.ts';
 import { contextLine, hasJsonFlag, writeJson, writeJsonError } from '../output/index.ts';
+import { teamCyclePhase } from '../policy/cycle.ts';
+import { isCycleGatedRole, refuseCycleBuild } from '../policy/cycle-gate.ts';
+import { readAgents } from '../registry/agents.ts';
+import { teamIdOf } from '../registry/teams.ts';
 import type { TaskAdapter, TaskRecord, TaskRefusal } from '../tasks/adapter.ts';
 import { fileRegistry } from '../tasks/file.ts';
 import { formatRecords } from '../tasks/format.ts';
@@ -232,6 +236,29 @@ async function pass(
   // The seat's delivery class, read from its launch records: a class nothing can wake while the
   // seat is idle is offered no time-bound record, because the deadline falls between its turns.
   const declaredSeat = loaded.team.seats.find((seat) => seat.name === placed.seat);
+  if (!release) {
+    const cycleHome = sources.home ?? homedir();
+    const targetTeamId = teamIdOf(loaded.root);
+    const signedAgent = readAgents(cycleHome).find((agent) =>
+      agent.reach.team === targetTeamId && agent.reach.seat === placed.seat
+      && agent.reach.session === loaded.team.session && agent.lifecycle !== 'retired'
+    );
+    const seatRole = signedAgent?.signing.role ?? declaredSeat?.role;
+    const cycleNow = new Date((sources.now ?? Date.now)());
+    if (isCycleGatedRole(seatRole) && teamCyclePhase(cycleHome, loaded.root, cycleNow, loaded.team) === 'build') {
+      return refuseCycleBuild({
+        io,
+        json: emit.json,
+        command: 'next',
+        id: 'next.cycle-blocked',
+        project: loaded.team.project,
+        target: `${placed.seat} (${seatRole})`,
+        caller: placed.seat,
+        dir: dirname(loaded.path),
+        now: cycleNow,
+      });
+    }
+  }
   const stateSeat = state?.sessions[loaded.team.session]?.seats[placed.seat];
   const delivery = seatDeliveryClass({
     dir: dirname(loaded.path),

@@ -5,14 +5,18 @@
 // and `bodyRefused` for its own `--pr` half, so both spellings read a body one way and refuse one
 // way (`pr.body`). Read only: nothing here writes, and no git call is made.
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { readArgs } from '../args.ts';
 import { loadConfig, place, type LoadConfig } from '../check/load.ts';
 import { bodyDifferences, checkBody, formatBodyReport } from '../check/run.ts';
 import { LINK_NOT_FOLLOWED, NOT_A_REPO } from '../file/load.ts';
+import { readTeamConfig } from '../file/team-config.ts';
 import type { Problem } from '../file/types.ts';
 import type { Command, Io } from '../io.ts';
 import { hasJsonFlag, refuse, whoOfDifference, writeJson } from '../output/index.ts';
+import { teamCyclePhase } from '../policy/cycle.ts';
+import { cycleBuildWarningMessage } from '../policy/cycle-gate.ts';
 
 export const USAGE = `Usage: team pr check <file> [--file <path>] [--json]
 
@@ -99,6 +103,11 @@ export async function pr(argv: string[], io: Io, load: LoadConfig = loadConfig):
   }
 
   const findings = checkBody(loaded.config, body);
+  const home = io.env.HOME ?? homedir();
+  const teamCfg = readTeamConfig(io.cwd, { home });
+  const cycleWarning = teamCfg.ok && teamCyclePhase(home, teamCfg.root, new Date(), teamCfg.team) === 'build'
+    ? cycleBuildWarningMessage(teamCfg.team.project)
+    : null;
   if (json) {
     const differences = bodyDifferences(findings);
     writeJson(io, 'team.pr', {
@@ -108,7 +117,10 @@ export async function pr(argv: string[], io: Io, load: LoadConfig = loadConfig):
         repair: difference.repair,
         who: whoOfDifference(difference),
       })),
-      notes: loaded.warnings.map((warning) => place(warning)),
+      notes: [
+        ...loaded.warnings.map((warning) => place(warning)),
+        ...(cycleWarning === null ? [] : [cycleWarning]),
+      ],
       summary: {
         differences: differences.length,
         owner_differences: differences.filter((difference) => whoOfDifference(difference) === 'the owner').length,
@@ -116,6 +128,7 @@ export async function pr(argv: string[], io: Io, load: LoadConfig = loadConfig):
       notice: null,
     });
   } else {
+    if (cycleWarning !== null) io.stderr(`team pr check: ${cycleWarning}\n`);
     io.stdout(formatBodyReport(findings));
   }
   // exit: pr.passed
