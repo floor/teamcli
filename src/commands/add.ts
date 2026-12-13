@@ -97,7 +97,7 @@ import { presetRecipe, shippedRecipe, type ShippedChoice } from '../swap/preset.
 import { presetFolder } from '../swap/folder.ts';
 import { findRecipe, listModelRuleBreaches } from '../swap/rule.ts';
 import { reachProjectionNote, writeReachProjection } from '../reach/projection.ts';
-import { ensureSeatLine, registerEnd, registerLaunch } from '../registry/sync.ts';
+import { ensureSeatLine, ensureTeam, registerEnd, registerLaunch } from '../registry/sync.ts';
 import { beginSession } from '../sessions/registry.ts';
 import { refreshAgentAddress, seatSocketDirs } from '../send/address.ts';
 import { seatSessionName, senderNameModeFor } from '../send/names.ts';
@@ -1966,6 +1966,13 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
         return lobbySeen ? recheckLobby(sources.home, lobbySeen, { getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby, projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team: prepared.team }), env: io.env, seat: built.name, cli: built.seat.cli }) : null;
       },
     });
+    // Channel preparation checks the admitted root's registry and lobby before any workspace
+    // is made. A file-backed first add has not reached registerLaunch yet: record its team
+    // through the existing registry path now, without inventing a live seat or pane.
+    if (plan.some((step) => step.do?.do === 'create' && step.do.seat !== undefined && step.do.channel !== undefined)) {
+      const note = ensureTeam({ home: sources.home, team: prepared.team, root, by: who, session });
+      if (note !== null) logLine(dir, 'add', who, note, sources.now());
+    }
     // The roster line this launch needs before its CLI starts when it starts from the registry's
     // record: the inbox registration and the server it starts resolve the seat by it, before the
     // run's own registerLaunch writes one. A launch that names a team file reads the seat from

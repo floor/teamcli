@@ -84,6 +84,48 @@ ${['alpha', 'beta', 'plain'].map((name) => `  - name: ${name}
   const approval = (seat = 'alpha') => join(lobby, seat, '.claude/settings.local.json');
   return { base, home, root, lobby, file, claim, team: loaded.team, input, config, approval };
 }
+
+test('a channel launch with an explicit registered root does not need its new seat in the roster', () => {
+  const w = world();
+  upsertTeam(w.home, teamIdOf(w.root), {
+    roster: [{ agent: 'agt_000000000001', seat: 'alpha', role: 'worker' }],
+  });
+  const result = prepareChannelConfig(w.input('beta'));
+  expect(result.ok, result.ok ? '' : result.reason).toBe(true);
+  if (result.ok) result.lease.release();
+  expect(existsSync(w.config('beta'))).toBe(true);
+  expect(existsSync(w.config('alpha'))).toBe(false);
+});
+
+test('another team holding the same seat and session cannot shadow the explicit launch root', () => {
+  const w = world();
+  const other = join(w.base, 'other-team'); mkdirSync(other);
+  upsertTeam(w.home, teamIdOf(other), { root: other, project: 'other', session: SESSION,
+    lobby: join(w.home, 'other-lobby'), roster: [{ agent: 'agt_000000000004', seat: 'beta', role: 'worker' }] });
+  const result = prepareChannelConfig(w.input('beta'));
+  expect(result.ok, result.ok ? '' : result.reason).toBe(true);
+  if (result.ok) result.lease.release();
+  expect(existsSync(w.config('beta'))).toBe(true);
+  expect(existsSync(join(other, '.mcp.json'))).toBe(false);
+});
+
+test('a stale previous-name record for the same root cannot make a channel launch ambiguous', () => {
+  const w = world();
+  upsertTeam(w.home, 'old-project', { root: w.root, project: 'old-project', session: SESSION,
+    lobby: w.lobby, roster: [{ agent: 'agt_000000000004', seat: 'beta', role: 'worker' }] });
+  const result = prepareChannelConfig(w.input('beta'));
+  expect(result.ok, result.ok ? '' : result.reason).toBe(true);
+  if (result.ok) result.lease.release();
+});
+
+test('the canonical registry entry must still name the explicit root', () => {
+  const w = world();
+  const other = join(w.base, 'wrong-root'); mkdirSync(other);
+  upsertTeam(w.home, teamIdOf(w.root), { root: other });
+  expect(prepareChannelConfig(w.input('beta')).ok).toBe(false);
+  expect(existsSync(w.config('beta'))).toBe(false);
+});
+
 test('a cold session move rebinds only the team-owned project channel', () => {
   const w = world();
   const old = 'floor-synthetic-project';

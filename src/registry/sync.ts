@@ -58,7 +58,7 @@ function noteOf(error: unknown): string {
 
 /** The team's record, made when the registry has none, and set running: a seat is launching in it.
  *  `noteTeam` never throws; the line it returns is why the record was not written. */
-function ensureTeam(input: RegistryTeam): string | null {
+export function ensureTeam(input: RegistryTeam): string | null {
   const { team, root, home, by } = input;
   const membership = membershipsOfFile(team);
   // `up --session alt` records the session it launches; the file's own session records the same
