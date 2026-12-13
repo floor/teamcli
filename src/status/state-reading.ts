@@ -6,6 +6,7 @@ import { limitStateOf, type LimitContext, type LimitState } from '../quota/limit
 import { herdrUnreliable } from '../profiles/index.ts';
 import { ownBoxText } from '../watch/own-box.ts';
 import { boxUnderError, readScreen, screenWord, type Screen, type ScreenOptions } from '../watch/screen.ts';
+import { reconcileStatusWithScreen } from '../watch/status-events.ts';
 import { UNREAD_TEXT, type ConditionReason, type SeatCondition } from './seat-condition.ts';
 import { plainLine } from '../launch/plain.ts';
 import { wakeAge } from './wake.ts';
@@ -172,9 +173,12 @@ export function readSeatState(input: {
   }
   // The host's word is matched as it is printed: control characters are never part of a word.
   const status = plainLine(input.status);
+  const reconciledStatus = (status === 'idle' || status === 'working' || status === 'done' || status === 'blocked')
+    ? reconcileStatusWithScreen(input.cli, status, input.screenText)
+    : status;
   const past = reading.limit === 'unproven';
   // A profile herdr cannot report is read from its screen; a wall past its reset is its prompt.
-  const base = !herdrUnreliable(input.cli) ? status : past ? 'idle' : screenWord(screen);
+  const base = !herdrUnreliable(input.cli) ? reconciledStatus : past ? 'idle' : screenWord(screen);
   // A herdr word outside its own set is said in a note, unless the profile's screen stands for it.
   const odd = (herdrUnreliable(input.cli) && screen.kind !== 'unknown') || HERDR_WORDS.has(status) ? {} : { odd: status };
   const reason = blockedReason(reading, base);

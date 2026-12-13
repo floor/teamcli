@@ -1,10 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { validateTeamFile } from '../src/file/validate.ts';
+import { emptySession } from '../src/state.ts';
+import { compare } from '../src/status/compare.ts';
 import { conditionOfRow, readSeatState } from '../src/status/state-reading.ts';
 import { readScreen } from '../src/watch/screen.ts';
 
-const FIXTURE = join(import.meta.dir, 'fixtures', 'claude-code', '2.1.346', 'stop-hook.txt');
+const FIXTURES = join(import.meta.dir, 'fixtures');
+const FIXTURE = join(FIXTURES, 'claude-code', '2.1.346', 'stop-hook.txt');
 
 describe('Claude Code Stop hook screen classification', () => {
   test('captured Stop-hook screen reads as working, never permission', () => {
@@ -19,6 +23,19 @@ describe('Claude Code Stop hook screen classification', () => {
     expect(readScreen('claude-code', scrolled)).toEqual({ kind: 'working' });
   });
 
+  test('Stop-hook spinner below a transcript horizontal rule and numbered Yes/No reads as working, never permission', () => {
+    const raw = readFileSync(FIXTURE, 'utf8');
+    const spinnerLine = raw.split('\n').find((l) => l.includes('running Stop hook'))!;
+    const pane = [
+      '────────────────────────────────────────────────────────────────────────────────',
+      '1. Yes',
+      '2. No',
+      '',
+      spinnerLine,
+    ].join('\n');
+    expect(readScreen('claude-code', pane)).toEqual({ kind: 'working' });
+  });
+
   test('captured Stop-hook screen in a narrow pane without esc-to-interrupt still reads as working, not idle', () => {
     const raw = readFileSync(FIXTURE, 'utf8').replace(' · esc to interrupt · ← for agents', '');
     expect(readScreen('claude-code', raw)).toEqual({ kind: 'working' });
@@ -31,6 +48,44 @@ describe('Claude Code Stop hook screen classification', () => {
       '  2. No',
     ].join('\n');
     expect(readScreen('claude-code', dialog)).toEqual({ kind: 'permission' });
+  });
+});
+
+describe('status reconciles herdr status with screen the way watch does', () => {
+  const now = new Date('2026-12-13T10:00:00Z');
+
+  test('cursor herdr done with a working screen reads working', () => {
+    const raw = readFileSync(join(FIXTURES, 'cursor', '2026.10.01', 'working.txt'), 'utf8');
+    const reading = readSeatState({ cli: 'cursor', name: 'worker', status: 'done', screenText: raw, unsentSince: undefined, now });
+    expect(reading.state).toBe('working');
+    expect(conditionOfRow(reading)).toMatchObject({ state: 'working' });
+  });
+
+  test('antigravity herdr idle with a working screen reads working', () => {
+    const raw = readFileSync(join(FIXTURES, 'antigravity', '1.4.2', 'working.txt'), 'utf8');
+    const reading = readSeatState({ cli: 'antigravity', name: 'worker', status: 'idle', screenText: raw, unsentSince: undefined, now });
+    expect(reading.state).toBe('working');
+    expect(conditionOfRow(reading)).toMatchObject({ state: 'working' });
+  });
+
+  test('gemini herdr idle with a working screen reads working', () => {
+    const raw = readFileSync(join(FIXTURES, 'gemini', '0.64.0', 'working.txt'), 'utf8');
+    const reading = readSeatState({ cli: 'gemini', name: 'worker', status: 'idle', screenText: raw, unsentSince: undefined, now });
+    expect(reading.state).toBe('working');
+    expect(conditionOfRow(reading)).toMatchObject({ state: 'working' });
+  });
+
+  test('cursor herdr working with a permission screen reads blocked', () => {
+    const raw = readFileSync(join(FIXTURES, 'cursor', '2026.10.14', 'permission.txt'), 'utf8');
+    const reading = readSeatState({ cli: 'cursor', name: 'worker', status: 'working', screenText: raw, unsentSince: undefined, now });
+    expect(reading.state).toBe('blocked: dialog (permission)');
+    expect(reading.reason).toBe('dialog');
+  });
+
+  test('reliable CLI (claude-code) keeps herdr idle unchanged', () => {
+    const raw = readFileSync(FIXTURE, 'utf8');
+    const reading = readSeatState({ cli: 'claude-code', name: 'worker', status: 'idle', screenText: raw, unsentSince: undefined, now });
+    expect(reading.state).not.toBe('working');
   });
 });
 
@@ -65,5 +120,30 @@ describe('status when screen cannot be read while herdr reports working', () => 
     expect(reading.state).toBe('working');
     expect(reading.unread).toBeUndefined();
     expect(conditionOfRow(reading)).toMatchObject({ state: 'working' });
+  });
+
+  test('compare does not attach "screen reading is unread" beside a working row', () => {
+    const raw = readFileSync(FIXTURE, 'utf8');
+    const example = readFileSync(join(FIXTURES, 'example.yaml'), 'utf8');
+    const parsed = validateTeamFile(example);
+    if (!parsed.ok) throw new Error(parsed.errors.map((e) => e.message).join('; '));
+    const seat = parsed.team.seats[0]!;
+    const report = compare(
+      parsed.team,
+      parsed.team.session,
+      emptySession(),
+      {
+        running: true,
+        workspaces: [],
+        agents: [{ name: seat.name, agent: 'claude', workspace: 'ws-1', pane: 'pane-1', cwd: seat.cwd, status: 'working' }],
+        screens: { 'pane-1': raw },
+      },
+      new Date('2026-12-13T10:00:00Z'),
+    );
+    const row = report.rows.find((r) => r.name === seat.name);
+    expect(row?.state).toBe('working');
+    expect(row?.model).toBe(`${seat.display} (declared)`);
+    expect(row?.model).not.toContain('unread');
+    expect(report.notes.join('\n')).not.toContain('screen reading is unread');
   });
 });

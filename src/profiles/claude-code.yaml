@@ -286,6 +286,12 @@ screen:
       footer: 'Esc to cancel · Tab to amend'
       below_last_rule: 'Esc to cancel · Tab to amend'
     - below_last_rule: '^\s*❯?\s*[0-9]\. (Yes|No)\b'
+      none_after:
+        anchor: '^\s*❯?\s*[0-9]\. (Yes|No)\b'
+        patterns:
+          - '\besc to interrupt\b'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\(\s*\d'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\([^)\n]*\brunning\s+\w+\s+hooks?\b'
     # A pane with no composer rule whose choice is the dialog, including the
     # unmarked "1. Yes" while up is running. A choice quoted above an empty
     # prompt or an active turn / Stop-hook spinner is a transcript, not a dialog.
