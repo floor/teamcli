@@ -23,7 +23,7 @@ import type { TeamFile } from '../src/file/types.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
 import { emptySession, readState, updateState } from '../src/state.ts';
 import type { Live } from '../src/status/compare.ts';
-import { launchLimit, parseLoadavg, parseMeminfo, parseMemoryPressure, parsePsiMemory, parseSwapUsage, parseVmPressureLevel, readMachine, readingsText } from '../src/watch/machine.ts';
+import { cpuIdlePercent, launchLimit, parseLoadavg, parseMeminfo, parseMemoryPressure, parsePsiMemory, parseSwapUsage, parseVmPressureLevel, readMachine, readingsText } from '../src/watch/machine.ts';
 import type { Machine } from '../src/watch/machine.ts';
 import { watchLabel } from '../src/watch/pane.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
@@ -290,27 +290,60 @@ describe('the machine\'s figures', () => {
       .toBe('swap grew by 2.0 GB in 10 minutes, above 1.0 GB');
   });
 
+  test('the launch gate: a high load with an idle CPU advises, a busy CPU refuses', () => {
+    const limits: TeamFile['machine'] = {
+      loadStart: 3, loadMax: 6, memoryStart: 25, memoryMin: 15, diskMin: 10e9,
+      swapFreeMin: 2e9, swapGrowthMax: 1e9, swapGrowthWindow: 600,
+    };
+    const now = Date.parse('2026-10-20T09:00:00Z');
+    // The incident this slice fixes (measured on this Mac 2026-12-13): vm.loadavg 52 on 10 cores
+    // — 5.2 per core — from idle shells, while a 250 ms os.cpus() delta sample read 52% idle.
+    const noisy: Machine = { loadPerCore: 7.5, memoryFree: 49, diskFree: 120e9, swapTotal: 15.36e9, swapFree: 0.99e9, swapUsed: 14.37e9, pressure: 'normal', cpuIdle: 52 };
+    expect(launchLimit(noisy, limits, [], now)).toBeNull();
+    // Idle exactly at the floor is idle enough.
+    expect(launchLimit({ ...noisy, cpuIdle: 25 }, limits, [], now)).toBeNull();
+    // A genuinely busy CPU keeps the load refusal, unchanged.
+    expect(launchLimit({ ...noisy, cpuIdle: 24 }, limits, [], now)).toBe('the load is 7.5 per core, above 3');
+    expect(launchLimit({ ...noisy, cpuIdle: 10 }, limits, [], now)).toBe('the load is 7.5 per core, above 3');
+    // A CPU figure that wasn't read never counts as fine: the load alone decides, as before.
+    expect(launchLimit({ ...noisy, cpuIdle: null }, limits, [], now)).toBe('the load is 7.5 per core, above 3');
+    const older: Machine = { loadPerCore: 7.5, memoryFree: 49, diskFree: 120e9, swapTotal: 15.36e9, swapFree: 0.99e9, swapUsed: 14.37e9, pressure: 'normal' };
+    expect(launchLimit(older, limits, [], now)).toBe('the load is 7.5 per core, above 3');
+    // Load under the bound never refuses, however busy the CPU.
+    expect(launchLimit({ ...noisy, loadPerCore: 2, cpuIdle: 5 }, limits, [], now)).toBeNull();
+    // The other clauses are untouched: memory still refuses on its own with an idle CPU.
+    expect(launchLimit({ ...noisy, memoryFree: 10 }, limits, [], now)).toBe('free memory is 10%, below 25%');
+  });
+
+  test('cpu idle from two processor-time samples', () => {
+    expect(cpuIdlePercent({ idle: 100, total: 1000 }, { idle: 150, total: 1100 })).toBe(50);
+    expect(cpuIdlePercent({ idle: 100, total: 1000 }, { idle: 100, total: 1100 })).toBe(0);
+    expect(cpuIdlePercent({ idle: 100, total: 1000 }, { idle: 200, total: 1100 })).toBe(100);
+    // A counter that did not advance is unread, never zero.
+    expect(cpuIdlePercent({ idle: 100, total: 1000 }, { idle: 150, total: 1000 })).toBeNull();
+  });
+
   test('the readings as one sentence, in the log\'s fixed order, in the bytes the gate compared', () => {
     expect(readingsText({ loadPerCore: 1, memoryFree: 69, diskFree: 200e9, swapTotal: 8.2e9, swapFree: 1.2e9, swapUsed: 7e9, pressure: 'normal' }))
-      .toBe('load 1.0/core, memory 69%, disk 200000000000 B free, pressure normal, swap used 7000000000 B of 8200000000 B (free 1200000000 B)');
+      .toBe('load 1.0/core, memory 69%, disk 200000000000 B free, pressure normal, swap used 7000000000 B of 8200000000 B (free 1200000000 B), cpu unread');
     // The watch spelling: the disk figure and the pressure level no moment recorded, the rest
     // from a reading taken.
     expect(readingsText({ loadPerCore: 0.7, memoryFree: 69, diskFree: null, swapTotal: 8.2e9, swapFree: 1.2e9, swapUsed: 6.9e9 }))
-      .toBe('load 0.7/core, memory 69%, disk unread, pressure unread, swap used 6900000000 B of 8200000000 B (free 1200000000 B)');
+      .toBe('load 0.7/core, memory 69%, disk unread, pressure unread, swap used 6900000000 B of 8200000000 B (free 1200000000 B), cpu unread');
     // Not a rounding of the bytes: a figure the gate compared byte for byte prints byte for byte,
     // so a later launch parsing the newest line's swap figures reads the figure it compared.
     expect(readingsText({ loadPerCore: 0.5, memoryFree: 68, diskFree: 199_999_999_999, swapTotal: 8_192_620_000, swapFree: 1_314_750_000, swapUsed: 6_877_870_000, pressure: 'critical' }))
-      .toBe('load 0.5/core, memory 68%, disk 199999999999 B free, pressure critical, swap used 6877870000 B of 8192620000 B (free 1314750000 B)');
+      .toBe('load 0.5/core, memory 68%, disk 199999999999 B free, pressure critical, swap used 6877870000 B of 8192620000 B (free 1314750000 B), cpu unread');
   });
   test('a figure that wasn\'t read prints unread, never a guessed number', () => {
     const none: Machine = { loadPerCore: null, memoryFree: null, diskFree: null, swapTotal: null, swapFree: null, swapUsed: null, pressure: null };
-    expect(readingsText(none)).toBe('load unread, memory unread, disk unread, pressure unread, swap unread');
+    expect(readingsText(none)).toBe('load unread, memory unread, disk unread, pressure unread, swap unread, cpu unread');
     // One of the three swap figures missing makes the whole swap reading unread.
-    expect(readingsText({ ...none, swapUsed: 6.9e9 })).toBe('load unread, memory unread, disk unread, pressure unread, swap unread');
-    expect(readingsText({ ...none, swapTotal: 8.2e9, swapFree: 1.2e9, swapUsed: null })).toBe('load unread, memory unread, disk unread, pressure unread, swap unread');
+    expect(readingsText({ ...none, swapUsed: 6.9e9 })).toBe('load unread, memory unread, disk unread, pressure unread, swap unread, cpu unread');
+    expect(readingsText({ ...none, swapTotal: 8.2e9, swapFree: 1.2e9, swapUsed: null })).toBe('load unread, memory unread, disk unread, pressure unread, swap unread, cpu unread');
     // An older reading object that omits the level is unread too, never normal.
     const older: Machine = { loadPerCore: null, memoryFree: null, diskFree: null, swapTotal: null, swapFree: null, swapUsed: null };
-    expect(readingsText(older)).toBe('load unread, memory unread, disk unread, pressure unread, swap unread');
+    expect(readingsText(older)).toBe('load unread, memory unread, disk unread, pressure unread, swap unread, cpu unread');
   });
 });
 
@@ -1327,9 +1360,9 @@ describe('team watch', () => {
     const lines = readFileSync(join(dir, '.agents', 'team.log'), 'utf8')
       .split('\n').filter((line) => line.includes('watch [watch] readings: '));
     expect(lines).toEqual([
-      '2026-10-03T14:00:00.000Z watch [watch] readings: load 1.0/core, memory 50%, disk 200000000000 B free, pressure unread, swap used 1000000000 B of 9000000000 B (free 8000000000 B)',
-      '2026-10-03T14:10:00.000Z watch [watch] readings: load 1.0/core, memory 50%, disk 200000000000 B free, pressure unread, swap used 1000000000 B of 9000000000 B (free 8000000000 B)',
-      '2026-10-03T14:20:00.000Z watch [watch] readings: load 1.0/core, memory 50%, disk 200000000000 B free, pressure unread, swap used 1000000000 B of 9000000000 B (free 8000000000 B)',
+      '2026-10-03T14:00:00.000Z watch [watch] readings: load 1.0/core, memory 50%, disk 200000000000 B free, pressure unread, swap used 1000000000 B of 9000000000 B (free 8000000000 B), cpu unread',
+      '2026-10-03T14:10:00.000Z watch [watch] readings: load 1.0/core, memory 50%, disk 200000000000 B free, pressure unread, swap used 1000000000 B of 9000000000 B (free 8000000000 B), cpu unread',
+      '2026-10-03T14:20:00.000Z watch [watch] readings: load 1.0/core, memory 50%, disk 200000000000 B free, pressure unread, swap used 1000000000 B of 9000000000 B (free 8000000000 B), cpu unread',
     ]);
   });
 

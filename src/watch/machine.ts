@@ -21,12 +21,19 @@ export type Machine = {
   // The OS's level; null when this platform or this machine has no readable signal. Older
   // readings omit it, and an omitted level is unread too, never normal.
   pressure?: MemoryPressure | null;
+  // The share of a short sampled window the processors spent idle, in percent. The load average
+  // counts processes that wait on no CPU (idle shells, helpers) — measured on this Mac
+  // 2026-12-13: `sysctl -n vm.loadavg` read 52.23 on 10 cores while `ps -axo stat` counted 1645
+  // processes in state S against 18 in R and this sample read 52% idle — so the launch gate
+  // refuses on load only when this sample says the CPU is actually busy. Null or omitted is
+  // unread, and an unread figure never counts as fine.
+  cpuIdle?: number | null;
 };
 
 /** The shape with every figure unread: a pass whose budget did not reach the machine reads
  *  this, never a zero and never "fine". */
 export function unreadMachine(): Machine {
-  return { loadPerCore: null, memoryFree: null, diskFree: null, swapTotal: null, swapFree: null, swapUsed: null, pressure: null };
+  return { loadPerCore: null, memoryFree: null, diskFree: null, swapTotal: null, swapFree: null, swapUsed: null, pressure: null, cpuIdle: null };
 }
 
 function command(name: string, args: string[]): string | null {
@@ -129,11 +136,63 @@ export function parsePsiMemory(text: string): MemoryPressure | null {
   return 'normal';
 }
 
+/** One summed sample of the processors' time counters, as `os.cpus()` reports them. */
+export type CpuTimesSample = { idle: number; total: number };
+
+function sampleCpuTimes(): CpuTimesSample {
+  let idle = 0;
+  let total = 0;
+  for (const cpu of cpus()) {
+    idle += cpu.times.idle;
+    total += cpu.times.user + cpu.times.nice + cpu.times.sys + cpu.times.irq + cpu.times.idle;
+  }
+  return { idle, total };
+}
+
+/** The percent of the window between two samples the processors spent idle; null when the
+ *  total counter did not advance (an unread figure, never a zero). */
+export function cpuIdlePercent(before: CpuTimesSample, after: CpuTimesSample): number | null {
+  const total = after.total - before.total;
+  if (total <= 0) return null;
+  return Math.max(0, Math.min(100, ((after.idle - before.idle) / total) * 100));
+}
+
+/** The window the gate's CPU-idle sample covers: long enough to see a busy CPU, short enough
+ *  that a user-facing command does not feel it. */
+export const CPU_SAMPLE_WINDOW_MS = 250;
+
+/** The synchronous read's idle sample: two counter reads a short blocking wait apart.
+ *  `Atomics.wait` on a fresh buffer is the wait (verified in this runtime 2026-12-13: it blocks
+ *  the thread and times out after the asked milliseconds); a platform without it leaves the
+ *  figure unread, never guessed. */
+export function sampleCpuIdleSync(windowMs: number = CPU_SAMPLE_WINDOW_MS): number | null {
+  try {
+    const before = sampleCpuTimes();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, windowMs);
+    return cpuIdlePercent(before, sampleCpuTimes());
+  } catch {
+    return null;
+  }
+}
+
+/** The awaited read's idle sample: the same two reads around a timer, so the event loop is
+ *  never held. */
+export async function sampleCpuIdleAsync(windowMs: number = CPU_SAMPLE_WINDOW_MS): Promise<number | null> {
+  try {
+    const before = sampleCpuTimes();
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, windowMs));
+    return cpuIdlePercent(before, sampleCpuTimes());
+  } catch {
+    return null;
+  }
+}
+
 // This platform's figures: macOS's commands on darwin, Linux's /proc everywhere Linux runs.
 // `platform` and `proc` are parameters for the tests; the command passes neither.
 export function readMachine(root: string, platform: string = process.platform, proc = '/proc'): Machine {
   const machine: Machine = unreadMachine();
   const cores = cpus().length;
+  machine.cpuIdle = sampleCpuIdleSync();
   try {
     const volume = statfsSync(root);
     machine.diskFree = volume.bavail * volume.bsize;
@@ -176,6 +235,7 @@ export function readMachine(root: string, platform: string = process.platform, p
 export async function readMachineAsync(root: string, options: ChildOptions = {}, platform: string = process.platform, proc = '/proc'): Promise<Machine> {
   const machine: Machine = unreadMachine();
   const cores = cpus().length;
+  machine.cpuIdle = await sampleCpuIdleAsync();
   try {
     const volume = statfsSync(root);
     machine.diskFree = volume.bavail * volume.bsize;
@@ -222,7 +282,10 @@ export function readingsText(machine: Machine): string {
   const swap = machine.swapTotal === null || machine.swapUsed === null || machine.swapFree === null
     ? 'unread'
     : `used ${machine.swapUsed} B of ${machine.swapTotal} B (free ${machine.swapFree} B)`;
-  return `load ${load}, memory ${memory}, disk ${disk}, pressure ${pressure}, swap ${swap}`;
+  // The CPU-idle sample the load clause is decided with, appended last so the line's existing
+  // order and prefix are undisturbed.
+  const cpu = machine.cpuIdle === null || machine.cpuIdle === undefined ? 'unread' : `${Math.round(machine.cpuIdle)}% idle`;
+  return `load ${load}, memory ${memory}, disk ${disk}, pressure ${pressure}, swap ${swap}, cpu ${cpu}`;
 }
 
 export type SwapSample = { at: number; used: number };
@@ -240,19 +303,31 @@ export function recordSwap(samples: SwapSample[], used: number, now: number, win
 
 /**
  * The first `machine:` start limit this reading crosses, or null. A figure that was not read
- * (null) is neither fine nor a refusal, and neither is a pressure level that wasn't read. Free
+ * (null) is neither fine nor a refusal, and neither is a pressure level that wasn't read. The
+ * load clause is the one exception to a bare figure deciding: the load average counts processes
+ * that wait on no CPU, so over `load_start` it refuses only when the sampled CPU idle is below
+ * LOAD_REFUSAL_CPU_IDLE_FLOOR, or when that sample wasn't read. Free
  * swap is not a launch limit and is not reported either: the OS keeps swap nearly full while
  * physical memory is free, so the free figure decides nothing; the OS's pressure level refuses
  * at `critical`, and swap growth — the movement, not the level — refuses over its window. Swap
  * growth uses the samples this command has already taken; one reading on its own never crosses it.
  */
+/** The CPU-idle floor under which a load over `load_start` still refuses a launch: below it the
+ *  CPU is genuinely busy and the load is real work; at or above it the load is processes waiting
+ *  on no CPU and is advisory (the reading still logs through readingsText). Decision, teamcli
+ *  lead, 2026-12-13, from the 52% idle measured at load 5.2/core. */
+export const LOAD_REFUSAL_CPU_IDLE_FLOOR = 25;
+
 export function launchLimit(
   machine: Machine,
   limits: TeamFile['machine'],
   samples: SwapSample[],
   now: number,
 ): string | null {
-  if (machine.loadPerCore !== null && machine.loadPerCore > limits.loadStart) {
+  if (
+    machine.loadPerCore !== null && machine.loadPerCore > limits.loadStart
+    && (machine.cpuIdle === null || machine.cpuIdle === undefined || machine.cpuIdle < LOAD_REFUSAL_CPU_IDLE_FLOOR)
+  ) {
     return `the load is ${machine.loadPerCore.toFixed(1)} per core, above ${limits.loadStart}`;
   }
   if (machine.memoryFree !== null && machine.memoryFree < limits.memoryStart) {
