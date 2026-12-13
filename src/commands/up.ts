@@ -204,6 +204,8 @@ export type UpSources = {
   ownerSeatStore?: OwnerSeatKeyStore;
   /** Injected for tests: the ssh runner for `team up --machine <node>`. */
   remoteRun?: RemoteMainRun;
+  /** Pre-verified team configuration bound by remote-main before execution. */
+  boundConfig?: Extract<ReturnType<typeof readTeamConfig>, { ok: true }>;
   sessionRunning(session: string): boolean | null;
   sessionState?(session: string): SessionState | null;
   agents(session: string): HerdrAgent[] | null;
@@ -2948,7 +2950,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   const importAdmitted = (): void => {
     // The owner's run on a team still only in its file imports it first, with a notice
     // (docs/commands/up.md): moving to the registry never stands between the owner and a launch.
-    imported = args.values.rebind === undefined && clientUp === null && detached === undefined && (walked.kind === 'owner' || seatApproved) && !args.values.file
+    imported = sources.boundConfig === undefined && args.values.rebind === undefined && clientUp === null && detached === undefined && (walked.kind === 'owner' || seatApproved) && !args.values.file
       ? importForUp(io.cwd, sources.home, dry, sources.now?.() ?? new Date())
       : null;
     if (imported !== null) {
@@ -2957,7 +2959,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     }
   };
   if (!ownerFlagsFirst) importAdmitted();
-  const defaultLoad = mayLaunchSeats(walked) || detached !== undefined ? null : readTeamConfig(io.cwd, { home: sources.home });
+  const defaultLoad = sources.boundConfig ?? (mayLaunchSeats(walked) || detached !== undefined ? null : readTeamConfig(io.cwd, { home: sources.home }));
   // Dev mode, as the default live file's chain states it: this folder's own file is the caller's
   // place, never a file the caller names. The aimed branch below decides before that file is
   // mounted, so it reads this verdict; the run's own, after the load, is the one every later
@@ -3124,6 +3126,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   // file its delegation was read from — and otherwise today's load, `--file` honoured exactly
   // as before.
   const loaded =
+    sources.boundConfig ??
     delegateTeam ??
     (defaultLoad !== null && !args.values.file
       ? defaultLoad
