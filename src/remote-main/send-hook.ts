@@ -13,15 +13,18 @@ import { callerOf, describeCaller } from '../caller.ts';
 import { hostedFallbackPoint, hostedRequest } from '../host/request-scope.ts';
 import { systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import type { Io } from '../io.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import { refuse } from '../output/index.ts';
 import { placedCallerTeam, teamBinding } from '../registry/binding.ts';
-import { findTeams, findTeamsByPreviousName } from '../registry/teams.ts';
+import { teamIdOf } from '../registry/teams.ts';
+import { sameEntityAcrossTeams } from '../send/admit.ts';
+import { crossTeamsFor } from '../send/cross-teams.ts';
 import { parseSpec, type ParsedSpec } from '../send/resolve.ts';
 import { queueMainMessage } from './outbox.ts';
 import type { LeadSignerClient } from './lead-signer.ts';
 import { localLeadSigner } from './lead-client.ts';
 import { verifyRemoteMain, type RemoteMainClaim } from './record.ts';
-import { knownRemoteTeams, LEAD_ROUTE_NOT_CONFIGURED, realRemoteMainRun, remoteRouteOf, remoteSendArgs, reportRemote, type RemoteMainRun } from './route.ts';
+import { hasRunningLocalTeam, knownRemoteTeams, LEAD_ROUTE_NOT_CONFIGURED, realRemoteMainRun, remoteRouteOf, remoteSendArgs, reportRemote, type RemoteMainRun } from './route.ts';
 
 export type CrossMachineSend = {
   io: Io;
@@ -43,11 +46,34 @@ export function outsideLocalRegistry(home: string, spec: string, now: Date): Ext
   const parsed = parseSpec(spec);
   if ('error' in parsed || parsed.kind !== 'at') return null;
   try {
-    if (findTeams(home, parsed.scope).length > 0 || findTeamsByPreviousName(home, parsed.scope, now).length > 0) return null;
+    if (hasRunningLocalTeam(home, parsed.scope, now)) return null;
   } catch {
     return null;
   }
   return parsed;
+}
+
+/** Transport authority does not reopen a source seat's explicit crossing closure. Read only
+ * its placed home chain, using the same signed reader and default as ordinary entity sends. */
+function crossingProblem(home: string, io: Io, now: Date): string | null {
+  try {
+    const placed = placedCallerTeam(home, io);
+    if (placed === null || placed.entity === null) return 'the sending team placement cannot be verified';
+    const caller = callerOf(io, placed.session);
+    if (caller.kind !== 'seat') return 'only a placed seat can send across machines';
+    const roster = placed.roster.filter((entry) => entry.seat === caller.name);
+    if (roster.length !== 1) return 'the sending seat has no unique home roster entry';
+    const loaded = readTeamConfigForMail(placed.root, { home });
+    if (!loaded.ok || loaded.root !== placed.root || loaded.team.project !== placed.project
+      || loaded.team.entity !== placed.entity || loaded.team.session !== placed.session
+      || !loaded.team.seats.some((seat) => seat.name === caller.name)) return 'the sending team declaration cannot be verified';
+    const id = placed.id ?? teamIdOf(placed.root);
+    const chain = crossTeamsFor(home, loaded.team, id, { id: roster[0]!.agent, reach: { team: id, seat: caller.name } }, now);
+    if (!chain.ok) return `the sender's seats-cross-teams policy could not be verified: ${chain.why}`;
+    return sameEntityAcrossTeams(chain.declared) ? null : 'the sender\'s seats-cross-teams policy closes cross-team sends';
+  } catch {
+    return 'the sender\'s seats-cross-teams policy could not be verified';
+  }
 }
 
 /** Before the lead gate can write its audit, hand a possible remote send back to the caller.
@@ -67,6 +93,8 @@ export async function crossMachineSend(input: CrossMachineSend): Promise<number 
     // The ssh runs in the caller's own process, with its own ssh agent: never in the warm host.
     hostedFallbackPoint('a send to another machine of the entity runs over the caller\'s own ssh');
     if ('refused' in route) return refused(io, input.json, route.refused);
+    const closed = crossingProblem(home, io, now);
+    if (closed !== null) return refused(io, input.json, `${closed}; nothing was sent`);
     if (input.unsupported !== null) return refused(io, input.json, `${spec} is on machine ${route.node}: ${input.unsupported}; nothing was sent`);
     const body = input.words.join(' ');
     const ran = (input.remoteRun ?? realRemoteMainRun)(route.target, remoteSendArgs(route.main, spec, { ...(input.subject === undefined ? {} : { subject: input.subject }), dryRun: input.dryRun === true, json: input.json }), body);
@@ -77,6 +105,8 @@ export async function crossMachineSend(input: CrossMachineSend): Promise<number 
     // The caller's process supplies the placement; the send host has no standing of its own.
     hostedFallbackPoint('a send to the main orchestrator of another machine is kept in its outbox by the caller\'s own process');
     if ('refused' in mainOutbox) return refused(io, input.json, `${mainOutbox.refused}; nothing was sent`);
+    const closed = crossingProblem(home, io, now);
+    if (closed !== null) return refused(io, input.json, `${closed}; nothing was sent`);
     if (input.dryRun === true) return refused(io, input.json, 'a send across machines has no dry run; nothing was sent');
     return toMainOutbox(input, mainOutbox);
   }
@@ -94,6 +124,8 @@ export async function crossMachineSend(input: CrossMachineSend): Promise<number 
   if (!isLead) {
     return refused(io, input.json, `${spec}: only a placed team lead can send across machines`);
   }
+  const closed = crossingProblem(home, io, now);
+  if (closed !== null) return refused(io, input.json, `${closed}; nothing was sent`);
   if (input.unsupported !== null) return refused(io, input.json, input.unsupported);
   if (input.dryRun === true) return refused(io, input.json, 'a send across machines has no dry run');
   hostedFallbackPoint('a lead send to another machine is queued by its host signer');

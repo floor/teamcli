@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { Caller, CallerSources, Process } from '../src/caller.ts';
 import { approveOwnerAction } from '../src/client/owner-action.ts';
 import { answerCard, cardPrompt, ownerActionCard } from '../src/client/approval-card.ts';
@@ -36,7 +36,8 @@ import { leadKeyFingerprint } from '../src/remote-main/lead.ts';
 import { leadInboxId } from '../src/remote-main/lead-origin.ts';
 import { pulledMessageId, pullMainOutbox, REMOTE_PULL_RULE } from '../src/remote-main/pull.ts';
 import { remoteMainPath, verifyRemoteMain } from '../src/remote-main/record.ts';
-import { remoteMainCommandLine, remoteMainSshArgv, remoteSendArgs, writeRemoteTeams, type RemoteMainRun } from '../src/remote-main/route.ts';
+import { remoteMainCommandLine, remoteMainSshArgv, remoteRouteOf, remoteSendArgs, writeRemoteTeams, type RemoteMainRun } from '../src/remote-main/route.ts';
+import { outsideLocalRegistry } from '../src/remote-main/send-hook.ts';
 import { REMOTE_MAIN_FROM } from '../src/send/admit.ts';
 import { readRecord } from '../src/send/record.ts';
 import { routesPath } from '../src/send/routes.ts';
@@ -642,3 +643,31 @@ function runRemoteMainSync(argv: string[], io: TestIo, s: Server): number {
   if (typeof done !== 'number') throw new Error(`remote-main ${argv[0]} did not finish in this turn`);
   return done;
 }
+
+
+test.each(['current', 'previous'] as const)('a stale %s local team binding does not shadow a live peer', async (nameKind) => {
+  const m = mac();
+  const root = team(dirname(m.root), m.home, nameKind === 'current' ? 'web' : 'old-web', ['old-lead']);
+  upsertTeam(m.home, teamIdOf(root), { lifecycle: 'stopped', ...(nameKind === 'previous' ? { previousNames: [{ name: 'web', until: '2099-01-01T00:00:00Z' }] } : {}) });
+  writeRemoteTeams(m.home, 'server', 'acme', ['web'], NOW.toISOString());
+  const io = testIo(m.root, { kind: 'seat', name: 'chief', pane: 'pane-chief', session: 'acme' });
+  expect(outsideLocalRegistry(m.home, 'helper@web', NOW)).not.toBeNull();
+  expect(remoteRouteOf(m.home, io, 'helper@web', NOW)).toMatchObject({ node: 'server', target: 'acme@server' });
+  const calls: string[] = [];
+  const host = fake({ root: m.root, dir: join(m.root, '.agents'), sockets: join(m.home, 'sockets'), home: m.home, cleanup: () => {} }, {
+    now: () => NOW, leadSigner: null,
+    remoteRun: (target) => { calls.push(target); return { ok: true, code: 0, stdout: 'delivered\n', stderr: '' }; },
+  });
+  expect(await runSend(['helper@web', 'use the live peer'], io, host), io.err).toBe(0);
+  expect(calls).toEqual(['acme@server']);
+  expect(io.err).toContain('through machine server over ssh');
+});
+test.each(['current', 'previous'] as const)('a registered running %s local team keeps its local route', (nameKind) => {
+  const m = mac();
+  const root = team(dirname(m.root), m.home, nameKind === 'current' ? 'web' : 'old-web', ['lead']);
+  if (nameKind === 'previous') upsertTeam(m.home, teamIdOf(root), { previousNames: [{ name: 'web', until: '2099-01-01T00:00:00Z' }] });
+  writeRemoteTeams(m.home, 'server', 'acme', ['web'], NOW.toISOString());
+  const io = testIo(m.root, { kind: 'seat', name: 'chief', pane: 'pane-chief', session: 'acme' });
+  expect(outsideLocalRegistry(m.home, 'helper@web', NOW)).toBeNull();
+  expect(remoteRouteOf(m.home, io, 'helper@web', NOW)).toBeNull();
+});
