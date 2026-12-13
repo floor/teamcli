@@ -195,7 +195,7 @@ describe('team.yaml briefs key validation and config authority', () => {
   test('refuses a team lead setting briefs on its own team, while entity coordinator and owner succeed', async () => {
     const f = makeFixture();
 
-    // 1. Placed team lead -> refused (existing FLO-2166 top-level allowlist).
+    // 1. Placed team lead -> refused (existing top-level allowlist).
     const leadCaller: Caller = { kind: 'seat', name: 'lead', session: 'proj-sess', pane: 'w1:p1' };
     const leadRun = makeIo(f.projRoot, leadCaller);
     const leadCode = await runConfig(
