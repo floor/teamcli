@@ -1,4 +1,5 @@
 import { setPriority } from 'node:os';
+import { paceStoreScan } from '../../file/scan-pacing.ts';
 import { createChildSteps, traceChildStep, withChildRoot } from '../../diagnostics/child-steps.ts';
 // The chores child's own loop: one process per group of roots, started by the machine daemon
 // through a one-use token.
@@ -254,7 +255,7 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
         resolve(false);
         return;
       }
-      setImmediate(() => resolve(!stopping));
+      void paceStoreScan(config.sliceMs).then(() => resolve(!stopping));
     }),
   };
 

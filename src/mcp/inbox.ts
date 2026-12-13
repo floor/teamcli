@@ -1,3 +1,4 @@
+import { directoryEntriesSteps } from '../file/directory-snapshot.ts';
 import { finishReadSteps } from '../file/read-steps.ts';
 import { copyFor, isFirstRead, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
 import { hostedCommit } from '../host/request-scope.ts';
@@ -21,7 +22,7 @@ import type { KeyObject } from 'node:crypto';
 // session or the seat refuses service; an id is a lowercase UUID — or the `unread-<uuid>` name a
 // build before 0.5.3 wrote for a runtime report to a lead — and nothing else, so no id can name a
 // path; a drop or receipt that is a link is refused, never followed.
-import { lstatSync, opendirSync, readdirSync, readFileSync, realpathSync, type Dir } from 'node:fs';
+import { lstatSync, opendirSync, readFileSync, realpathSync, type Dir } from 'node:fs';
 import { chmodSync, mkdirSync, unlinkSync } from '../host/guarded-fs.ts';
 import { claimRead, ownerOfClaim, READ_CLAIMS } from '../send/read-claim.ts';
 import { join } from 'node:path';
@@ -560,13 +561,14 @@ export function* listUnreadSteps(
 ): Generator<void, InboxMessage[], void> {
   let names: string[];
   try {
-    names = readdirSync(dropDir);
+    names = [...(yield* directoryEntriesSteps(dropDir))].map((entry) => entry.name);
   } catch {
     return [];
   }
   // E7b revision 3: the seat's stamped folder is listed with it (src/queue/mail-tree.ts); one that
   // stands but cannot be listed fails the listing as an unreadable legacy folder does.
-  const stamped = stampedListing(dropDir);
+  const stamped = stampedListing(dropDir, (folder) =>
+    [...finishReadSteps(directoryEntriesSteps(folder))].map((entry) => entry.name));
   if (stamped === 'unreadable') return [];
   // The listing as read, before any message rule narrows it: a dot-named marker beside the mail
   // is not a message, and a caller that shares one pass's reading takes its presence from here
