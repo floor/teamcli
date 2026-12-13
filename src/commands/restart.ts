@@ -1449,8 +1449,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   const teamLobby = lobbyOf(home, root, { ...runTeam, session });
   let verifiedLobby: string | undefined;
   let lobbySeen: LobbySeen | undefined;
+  const restartSeatFolders = [...new Set([...runTeam.seats.map((s) => s.name), next.name])];
   if (migrated) {
-    const gate = verifyLaunchLobby(home, { create: false, lobby: teamLobby, projectRoot: root, lite: liteMode, env: out.env });
+    const gate = verifyLaunchLobby(home, { create: false, lobby: teamLobby, projectRoot: root, lite: liteMode, env: out.env, seatFolders: restartSeatFolders });
     if (!gate.ok) return { kind: 'not-ready', message: gate.text };
     if ('path' in gate) {
       verifiedLobby = gate.path;
@@ -1462,7 +1463,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     return { kind: 'not-ready', message: start.problem };
   }
   if (start.lobby === true && migrated && !input.dry) {
-    const gate = verifyLaunchLobby(home, { create: true, lobby: teamLobby, projectRoot: root, lite: liteMode, env: out.env });
+    const gate = verifyLaunchLobby(home, { create: true, lobby: teamLobby, projectRoot: root, lite: liteMode, env: out.env, seatFolders: restartSeatFolders });
     if (!gate.ok) return { kind: 'not-ready', message: gate.text };
     if ('path' in gate) {
       verifiedLobby = gate.path;
@@ -2343,7 +2344,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       teamFile: path,
       startCwd: planSeat.cwd,
       inLobby: planSeat.lobby === true,
-      confirmLobby: () => (lobbySeen ? recheckLaunchLobby(home, lobbySeen, { lobby: teamLobby, projectRoot: root, lite: liteMode, env: out.env }) : null),
+      confirmLobby: () => (lobbySeen ? recheckLaunchLobby(home, lobbySeen, { lobby: teamLobby, projectRoot: root, lite: liteMode, env: out.env, seatFolders: [...new Set([...team.seats.map((s) => s.name), planSeat.name])] }) : null),
       records,
       bindings,
       allowCodexFolderTrust: input.allowCodexFolderTrust === true,

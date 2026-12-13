@@ -1,0 +1,122 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { verifyLobby } from '../src/lobby/gate.ts';
+
+const created: string[] = [];
+afterEach(() => {
+  for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function makeSharedLobbyScene() {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'lobby-stale-symlink-')));
+  created.push(base);
+  const home = join(base, 'home');
+  const configDir = join(home, '.config');
+  const teamDir = join(configDir, 'team');
+  const lobby = join(teamDir, 'lobby');
+  const projectA = join(base, 'project-a');
+  const projectB = join(base, 'project-b');
+
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  mkdirSync(configDir, { mode: 0o700 });
+  mkdirSync(teamDir, { mode: 0o700 });
+  mkdirSync(lobby, { mode: 0o700 });
+  chmodSync(configDir, 0o700);
+  chmodSync(teamDir, 0o700);
+  chmodSync(lobby, 0o700);
+
+  mkdirSync(join(projectA, '.claude'), { recursive: true });
+  mkdirSync(join(projectB, '.claude'), { recursive: true });
+  writeFileSync(join(projectB, '.claude', 'settings.local.json'), '{}\n');
+
+  // Team A's own seats in the shared lobby.
+  mkdirSync(join(lobby, 'orchestrator'), { recursive: true, mode: 0o700 });
+  mkdirSync(join(lobby, 'builder-1'), { recursive: true, mode: 0o700 });
+
+  // Unrelated lite Team B's leftover seat subfolder with a .claude/settings.json symlink.
+  mkdirSync(join(lobby, 's-deepseek', '.claude'), { recursive: true, mode: 0o700 });
+  symlinkSync(
+    join(projectB, '.claude', 'settings.local.json'),
+    join(lobby, 's-deepseek', '.claude', 'settings.json'),
+  );
+
+  return { base, home, lobby, projectA, projectB };
+}
+
+describe('scoped lobby verification for shared lobbies', () => {
+  test('lite-off team launch/restart in a shared lobby skips another team seat subfolder with a symlink', () => {
+    const s = makeSharedLobbyScene();
+    const res = verifyLobby(s.home, {
+      create: false,
+      lobby: s.lobby,
+      projectRoot: s.projectA,
+      lite: false,
+      seatFolders: ['orchestrator', 'builder-1'],
+    });
+    expect(res.ok, res.ok ? '' : res.text).toBe(true);
+  });
+
+  test('a stray symlink in the team own seat folder or lobby root is still refused', () => {
+    const s = makeSharedLobbyScene();
+    const target = join(s.base, 'outside.txt');
+    writeFileSync(target, 'x\n');
+
+    // Symlink inside own seat folder -> refused.
+    const ownLink = join(s.lobby, 'orchestrator', 'stray');
+    symlinkSync(target, ownLink);
+    const resOwn = verifyLobby(s.home, {
+      create: false,
+      lobby: s.lobby,
+      projectRoot: s.projectA,
+      lite: false,
+      seatFolders: ['orchestrator', 'builder-1'],
+    });
+    expect(resOwn.ok).toBe(false);
+    if (!resOwn.ok) expect(resOwn.problem).toBe('symlink');
+    rmSync(ownLink);
+
+    // Symlink directly in lobby root -> refused.
+    const rootLink = join(s.lobby, 'top-link');
+    symlinkSync(target, rootLink);
+    const resRoot = verifyLobby(s.home, {
+      create: false,
+      lobby: s.lobby,
+      projectRoot: s.projectA,
+      lite: false,
+      seatFolders: ['orchestrator', 'builder-1'],
+    });
+    expect(resRoot.ok).toBe(false);
+    if (!resRoot.ok) expect(resRoot.problem).toBe('symlink');
+  });
+
+  test('a symlink in another seat folder of the same team is still refused when the whole team starts', () => {
+    const s = makeSharedLobbyScene();
+    const target = join(s.base, 'outside.txt');
+    writeFileSync(target, 'x\n');
+    symlinkSync(target, join(s.lobby, 'builder-1', 'evil-link'));
+
+    const res = verifyLobby(s.home, {
+      create: false,
+      lobby: s.lobby,
+      projectRoot: s.projectA,
+      lite: false,
+      seatFolders: ['orchestrator', 'builder-1'],
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.problem).toBe('symlink');
+  });
+
+  test('with no seatFolders provided, verifyLobby keeps the full recursive walk', () => {
+    const s = makeSharedLobbyScene();
+    const res = verifyLobby(s.home, {
+      create: false,
+      lobby: s.lobby,
+      projectRoot: s.projectA,
+      lite: false,
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.problem).toBe('symlink');
+  });
+});

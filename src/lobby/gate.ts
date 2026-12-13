@@ -192,6 +192,10 @@ export interface VerifyLobbyOptions {
   env?: Record<string, string | undefined>;
   /** Optional project root to pin the allowed `<project>/.claude/settings.local.json` symlink target. */
   projectRoot?: string;
+  /** When set, top-level directory recursion in a shared lobby is scoped to these seat subfolder
+   *  names (plus any top-level startup-read directories). Top-level entries (symlinks, ownership,
+   *  startup-read files) and the lobby root chain are always verified. Omitted keeps the full walk. */
+  seatFolders?: readonly string[];
 }
 
 function isOwnClaudeSettingsSymlink(
@@ -276,6 +280,9 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
     text: `the lobby ${lobby}: ${rel} is read at start by ${cliList(clis)}`,
     words: `the lobby: ${rel} is read at start by ${cliList(clis)}`,
   });
+  const scopedSeats = options?.seatFolders === undefined
+    ? null
+    : new Set(options.seatFolders.filter((s) => s !== '' && s !== '.' && s !== '..' && !s.includes('/') && !s.includes('\\')));
 
   const walk = (rel: string, checkReads: boolean): TreeCheck | null => {
     let entries: string[];
@@ -319,7 +326,8 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
       // A directory is walked first, so a file under a read directory is named itself.
       // An empty directory that is itself a read is named after the walk finds nothing.
       const ownCheckout = checkReads && stat.isDirectory() && checkout?.(full, stat) === true;
-      if (stat.isDirectory()) {
+      const inScope = rel !== '' || scopedSeats === null || scopedSeats.has(name) || readBy(childRel, reads).length > 0;
+      if (stat.isDirectory() && inScope) {
         const down = walk(childRel, checkReads && !ownCheckout);
         if (down !== null) return down;
       }

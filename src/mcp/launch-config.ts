@@ -1034,7 +1034,7 @@ export function prepareChannelConfig(
       }
       return publishChannelPair(planChannelPair(scope, false), stillCurrent);
     }
-    const gate = verifyLobby(home, { lobby, create: false, projectRoot: loaded.root, lite: liteProject, ...(input.env === undefined ? {} : { env: input.env }) });
+    const gate = verifyLobby(home, { lobby, create: false, projectRoot: loaded.root, lite: liteProject, seatFolders: loaded.team.seats.map((s) => s.name), ...(input.env === undefined ? {} : { env: input.env }) });
     if (!gate.ok || !('path' in gate)) throw new ConfigRefusal('the registered channel lobby is unsafe or missing');
     const lobbySeen = channelDirectory(lobby);
     const claimMatches = () => {
