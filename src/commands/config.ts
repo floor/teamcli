@@ -46,6 +46,10 @@ export const USAGE = `Usage: team config keys [<level>] [--json]
        team config unset <path> --general <grant.json> --key <client.key> [--json]
        team config edit
        team config set seats.<seat>.<key> <value> --machine <node> --team <team> [--dry-run] [--json]
+       team config set <entity-folder-key> <absolute-path> --machine <node> [--dry-run] [--json]
+       team config set <assignment> [<more-assignments>] --machine <node> --team <team> [--dry-run] [--json]
+
+--machine <node>: set an allowed seat field (with --team) or an entity folder on another machine listed in the entity's alarm-sources.
 
 keys prints the settings registry: each key's levels, allowed values, release default,
 governing policy and how a change applies. <level> is entity, project, team or seat;

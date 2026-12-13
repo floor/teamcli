@@ -62,7 +62,7 @@ export const USAGE = `Usage: team remote-main allow --entity <entity> --seat <ad
        team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]
        team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]
        team remote-main daemon-refresh --entity <entity> --as <address> --from-machine <name> [--dry-run] [--json]
-       team remote-main policy-set --entity <entity> --as <address> --from-machine <name> --team <team> --name cycle --value <build|milestone> [--level entity|project|team] [--until <iso>] [--dry-run] [--json]
+       team remote-main policy-set --entity <entity> --as <address> --from-machine <name> --team <team> --name <cycle|codex-thread-isolation> --value <value> [--level <entity|project|team|seat>] [--seat <seat>] [--until <iso>] [--dry-run] [--json]
        team remote-main project-join --entity <entity> --as <address> --from-machine <name> --team <team> --project <project> [--dry-run] [--json]
        team remote-main seat-restart --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
        team remote-main seat-swap --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --preset <preset> [--vendor <v>] [--model <m>] [--version <v>] [--effort <e>] [--plain-launch] [--dry-run] [--json]

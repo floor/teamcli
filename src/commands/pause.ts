@@ -35,6 +35,9 @@ import { emptySession, pauseText, stopText, updateState, type PauseRecord } from
 // The caller rule is narrower than `hold`'s: the owner, or the team's own orchestrator.
 
 export const USAGE = `Usage: team pause [<name>] [--seat <seat>] [--team <team>] [--reason <text>] [--all] [--json]
+       team pause --machine <node> --team <team> [--seat <seat>] [--reason <text>] [--json]
+
+--machine <node>: pause --team, or its named seat, on another machine listed in the entity's alarm-sources.
 
 Stops a seat or a whole team taking new work: team next claims nothing and the watch types no
 work nudge to it until team resume. <name> is a seat the current folder's team declares, or a

@@ -47,6 +47,10 @@ export const USAGE = `Usage: team mcp status [--json]
        team mcp doctor [--json]
        team mcp setup <seat> [--off] [--dry-run] [--json]
        team mcp serve --seat <seat> [--session <session>] [--file <path>] [--epoch <run_id>]
+       team mcp setup <seat>@<team> --machine <node> [--dry-run] [--json]
+
+--machine <node>: set up the addressed seat's team-inbox channel on another machine listed in the entity's alarm-sources.
+
 status and doctor report the MCP bridge's state and diagnose what is missing.
 \`status\` prints one table per leg and the state they add up to; \`doctor\`
 turns the same surface into findings, each missing one with a one-line fix.

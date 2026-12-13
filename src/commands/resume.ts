@@ -34,6 +34,9 @@ import { pauseText, stopText, updateState, type PauseRecord } from '../state.ts'
 // because resuming is the same lever in the other direction.
 
 export const USAGE = `Usage: team resume [<name>] [--seat <seat>] [--team <team>] [--all] [--json]
+       team resume --machine <node> --team <team> [--seat <seat>] [--json]
+
+--machine <node>: resume --team, or its named seat, on another machine listed in the entity's alarm-sources.
 
 Clears the pause of a seat or of a whole team and prints the stop points it recorded; team next
 claims and the watch nudges again. <name> is a seat the current folder's team declares, or a

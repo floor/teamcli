@@ -22,6 +22,9 @@ import { waitOrStop } from '../wait.ts';
 const PLAIN_STYLE = ttyStyle();
 
 export const USAGE = `Usage: team list [--all] [--seats] [--watch] [--json]
+       team list --legacy-trust --machine <node> [--json]
+
+--machine <node>: list the entity's legacy-trust teams on another machine listed in alarm-sources (requires --legacy-trust).
 
 Run from any folder. Lists the herdr sessions on this machine, the running ones unless --all is given, and changes nothing.
 

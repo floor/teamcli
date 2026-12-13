@@ -26,6 +26,8 @@ import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun }
 export const USAGE = `Usage: team projects [--json]
        team projects join --machine <node> --team <team> --project <project> [--dry-run] [--json]
 
+--machine <node>: join --team to --project on another machine listed in the entity's alarm-sources.
+
 Run from any folder. Lists the projects this machine's registry holds: each project's id, name,
 entity, lead and teams. The lead is the seat whose role holds the leads capability. Reads the
 registry and changes nothing.
