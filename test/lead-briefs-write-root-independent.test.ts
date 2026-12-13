@@ -450,6 +450,17 @@ function cased(name: string): string {
   return flipped + name.slice(1);
 }
 
+function volumeFoldsCase(dir: string): boolean {
+  const probe = join(dir, 'CaseFoldProbe');
+  writeFileSync(probe, 'probe');
+  try {
+    return existsSync(join(dir, 'casefoldprobe'));
+  } finally {
+    rmSync(probe, { force: true });
+  }
+}
+
+
 const leadCaller: Caller = { kind: 'seat', name: 'lead', session: 'proj-sess', pane: 'pane-1' };
 const otherCaller: Caller = { kind: 'seat', name: 'other-lead', session: 'side-sess', pane: 'pane-3' };
 const ownerCaller: Caller = { kind: 'owner' };
@@ -563,7 +574,21 @@ describe('lead briefs write root stays inside the worktrees folder', () => {
     const casedRoot = join(dirname(f.worktrees), cased(basename(f.worktrees)));
     expectRefused(f, casedRoot, [casedRoot, f.worktrees]);
     const casedGit = join(f.worktrees, 'proj', 'repo', '.GIT');
-    expectRefused(f, casedGit, [casedGit, f.gitDir]);
+    const repoDir = join(f.worktrees, 'proj', 'repo');
+    if (volumeFoldsCase(repoDir)) {
+      expect(realpathSync(casedGit)).toBe(realpathSync(f.gitDir));
+      expectRefused(f, casedGit, [casedGit, f.gitDir]);
+    } else {
+      expect(existsSync(casedGit)).toBe(false);
+      const lead = viewFor(f, teamOf(casedGit), 'lead');
+      expect(lead.res.kind, JSON.stringify(lead.res)).toBe('missing');
+      if (lead.res.kind === 'missing') {
+        expect(lead.res.path).toBe(casedGit);
+        expect(lead.res.path.startsWith(realpathSync(f.worktrees) + sep)).toBe(true);
+        expect(lead.res.path).not.toBe(realpathSync(f.gitDir));
+      }
+      assertNotGranted(lead, [casedGit, f.gitDir, f.worktrees, f.outsideDir]);
+    }
     const casedOutside = join(dirname(f.outsideDir), cased(basename(f.outsideDir)));
     expectRefused(f, casedOutside, [casedOutside, f.outsideDir]);
     const casedBriefs = join(casedRoot, 'proj', cased(basename(f.briefsDir)));
