@@ -728,7 +728,9 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
       : `${spec}: "${address.team}" names more than one team of entity ${entity} here; nothing was sent`);
   }
   const team = mine[0]!;
-  if (forOrigin !== null && !teamInProject(team, forOrigin.team)) {
+  // SEND reaches declared seats across the admitted entity, as the ordinary receiver checks
+  // again. Reply and lifecycle operations retain their existing project boundaries.
+  if (verb !== 'send' && forOrigin !== null && !teamInProject(team, forOrigin.team)) {
     return refused(io, json, `${spec}: team ${team.project} is not in project ${forOrigin.team}; nothing was sent`);
   }
   return runRemoteSend(rawIo, sources, home, { entity, claim: admitted.claim, ...(forOrigin === null ? {} : { origin: forOrigin }), recheck: () => admitRemoteMain(rawIo, home, ask, store, now()) }, team.root,

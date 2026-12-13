@@ -1,12 +1,12 @@
 // A project's grand orchestrator on the source machine reaches any seat of any team of its own
-// project on another machine of the entity over the entity's admitted ssh route, and replies
+// entity on another machine of the entity over the entity's admitted ssh route, and replies
 // come back to that grand orchestrator (not only to the entity main).
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { Caller, CallerSources, Process } from '../src/caller.ts';
 import { approveOwnerAction } from '../src/client/owner-action.ts';
 import { defaultMachineName } from '../src/client/owner-pin.ts';
@@ -113,7 +113,7 @@ async function setupTwoMachines() {
   const store: FakeStore = seatOwner(serverHome);
   // Server has two teams in project `widgets`, and one team in a different project `otherproj`.
   const optRoot = makeTeam(serverDir, serverHome, 'widgets-opt', ['lead', 'worker'], { projectId: 'widgets' });
-  const otherRoot = makeTeam(serverDir, serverHome, 'other-team', ['lead'], { projectId: 'otherproj' });
+  const otherRoot = makeTeam(serverDir, serverHome, 'other-team', ['other-lead', 'other-worker'], { projectId: 'otherproj' });
 
   // Owner signs remote-main allow for entity main `chief@acme` once — no per-project card.
   const words = ['allow', '--entity', 'acme', '--seat', 'chief@acme', '--from-machine', MAC];
@@ -187,7 +187,7 @@ async function setupTwoMachines() {
 }
 
 describe('project grand orchestrator cross-machine route (Design A)', () => {
-  test('grand orchestrator send is routed with --for; server delivers to project team and refuses non-project team; reply returns to grand orchestrator', async () => {
+  test('grand orchestrator send is routed with --for; server delivers across projects within the entity; reply returns to grand orchestrator', async () => {
     const w = await setupTwoMachines();
 
     // 1. Mac side: grand orchestrator `grand@widgets` sends to `worker@widgets-opt` -> routed over ssh with --for grand@widgets
@@ -222,11 +222,18 @@ describe('project grand orchestrator cross-machine route (Design A)', () => {
     const msgId = files[0]!;
     expect(delivered.ok && delivered.record?.payload.body).toContain('grand@widgets');
 
-    // 3. Server side: same --for grand@widgets targeting a team NOT in project `widgets` -> refused!
-    const badArgs = captured[0]!.args.map((a) => (a === 'worker@widgets-opt' ? 'lead@other-team' : a));
-    const srvBad = await w.runServer(badArgs, 'sneaky');
-    expect(srvBad.code).toBe(1);
-    expect(srvBad.stderr).toContain('not in project widgets');
+    // 3. The same origin reaches another project in the same entity, preserving attribution.
+    const badArgs = captured[0]!.args.map((a) => (a === 'worker@widgets-opt' ? 'other-worker@other-team' : a));
+    const admitted = await w.runServer([...badArgs, '--dry-run'], 'same entity');
+    expect(admitted.code, admitted.stderr).toBe(0);
+    const crossProject = await w.runServer(badArgs, 'same entity');
+    // The fake host has no live recipient route; admission must still stage the real inbox copy.
+    expect(crossProject.stderr + crossProject.stdout).toContain("kept in other-worker's inbox");
+    const otherDrop = seatDropDir(w.otherRoot, 'other-team', 'other-worker');
+    const otherFiles = readdirSync(otherDrop).filter((f) => !f.includes('.'));
+    expect(otherFiles).toHaveLength(1);
+    const other = readRecord(join(otherDrop, otherFiles[0]!), otherFiles[0]!);
+    expect(other.ok && other.record?.payload.body).toContain('grand@widgets');
 
     // 4. Server seat replies -> queued in outbox addressed to grand@widgets (NOT chief@acme)
     const workerIo = testIo(w.optRoot, { kind: 'seat', name: 'worker', pane: 'pane-worker', session: 'widgets-opt' });
@@ -295,4 +302,43 @@ describe('project grand orchestrator cross-machine route (Design A)', () => {
     expect(captured[0]!.args).not.toContain('--for');
     expect(captured[0]!.args).toContain('chief@acme');
   });
+});
+
+
+test('an authenticated origin cannot send to another entity', async () => {
+  const w = await setupTwoMachines();
+  const alien = makeTeam(dirname(w.optRoot), w.serverHome, 'alien-team', ['alien'], { entity: 'other', projectId: 'widgets' });
+  const result = await w.runServer(['send', 'alien@alien-team', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--for', 'grand@widgets', '--stdin'], 'refuse me');
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain('no team "alien-team" of entity acme');
+  expect(existsSync(seatDropDir(alien, 'alien-team', 'alien'))).toBe(false);
+});
+test.each(['team-up', 'team-down'])('the %s lifecycle project gate is unchanged', async (verb) => {
+  const w = await setupTwoMachines();
+  const result = await w.runServer([verb, '--team', 'other-team', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--for', 'grand@widgets'], '');
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain('not in project widgets');
+});
+test.each(['entity', 'team', 'tampered team'] as const)('an explicit %s source crossing-policy closure refuses before SSH', async (scope) => {
+  const level = scope === 'entity' ? 'entity' : 'team';
+  const w = await setupTwoMachines();
+  const target = level === 'entity' ? 'acme' : teamIdOf(w.grandRoot);
+  const wrote = writePolicySet(w.macHome, { level, target, ...(level === 'team' ? { teamRoot: w.grandRoot } : {}), name: 'seats-cross-teams', value: 'off' }, { now: NOW });
+  expect(wrote.ok).toBe(true);
+  if (scope === 'tampered team') {
+    const path = join(w.grandRoot, '.agents/team.yaml');
+    const before = readFileSync(path, 'utf8');
+    const after = before.replace(/signature: [^\n]+/, 'signature: invalid');
+    expect(after).not.toBe(before);
+    writeFileSync(path, after);
+  }
+  let calls = 0;
+  const host = fake({ root: w.grandRoot, dir: join(w.grandRoot, '.agents'), sockets: join(w.macHome, 'sockets'), home: w.macHome, cleanup: () => {} }, {
+    now: () => NOW, leadSigner: null,
+    remoteRun: () => { calls++; return { ok: true, code: 0, stdout: 'sent\n', stderr: '' }; },
+  });
+  const io = testIo(w.grandRoot, { kind: 'seat', name: 'grand', pane: 'pane-grand', session: 'widgets' });
+  expect(await runSend(['other-worker@other-team', 'refuse me'], io, host)).toBe(1);
+  expect(calls).toBe(0);
+  expect(io.err).toContain('seats-cross-teams');
 });

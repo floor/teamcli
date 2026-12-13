@@ -189,6 +189,13 @@ export function placedProjectGrandOrchestrator(home: string, io: Pick<Io, 'cwd' 
 
 export type RemoteRoute = { node: string; target: string; main: PlacedMain };
 
+/** A registry name reserves the local route only while its team is running here. Registry
+ * read failures propagate: an unreadable local registry never licenses a remote fallback. */
+export function hasRunningLocalTeam(home: string, scope: string, now: Date): boolean {
+  return findTeams(home, scope).some((team) => team.lifecycle === 'running')
+    || findTeamsByPreviousName(home, scope, now).some(({ team }) => team.lifecycle === 'running');
+}
+
 /**
  * The machine a `<seat>@<team>` spec of the placed entity main orchestrator goes to: a team this
  * machine does not register, on one of the entity's machines. Null when the send is not this
@@ -200,7 +207,7 @@ export function remoteRouteOf(home: string, io: Pick<Io, 'cwd' | 'env' | 'stdinI
   const parsed = parseSpec(spec);
   if ('error' in parsed || parsed.kind !== 'at') return null;
   try {
-    if (findTeams(home, parsed.scope).length > 0 || findTeamsByPreviousName(home, parsed.scope, now).length > 0) return null;
+    if (hasRunningLocalTeam(home, parsed.scope, now)) return null;
   } catch {
     return null;
   }

@@ -711,7 +711,7 @@ const SAME_ENTITY_ACROSS_TEAMS: SettingSpec = {
   looseningLevels: ['project'],
 };
 
-function sameEntityAcrossTeams(declared: Partial<Record<SettingLevel, boolean | undefined>>): boolean {
+export function sameEntityAcrossTeams(declared: Partial<Record<SettingLevel, boolean | undefined>>): boolean {
   return resolveSetting(SAME_ENTITY_ACROSS_TEAMS, declarationsOf(declared)).value;
 }
 

@@ -15,7 +15,7 @@ export function crossTeamsFor(
   home: string,
   team: TeamFile,
   fileTeamId: string,
-  asker: Agent,
+  asker: Pick<Agent, 'id'> & { reach: Pick<Agent['reach'], 'team' | 'seat'> },
   now: Date,
 ): { ok: true; declared: CrossTeamsChain } | { ok: false; why: string } {
   const record = getTeam(home, asker.reach.team);
