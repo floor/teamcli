@@ -126,9 +126,6 @@ export function effectiveTeamWorktreePaths(input: {
     }
     for (const seatState of Object.values(state.seats ?? {})) {
       addWorktree(recordedStartFolder(seatState));
-      if (typeof seatState.worktree === 'string') {
-        addWorktree(resolveSeatWorktreePath(input.root, seatState.worktree));
-      }
     }
     for (const wt of Object.values(state.worktrees ?? {})) {
       if (typeof wt.path === 'string') {
