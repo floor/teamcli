@@ -18,7 +18,7 @@ import { currentBriefClaim } from '../launch/general-brief.ts';
 import { isBriefEpoch } from '../launch/brief-id.ts';
 import { verifyLobby } from '../lobby/gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
-import { getTeam, registeredRootOf, teamIdOf } from '../registry/teams.ts';
+import { getTeam, teamIdOf } from '../registry/teams.ts';
 import type { LaunchedIdentity } from '../launch/identity.ts';
 import { readState, updateState } from '../state.ts';
 import { readAgentsComplete } from '../registry/agents.ts';
@@ -998,10 +998,12 @@ export function prepareChannelConfig(
   try {
     if (input.home === undefined || !isBriefEpoch(input.epoch) || !SEAT_NAME.test(input.seat)) throw new ConfigRefusal('channel launch requires its home and explicit claimed epoch');
     const home = input.home; const epoch = input.epoch;
-    const found = registeredRootOf(home, input.seat, input.session);
-    if (!found.ok || realpathSync(found.root) !== realpathSync(input.root)) throw new ConfigRefusal('the channel seat has no unique registered team root');
-    const record = getTeam(home, teamIdOf(found.root));
-    const loaded = readTeamConfig(found.root, { home });
+    // The admitted launch already names its root. A file-backed add has no roster line until
+    // its first launch, and another team's same seat/session must not select or shadow it.
+    const root = realpathSync(input.root);
+    const record = getTeam(home, teamIdOf(root));
+    if (record === null || realpathSync(record.root) !== root) throw new ConfigRefusal('the channel seat has no unique registered team root');
+    const loaded = readTeamConfig(root, { home });
     if (!loaded.ok || loaded.team.session !== input.session || record === null) throw new ConfigRefusal('the registered channel team cannot be read for this session');
     const declared = loaded.team.seats.find((seat) => seat.name === input.seat);
     if (declared === undefined || declared.stopped || declared.human || !claudeChannelSeat(declared)) throw new ConfigRefusal('the registered seat does not declare a Claude channel launch');
@@ -1018,7 +1020,7 @@ export function prepareChannelConfig(
     const previousSession = input.session === teamName && prior !== input.session
       && (prior === legacyDefaultSession(teamName, entity, inProject) || (entity !== null && prior === `${entity}-${teamName}`))
       ? prior : undefined;
-    const scope = { ...input, epoch, ...(previousSession === undefined ? {} : { previousSession }) };
+    const scope = { ...input, root, epoch, ...(previousSession === undefined ? {} : { previousSession }) };
     if (input.bootstrapProject && !liteProject && (!project || record.bootstrap === undefined || record.bootstrap.complete === true
       || loaded.team.orchestrator !== declared.name || isLegacyTrust(loaded.team.trust))) {
       throw new ConfigRefusal('the project channel is outside the current team bootstrap');

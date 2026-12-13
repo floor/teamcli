@@ -242,6 +242,10 @@ beforeEach(() => {
   base = realpathSync(mkdtempSync(join(tmpdir(), 'team-add-like-')));
   home = join(base, 'home');
   mkdirSync(home, { recursive: true });
+  // Channel preparation checks the registered lobby even when the new pane starts in a
+  // worktree. Give this synthetic account the trusted private lobby its file declares.
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
+  mkdirSync(join(home, '.config', 'team', 'lobby'), { mode: 0o700 });
   project = join(home, 'acme');
   mkdirSync(join(project, '.agents'), { recursive: true });
   const remote = join(base, 'remote.git');
@@ -527,6 +531,13 @@ describe('the lead adds a declared seat within owner policy', () => {
     placeLead();
     const io = testIo(project, lead);
     const made = world();
+    // This scene checks permissions/account inheritance, not start-folder creation. Its fake
+    // workspace host must supply the real folder that channel preparation reads before launch.
+    const preview = testIo(project, lead);
+    expect(await runAdd(['builder-3', '--like', 'lead', '--dry-run'], preview, sources(made))).toBe(0);
+    const start = /workspace create --cwd (.+) --label builder-3/.exec(preview.out)?.[1];
+    expect(start).toBeDefined();
+    mkdirSync(start!, { recursive: true, mode: 0o700 });
     expect(await runAdd(['builder-3', '--like', 'lead'], io, sources(made)), io.out + io.err).toBe(0);
     const saved = loadTeamFile(project, { home });
     const added = saved.ok ? saved.team.seats.find((seat) => seat.name === 'builder-3') : undefined;
