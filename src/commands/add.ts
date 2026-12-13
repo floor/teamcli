@@ -14,7 +14,7 @@ import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
 import { homedir } from 'node:os';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { auditClientRefusal, authorizeClientRun, clientFormProblem, clientRosterText, verifyClientForm, type ClientRun } from '../client/client-form.ts';
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
 import { editedRecordText, withValue } from '../config/team-record.ts';
@@ -247,7 +247,7 @@ type Running = { name: string; vendor: string; temporary: boolean };
 type Until = { kind: 'result'; path: string } | { kind: 'merged'; branch: string };
 /** What a builder hands the run: the seat to start and the file its entry is written into.
  *  `copiedFrom` names the source of a declared copy; `temporary` the end a temporary seat runs to. */
-type PresetWorktree = { task: string; path: string; branch: string; base: string };
+type PresetWorktree = { task: string; path: string; relPath: string; branch: string; base: string };
 type Built = { name: string; seat: Seat; edited: string; temporary?: SeatState['temporary']; copiedFrom?: string; presetWorktree?: PresetWorktree };
 type BuildRefusal = { error: string; id: string; repair?: string; problems?: Problem[] };
 
@@ -1342,7 +1342,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     }
     updateState(dir, (state) => {
       const sess = state.sessions[session] ??= emptySession();
-      sess.worktrees[wt.task] = { path: wt.path, branch: wt.branch, seat: built.name, own_commits: false, setup: 'ok' };
+      sess.worktrees[wt.task] = { path: wt.relPath, branch: wt.branch, seat: built.name, own_commits: false, setup: 'ok' };
     });
     recorded = readState(dir).sessions[session] ?? emptySession();
     preparedPresetWorktree = wt;
@@ -2210,11 +2210,45 @@ function copyTemplate(team: TeamFile, source: Seat): Seat | BuildRefusal {
  * copy starts now and has no nickname. A source that is a human's pane is refused:
  * nothing is launched over it.
  */
+/** Re-bases an absolute cwd to a project-relative path from `root`, never returning `/` or `~`. */
+function toRelativeCwd(raw: string, root: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === '' || trimmed === '.' || trimmed.startsWith('~')) return '.';
+  if (isAbsolute(trimmed)) {
+    const rel = relative(resolve(root), trimmed);
+    return rel === '' ? '.' : rel;
+  }
+  return trimmed;
+}
+
+/**
+ * Re-bases a donor seat's cwd onto the target team as a project-relative path, or drops it
+ * (`undefined`) when it points into the donor's checkout or outside the target team's checkout.
+ */
+function rebaseCopiedCwd(donorCwd: string | undefined, donorRoot: string, targetRoot: string): string | undefined {
+  if (donorCwd === undefined) return undefined;
+  const trimmed = donorCwd.trim();
+  if (trimmed === '' || trimmed === '.' || trimmed.startsWith('~')) return undefined;
+  const resolvedDonorRoot = resolve(donorRoot);
+  const resolvedTargetRoot = resolve(targetRoot);
+  const resolvedCwd = isAbsolute(trimmed) ? resolve(trimmed) : resolve(resolvedDonorRoot, trimmed);
+  const relFromDonor = relative(resolvedDonorRoot, resolvedCwd);
+  if (relFromDonor === '' || (!relFromDonor.startsWith(`..${sep}`) && relFromDonor !== '..' && !isAbsolute(relFromDonor))) {
+    return undefined;
+  }
+  const relFromTarget = relative(resolvedTargetRoot, resolvedCwd);
+  if (relFromTarget === '') return '.';
+  if (!relFromTarget.startsWith(`..${sep}`) && relFromTarget !== '..' && !isAbsolute(relFromTarget)) {
+    return relFromTarget;
+  }
+  return undefined;
+}
+
 function resolveCrossTeamLike(
   like: string,
   team: TeamFile,
   home: string,
-): { template: Seat; donorTeam: TeamFile } | BuildRefusal {
+): { template: Seat; donorTeam: TeamFile; donorRoot: string } | BuildRefusal {
   const at = like.indexOf('@');
   if (at <= 0 || at === like.length - 1 || like.indexOf('@', at + 1) !== -1) {
     return { id: 'add.no-like', error: `--like must be <seat> or <seat>@<team>, not ${JSON.stringify(like)}` };
@@ -2260,7 +2294,7 @@ function resolveCrossTeamLike(
   if (namedResumeTarget(template.cli, template.launch) !== null) {
     return { id: 'add.no-like', error: `${like}: the source launch pins a conversation; use a fresh launch line` };
   }
-  return { template, donorTeam: donorLoaded.team };
+  return { template, donorTeam: donorLoaded.team, donorRoot: donorLoaded.root };
 }
 
 function copiedSeat(
@@ -2272,13 +2306,15 @@ function copiedSeat(
   if (like.includes('@')) {
     const resolved = resolveCrossTeamLike(like, team, home);
     if ('error' in resolved) return resolved;
-    const { template } = resolved;
+    const { template, donorRoot } = resolved;
     const role = explicitRole !== undefined && explicitRole.trim() !== ''
       ? explicitRole.trim()
       : template.role && template.role !== 'orchestrator' && template.role !== 'coordinator' && template.role !== 'operator'
         ? template.role
         : defaultRoleForName(name);
     const launch = template.cli === 'claude-code' ? withoutChannel(template.launch) : template.launch;
+    const targetRoot = resolve(root ?? '.');
+    const rebasedCwd = rebaseCopiedCwd(template.cwd, donorRoot, targetRoot);
     const dummySeat = {
       name,
       role,
@@ -2287,11 +2323,14 @@ function copiedSeat(
       model: template.model,
       version: template.version,
       display: template.display,
-      cwd: '.',
+      cwd: rebasedCwd ?? '.',
       launch,
     } as Seat;
-    const folder = planPresetSeatFolder(team, name, role, template.cli, root ?? '.', home, dummySeat);
+    const folder = rebasedCwd !== undefined && template.cli !== 'grok' && template.cli !== 'cursor'
+      ? { cwd: rebasedCwd }
+      : planPresetSeatFolder(team, name, role, template.cli, targetRoot, home, dummySeat);
     if ('why' in folder) return { id: 'add.no-like', error: folder.why };
+    const safeCwd = toRelativeCwd(folder.cwd, targetRoot);
     const edited = appendSeatStanza(current, {
       name,
       role,
@@ -2301,7 +2340,7 @@ function copiedSeat(
       version: template.version,
       display: template.display,
       launch,
-      cwd: folder.cwd,
+      cwd: safeCwd,
       ...(template.launcher ? { launcher: template.launcher } : {}),
       ...(template.effort ? { effort: template.effort } : {}),
       ...(template.access ? { access: template.access } : {}),
@@ -2313,7 +2352,7 @@ function copiedSeat(
     return {
       name,
       seat: copied ? { ...copied, nickname: undefined, stopped: false }
-        : { ...dummySeat, nickname: undefined, cwd: folder.cwd, cwdDefaulted: undefined, cwdOutside: undefined, stopped: false },
+        : { ...dummySeat, nickname: undefined, cwd: safeCwd, cwdDefaulted: undefined, cwdOutside: undefined, stopped: false },
       edited,
       copiedFrom: like,
       temporary: undefined,
@@ -2428,13 +2467,13 @@ function appendSeatStanza(
 function planPresetSeatFolder(
   team: TeamFile, name: string, role: string, cli: string, root: string, home: string, dummySeat: Seat,
 ): { cwd: string; worktree?: PresetWorktree } | { why: string } {
+  const resolvedRoot = resolve(root);
   if (role !== 'orchestrator' && name !== team.orchestrator) {
     const folders = entityFolders(home, team.entity);
     let wtBase: string | null = folders.ok ? folders.worktrees : null;
     if (wtBase === null && team.entity !== null) {
       const roots = declaredRoots(home).get(team.entity) ?? [];
       const homeResolved = resolve(home);
-      const resolvedRoot = resolve(root);
       let best: string | null = null;
       for (const raw of roots) {
         if (!raw.startsWith('/') && !raw.startsWith('~/')) continue;
@@ -2448,11 +2487,11 @@ function planPresetSeatFolder(
       if (best !== null) wtBase = join(best, 'worktrees');
     }
     if (wtBase !== null) {
-      const wtPath = join(wtBase, team.project, name);
-      const relCwd = relative(root, wtPath);
+      const wtPath = resolve(wtBase, team.project, name);
+      const relCwd = relative(resolvedRoot, wtPath) || '.';
       return {
         cwd: relCwd,
-        worktree: { task: `seat-${name}`, path: wtPath, branch: `seat/${team.project}/${name}`, base: team.workspace.base ?? 'HEAD' },
+        worktree: { task: `seat-${name}`, path: wtPath, relPath: relCwd, branch: `seat/${team.project}/${name}`, base: team.workspace.base ?? 'HEAD' },
       };
     }
     if ((cli === 'grok' || cli === 'cursor') && !team.workspace.path) {
@@ -2463,9 +2502,9 @@ function planPresetSeatFolder(
       };
     }
   }
-  const folder = presetFolder({ team, seat: dummySeat, cli, root, dir: join(root, '.agents'), home });
+  const folder = presetFolder({ team, seat: dummySeat, cli, root: resolvedRoot, dir: join(resolvedRoot, '.agents'), home });
   if ('why' in folder) return folder;
-  return { cwd: folder.cwd };
+  return { cwd: toRelativeCwd(folder.cwd, resolvedRoot) };
 }
 
 function vendorForProfileModel(cli: string, model: string, resolvedVendor: string | undefined, profileVendors: readonly { name: string }[]): string {
@@ -2787,7 +2826,7 @@ function temporarySeat(
     edited: current,
     // A temporary seat is not declared and starts without this team's channel.
     seat: {
-      ...like, name, role: tempRole, label: name, nickname: undefined, cwd: worktree?.path ?? '.', cwdDefaulted: undefined, cwdOutside: undefined, stopped: false,
+      ...like, name, role: tempRole, label: name, nickname: undefined, cwd: worktree ? toRelativeCwd(worktree.path, root) : '.', cwdDefaulted: undefined, cwdOutside: undefined, stopped: false,
       channelOff: true,
       launch: like.cli === 'claude-code' ? withoutChannel(like.launch) : like.launch,
     },

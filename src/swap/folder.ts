@@ -4,7 +4,7 @@ import { SEAT_FOLDER_DEFAULT, seatFolderOf } from '../file/sections/seat_folder.
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdirSync, rmdirSync } from '../host/guarded-fs.ts';
-import { dirname, resolve } from 'node:path';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { syncChildTimeout } from '../child.ts';
 import { insideTrust } from '../file/paths.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
@@ -18,14 +18,19 @@ export type SwapFolder = { cwd: string; mode: Seat['mode']; create?: { task: str
 export type FolderInput = { team: TeamFile; seat: Seat; cli: string; root: string; dir: string; home: string };
 export type PresetAllocation = { task: string; record: WorktreeState; head: string; parents: string[] };
 
+function relativeCwd(raw: string, root: string): string {
+  if (!isAbsolute(raw)) return raw;
+  return relative(resolve(root), raw) || '.';
+}
+
 export function presetFolder(input: FolderInput): SwapFolder | { why: string } {
   const { team, seat, cli, root, dir, home } = input;
-  if (cli !== 'grok' && cli !== 'cursor') return { cwd: seat.cwd, mode: seat.mode };
+  if (cli !== 'grok' && cli !== 'cursor') return { cwd: relativeCwd(seat.cwd, root), mode: seat.mode };
   const state = readState(dir);
   const recorded = state.sessions[team.session];
   const held = worktreeOf(recorded, seat.name);
   const tree = held?.seat === seat.name && held.branch !== '' ? held : undefined;
-  const cwd = tree?.path ?? seat.cwd;
+  const cwd = relativeCwd(tree?.path ?? seat.cwd, root);
   const lobby = lobbyOf(home, root, team);
   const problem = ownStartFolderProblem({ cli, seat: seat.name, cwd, root, home,
     lobby, peers: placedStartFolders(team.seats, recorded) });
@@ -34,8 +39,11 @@ export function presetFolder(input: FolderInput): SwapFolder | { why: string } {
     || (isLite({ home, root, team }) && liteSameRepoWorktreeUnderHome(cwd, root, home, lobby));
   if (problem === null && trusted &&
       (tree !== undefined || protectedLanding(root, cwd, team.workspace.protected) === null)) {
-    // A recorded git worktree is worktree mode; a seat's own plain folder keeps the seat's mode.
-    return { cwd, mode: tree !== undefined ? 'worktree' : seat.mode };
+    // A recorded git worktree uses worktree mode only when the team declares workspace.base and
+    // workspace.path; a shared team with entity-level worktrees keeps its seat mode so swaps pass
+    // validation without requiring workspace.base/path.
+    const canWorktreeMode = tree !== undefined && team.workspace.path !== null && team.workspace.base !== null;
+    return { cwd, mode: canWorktreeMode ? 'worktree' : seat.mode };
   }
   // Never remove or steal another seat's slot. A missing folder is not silently reused either.
   const task = `swap-${seat.name}`;
@@ -63,8 +71,9 @@ export function presetFolder(input: FolderInput): SwapFolder | { why: string } {
   if (Object.values(state.sessions).some(s => s.worktrees[task] !== undefined)) return { why: 'the swap worktree task is already recorded' };
   const count = Object.values(state.sessions).reduce((n, s) => n + Object.keys(s.worktrees).length, 0);
   if (count >= team.workspace.limit) return { why: `the worktree limit is ${team.workspace.limit}; no free slot` };
-  return { cwd: path, mode: 'worktree', create: { task, base: team.workspace.base ?? 'HEAD',
-    record: { path, branch, seat: seat.name, own_commits: false, setup: 'ok' } } };
+  const relPath = relativeCwd(path, root);
+  return { cwd: relPath, mode: 'worktree', create: { task, base: team.workspace.base ?? 'HEAD',
+    record: { path: relPath, branch, seat: seat.name, own_commits: false, setup: 'ok' } } };
 }
 
 export function createPresetFolder(input: FolderInput, plan: SwapFolder): PresetAllocation | undefined {
