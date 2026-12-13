@@ -384,6 +384,7 @@ export function seatRegistryRows(
           root: traceSources.root,
           session: traceSources.session,
           seat: row.name,
+          team,
           ...(declared !== undefined ? { declared } : {}),
           ...(recorded !== undefined ? { state: recorded } : {}),
           ...(traceSources.home !== undefined ? { home: traceSources.home } : {}),
