@@ -226,7 +226,7 @@ describe('team.yaml briefs key validation and config authority', () => {
     expect(coordBadCode).not.toBe(0);
 
     // 4. Owner -> succeeds for unset / set.
-    const ownerCaller: Caller = { kind: 'owner', via: 'terminal' };
+    const ownerCaller: Caller = { kind: 'owner' };
     const ownerRun = makeIo(f.projRoot, ownerCaller);
     const ownerCode = await runConfig(
       ['set', 'briefs', '{worktrees}/proj/briefs'],
