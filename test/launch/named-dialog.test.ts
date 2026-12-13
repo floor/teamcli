@@ -17,8 +17,8 @@ const SIGNED_OUT = readFileSync(join(FIX, '2.1.331', 'not-logged-in.txt'), 'utf8
 const NOTICE = '                                                                                           Not logged in · run /login';
 
 describe('the Bypass Permissions warning', () => {
-  test('reads as a question, and is named with the owner\'s exact step', () => {
-    expect(readScreen('claude-code', BYPASS).kind).toBe('question');
+  test('reads as a confirmation, and is named with the owner\'s exact step', () => {
+    expect(readScreen('claude-code', BYPASS).kind).toBe('confirmation');
     const named = namedLaunchDialog('claude-code', BYPASS);
     expect(named?.name).toBe("Claude Code's Bypass Permissions warning");
     expect(named?.step).toContain('`claude --dangerously-skip-permissions`');

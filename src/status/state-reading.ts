@@ -5,7 +5,7 @@
 import { limitStateOf, type LimitContext, type LimitState } from '../quota/limit-reset.ts';
 import { herdrUnreliable } from '../profiles/index.ts';
 import { ownBoxText } from '../watch/own-box.ts';
-import { boxUnderError, readScreen, screenWord, type Screen, type ScreenOptions } from '../watch/screen.ts';
+import { boxUnderError, hasBackgroundWork, readScreen, screenWord, type Screen, type ScreenOptions } from '../watch/screen.ts';
 import { reconcileStatusWithScreen } from '../watch/status-events.ts';
 import { UNREAD_TEXT, type ConditionReason, type SeatCondition } from './seat-condition.ts';
 import { plainLine } from '../launch/plain.ts';
@@ -185,6 +185,12 @@ export function readSeatState(input: {
   if (reason !== null) {
     const wall = screen.kind === 'rate limit' && screen.reset !== null ? input.limits?.seenAt?.(screen.reset.value) ?? null : null;
     return { state: `blocked: ${reason.text}`, screen, ownBox: null, reason: reason.code, ...(wall === null ? {} : { since: new Date(wall).toISOString() }), ...odd };
+  }
+  // The foreground composer stays idle/unsent for typed wakes. Active background work changes
+  // the status row only; a real dialog or quota hold above has already taken precedence.
+  if ((screen.kind === 'idle' || screen.kind === 'unsent' || (screen.kind === 'working' && screen.background === true))
+    && hasBackgroundWork(input.cli, input.screenText, { agentCounts: false })) {
+    return { state: 'working: background', screen, ownBox: null };
   }
   if (base === 'working') {
     if (input.screenText === undefined || input.screenText.trim() === '') {

@@ -345,12 +345,10 @@ describe('claude-code reads the input line\'s styling', () => {
     expect(classifyComposer('claude-code', lines).kind).toBe('unsent');
   });
 
-  test('bash mode reads unknown: its prompt is "!", not the composer\'s', () => {
-    // `!` swaps the prompt glyph, so the composer finds no input line at all. Unknown is
-    // never idle and never typed into; whether "!" belongs in the prompt set stays open.
-    const kind = readScreen('claude-code', styled('bash-mode-ansi.txt')).kind;
-    expect(kind).not.toBe('idle');
-    expect(kind).toBe('unknown');
+  test('bash mode is a draft for status, never an actionable composer', () => {
+    const raw = styled('bash-mode-ansi.txt');
+    expect(readScreen('claude-code', raw).kind).toBe('unsent');
+    expect(classifyComposer('claude-code', raw.split('\n')).kind).toBe('unknown');
   });
 
   test('the styled trust dialog reads trust', () => {
@@ -586,6 +584,9 @@ describe('codex, cursor and antigravity through the screen core', () => {
         // row as unsent text. The box holds only the placeholder. Its own test
         // follows the loop.
         if (name === 'task-idle.txt' || name === 'tasks-idle.txt') continue;
+        // The narrow paste is now a status-only draft; its action-facing composer stays
+        // unknown. The real capture is covered by status-matrix-visual.test.ts.
+        if (cli === 'cursor' && name === 'rules-pasted-narrow.txt') continue;
         // Captured 2026-10-04, and the four screens the antigravity profile's round-2 rules are
         // meant to read differently: main had no rule for the file-creation, file-edit, question
         // or unsent-comments dialogs and read each unknown. Their own test follows the loop.

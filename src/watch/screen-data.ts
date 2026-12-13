@@ -216,6 +216,9 @@ export type DeadConnectionSpec = {
 
 export type ScreenData = {
   chrome: RegExp[];
+  /** Captured drafts whose input mode or folded text cannot be copied safely. Read only after
+   *  every caution stage and a failed composer; never used by composeLines/composerBox. */
+  draft?: Stage;
   /** The CLI's shipped quota patterns, attached by the screen loader. A limit line above a
    *  readable current prompt is history when every window the status row shows has quota
    *  left. Any window with none left, or no readable prompt, leaves the wall. Absent on a

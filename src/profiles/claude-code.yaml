@@ -218,6 +218,17 @@ screen:
   unknown:
     - any: ['Resume this session with:']
   trust:
+    # Repository-wide workspace trust, captured on 2.1.346. The lower-case footer and
+    # expanded Yes row are also named by launch/named-dialog.ts; no answer key is added.
+    - all:
+        - '^\s*This folder is part of the repository at:\s*$'
+        - '^\s*Quick safety check:'
+        - '^\s*❯\s*No, exit\s*$'
+        - '^\s*Yes, I trust this folder and its repository\s*$'
+      footer: 'enter to confirm · esc to cancel'
+      only_after:
+        anchor: '^\s*Yes, I trust this folder and its repository\s*$'
+        patterns: ['^\s*enter to confirm · esc to cancel\s*$']
     - all:
         - match: '(?:Do you trust (?:this|the) folder\?|One you trust\?)'
           ignore_case: true
@@ -282,6 +293,16 @@ screen:
   # choices — and no composer under it. A seat at it is not working and not idle. The same words
   # in a transcript are not the dialog, so every rule needs both choice rows too.
   confirmation:
+    # The owner-only warning named by launch/named-dialog.ts. Classification does not
+    # provide an answer adapter or permission to accept Bypass Permissions mode.
+    - all:
+        - '^\s*WARNING: Claude Code running in Bypass Permissions mode\s*$'
+        - '^\s*❯\s*No, exit\s*$'
+        - '^\s*Yes, I accept\s*$'
+      footer: 'Enter to confirm · Esc to cancel'
+      only_after:
+        anchor: '^\s*Yes, I accept\s*$'
+        patterns: ['^\s*Enter to confirm · Esc to cancel\s*$']
     # Native 2.1.346 project server approval, captured before any input.
     - all:
         - '^\s*New MCP server found in this project: [^\r\n]+$'
@@ -552,6 +573,12 @@ screen:
       at_composer: true
       reason: 'context full: compaction failed, needs a fresh start'
   working:
+    # /tasks is an inspection panel. A task count alone (including scheduled tasks) is not
+    # active work: require a running task row and the panel's own final footer.
+    - all:
+        - '^\s+[1-9][0-9]* background tasks?\s*$'
+        - '^  (?:❯ |  )⏺ .+\s+running(?: · .+)?\s*$'
+      footer: '↑/↓ to navigate · x to stop · enter to view · esc to close'
     - any:
         - '\besc to interrupt\b'
         - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\(\s*\d'
@@ -573,6 +600,13 @@ screen:
       inline: '^\s*Claude has written up a plan and is ready to execute\.'
     confirmation:
       inline: '^\s*Held message from another session\s*$'
+  # 2.1.289/bash-mode-ansi.txt. The shell input is visible but must never receive a wake
+  # command; the ordinary composer still excludes ! and no text can be copied or cleared.
+  draft:
+    - all:
+        - '^!\s*\S.*$'
+        - '^─{8,}$'
+      footer: '! for shell mode'
   composer:
     mode: box-to-rule
     # The prompt sits at the pane's first column, as unsent-typed-ansi.txt draws `❯ Fix the`;

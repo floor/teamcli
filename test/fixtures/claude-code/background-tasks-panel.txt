@@ -1,0 +1,20 @@
+  Background
+  6 background tasks
+
+    Shells
+  ❯ ⏺ cd /tmp/acme/seat-tmp/sample-run…   running
+
+    Background agents
+    ⏺ Review PR #101 hotfix                                running · Opus 5.5
+
+    Scheduled
+    ◯ Twice-daily issue check                              7 8,20 * * *
+    ◯ Daily 18:00Z coverage line                           every day at 7:02 PM
+    ◯ Hourly seat check                                    every hour at :43
+    ◯ Library-drift check                                  13 8,20 * * *
+
+      System tasks                                         1 hidden
+
+      Earlier in this session (21)
+
+  ↑/↓ to navigate · x to stop · enter to view · esc to close

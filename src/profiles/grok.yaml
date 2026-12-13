@@ -298,7 +298,8 @@ screen:
     # The input row under the box's opening rule: `  │ ❯ text` at the pane's second column
     # (idle.txt, unsent.txt). Continuation rows are drawn `  │   text` — the left border stays —
     # and never carry the prompt.
-    prompt: '^ {2}│ ❯'
+    # The 1.0.50 compact frame starts one column left of the ordinary frame.
+    prompt: '^ {1,2}│ ❯'
     # Every box rule carries `──` in its dash run: the opening rule, the closing rule (whose
     # run moves with the footer title), and nothing else among the captured rows. The nearest
     # rule row above the closing rule is then the box's own opening rule, equal-run at any
