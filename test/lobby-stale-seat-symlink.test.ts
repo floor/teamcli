@@ -6,6 +6,7 @@ import { blocksLaunch, doctorFindings, type DoctorSources } from '../src/command
 import type { TeamFile } from '../src/file/types.ts';
 import { verifyLobby } from '../src/lobby/gate.ts';
 import { verifyLaunchLobby } from '../src/lobby/launch-gate.ts';
+import { shippedStartupReads } from '../src/profiles/index.ts';
 
 const created: string[] = [];
 afterEach(() => {
@@ -264,5 +265,87 @@ describe('scoped lobby verification for shared lobbies', () => {
     const own = doctorFindings(team, s.projectA, join(s.projectA, '.agents'), 'sess', sources, [], { kind: 'none' })
       .filter((f) => f.text.includes('symbolic link'));
     expect(own.some((f) => blocksLaunch(f))).toBe(true);
+  });
+
+  test('a root .agents/skills symlink is refused with seatFolders set and stays blocking in doctor, while other team seat folders are still skipped', () => {
+    const s = makeSharedLobbyScene();
+    const extSkill = join(s.base, 'external-skill');
+    mkdirSync(extSkill, { recursive: true });
+    writeFileSync(join(extSkill, 'SKILL.md'), '# external\n');
+
+    // First verify the unrelated team seat folder (s-deepseek) is still skipped when clean.
+    const clean = verifyLobby(s.home, {
+      create: false,
+      lobby: s.lobby,
+      projectRoot: s.projectA,
+      lite: false,
+      reads: shippedStartupReads(),
+      seatFolders: ['orchestrator', 'builder-1'],
+    });
+    expect(clean.ok, clean.ok ? '' : clean.text).toBe(true);
+
+    // Plant a symlink under lobby/.agents/skills/<name> pointing outside.
+    mkdirSync(join(s.lobby, '.agents', 'skills'), { recursive: true, mode: 0o700 });
+    symlinkSync(extSkill, join(s.lobby, '.agents', 'skills', 'fixture-skill'));
+
+    const scoped = verifyLobby(s.home, {
+      create: false,
+      lobby: s.lobby,
+      projectRoot: s.projectA,
+      lite: false,
+      reads: shippedStartupReads(),
+      seatFolders: ['orchestrator', 'builder-1'],
+    });
+    expect(scoped.ok).toBe(false);
+    if (!scoped.ok) expect(scoped.text).toContain('.agents');
+
+    // Doctor must keep this finding blocking (not downgraded to nonBlocking).
+    const team = {
+      format: 1,
+      project: 'proj-a',
+      entity: null,
+      visibility: 'private',
+      session: 'sess',
+      orchestrator: 'orchestrator',
+      operator: 'orchestrator',
+      deliveryOrder: null,
+      senderName: null,
+      tools: {},
+      rules: [],
+      trust: [s.lobby],
+      workspace: { mode: 'worktree', path: null, branch: 'main', base: null, setup: [], remove: 'manual', protected: [], limit: 1 },
+      seats: [{
+        role: 'lead',
+        name: 'orchestrator',
+        cli: 'codex',
+        vendor: 'openai',
+        model: 'm',
+        version: '1',
+        display: 'm 1',
+        launch: 'codex',
+        cwd: '.',
+        label: 'm 1',
+        mode: 'shared',
+        parked: false,
+        stopped: true,
+        count: 1,
+      }],
+    } as unknown as TeamFile;
+    const sources: DoctorSources = {
+      version: () => null,
+      onPath: () => false,
+      loggedIn: () => null,
+      herdrVersion: () => '9.9.9',
+      sessionRunning: () => false,
+      now: () => new Date('2026-12-13T06:00:00Z'),
+      home: s.home,
+      env: { TEAMCLI_LITE: '0' },
+      getuid: () => process.getuid?.() ?? 0,
+    };
+
+    const findings = doctorFindings(team, s.projectA, join(s.projectA, '.agents'), 'sess', sources, [], { kind: 'none' })
+      .filter((f) => f.text.includes('symbolic link') || f.text.includes('.agents'));
+    expect(findings.length).toBeGreaterThan(0);
+    expect(findings.some((f) => blocksLaunch(f))).toBe(true);
   });
 });

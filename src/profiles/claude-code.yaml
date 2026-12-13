@@ -94,7 +94,9 @@ startup_reads:
   - CLAUDE.local.md
   - .claude/CLAUDE.md
   - .claude/rules/
+  - .claude/skills/
   - .claude/settings.json
+  - .mcp.json
 timeouts:
   idle: 90s
   exit: 30s

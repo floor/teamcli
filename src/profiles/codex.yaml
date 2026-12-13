@@ -179,6 +179,7 @@ question_answer:
     to: 'codex-cli 0.167.0'
 startup_reads:
   - AGENTS.md
+  - .agents/skills/
   - .codex/config.toml
 # The team inbox registers on the launch line and writes no file. A run in a scratch
 # CODEX_HOME: `codex mcp list --json` printed `[]`; the same command with
