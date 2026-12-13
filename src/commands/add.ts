@@ -1483,6 +1483,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
           briefEpochs: currentBriefEpochs(dir, session),
           watchLabel: watchLabel(prepared.team.project),
           home: sources.home,
+          ...(sources.launch.secretStore === undefined ? {} : { secretStore: sources.launch.secretStore }),
         });
         out.stdout(plainText(formatPlan(preview)));
       } else {
@@ -1636,6 +1637,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       briefEpochs: currentBriefEpochs(dir, session),
       watchLabel: watchLabel(prepared.team.project),
       home: sources.home,
+      ...(sources.launch.secretStore === undefined ? {} : { secretStore: sources.launch.secretStore }),
     });
     if (copyTree !== undefined) {
       const step: Step = copyTree.reuse
