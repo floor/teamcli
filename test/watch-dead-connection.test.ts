@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SeatObservation } from '../src/watch/check.ts';
@@ -264,5 +264,63 @@ describe('profile dead_connection screen marker plumbing', () => {
     expect(sentFail[0]!.seat).toBe('orchestrator');
     expect(sentFail[0]!.body).toContain('Session disconnected permanently');
     expect(sentFail[0]!.body).toContain('team restart builder-1');
+  });
+
+  test('codex profile detects captured reconnect-failed screen and alerts coordinator when lead is stuck', async () => {
+    const capture = readFileSync(
+      join(import.meta.dir, 'fixtures/codex/reconnect-failed.txt'),
+      'utf8',
+    );
+    const screen = readScreen('codex', capture);
+    expect(screen).toEqual({
+      kind: 'dead connection',
+      line: '• Reconnect failed — check the endpoint, then relaunch (25h 03m 00s)',
+      action: 'alert',
+    });
+
+    // Also matches when elapsed-time suffix changes or only the timeout line is visible.
+    expect(readScreen('codex', '■ Automatic reconnect timed out while connecting to the server.\n')).toEqual({
+      kind: 'dead connection',
+      line: '■ Automatic reconnect timed out while connecting to the server.',
+      action: 'alert',
+    });
+    expect(readScreen('codex', '• Reconnect failed — check the endpoint, then relaunch (00h 04m 12s)\n')).toEqual({
+      kind: 'dead connection',
+      line: '• Reconnect failed — check the endpoint, then relaunch (00h 04m 12s)',
+      action: 'alert',
+    });
+
+    // End-to-end through runSeatNotices: when the team lead itself hits this screen,
+    // the entity coordinator is alerted once with the matched line and restart command.
+    const dir = tempDir();
+    const sent: Array<{ seat: string; body: string }> = [];
+    const t0 = Date.UTC(2026, 11, 13, 3, 5, 0);
+    const runPass = (now: number) => runSeatNotices({
+      dir,
+      root: '/tmp/conformance',
+      session: 'conformance',
+      project: 'conformance',
+      lead: 'orchestrator',
+      observations: [observation('orchestrator', screen, { lead: true })],
+      nativeWorking: new Set(),
+      now,
+      delayOf: () => 10_000,
+      history: () => [],
+      leaseOf: () => null,
+      main: () => ({ root: '/tmp/main', session: 'main', seat: 'coordinator' }),
+      send: async (target, body) => {
+        sent.push({ seat: target.seat, body });
+        return { ok: true, text: '' };
+      },
+      log: () => {},
+    });
+
+    await runPass(t0);
+    await runPass(t0 + STUCK_CONFIRM_MS);
+    await runPass(t0 + STUCK_CONFIRM_MS + 60_000);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.seat).toBe('coordinator');
+    expect(sent[0]!.body).toContain('Reconnect failed — check the endpoint, then relaunch');
+    expect(sent[0]!.body).toContain('team restart orchestrator');
   });
 });
