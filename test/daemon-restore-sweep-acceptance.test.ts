@@ -14,6 +14,8 @@ import { runRestoreSweepForRoute, type RestoreSweepResult } from '../src/launch/
 import type { Launch } from '../src/commands/up.ts';
 import { teamIdOf, teamsFile, upsertTeam } from '../src/registry/teams.ts';
 import { emptySession, updateState } from '../src/state.ts';
+import { planTeamRebootRestore } from '../src/daemon/restore/reboot-restore.ts';
+import { testIo } from './helpers.ts';
 
 const TEAM = `format: 1
 project: acme
@@ -51,6 +53,7 @@ function scratch(): { root: string; home: string } {
   mkdirSync(home, { recursive: true });
   execFileSync('git', ['init', '-q'], { cwd: root });
   writeFileSync(join(root, '.agents', 'team.yaml'), TEAM);
+  upsertTeam(home, teamIdOf(root), { root, project: 'acme', session: 'acme', lifecycle: 'running' });
   return { root, home };
 }
 
@@ -70,6 +73,56 @@ async function waitFor(check: () => boolean, ms = 3000): Promise<void> {
 const quiet: RestoreSweepResult = { kind: 'no-recorded-session' };
 
 describe('the daemon restores its routes at start', () => {
+  test('a running test_world team stays hosted without scheduling an automatic restore', async () => {
+    const { root, home } = scratch();
+    writeFileSync(join(root, '.agents', 'team.yaml'), `test_world: true\n${TEAM}`);
+    let launches = 0;
+    const before = readFileSync(teamsFile(home), 'utf8');
+    const started = await startMachineDaemon({
+      home, roots: [root], version: 'test', heartbeatMs: 10_000,
+      sendStart: async () => ({ kind: 'bind-failed', reason: 'synthetic' }),
+      initialBusStart: async () => ({ kind: 'bind-failed' }),
+      restoreSweep: async () => { launches++; return quiet; },
+    });
+    expect(started.kind).toBe('serving');
+    if (started.kind !== 'serving') return;
+    try {
+      await waitFor(() => launches > 0 || (existsSync(daemonLogPath(home)) && readFileSync(daemonLogPath(home), 'utf8').includes('test_world')));
+      expect(started.daemon.routes.map((route) => route.root)).toEqual([root]);
+      expect(launches).toBe(0);
+      expect(readFileSync(teamsFile(home), 'utf8')).toBe(before);
+    } finally { await started.daemon.close(); }
+  });
+
+  test('a test_world restore child refuses before reading the session or touching a pane', async () => {
+    const { root, home } = scratch();
+    writeFileSync(join(root, '.agents', 'team.yaml'), `test_world: true\n${TEAM}`);
+    updateState(join(root, '.agents'), (state) => {
+      state.sessions.acme = emptySession();
+      state.sessions.acme.seats.clerk = { stage: 'ready', pane: 'fixture-pane' };
+    });
+    let sessionReads = 0;
+    const result = await runRestoreSweepForRoute({ home, root, sources: {
+      home, sessionRunning: () => { sessionReads++; return true; }, agents: () => [],
+      launch: new Proxy({} as Launch, { get: () => () => { throw new Error('test world must not touch a pane'); } }),
+    } });
+    expect(result).toMatchObject({ kind: 'refused', detail: expect.stringContaining('test_world') });
+    expect(sessionReads).toBe(0);
+  });
+
+  test('a registered test_world team is excluded from a reboot restore plan', () => {
+    const { root, home } = scratch();
+    writeFileSync(join(root, '.agents', 'team.yaml'), `test_world: true\n${TEAM}`);
+    let reads = 0;
+    const plan = planTeamRebootRestore({ root, team: 'acme', session: 'acme' }, {
+      home, now: () => new Date(), io: testIo(root, { kind: 'owner' }),
+      agents: () => { reads++; return []; }, processes: () => { reads++; return null; },
+    });
+    expect(plan.skippedTeam).toContain('test_world');
+    expect(plan.seats).toEqual([]);
+    expect(reads).toBe(0);
+  });
+
   test('one pass per canonical route, and a repaired route logs its owner line', async () => {
     const { root, home } = scratch();
     const link = join(root, '..', 'repo-link');

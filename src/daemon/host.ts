@@ -24,10 +24,10 @@ import { projectIdOfTeam } from '../dev_mode.ts';
 import { holdGitRoots, launchTeamFile } from '../file/load.ts';
 import { readTeamConfig, readTeamConfigForMail } from '../file/team-config.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
-import { getTeam, noteStoppedTeamRunning, readTeams, teamIdOf } from '../registry/teams.ts';
+import { getTeam, readTeams, teamIdOf } from '../registry/teams.ts';
 import { currentRunMemo } from '../run-memo.ts';
 import type { TeamFile } from '../file/types.ts';
-import { paneProcessesAsync, sessionListAsync, sessionRunningAsync, startStoppedServer, type PaneProcesses } from '../herdr.ts';
+import { paneProcessesAsync, sessionListAsync, startStoppedServer, type PaneProcesses } from '../herdr.ts';
 import { bootId, dropSessionsRunning, readBootQueue, readSessionsRunning, writeBootQueue, writeSessionsRunning, type StartFacts } from './restore/boot-sessions.ts';
 import { runBootWork, type BootRunDeps } from './restore/boot-run.ts';
 import { defaultRebootRestoreDeps, observeLiveSeatsForRoute, rebootRestoreOwnsBoot, runRebootRestorePass } from './restore/reboot-restore.ts';
@@ -3485,56 +3485,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // root.
   if (input.restoreSweep !== false && routes.length > 0) {
     const runner = restoreRunner;
-    // A hosted route whose registry row still says stopped is the same team when the row's id
-    // is the canonical root, that root still realpath's to the row, and the terminal host
-    // reports the row's own session running. The write is the compare-and-set; a failed proof
-    // leaves the row stopped and the refusal below is today's.
-    // `team down` leaves a person's pane up, so their session still runs after a complete stop.
-    // With no other seat on record there, the running session is not a sign the team is back.
-    const onlyHumansLeft = (route: HostedRoute, session: string): boolean => {
-      const entry = routeTeams.get(route.root);
-      if (entry === undefined) return false;
-      try {
-        const loaded = readRouteTeam(entry, home);
-        if (!loaded.ok) return false;
-        const humans = new Set(loaded.team.seats.filter((seat) => seat.human).map((seat) => seat.name));
-        if (humans.size === 0) return false;
-        const recorded = Object.keys(readState(dirname(loaded.path)).sessions[session]?.seats ?? {});
-        return recorded.every((name) => humans.has(name));
-      } catch {
-        return false;
-      }
-    };
-    const noteLiveStopped = async (route: HostedRoute): Promise<boolean> => {
-      let canonical: string;
-      try { canonical = realpathSync(route.root); }
-      catch { return false; }
-      const id = teamIdOf(canonical);
-      const memo = currentRunMemo();
-      memo?.teamsTolerant.delete(home);
-      memo?.teamsStrict.delete(home);
-      let record: ReturnType<typeof getTeam>;
-      try { record = getTeam(home, id); }
-      catch { return false; }
-      if (record === null || record.lifecycle !== 'stopped') return false;
-      let stored: string;
-      try { stored = realpathSync(record.root); }
-      catch { return false; }
-      if (stored !== canonical) return false;
-      const provedSession = record.session;
-      // Herdr's default session is never stopped, so its running says nothing about this team:
-      // a complete `team down` there records stopped with the session still up.
-      if (provedSession === 'default') return false;
-      const running = await sessionRunningAsync(provedSession, { signal: restoreAbort.signal });
-      if (running !== true) return false;
-      if (onlyHumansLeft(route, provedSession)) return false;
-      let wrote = false;
-      try { wrote = noteStoppedTeamRunning(home, id, canonical, provedSession); }
-      catch { return false; }
-      if (!wrote) return false;
-      logLine(`registry ${canonical}: ${id} stopped to running`);
-      return true;
-    };
+    // A terminal session may outlive every CLI. Stopped teams remain stopped until an explicit
+    // lifecycle command starts them; automatic restore never rewrites that registry decision.
     // The restore's pending reading on the route's own state row: display data the status line
     // reads, written with the next state snapshot. Cleared when the route's pass has run.
     const notePending = (route: HostedRoute, pending: RestorePending | null): void => {
@@ -3578,7 +3530,19 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         return `the team's session is now "${loaded.team.session}", not the watched "${route.session}"`;
       }
       if (loaded.team.project !== route.team) return `the team is now "${loaded.team.project}", not the watched "${route.team}"`;
-      return null;
+      return restoreLifecycleProblem(home, route.root, loaded.team);
+    };
+    // Every automatic path reads the route's actual file, including explicit --file routes.
+    // A cached hosted name alone cannot prove that the current config is not a test world.
+    const routeLifecycleProblem = (root: string, team: string): string | null => {
+      const entry = routeTeams.get(root);
+      if (entry === undefined) return 'the root is no longer hosted';
+      try {
+        const loaded = readRouteTeam(entry, home);
+        if (!loaded.ok) return 'the team config cannot be verified; automatic restore is disabled';
+        if (loaded.team.project !== team) return 'the hosted team changed; automatic restore is disabled';
+        return restoreLifecycleProblem(home, root, loaded.team);
+      } catch { return 'the team config cannot be verified; automatic restore is disabled'; }
     };
     // Production only: an injected runner (a test) never starts a terminal-host server.
     const bootSessionsEnabled = input.bootSessions !== false && typeof input.restoreSweep !== 'function';
@@ -3641,7 +3605,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       factsNow: (root, boot) => factsNow(root, boot),
       hosted: () => routes.map((route) => ({ root: route.root, team: route.team, session: route.session })),
       liveSeatsOf: async (route) => observeLiveSeatsForRoute(route),
-      lifecycleProblem: (root, team) => restoreLifecycleProblem(home, root, team),
+      lifecycleProblem: routeLifecycleProblem,
       loadPerCore: () => (loadavg()[0] ?? 0) / Math.max(1, cpus().length),
       wait: (ms) => waitAbortable(ms),
       now: () => Date.now(),
@@ -3728,10 +3692,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
             logLine(`restore ${route.root}: ${changed}; the watched restore was dropped, nothing was restored`);
             return 'done';
           }
-          let lifecycleProblem = restoreLifecycleProblem(home, route.root, route.team);
-          if (lifecycleProblem !== null && await noteLiveStopped(route)) {
-            lifecycleProblem = restoreLifecycleProblem(home, route.root, route.team);
-          }
+          const lifecycleProblem = routeLifecycleProblem(route.root, route.team);
           if (lifecycleProblem !== null) {
             logLine(`restore ${route.root}: ${lifecycleProblem}`);
             return 'done';
@@ -3781,10 +3742,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         if (await legacySweepStandsDown()) return false;
         const entry = routeTeams.get(route.root);
         if (entry === undefined) return false;
-        let lifecycleProblem = restoreLifecycleProblem(home, route.root, route.team);
-        if (lifecycleProblem !== null && await noteLiveStopped(route)) {
-          lifecycleProblem = restoreLifecycleProblem(home, route.root, route.team);
-        }
+        const lifecycleProblem = routeLifecycleProblem(route.root, route.team);
         if (lifecycleProblem !== null) {
           logLine(`restore ${route.root}: ${lifecycleProblem}`);
           notePending(route, null);

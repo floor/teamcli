@@ -21,6 +21,7 @@ import type { Machine } from '../../src/watch/machine.ts';
 import { CLAUDE_IDLE, testIo } from '../helpers.ts';
 import { intoRegistry, underRegistry } from '../helpers/registry-team.ts';
 import { readState, updateState } from '../../src/state.ts';
+import { forgetTeam, teamIdOf, upsertTeam } from '../../src/registry/teams.ts';
 
 const NOW = new Date('2026-10-21T15:00:00Z');
 const AMPLE: Machine = {
@@ -75,6 +76,7 @@ beforeEach(() => {
   mkdirSync(home);
   execFileSync('git', ['init', '-q'], { cwd: root });
   writeFileSync(teamFile, teamText());
+  upsertTeam(home, teamIdOf(root), { root, project: 'sweep', session: 'sweep', lifecycle: 'running' });
 });
 
 afterEach(() => {
@@ -562,6 +564,7 @@ describe('a route whose team lives in the registry', () => {
 
   test('a root with neither a registry record nor a file is reported with the reason, never launched', async () => {
     recordSeat();
+    forgetTeam(home, teamIdOf(root));
     rmSync(teamFile);
     const made = world();
     const result = await underRegistry(() => runRestoreSweepForRoute({ home, root, sources: sources(made) }));

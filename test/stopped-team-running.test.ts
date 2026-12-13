@@ -1,6 +1,6 @@
-// A stopped registry row becomes running only when this daemon's route is that row's own
-// folder and the terminal host reports that row's session running. The write re-reads under
-// the teams lock. Synthetic homes and folders only.
+// A terminal session or old state records cannot promote a stopped team. Only an explicit
+// lifecycle command starts it again; the daemon hosts its endpoints but refuses automatic
+// restore. Synthetic homes and terminal-host answers only.
 import { afterEach, describe, expect, mock, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -130,18 +130,20 @@ async function hostStopped(home: string, root: string, calls: { n: number }): Pr
 }
 
 describe('a stopped team the daemon is hosting', () => {
-  test('a stopped row whose session is running becomes running, with one log line', async () => {
+  test('a bare running session never promotes a stopped row or schedules restore', async () => {
     const { home, root } = scratch();
     const id = stoppedRow(home, root);
-    sessionProbe = (name) => name === 'fixture-session';
+    const before = readFileSync(teamsFile(home), 'utf8');
+    let probes = 0;
+    sessionProbe = (name) => { probes++; return name === 'fixture-session'; };
     const calls = { n: 0 };
     await hostStopped(home, root, calls);
-    await until(() => getTeam(home, id)?.lifecycle === 'running' && calls.n === 1);
-    expect(getTeam(home, id)?.lifecycle).toBe('running');
-    expect(calls.n).toBe(1);
-    const lines = logText(home).split('\n').filter((line) => line.includes('stopped to running'));
-    expect(lines).toEqual([expect.stringContaining(`registry ${root}: ${id} stopped to running`)]);
-    expect(logText(home)).not.toContain('automatic restore is disabled');
+    await until(() => logText(home).includes('automatic restore is disabled'));
+    expect(getTeam(home, id)?.lifecycle).toBe('stopped');
+    expect(calls.n).toBe(0);
+    expect(probes).toBe(0);
+    expect(readFileSync(teamsFile(home), 'utf8')).toBe(before);
+    expect(logText(home)).not.toContain('stopped to running');
   });
 
   test('a stopped row whose session is not running is left stopped and restore stays refused', async () => {
@@ -190,7 +192,7 @@ describe('a stopped team the daemon is hosting', () => {
     expect(logText(home)).not.toContain('stopped to running');
   });
 
-  test('a stopped team with a person\'s pane and another seat on record comes back to running', async () => {
+  test('old non-human seat records beside a person do not revive a stopped team', async () => {
     const { home, root } = scratch();
     writeFileSync(join(root, '.agents', 'team.yaml'), `${TEAM_YAML}${HUMAN_SEAT}`);
     updateState(join(root, '.agents'), (state) => {
@@ -202,8 +204,9 @@ describe('a stopped team the daemon is hosting', () => {
     sessionProbe = () => true;
     const calls = { n: 0 };
     await hostStopped(home, root, calls);
-    await until(() => getTeam(home, id)?.lifecycle === 'running' && calls.n === 1);
-    expect(getTeam(home, id)?.lifecycle).toBe('running');
+    await until(() => logText(home).includes('automatic restore is disabled'));
+    expect(getTeam(home, id)?.lifecycle).toBe('stopped');
+    expect(calls.n).toBe(0);
   });
 
   test('a stopped row whose stored root is another folder is left unchanged', async () => {
@@ -216,7 +219,7 @@ describe('a stopped team the daemon is hosting', () => {
     sessionProbe = () => true;
     const calls = { n: 0 };
     await hostStopped(home, root, calls);
-    await until(() => calls.n > 0 || logText(home).includes('stopped to running'));
+    await until(() => logText(home).includes('automatic restore is disabled'));
     expect(noteStoppedTeamRunning(home, id, root, 'fixture-session')).toBe(false);
     expect(getTeam(home, id)?.lifecycle).toBe('stopped');
     expect(getTeam(home, id)?.root).toBe(realpathSync(elsewhere));
@@ -249,10 +252,12 @@ describe('a stopped team the daemon is hosting', () => {
     }
   });
 
-  test('a session change between the proof and the lock is not promoted', async () => {
+  test('automatic restore never uses a session proof to rewrite a stopped record', async () => {
     const { home, root } = scratch();
     const id = stoppedRow(home, root);
+    let probes = 0;
     sessionProbe = (name) => {
+      probes++;
       expect(name).toBe('fixture-session');
       upsertTeam(home, id, { session: 'other-session' });
       return true;
@@ -262,7 +267,8 @@ describe('a stopped team the daemon is hosting', () => {
     await until(() => logText(home).includes('automatic restore is disabled'));
     expect(calls.n).toBe(0);
     expect(getTeam(home, id)?.lifecycle).toBe('stopped');
-    expect(getTeam(home, id)?.session).toBe('other-session');
+    expect(probes).toBe(0);
+    expect(getTeam(home, id)?.session).toBe('fixture-session');
     expect(logText(home)).not.toContain('stopped to running');
   });
 
@@ -282,19 +288,18 @@ describe('a stopped team the daemon is hosting', () => {
     expect(readFileSync(teamsFile(home), 'utf8')).toBe(before);
   });
 
-  test('a lifecycle change during the session proof wins over the stopped reading', async () => {
+  test('an explicit start admits restore without a session-based promotion', async () => {
     const { home, root } = scratch();
     const id = stoppedRow(home, root);
-    sessionProbe = () => {
-      setTeamLifecycle(home, id, 'defined');
-      return true;
-    };
+    setTeamLifecycle(home, id, 'running');
+    let probes = 0;
+    sessionProbe = () => { probes++; return true; };
     const calls = { n: 0 };
     await hostStopped(home, root, calls);
-    await until(() => logText(home).includes('automatic restore is disabled'));
-    expect(calls.n).toBe(0);
-    expect(getTeam(home, id)?.lifecycle).toBe('defined');
+    await until(() => calls.n === 1);
+    expect(calls.n).toBe(1);
+    expect(getTeam(home, id)?.lifecycle).toBe('running');
+    expect(probes).toBe(0);
     expect(logText(home)).not.toContain('stopped to running');
-    expect(logText(home)).toContain('automatic restore is disabled');
   });
 });

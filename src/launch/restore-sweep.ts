@@ -157,7 +157,7 @@ export async function runRestoreSweepForRoute(input: RestoreSweepInput): Promise
     };
   }
   const dir = dirname(loaded.path);
-  const lifecycleProblem = restoreLifecycleProblem(sources.home, loaded.root, team.project);
+  const lifecycleProblem = restoreLifecycleProblem(sources.home, loaded.root, team);
   if (lifecycleProblem !== null) return { kind: 'refused', exit: 1, detail: lifecycleProblem };
   // The first read: a route with no recorded session is cold or deliberately downed, and the
   // sweep is never the command that brings it back. A state file that will not parse is a
@@ -183,7 +183,7 @@ export async function runRestoreSweepForRoute(input: RestoreSweepInput): Promise
     }
     const state = stateOf(sources, session);
     if (state !== 'running') return { kind: 'not-running', state };
-    const currentProblem = restoreLifecycleProblem(sources.home, loaded.root, team.project);
+    const currentProblem = restoreLifecycleProblem(sources.home, loaded.root, team);
     if (currentProblem !== null) return { kind: 'refused', exit: 1, detail: currentProblem };
     // The run's own writers are captured, not printed: the daemon logs the one summary line, and
     // a refusal carries the run's last line into the same log. The injected caller is the owner

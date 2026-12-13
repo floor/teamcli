@@ -161,7 +161,7 @@ export async function runOwnerChannelRestore(
     return [];
   }
   if (!answerExists(home, ticket.id)) return [];
-  if (restoreLifecycleProblem(home, root, team.project) !== null) return [];
+  if (restoreLifecycleProblem(home, root, team) !== null) return [];
   const record = readOwnerActionRecord(home, ticket.id);
   if (typeof record === 'string' || record.expires_at !== ticket.expires) { close(); return []; }
   const store = sources.ownerSeatStore ?? systemOwnerSeatKeyStore(ownerSeatHelperPath(home));
@@ -181,7 +181,7 @@ export async function runOwnerChannelRestore(
     const current = readTeamConfig(root, { home, ...(launchFile === undefined ? {} : { file: launchFile }) });
     const held = ticketOf(dir, team.session);
     if (!current.ok || current.team.session !== team.session || held?.id !== ticket.id || held.closed
-      || restoreLifecycleProblem(home, root, current.team.project) !== null) return false;
+      || restoreLifecycleProblem(home, root, current.team) !== null) return false;
     const live = targetOf({ ...scope, team: current.team });
     const at = now();
     if (live === null || digest([headOf(root), live.words]) !== ticket.binding || Date.parse(ticket.expires) <= at.getTime()) return false;
