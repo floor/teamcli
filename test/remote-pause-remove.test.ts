@@ -397,4 +397,31 @@ describe('remote pause, resume, and remove with --machine', () => {
     expect(removeIo.err).toContain('beta');
     expect(runnerCalls).toBe(0);
   });
+
+  test('peer refuses seat-restart when target config entity disagrees with admitted entity', async () => {
+    const srv = await setupServer(true);
+    const betaLobby = resolveLobby(srv.home, { entity: 'beta' });
+    mkdirSync(betaLobby, { recursive: true });
+    writeFileSync(
+      join(srv.teamRoot, '.agents', 'team.yaml'),
+      `format: 1\nproject: acme-sub\nentity: beta\ncoordinator: lead\noperator: op\nsession: acme-sub\nworkspace:\n  mode: shared\ntrust:\n  - ${betaLobby}\n  - ${srv.teamRoot}\ndelivery_order: [drop]\nseats:\n` +
+        `  - role: coordinator\n    name: lead\n    cli: claude-code\n    vendor: test\n    model: Test\n    version: "1"\n    launch: claude\n` +
+        `  - role: operator\n    name: op\n    cli: claude-code\n    vendor: test\n    model: Test\n    version: "1"\n    launch: claude\n` +
+        `  - role: implementer\n    name: builder-1\n    cli: claude-code\n    vendor: test\n    model: Test\n    version: "1"\n    launch: claude\n`,
+    );
+
+    const base = ['--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--team', 'acme-sub'];
+    let restartCalls = 0;
+    const restartIo = sshIo(srv.home);
+    expect(
+      await runRemoteMain(['seat-restart', ...base, '--seat', 'builder-1', '--dry-run'], restartIo, {
+        home: srv.home,
+        now: () => NOW,
+        ownerSeatStore: srv.store,
+        restartRunner: async () => { restartCalls += 1; return 0; },
+      }),
+    ).toBe(1);
+    expect(restartIo.err).toContain('beta');
+    expect(restartCalls).toBe(0);
+  });
 });

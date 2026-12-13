@@ -469,15 +469,9 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     if (!PROJECT_NAME.test(seatName)) return invocation(io, json, `"${plainLine(seatName)}" is not a valid seat name`);
     const admitted = admitRemoteMain(rawIo, home, ask, store, now());
     if (!admitted.ok) return refused(io, json, admitted.why);
-    const found = (() => { try { return findTeams(home, teamName); } catch { return []; } })();
-    const mine = found.filter((team) => team.entity === entity);
-    if (mine.length !== 1) {
-      return refused(io, json, mine.length === 0
-        ? `no team "${teamName}" of entity ${entity} is registered on this machine`
-        : `"${teamName}" names more than one team of entity ${entity} here`);
-    }
-    const targetTeam = mine[0]!;
-    return runRemoteSeatRestart(rawIo, sources, home, targetTeam.root, seatName, {
+    const bound = bindRemoteTargetConfig(home, teamName, admitted.claim.entity);
+    if (!bound.ok) return refused(io, json, bound.why);
+    return runRemoteSeatRestart(rawIo, sources, home, bound, seatName, {
       dryRun: args.flags.has('dry-run'),
       json,
     });
@@ -891,7 +885,7 @@ async function runRemoteSeatRestart(
   rawIo: Io,
   sources: RemoteMainSources,
   home: string,
-  root: string,
+  bound: BoundRemoteTarget,
   seatName: string,
   options: { dryRun: boolean; json: boolean },
 ): Promise<number> {
@@ -900,12 +894,17 @@ async function runRemoteSeatRestart(
     ...(options.dryRun ? ['--dry-run'] : []),
     ...(options.json ? ['--json'] : []),
   ];
-  const restartIo: Io = { ...rawIo, cwd: root, caller: { kind: 'owner' } };
+  const restartIo: Io = { ...rawIo, cwd: bound.root, caller: { kind: 'owner' } };
   if (sources.restartRunner !== undefined) {
     return sources.restartRunner(argv, restartIo);
   }
   const { realSources, runRestart } = await import('./restart.ts');
-  return runRestart(argv, restartIo, { ...realSources, home, ...(sources.now === undefined ? {} : { now: sources.now }) });
+  return runRestart(argv, restartIo, {
+    ...realSources,
+    home,
+    boundConfig: bound.loaded,
+    ...(sources.now === undefined ? {} : { now: sources.now }),
+  });
 }
 
 type LoadedTeamConfig = Extract<ReturnType<typeof readTeamConfig>, { ok: true }>;
