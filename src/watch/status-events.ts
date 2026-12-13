@@ -175,6 +175,8 @@ export function isScreenVerifiedStatusCli(cli: string): boolean {
  *  - any prompt screen (`permission`, `trust`, `question`, `exit question`, `vendor notice`, `rate limit`, `guard`, `login`) -> `'blocked'`
  *  - `antigravity`/`gemini`/`jules` reporting `'idle'` while the screen shows `'working'` -> `'working'`
  *  - `cursor`/`jules` reporting `'done'` while the screen shows `'working'` -> `'working'`
+ *  - `cursor` reporting `'blocked'` while the screen proves an idle/unsent composer prompt with no
+ *    dialog, question, or options (e.g. a boxed `"Watchers N"` status panel above the prompt) -> `'idle'`
  *  - empty/absent `rawScreen` preserves `status` unchanged. */
 export function reconcileStatusWithScreen(
   cli: string,
@@ -200,6 +202,9 @@ export function reconcileStatusWithScreen(
   }
   if (classifyPromptKind(cli, rawScreen, options) !== 'unknown') {
     return 'blocked';
+  }
+  if (cli === 'cursor' && status === 'blocked' && (screen.kind === 'idle' || screen.kind === 'unsent')) {
+    return 'idle';
   }
   if (screen.kind === 'working') {
     if (herdrUnreliable(cli) && (status === 'idle' || status === 'done')) {
