@@ -14,7 +14,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import type { Agent } from '../src/registry/agents.ts';
-import { admitSend, RULE_SUMMARY, type AdmitTeam, type DeclaredSender, type SendSeat } from '../src/send/admit.ts';
+import { admitSend, SAME_ENTITY_RULE, type AdmitTeam, type DeclaredSender, type SendSeat } from '../src/send/admit.ts';
 
 // One agent record, the shape a launch writes: the fixture form of test/send-admit.test.ts.
 function agent(id: string, seat: string, team: string, role = 'builder', pane: string | null = 'w1:p1'): Agent {
@@ -123,13 +123,10 @@ function registry(labs: Team): Record<string, Team> {
 const ADMITTED = { ok: true, rule: "an assistant seat to its entity's coordinator" } as const;
 
 describe("the entity's first assistant is a place in the chain, never a role word", () => {
-  test('the role word alone admits nothing', () => {
+  test('the role word alone does not trigger the assistant rule (falls through to same-entity)', () => {
     const teams = registry(labsUndeclared);
     const judged = admitSend(assistant, orch, teams);
-    expect(judged).toEqual({
-      ok: false,
-      why: `assistant@labs may not send to orchestrator@floor: no rule admits it (${RULE_SUMMARY})`,
-    });
+    expect(judged).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
   });
 
   test("the record's own signing role is a word too: a seat on no roster line is refused", () => {
@@ -157,9 +154,9 @@ describe("the entity's first assistant is a place in the chain, never a role wor
     // The declared seat under another role word: still the declared seat.
     const renamed = agent(ASSISTANT, 'assistant', 'labs', 'aide');
     expect(admitSend(renamed, orch, registry(labsDeclared))).toEqual(ADMITTED);
-    // The undeclared seat under another role word: still undeclared, still refused.
+    // The undeclared seat under another role word: not the assistant rule, falls through to same-entity.
     const sidelined = agent(ASSISTANT, 'assistant', 'labs', 'aide');
-    expect(admitSend(sidelined, orch, registry(labsUndeclared)).ok).toBe(false);
+    expect(admitSend(sidelined, orch, registry(labsUndeclared))).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
   });
 
   test('a role word from another language is a word like any other', () => {
@@ -167,7 +164,7 @@ describe("the entity's first assistant is a place in the chain, never a role wor
     // holds the slot all the same: nothing reads the word.
     const elsewhere = agent(ASSISTANT, 'assistant', 'labs', 'adjoint');
     expect(admitSend(elsewhere, orch, registry(labsDeclared))).toEqual(ADMITTED);
-    expect(admitSend(elsewhere, orch, registry(labsUndeclared)).ok).toBe(false);
+    expect(admitSend(elsewhere, orch, registry(labsUndeclared))).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
   });
 });
 
@@ -182,11 +179,11 @@ describe("the registry's identity, read through admission", () => {
     expect(admitSend(paneless, orch, teams)).toEqual(ADMITTED);
   });
 
-  test('a seat of the same name in another team is another agent: undeclared there, refused there', () => {
+  test('a seat of the same name in another team is another agent: undeclared there, not the assistant rule', () => {
     const shopAssistant = agent(SHOP_ASSISTANT, 'assistant', 'shop', 'assistant');
-    expect(admitSend(shopAssistant, orch, registry(labsDeclared)).ok).toBe(false);
+    expect(admitSend(shopAssistant, orch, registry(labsDeclared))).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
     // The declaration of the labs seat never travels with the name.
-    expect(admitSend(shopAssistant, orch, registry(labsUndeclared)).ok).toBe(false);
+    expect(admitSend(shopAssistant, orch, registry(labsUndeclared))).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
   });
 
   test('a record confers no right: the same pair judges the same with records as with bare seats', () => {
@@ -202,11 +199,11 @@ describe("the registry's identity, read through admission", () => {
   });
 });
 
-describe('the declared assistant reaches the coordinator, and nothing else', () => {
+describe('the declared assistant reaches the coordinator by the assistant rule, and ordinary same-entity peers by the same-entity rule', () => {
   test("the main team's ordinary seat is not its coordinator", () => {
     const teams = registry(labsDeclared);
     const mainBuilder = { seat: 'builder-1', team: ENTITY, role: 'builder' } as const;
-    expect(admitSend(assistant, mainBuilder, teams).ok).toBe(false);
+    expect(admitSend(assistant, mainBuilder, teams)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
   });
 
   test("another entity's coordinator is not this entity's", () => {

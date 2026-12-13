@@ -334,8 +334,7 @@ describe('the project lead reaches the leads of its teams — by admission alone
       rule: 'the project lead and the leads of its teams',
     });
     const plain = admitSend(agentOf('lead', alphaRoot), agentOf('helper', bravoRoot), records, undefined, context());
-    expect(plain.ok).toBe(false);
-    expect((plain as { why: string }).why).toContain(`may not send to helper@${teamIdOf(bravoRoot)}: no rule admits it`);
+    expect(plain).toEqual({ ok: true, rule: 'a seat to any seat of its own entity' });
   });
 
   test('team send admits it to that lead: a dry run, exit 0', async () => {
@@ -347,19 +346,12 @@ describe('the project lead reaches the leads of its teams — by admission alone
     expect(code).toBe(0);
   });
 
-  test('and the same command refuses it a plain seat of that team', async () => {
+  test('and the same command admits a plain seat of the same entity by the same-entity rule', async () => {
     const io = leadIo(alphaRoot);
     const code = await runSend(['helper@bravo', 'the brief', '--dry-run'], io, sendHost());
-    expect(io.err).toBe(
-      `team send: refused: lead@${teamIdOf(alphaRoot)} may not send to helper@${teamIdOf(bravoRoot)}: no rule admits it (` +
-        'the project lead and the leads of its teams; team leads within one project to each other; ' +
-        'seats crossing teams within one project, where the project allows it; the owner; ' +
-        "an orchestrator to another orchestrator; an orchestrator or operator to a seat of its own team; " +
-        "an operator to another operator of its own team; " +
-        "an assistant seat to its entity's coordinator; the entity's main orchestrator to any seat of the entity's teams; " +
-        "a seat to its own team's orchestrator; an owner-signed grant naming send; " +
-        "a seat to a declared seat of its own team)\n",
-    );
-    expect(code).toBe(1);
+    expect(io.err).toBe('');
+    expect(io.out).toContain('helper: dry-run:');
+    expect(io.out).toContain('nothing was written');
+    expect(code).toBe(0);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { admitSend, DECLARED_SEAT_RULE, REPLY_RULE, RULE_SUMMARY, sendGrantFor, senderHeader, type AdmitContext, type AdmitTeams, type DeclaredSender, type SendGrant, type SendGrantRecord } from '../src/send/admit.ts';
+import { admitSend, DECLARED_SEAT_RULE, REPLY_RULE, RULE_SUMMARY, SAME_ENTITY_RULE, sendGrantFor, senderHeader, type AdmitContext, type AdmitTeams, type DeclaredSender, type SendGrant, type SendGrantRecord } from '../src/send/admit.ts';
 import type { Agent } from '../src/registry/agents.ts';
 
 // The reach every rule is decided over, and nothing else: a send is admitted only by a rule
@@ -121,7 +121,7 @@ describe('send admission: the rules that admit', () => {
     // The main team's own assistant holds the place, whatever a sub-team marks beside it.
     const headAndSub: AdmitTeams = { ...teams, labs: markedLabs };
     expect(admitSend(assistantCli, orchCli, headAndSub)).toEqual({ ok: true, rule: "an assistant seat to its entity's coordinator" });
-    expect(admitSend(assistantLabs, orchCli, headAndSub).ok).toBe(false);
+    expect(admitSend(assistantLabs, orchCli, headAndSub)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
     // With the main team marking none, the first of the entity's teams by team id holds it.
     const archivist = agent('agt_00000000000b', 'assistant', 'archive');
     const subs: AdmitTeams = {
@@ -130,17 +130,17 @@ describe('send admission: the rules that admit', () => {
       labs: markedLabs,
     };
     expect(admitSend(archivist, orchCli, subs)).toEqual({ ok: true, rule: "an assistant seat to its entity's coordinator" });
-    expect(admitSend(assistantLabs, orchCli, subs).ok).toBe(false);
+    expect(admitSend(assistantLabs, orchCli, subs)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
   });
 
   test('the role word "assistant" is not the capability: the file\'s mark decides', () => {
-    // A seat named and roled the word, with no mark on its line, is admitted by nothing.
+    // A seat named and roled the word, with no mark on its line, does not trigger the assistant rule.
     const byWord = agent('agt_00000000000c', 'assistant', 'labs');
     const withWord: AdmitTeams = {
       ...headless(),
       labs: { ...teams.labs!, roster: [...teams.labs!.roster, { agent: byWord.id, seat: 'assistant', role: 'assistant' }] },
     };
-    expect(admitSend(byWord, orchCli, withWord).ok).toBe(false);
+    expect(admitSend(byWord, orchCli, withWord)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
     // And the mark on a seat called anything else is what admits it.
     const marked = agent('agt_00000000000d', 'scribe', 'labs');
     const withMark: AdmitTeams = {
@@ -164,7 +164,7 @@ describe('send admission: the rules that admit', () => {
       rule: "the entity's main orchestrator to any seat of the entity's teams",
     });
     expect(admitSend(orchCli, builderRadio, teams).ok).toBe(false);
-    expect(admitSend(orchLabs, builder1, teams).ok).toBe(false);
+    expect(admitSend(orchLabs, builder1, teams)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
   });
 
   test('any seat reaches its own team\'s orchestrator', () => {
@@ -197,8 +197,8 @@ describe('send admission: the rules that admit', () => {
     expect(admitSend(ops, builder1, declared)).toEqual({ ok: true, rule: 'an orchestrator or operator to a seat of its own team' });
     expect(admitSend(byWord, builder1, declared)).toEqual({ ok: true, rule: DECLARED_SEAT_RULE });
     expect(admitSend(byWord, builder1, base).ok).toBe(false);
-    // The place is the team's own: it reaches that team's seats and no other team's.
-    expect(admitSend(ops, builderLabs, declared).ok).toBe(false);
+    // The operator place is the team's own: another team's seat of the same entity falls through to same-entity.
+    expect(admitSend(ops, builderLabs, declared)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
   });
 
   test('two lines writing role operator reach each other, in one team only', () => {
@@ -230,9 +230,9 @@ describe('send admission: the rules that admit', () => {
     // One line with the word is no operator pair: the declared-seat rule answers instead.
     expect(admitSend(operatorA, plain, withOperators)).toEqual({ ok: true, rule: DECLARED_SEAT_RULE });
     expect(admitSend(plain, operatorA, withOperators)).toEqual({ ok: true, rule: DECLARED_SEAT_RULE });
-    // And the pair never crosses teams, in either direction.
-    expect(admitSend(operatorA, labOperator, withOperators).ok).toBe(false);
-    expect(admitSend(labOperator, operatorA, withOperators).ok).toBe(false);
+    // And the operator-pair rule never crosses teams: same-entity peers fall through to same-entity.
+    expect(admitSend(operatorA, labOperator, withOperators)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
+    expect(admitSend(labOperator, operatorA, withOperators)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
     // A caller a command already placed carries its role on the side admission receives.
     const placed: DeclaredSender = { seat: 'operator-a', team: 'teamcli', role: 'operator', declared: true };
     expect(admitSend(placed, operatorB, withOperators)).toEqual(rule);
@@ -279,12 +279,13 @@ describe('send admission: the rules that admit', () => {
       ok: true,
       rule: REPLY_RULE,
     });
-    // Off-roster and cross-team pairs stay refused.
+    // Off-roster pairs stay refused; same-entity cross-team declared seats use the same-entity rule.
     const declaredVisitor: DeclaredSender = { seat: 'visitor', team: 'teamcli', role: 'writer', declared: true };
     expect(admitSend(visitor, writer, withRoles).ok).toBe(false);
     expect(admitSend(writer, visitor, withRoles).ok).toBe(false);
     expect(admitSend(declaredVisitor, writer, withRoles).ok).toBe(false);
-    expect(admitSend(architect, builderLabs, withRoles).ok).toBe(false);
+    expect(admitSend(architect, builderLabs, withRoles)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
+    expect(admitSend(architect, builderRadio, withRoles).ok).toBe(false);
   });
 });
 
@@ -444,12 +445,12 @@ describe('send admission: the entity its team records name', () => {
     expect(admitSend(ioLead, coordinator, floorTeams)).toEqual(reach);
   });
 
-  test('a plain seat crosses no team, whoever leads either side', () => {
-    expect(admitSend(cliBuilder, floorBuilder, floorTeams).ok).toBe(false);
-    expect(admitSend(floorBuilder, cliBuilder, floorTeams).ok).toBe(false);
-    // Not to another team's lead, nor to the entity's coordinator.
-    expect(admitSend(cliBuilder, coordinator, floorTeams).ok).toBe(false);
-    expect(admitSend(cliBuilder, ioLead, floorTeams).ok).toBe(false);
+  test('a plain seat reaches same-entity seats across teams by the same-entity rule, and stops at the entity edge', () => {
+    expect(admitSend(cliBuilder, floorBuilder, floorTeams)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
+    expect(admitSend(floorBuilder, cliBuilder, floorTeams)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
+    expect(admitSend(cliBuilder, coordinator, floorTeams)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
+    expect(admitSend(cliBuilder, ioLead, floorTeams)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
+    expect(admitSend(cliBuilder, otherLead, floorTeams).ok).toBe(false);
   });
 
   test('across entities no lead pair is admitted, in either direction', () => {
@@ -531,6 +532,20 @@ describe('send admission: default deny', () => {
     'tester-1@teamcli -> tester-1@teamcli',
     'builder-1@labs -> builder-1@labs',
     'builder-1@radio -> builder-1@radio',
+    // Same-entity cross-team pairs (teamcli and labs share entity 'teamcli').
+    'orchestrator@labs -> assistant@teamcli',
+    'orchestrator@labs -> builder-1@teamcli',
+    'orchestrator@labs -> tester-1@teamcli',
+    'assistant@teamcli -> orchestrator@labs',
+    'assistant@teamcli -> builder-1@labs',
+    'builder-1@teamcli -> orchestrator@labs',
+    'builder-1@teamcli -> builder-1@labs',
+    'tester-1@teamcli -> orchestrator@labs',
+    'tester-1@teamcli -> builder-1@labs',
+    'builder-1@labs -> orchestrator@teamcli',
+    'builder-1@labs -> assistant@teamcli',
+    'builder-1@labs -> builder-1@teamcli',
+    'builder-1@labs -> tester-1@teamcli',
   ]);
 
   test('every pair the rules do not list is refused', () => {
@@ -552,16 +567,16 @@ describe('send admission: default deny', () => {
     }
   });
 
-  test('a worker reaches declared workers of its own team, and none of another', () => {
+  test('a worker reaches declared workers of its own team and entity, and none of another entity', () => {
     expect(admitSend(builder1, tester1, teams)).toEqual({ ok: true, rule: DECLARED_SEAT_RULE });
-    expect(admitSend( builder1, builderLabs, teams).ok).toBe(false);
+    expect(admitSend(builder1, builderLabs, teams)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
     expect(admitSend(builder1, builderRadio, teams).ok).toBe(false);
     expect(admitSend(tester1, builder1, teams)).toEqual({ ok: true, rule: DECLARED_SEAT_RULE });
   });
 
-  test('a seat reaches no other team\'s orchestrator', () => {
+  test('a seat reaches no other entity\'s orchestrator, and reaches a same-entity orchestrator by the same-entity rule', () => {
     expect(admitSend(builder1, orchRadio, teams).ok).toBe(false);
-    expect(admitSend(builderLabs, orchCli, teams).ok).toBe(false);
+    expect(admitSend(builderLabs, orchCli, teams)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
   });
 
   test("the entity's main orchestrator reaches a worker seat of another team of its entity; another entity's does not", () => {

@@ -8438,16 +8438,21 @@ function overlayTeam(home: string, records: AdmitTeams, team: TeamFile, teamId: 
   // The file's own assistant, by the place the file gives it: the capability rides the seat's
   // line, whether the line comes from the registry or from the file's seats below it.
   const assistantSeat = team.seats.find((seat) => seat.assistant === true)?.name;
+  const registeredSeats = new Set((records[teamId]?.roster ?? []).map((entry) => entry.seat));
   const roster: AdmitTeam['roster'] = [];
   for (const agent of readAgents(home)) {
     if (agent.lifecycle === 'retired' || agent.reach.team !== teamId) continue;
     // The file's line is the seat's present word: a role it writes now decides as it writes it,
     // and the signing role the record was registered under stands only where the file no longer
-    // declares the seat.
+    // declares the seat. An agent record with no declaration in the live file or registered team
+    // roster is marked `declared: false` so the same-entity rule never treats registration alone
+    // as a declaration.
     const line = team.seats.find((seat) => seat.name === agent.reach.seat);
+    const isDeclared = line !== undefined || registeredSeats.has(agent.reach.seat);
     roster.push({
       agent: agent.id, seat: agent.reach.seat, role: line?.role ?? agent.signing.role,
       ...(agent.reach.seat === assistantSeat ? { assistant: true } : {}),
+      ...(isDeclared ? {} : { declared: false }),
     });
   }
   for (const seat of team.seats) {

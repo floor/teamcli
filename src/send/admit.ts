@@ -22,7 +22,6 @@
 // pair is refused exactly as a pair the registry never knew.
 
 import type { Agent } from '../registry/agents.ts';
-import { isLite } from '../lite.ts';
 import { declarationsOf, type SettingLevel, type SettingSpec } from '../settings/inherit.ts';
 import { resolveSetting, seatsCrossTeams } from '../settings/resolve.ts';
 import { defaultNaming, senderDisplayName, type SenderIdentity, type SenderNaming } from './names.ts';
@@ -46,8 +45,10 @@ export type AdmitTeam = {
   previousNames?: { name: string; until: string }[];
   /** The roster lines, and, where the record holds them, the capabilities that make a seat's
    *  place in the chain what it is: `leads`, the only thing that makes a seat its team's lead to
-   *  admission, and `assistant`, which puts a seat at the entity's assistant position. */
-  roster: { agent: string; seat: string; role: string; leads?: boolean; assistant?: boolean }[];
+   *  admission, and `assistant`, which puts a seat at the entity's assistant position. `declared`
+   *  is false when an overlay carried a running agent record that neither the live team file nor
+   *  the registered team roster declares. */
+  roster: { agent: string; seat: string; role: string; leads?: boolean; assistant?: boolean; declared?: boolean }[];
 };
 
 /** Every registered team, by team id — `readTeams`' own shape. */
@@ -173,6 +174,12 @@ export type SendSide = Agent | SendSeat | DeclaredSender;
  *  all earlier verdict labels remain unchanged. */
 export const DECLARED_SEAT_RULE = 'a seat to a declared seat of its own team';
 
+/** The declared same-entity seat-to-seat rule: any roster-declared seat of an entity writes to
+ *  any roster-declared seat of that same entity (cross-team included), asked after the same-team
+ *  rule so all earlier verdict labels remain unchanged. Cross-entity, entity-less, and off-roster
+ *  pairs stay refused unless an earlier rule, grant, or open thread admitted them. */
+export const SAME_ENTITY_RULE = 'a seat to any seat of its own entity';
+
 /** The rules, in the order they are asked. Named once, so a refusal, a caller that has no
  *  identity to judge by, and the docs all read alike. */
 export const RULE_SUMMARY = [
@@ -185,6 +192,7 @@ export const RULE_SUMMARY = [
   "a seat to its own team's orchestrator",
   'an owner-signed grant naming send',
   DECLARED_SEAT_RULE,
+  SAME_ENTITY_RULE,
 ].join('; ');
 
 /**
@@ -372,10 +380,19 @@ export function admitSend(
   ) {
     return { ok: true, rule: DECLARED_SEAT_RULE };
   }
-  // Under lite, any seat of an entity may send to any seat of the same entity (cross-team
-  // included); cross-entity and entity-less pairs stay refused.
-  if (isLite() && callerTeam?.entity != null && targetTeam?.entity === callerTeam.entity) {
-    return { ok: true, rule: 'same-entity send under lite' };
+  // Any roster-declared seat of an entity may send to any roster-declared seat of the same entity
+  // (cross-team included); cross-entity, entity-less, and off-roster pairs stay refused unless an
+  // earlier rule, grant, or open thread admitted them. The asker's own `seats_cross_teams` chain
+  // may still close cross-team reach explicitly (default on).
+  if (
+    callerTeam !== undefined && targetTeam !== undefined
+    && callerTeam.entity != null && callerTeam.entity !== ''
+    && targetTeam.entity === callerTeam.entity
+    && authoritativelyDeclaredInRoster(caller, callerTeam)
+    && authoritativelyDeclaredInRoster(target, targetTeam)
+    && sameEntityAcrossTeams(context?.crossTeams ?? {})
+  ) {
+    return { ok: true, rule: SAME_ENTITY_RULE };
   }
 
   return {
@@ -388,6 +405,13 @@ export function admitSend(
 function declaredInRoster(side: SendSide, team: AdmitTeam): boolean {
   const seat = seatOf(side);
   return team.roster.some((entry) => entry.seat === seat);
+}
+
+/** Whether `side` sits in a seat authoritatively declared by the live team file or the registered
+ *  team roster (not merely overlaid from a still-running agent record). */
+function authoritativelyDeclaredInRoster(side: SendSide, team: AdmitTeam): boolean {
+  const seat = seatOf(side);
+  return team.roster.some((entry) => entry.seat === seat && entry.declared !== false);
 }
 
 /** The rules a refusal names, in the order they were asked: every rule above, and the one reply
@@ -676,6 +700,19 @@ const MAIN_ORCHESTRATOR_REACH: SettingSpec = {
 
 function mainOrchestratorReaches(declared: Partial<Record<SettingLevel, boolean | undefined>>): boolean {
   return resolveSetting(MAIN_ORCHESTRATOR_REACH, declarationsOf(declared)).value;
+}
+
+/** Same-entity cross-team reach: open by default, closed if the asker's `seats_cross_teams` chain
+ *  explicitly closes it (only the project level may reopen what an entity closed). */
+const SAME_ENTITY_ACROSS_TEAMS: SettingSpec = {
+  name: 'seats_cross_teams',
+  policy: 'seats-cross-teams',
+  fallback: true,
+  looseningLevels: ['project'],
+};
+
+function sameEntityAcrossTeams(declared: Partial<Record<SettingLevel, boolean | undefined>>): boolean {
+  return resolveSetting(SAME_ENTITY_ACROSS_TEAMS, declarationsOf(declared)).value;
 }
 
 /** The entity's assistant, with the team it sits in: the seat holding the `assistant` capability
