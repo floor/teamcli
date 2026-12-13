@@ -26,6 +26,7 @@ import type { Live } from '../src/status/compare.ts';
 import { cpuIdlePercent, launchLimit, parseLoadavg, parseMeminfo, parseMemoryPressure, parsePsiMemory, parseSwapUsage, parseVmPressureLevel, readMachine, readingsText } from '../src/watch/machine.ts';
 import type { Machine } from '../src/watch/machine.ts';
 import { watchLabel } from '../src/watch/pane.ts';
+import { dialogEpisodeId } from '../src/watch/checks/prompt-escalation.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
 import { newMemory, NUDGE_TEXT, pass } from '../src/watch/pass.ts';
@@ -511,24 +512,28 @@ describe('a pass of the watch', () => {
   test('a permission prompt that herdr calls idle is the owner\'s, and is never an idle seat', () => {
     const memory = newMemory();
     const stuck = live({ 'deepseek-acme': { status: 'idle', screen: permission } });
+    const episode = dialogEpisodeId('deepseek-acme', 'permission', 0);
     const first = pass({ team: team(), watch: team().watch, state: emptySession(), live: stuck, machine: fine, now: 0, memory });
     expect(first.reports).toEqual([{ key: 'blocked:deepseek-acme', text: 'deepseek-acme waits at a permission prompt: its owner\'s to answer', to: 'owner' }]);
     // The promise behind the report: a prompt nobody clears does not stay one line. The lead's
-    // window runs out, and the climb is raised — once, and to the owner at once.
+    // window runs out, and the climb re-notifies every 5 minutes (OD-20261213-11) until cleared.
     expect(pass({ team: team(), watch: team().watch, state: emptySession(), live: stuck, machine: fine, now: 30 * MIN, memory }).reports).toEqual([
-      { key: 'prompt-escalated:deepseek-acme', text: "deepseek-acme is still at a permission prompt after 5 minutes: the team's lead has not cleared it, and the entity's lead and the owner are told", to: 'owner' },
+      { key: 'prompt-escalated:deepseek-acme', text: `deepseek-acme is still at a permission prompt after 30 minutes (episode ${episode}, attempt 1): the team's lead has not cleared it, and the entity's lead and the owner are told`, to: 'owner' },
     ]);
-    expect(pass({ team: team(), watch: team().watch, state: emptySession(), live: stuck, machine: fine, now: 60 * MIN, memory }).reports).toEqual([]);
+    expect(pass({ team: team(), watch: team().watch, state: emptySession(), live: stuck, machine: fine, now: 60 * MIN, memory }).reports).toEqual([
+      { key: 'prompt-escalated:deepseek-acme', text: `deepseek-acme is still at a permission prompt after 60 minutes (episode ${episode}, attempt 2): the team's lead has not cleared it, and the entity's lead and the owner are told`, to: 'owner' },
+    ]);
   });
 
   test.each(['idle', 'working'])('a captured Codex permission goes to its owner when herdr says %s', (status) => {
     const screen = readFileSync(new URL('./fixtures/codex/0.157.0/permission.txt', import.meta.url), 'utf8');
     const memory = newMemory();
     const stuck = live({ 'codex-acme': { status, screen } });
+    const episode = dialogEpisodeId('codex-acme', 'permission', 0);
     const first = pass({ team: team(), watch: team().watch, state: emptySession(), live: stuck, machine: fine, now: 0, memory });
     expect(first.reports).toEqual([{ key: 'blocked:codex-acme', text: "codex-acme waits at a permission prompt: its owner's to answer", to: 'owner' }]);
     expect(pass({ team: team(), watch: team().watch, state: emptySession(), live: stuck, machine: fine, now: 30 * MIN, memory }).reports).toEqual([
-      { key: 'prompt-escalated:codex-acme', text: "codex-acme is still at a permission prompt after 5 minutes: the team's lead has not cleared it, and the entity's lead and the owner are told", to: 'owner' },
+      { key: 'prompt-escalated:codex-acme', text: `codex-acme is still at a permission prompt after 30 minutes (episode ${episode}, attempt 1): the team's lead has not cleared it, and the entity's lead and the owner are told`, to: 'owner' },
     ]);
   });
 
@@ -550,11 +555,12 @@ describe('a pass of the watch', () => {
     const screen = readFileSync(new URL('./fixtures/codex/0.157.0/startup.txt', import.meta.url), 'utf8');
     const memory = newMemory();
     const update = live({ 'codex-acme': { status, screen } });
+    const episode = dialogEpisodeId('codex-acme', 'vendor notice', 0);
     const first = pass({ team: team(), watch: team().watch, state: emptySession(), live: update, machine: fine, now: 0, memory });
     // Its owner's to act on — never a question the operator nudges, and never an idle seat.
     expect(first.reports).toEqual([{ key: 'vendor notice:codex-acme', text: "codex-acme shows a vendor notice: its owner's to act on", to: 'owner' }]);
     expect(pass({ team: team(), watch: team().watch, state: emptySession(), live: update, machine: fine, now: 30 * MIN, memory }).reports).toEqual([
-      { key: 'prompt-escalated:codex-acme', text: "codex-acme is still at a vendor notice prompt after 5 minutes: the team's lead has not cleared it, and the entity's lead and the owner are told", to: 'owner' },
+      { key: 'prompt-escalated:codex-acme', text: `codex-acme is still at a vendor notice prompt after 30 minutes (episode ${episode}, attempt 1): the team's lead has not cleared it, and the entity's lead and the owner are told`, to: 'owner' },
     ]);
   });
 

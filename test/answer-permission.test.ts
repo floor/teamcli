@@ -8,6 +8,7 @@ import { validateTeamFile } from '../src/file/validate.ts';
 import { upsertTeam, teamIdOf } from '../src/registry/teams.ts';
 import { updateState } from '../src/state.ts';
 import { runSeatNotices, STUCK_CONFIRM_MS } from '../src/watch/seat-notice.ts';
+import { DIALOG_RENOTIFY_MS } from '../src/watch/checks/prompt-escalation.ts';
 import type { SeatObservation } from '../src/watch/check.ts';
 import { testIo } from './helpers.ts';
 import { rulesOf } from '../src/launch/rules.ts';
@@ -315,7 +316,7 @@ test('vault-root and worktree permission prompts route to entity main with entit
   if (!written.ok) throw new Error(written.why);
   updateState(w.dir, (state) => {
     state.sessions.project!.worktrees = {
-      branch: { seat: 'worker', branch: 'feat/wt', path: worktree, base: 'main', createdAt: NOW.toISOString() },
+      branch: { seat: 'worker', branch: 'feat/wt', path: worktree, setup: 'ok' },
     };
   });
 
@@ -386,4 +387,66 @@ test('subscription dialogs stay owner-only and out-of-scope prompts keep escalat
   expect(w.sent[0]).toContain('policy: refuse');
   expect(w.sent[0]).toContain('Escalate; do not press a choice.');
   expect(w.sent[0]).not.toContain('entity main answers');
+});
+
+test('dialog seat notices re-notify entity main every 5 minutes with persistent episode id and stop when cleared', async () => {
+  const w = world();
+  const delivered: Array<{ seat: string; id: string; body: string }> = [];
+  const mainTarget = { root: join(w.home, 'entity-main'), session: 'example', seat: 'entity-main' };
+  const promptObs = {
+    name: 'worker',
+    seat: w.team.seats[1],
+    cli: 'claude-code',
+    screen: { kind: 'permission' },
+    agent: { name: 'worker', pane: 'pane-worker', cwd: w.root },
+    running: true,
+    identity: 'same',
+    herdr: true,
+    quiet: true,
+    stopped: false,
+    parked: false,
+    dialogText: null,
+    dialogPrompt: readPermissionPrompt('claude-code', create),
+  } as SeatObservation;
+  const workingObs = {
+    ...promptObs,
+    screen: { kind: 'working' },
+    working: true,
+    quiet: false,
+    dialogPrompt: null,
+  } as SeatObservation;
+  const runAt = (at: number, obs: SeatObservation) => runSeatNotices({
+    dir: w.dir, root: w.root, session: 'project', project: 'project', lead: 'lead',
+    observations: [obs], nativeWorking: new Set(), now: at, delayOf: () => 10_000,
+    history: () => [], main: () => mainTarget,
+    dialogPolicy: (observation) => permissionPolicy({ home: w.home, root: w.root, team: w.team, cwd: w.root, prompt: observation.dialogPrompt!, now: NOW }),
+    send: async (target, body, id) => { delivered.push({ seat: target.seat, id, body }); return { ok: true, text: '' }; },
+    log: () => {},
+  });
+  const t0 = NOW.getTime();
+  await runAt(t0, promptObs);
+  await runAt(t0 + STUCK_CONFIRM_MS, promptObs);
+  expect(delivered).toHaveLength(1);
+  expect(delivered[0]!.seat).toBe('entity-main');
+  const ep1 = /episode ([0-9a-f]{12}), attempt 1/.exec(delivered[0]!.body)?.[1];
+  const id1 = /--notice ([0-9a-f]{64})/.exec(delivered[0]!.body)?.[1];
+  expect(ep1).toBeDefined();
+  expect(id1).toBeDefined();
+
+  // Inside 5 minutes: no re-notification.
+  await runAt(t0 + STUCK_CONFIRM_MS + DIALOG_RENOTIFY_MS - 1_000, promptObs);
+  expect(delivered).toHaveLength(1);
+
+  // At +5 minutes: attempt 2, same persistent episode id and --notice id, fresh message id.
+  await runAt(t0 + STUCK_CONFIRM_MS + DIALOG_RENOTIFY_MS, promptObs);
+  expect(delivered).toHaveLength(2);
+  expect(delivered[1]!.seat).toBe('entity-main');
+  expect(delivered[1]!.id).not.toBe(delivered[0]!.id);
+  expect(delivered[1]!.body).toContain(`episode ${ep1}, attempt 2`);
+  expect(delivered[1]!.body).toContain(`--notice ${id1}`);
+
+  // Fresh pane read proves dialog cleared: stops further re-notifications.
+  await runAt(t0 + STUCK_CONFIRM_MS + DIALOG_RENOTIFY_MS + 10_000, workingObs);
+  await runAt(t0 + STUCK_CONFIRM_MS + 2 * DIALOG_RENOTIFY_MS + 10_000, workingObs);
+  expect(delivered).toHaveLength(2);
 });

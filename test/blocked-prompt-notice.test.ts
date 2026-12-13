@@ -131,7 +131,6 @@ test('an unrecognised prompt escalates, then reminds once after the long window,
     source: blockedSource(),
     now: () => clock,
     promptEscalationSeconds: 300,
-    promptReminderMs: 60 * MIN,
     deliverClimb: (climb) => {
       climbs.push(climb);
       return true;
@@ -144,21 +143,37 @@ test('an unrecognised prompt escalates, then reminds once after the long window,
   expect(climbs).toHaveLength(1);
   expect(climbs[0]?.target.seat).toBe('lead');
   expect(climbs[0]?.text).toContain('worker-1 is still at a blocked prompt after 5 minutes');
+  expect(climbs[0]?.text).toContain('attempt 1');
+  const epMatch = /episode (dialog-[A-Za-z0-9._-]+), attempt 1/.exec(climbs[0]?.text ?? '');
+  expect(epMatch).not.toBeNull();
+  const episode = epMatch![1]!;
   expect(escalated.flatMap((event) => event.escalatedMailboxPaths)).toHaveLength(0);
   expect(existsSync(join(root, '.agents', 'messages', 'lead'))).toBe(false);
-  clock += 30 * MIN;
+  // Before the next 5-minute interval: quiet.
+  clock += 4 * MIN;
   expect((await engine.tick(clock)).filter((event) => event.input.record_id.startsWith('status:prompt-reminder:'))).toHaveLength(0);
-  clock += 30 * MIN;
-  const reminded = (await engine.tick(clock)).filter((event) => event.input.record_id.startsWith('status:prompt-reminder:'));
-  expect(reminded).toHaveLength(1);
-  expect(reminded[0]?.input.reason).toContain('worker-1 is still at a blocked prompt after 65 minutes');
-  expect(reminded[0]?.escalatedMailboxPaths).toHaveLength(0);
+  // At 10 minutes (5 min after attempt 1): attempt 2 with the same persistent episode id.
+  clock += 1 * MIN;
+  const second = (await engine.tick(clock)).filter((event) => event.input.record_id.startsWith('status:prompt-reminder:'));
+  expect(second).toHaveLength(1);
+  expect(second[0]?.input.reason).toContain(`worker-1 is still at a blocked prompt after 10 minutes (episode ${episode}, attempt 2)`);
+  expect(second[0]?.escalatedMailboxPaths).toHaveLength(0);
   expect(climbs).toHaveLength(2);
-  expect(climbs[1]?.text).toContain('a reminder, the only one for this prompt');
-  clock += 120 * MIN;
-  expect((await engine.tick(clock)).filter((event) => event.input.record_id.startsWith('status:prompt-reminder:'))).toHaveLength(0);
-  expect(climbs).toHaveLength(2);
-  expect(PROMPT_REMINDER_MS).toBe(60 * MIN);
+  expect(climbs[1]?.id).toBe(`evt-prompt-remind-worker-1-${episode}-a2`);
+  // Repeated `observe('blocked')` at 15 minutes also triggers attempt 3 (no suppression at status === 'blocked').
+  clock += 5 * MIN;
+  const thirdStep = await engine.observe('worker-1', 'blocked', clock, 'p1', GROK_PERMISSION.replace(/1\/3:select/, 'xx'));
+  expect(thirdStep.events.filter((event) => event.input.record_id.startsWith('status:prompt-reminder:'))).toHaveLength(1);
+  expect(climbs).toHaveLength(3);
+  expect(climbs[2]?.text).toContain(`episode ${episode}, attempt 3`);
+  expect(climbs[2]?.id).toBe(`evt-prompt-remind-worker-1-${episode}-a3`);
+  // Clearing the dialog stops all further re-notifications.
+  clock += 1 * MIN;
+  await engine.observe('worker-1', 'working', clock, 'p1', '');
+  clock += 10 * MIN;
+  expect((await engine.tick(clock)).filter((event) => event.input.kind === 'seat.prompt-escalated')).toHaveLength(0);
+  expect(climbs).toHaveLength(3);
+  expect(PROMPT_REMINDER_MS).toBe(5 * MIN);
 });
 
 function entityWorld(): { root: string; home: string } {
@@ -205,9 +220,32 @@ test('an overdue tick raises the escalation and the reminder under two mailbox i
   expect(climbs.some((climb) => climb.id.startsWith('evt-prompt-remind-worker-1-'))).toBe(true);
 });
 
-test('the lead\'s own prompt climbs at once and is never reminded', async () => {
+test("the lead's own prompt climbs at once and re-notifies every 5 minutes until cleared (OD-20261213-11)", async () => {
   const climbs: StatusClimb[] = [];
-  const { root, home } = entityWorld();
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'blocked-prompt-lead-')));
+  cleanups.push(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, 'app');
+  const mainRoot = join(base, 'crew');
+  const home = join(base, 'home');
+  mkdirSync(join(root, '.agents'), { recursive: true });
+  mkdirSync(join(mainRoot, '.agents'), { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true });
+  upsertTeam(home, teamIdOf(root), {
+    project: 'app',
+    entity: 'crew',
+    session: 'app',
+    root,
+    roster: [{ agent: 'agt_lead00000000', seat: 'lead', role: 'coordinator', leads: true }],
+    lifecycle: 'running',
+  });
+  upsertTeam(home, teamIdOf(mainRoot), {
+    project: 'crew',
+    entity: 'crew',
+    session: 'crew',
+    root: mainRoot,
+    roster: [{ agent: 'agt_main00000000', seat: 'entity-main', role: 'coordinator', leads: true }],
+    lifecycle: 'running',
+  });
   let clock = Date.parse('2026-11-14T18:18:00.000Z');
   const engine = createSeatStatusEngine({
     team: team(),
@@ -216,17 +254,34 @@ test('the lead\'s own prompt climbs at once and is never reminded', async () => 
     source: blockedSource(),
     now: () => clock,
     promptEscalationSeconds: 300,
-    promptReminderMs: 60 * MIN,
     deliverClimb: (climb) => {
       climbs.push(climb);
       return true;
     },
   });
   await engine.observe('lead', 'blocked', clock, 'p0', '');
-  clock += 3 * 60 * MIN;
-  const emitted = await engine.tick(clock);
-  expect(emitted.filter((event) => event.input.record_id.startsWith('status:prompt-reminder:'))).toHaveLength(0);
-  expect(climbs.filter((climb) => climb.id.startsWith('evt-prompt-remind-'))).toHaveLength(0);
+  expect(climbs).toHaveLength(1);
+  expect(climbs[0]?.target.seat).toBe('entity-main');
+  expect(climbs[0]?.text).toContain('attempt 1');
+  const epMatch = /episode (dialog-[A-Za-z0-9._-]+), attempt 1/.exec(climbs[0]?.text ?? '');
+  expect(epMatch).not.toBeNull();
+  const episode = epMatch![1]!;
+  clock += 5 * MIN;
+  const second = await engine.tick(clock);
+  expect(second.filter((event) => event.input.record_id.startsWith('status:prompt-reminder:'))).toHaveLength(1);
+  expect(climbs).toHaveLength(2);
+  expect(climbs[1]?.text).toContain(`episode ${episode}, attempt 2`);
+  expect(climbs[1]?.id).toBe(`evt-prompt-remind-lead-${episode}-a2`);
+  clock += 5 * MIN;
+  await engine.tick(clock);
+  expect(climbs).toHaveLength(3);
+  expect(climbs[2]?.text).toContain(`episode ${episode}, attempt 3`);
+  // Clearing the lead's dialog stops re-notification.
+  clock += 1 * MIN;
+  await engine.observe('lead', 'working', clock, 'p0', '');
+  clock += 10 * MIN;
+  expect((await engine.tick(clock)).filter((event) => event.input.kind === 'seat.prompt-escalated')).toHaveLength(0);
+  expect(climbs).toHaveLength(3);
 });
 
 test.each([
