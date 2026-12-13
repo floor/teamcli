@@ -822,7 +822,7 @@ test('a named dialog never hides an answer recovery record', async () => {
 
 test('a named dialog is discarded when a fresh reading replaces the initial screen', async () => {
   OWN_CLOCK.reset();
-  const f = fake({ keys: ['o', 'eof'], readings: ['question'], state: { current: { stage: 'launched', pane: 'w2:p1' } } });
+  const f = fake({ keys: ['o', 'eof'], readings: ['question'] });
   const result = await runPause(input({ classification: 'question', dialogName: 'development channels' }), f.host);
   expect(f.calls).toContain('prompt:beta is waiting at development channels: [o] open pane, [s] skip seat, [q] stop cleanly');
   expect(f.calls).toContain('prompt:beta is waiting at question: [o] open pane, [s] skip seat, [q] stop cleanly');
