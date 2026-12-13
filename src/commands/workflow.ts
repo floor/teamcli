@@ -15,7 +15,7 @@
 //   evaluation and are a separate family from static `Finding` codes and CLI exit ids.
 //
 // Read only: nothing here writes, and no terminal host session is needed.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { readArgs, type Args } from '../args.ts';
 import { readTeamConfig } from '../file/team-config.ts';
@@ -33,6 +33,7 @@ import {
 
 export const DRY_NOTICE = 'dry run — no record is written';
 import {
+  builtinDefinitionYaml,
   parseWorkflow,
   provisionalResolvers,
   type DefinitionId,
@@ -76,16 +77,38 @@ function sortFindings(findings: readonly Finding[]): Finding[] {
   return [...findings].sort((a, b) => a.line - b.line || (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
 }
 
-function resolveTeamRoles(cwd: string, workflowFile: string): string[] {
+function resolveTeamRoles(cwd: string, workflowFile: string | null): string[] {
   const fromCwd = readTeamConfig(cwd, { checkOnly: true });
   if (fromCwd.ok) {
     return [...new Set(fromCwd.team.seats.map((seat) => seat.role))];
   }
-  const fromFileDir = readTeamConfig(dirname(workflowFile), { checkOnly: true });
-  if (fromFileDir.ok) {
-    return [...new Set(fromFileDir.team.seats.map((seat) => seat.role))];
+  if (workflowFile !== null) {
+    const fromFileDir = readTeamConfig(dirname(workflowFile), { checkOnly: true });
+    if (fromFileDir.ok) {
+      return [...new Set(fromFileDir.team.seats.map((seat) => seat.role))];
+    }
   }
   return [];
+}
+
+/** Loads workflow definition bytes from disk, or from a pinned built-in name (`work-item`, `cycle`)
+ *  when no file exists at that path. Read-only; never opens a run store or wires live execution. */
+function readWorkflowDefinition(
+  cwd: string,
+  pathOrBuiltin: string,
+): { ok: true; bytes: Buffer; resolvedPath: string | null } | { ok: false; message: string } {
+  const resolvedPath = resolve(cwd, pathOrBuiltin);
+  if (!existsSync(resolvedPath)) {
+    const builtinYaml = builtinDefinitionYaml(pathOrBuiltin);
+    if (builtinYaml !== undefined) {
+      return { ok: true, bytes: Buffer.from(builtinYaml, 'utf8'), resolvedPath: null };
+    }
+  }
+  try {
+    return { ok: true, bytes: readFileSync(resolvedPath), resolvedPath };
+  } catch (error) {
+    return { ok: false, message: `can't read ${pathOrBuiltin}: ${(error as Error).message}` };
+  }
 }
 
 export function formatWorkflowCheckReport(path: string, findings: readonly Finding[]): string {
@@ -312,16 +335,13 @@ function runWorkflowCheck(args: Args, io: Io, json: boolean, options: WorkflowCo
   if (path === undefined) return failCheckInvocation(io, json, 'a <path> is required');
   if (args.rest.length > 2) return failCheckInvocation(io, json, 'one <path> at most');
 
-  const resolvedPath = resolve(io.cwd, path);
-  let text: string;
-  try {
-    text = readFileSync(resolvedPath, 'utf8');
-  } catch (error) {
-    const message = `can't read ${path}: ${(error as Error).message}`;
-    refuse(io, json, 'workflow check', { id: 'workflow.check.file', message, repair: null });
+  const loaded = readWorkflowDefinition(io.cwd, path);
+  if (!loaded.ok) {
+    refuse(io, json, 'workflow check', { id: 'workflow.check.file', message: loaded.message, repair: null });
     // exit: workflow.check.file
     return 2;
   }
+  const text = loaded.bytes.toString('utf8');
 
   const parsed = parseWorkflow(text);
   if ('invalid' in parsed) {
@@ -340,7 +360,7 @@ function runWorkflowCheck(args: Args, io: Io, json: boolean, options: WorkflowCo
     definition = null;
   } else {
     const resolvers = options.resolvers
-      ?? provisionalResolvers(options.teamRoles ?? resolveTeamRoles(io.cwd, resolvedPath));
+      ?? provisionalResolvers(options.teamRoles ?? resolveTeamRoles(io.cwd, loaded.resolvedPath));
     const checked = checkWorkflow(parsed.workflow, resolvers);
     findings = sortFindings(checked.findings);
     definition = parsed.definition;
@@ -398,13 +418,11 @@ function runWorkflowRun(args: Args, io: Io, json: boolean, options: WorkflowComm
     return failWorkflowInvocation(io, json, 'workflow run', '--script <path> is required with --dry');
   }
 
-  const resolvedPath = resolve(io.cwd, path);
-  let definitionBytes: Buffer;
-  try {
-    definitionBytes = readFileSync(resolvedPath);
-  } catch (error) {
-    return failWorkflowFile(io, json, 'workflow run', `can't read ${path}: ${(error as Error).message}`);
+  const loadedDef = readWorkflowDefinition(io.cwd, path);
+  if (!loadedDef.ok) {
+    return failWorkflowFile(io, json, 'workflow run', loadedDef.message);
   }
+  const definitionBytes = loadedDef.bytes;
 
   const resolvedScriptPath = resolve(io.cwd, scriptPath);
   let scriptText: string;
@@ -442,7 +460,7 @@ function runWorkflowRun(args: Args, io: Io, json: boolean, options: WorkflowComm
   }
 
   const resolvers = options.resolvers
-    ?? provisionalResolvers(options.teamRoles ?? resolveTeamRoles(io.cwd, resolvedPath));
+    ?? provisionalResolvers(options.teamRoles ?? resolveTeamRoles(io.cwd, loadedDef.resolvedPath));
   const result = dryRun({
     definitionBytes,
     definition: parsed.workflow,
@@ -515,13 +533,11 @@ function runWorkflowReplay(args: Args, io: Io, json: boolean, options: WorkflowC
     return failWorkflowInvocation(io, json, 'workflow replay', '--evidence <path> is required');
   }
 
-  const resolvedDefinitionPath = resolve(io.cwd, definitionPath);
-  let definitionBytes: Buffer;
-  try {
-    definitionBytes = readFileSync(resolvedDefinitionPath);
-  } catch (error) {
-    return failWorkflowFile(io, json, 'workflow replay', `can't read ${definitionPath}: ${(error as Error).message}`);
+  const loadedDef = readWorkflowDefinition(io.cwd, definitionPath);
+  if (!loadedDef.ok) {
+    return failWorkflowFile(io, json, 'workflow replay', loadedDef.message);
   }
+  const definitionBytes = loadedDef.bytes;
 
   const resolvedJournalPath = resolve(io.cwd, journalPath);
   let journalText: string;
@@ -577,7 +593,7 @@ function runWorkflowReplay(args: Args, io: Io, json: boolean, options: WorkflowC
   }
 
   const resolvers = options.resolvers
-    ?? provisionalResolvers(options.teamRoles ?? resolveTeamRoles(io.cwd, resolvedDefinitionPath));
+    ?? provisionalResolvers(options.teamRoles ?? resolveTeamRoles(io.cwd, loadedDef.resolvedPath));
   const result = dryReplay({
     definitionBytes,
     definition: parsed.workflow,
