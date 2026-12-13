@@ -3338,7 +3338,7 @@ async function sendSeatNotices(
   }
 }
 
-async function sendHostedBlockedEpisodes(
+export async function sendHostedBlockedEpisodes(
   home: string,
   root: string,
   team: TeamFile,
@@ -3351,6 +3351,10 @@ async function sendHostedBlockedEpisodes(
   now: () => Date,
   excerpt: (seat: string) => string | null,
   active: () => boolean,
+  deps?: {
+    send?: (target: { root: string; session: string; seat: string }, body: string, id: string) => Promise<{ ok: boolean; text: string }>;
+    main?: () => { root: string; session: string; seat: string } | null;
+  },
 ): Promise<void> {
   const lead = team.orchestrator;
   if (lead === '') return;
@@ -3361,21 +3365,50 @@ async function sendHostedBlockedEpisodes(
     if (!active()) return;
     if (episodes?.[seat] === undefined) delete pending[seat];
   }
-  const sendNotice = async (body: string, id: string): Promise<{ ok: boolean; text: string }> => {
+  const sendTarget = async (
+    target: { root: string; session: string; seat: string },
+    body: string,
+    id: string,
+  ): Promise<{ ok: boolean; text: string }> => {
     try {
+      if (deps?.send !== undefined) return await deps.send(target, body, id);
       const sent = await sendWatchNotice(
         {
           reminder: 'seat-blocked',
           due: ts,
-          recipients: [{ root, session, seat: lead }],
+          recipients: [target],
           notice: 'seat-blocked',
         },
-        { root, seat: lead, body, id },
+        { root: target.root, seat: target.seat, body, id },
         home, now,
       );
       return { ok: sent.ok, text: sent.text };
     } catch (error) {
       return { ok: false, text: (error as Error).message };
+    }
+  };
+  const sendNotice = (body: string, id: string): Promise<{ ok: boolean; text: string }> =>
+    sendTarget({ root, session, seat: lead }, body, id);
+  const isLeadDownReason = (text: string): boolean => {
+    const trimmed = text.trim();
+    if (trimmed === '' || trimmed === 'refused') return true;
+    if (/model-drift|model drift|the watch stopped|notice delivery deadline passed/i.test(trimmed)) return false;
+    return /no cli|no live route|not delivered|not running|no pane|cannot be reached|not woken|no route|gone|exited|stopped|kept in inbox/i.test(trimmed);
+  };
+  const escalateToEntityCoordinator = async (seat: string, body: string, id: string): Promise<void> => {
+    const main = deps?.main !== undefined ? deps.main() : readEntityOrchestrator(home, teamIdOf(root));
+    const heading = `Team ${team.project}: its lead ${lead} cannot be reached, so this comes to you.\n`;
+    if (main !== null && !(main.root === root && main.session === session && main.seat === lead)) {
+      const climbed = await sendTarget(main, `${heading}${body}`, `${id}-main`);
+      if (!climbed.ok) {
+        logLine(dir, 'watch', 'watch', `${seat}: entity coordinator escalation was not sent — ${climbed.text}`, now());
+      }
+      return;
+    }
+    if (main === null) {
+      keepSeatNoticeRemote({
+        home, root, project: team.project, seat, id: `evt-blocked-${id}`, text: `${heading}${body}`, at: now().toISOString(),
+      });
     }
   };
   // A prompt, or a screen nobody recognises, is its own cause: it goes out under its own id even
@@ -3392,7 +3425,10 @@ async function sendHostedBlockedEpisodes(
     const tries = held !== undefined && held.id === id ? held.tries + 1 : 1;
     const sent = await sendNotice(body, id);
     prompts[seat] = { id, body, sent: sent.ok, tries, ...(!sent.ok && keptInInbox(sent.text) ? { kept: true as const } : {}) };
-    if (!sent.ok) logLine(dir, 'watch', 'watch', `${seat}: the prompt notice was not sent — ${sent.text}`, now());
+    if (!sent.ok) {
+      logLine(dir, 'watch', 'watch', `${seat}: the prompt notice was not sent — ${sent.text}`, now());
+      if (isLeadDownReason(sent.text)) await escalateToEntityCoordinator(seat, body, id);
+    }
   };
   const deliver = async (seat: string, body: string, id: string): Promise<void> => {
     const held = pending[seat];
@@ -3402,20 +3438,12 @@ async function sendHostedBlockedEpisodes(
       return;
     }
     try {
-      const sent = await sendWatchNotice(
-        {
-          reminder: 'seat-blocked',
-          due: ts,
-          recipients: [{ root, session, seat: lead }],
-          notice: 'seat-blocked',
-        },
-        { root, seat: lead, body, id },
-        home, now,
-      );
+      const sent = await sendTarget({ root, session, seat: lead }, body, id);
       if (sent.ok) pending[seat] = { body, id, sent: true };
       else {
         pending[seat] = { body, id, sent: false, ...(keptInInbox(sent.text) ? { kept: true as const } : {}) };
         logLine(dir, 'watch', 'watch', `${seat}: the blocked episode was not sent — ${sent.text}`, now());
+        if (isLeadDownReason(sent.text)) await escalateToEntityCoordinator(seat, body, id);
       }
     } catch (error) {
       pending[seat] = { body, id, sent: false };
