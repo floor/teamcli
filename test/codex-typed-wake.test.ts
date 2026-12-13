@@ -10,7 +10,7 @@ import { boxHoldsText } from '../src/launch/deliver.ts';
 import { listUnread } from '../src/mcp/inbox.ts';
 import { profileFor } from '../src/profiles/index.ts';
 import { readHistory } from '../src/send/history.ts';
-import { deliverTypedWake, type TypedWakeHost } from '../src/send/typed-wake.ts';
+import { clearLeftoverWake, deliverTypedWake, type TypedWakeHost } from '../src/send/typed-wake.ts';
 import { readBox, readScreen, type Screen } from '../src/watch/screen.ts';
 import { recordBody } from './helpers.ts';
 import { withoutSendId } from './helpers/output.ts';
@@ -29,6 +29,11 @@ const TRUST_161 = readFileSync(join(FIXTURES_161, 'trust.txt'), 'utf8');
 const PLAN_APPROVAL = readFileSync(join(FIXTURES_161, 'plan-approval.txt'), 'utf8');
 const QUESTION_161 = readFileSync(join(FIXTURES_161, 'question.txt'), 'utf8');
 const VENDOR_NOTICE = readFileSync(join(FIXTURES, 'startup.txt'), 'utf8');
+
+// The real operator composer region, with the seat renamed and transcript omitted.
+const OWN_FRAME = readFileSync(join(import.meta.dir, 'fixtures/codex/own-pointer-empty-row.txt'), 'utf8');
+const OWN_POINTER = 'team: 1 unread message waiting — read them all with: team drops --read --seat worker';
+const OWN_IDLE = OWN_FRAME.replace(OWN_POINTER, 'Ask Codex to do anything');
 
 const LINE = 'Read /t/mail/abc and do that.';
 const FAST = { settleMs: 1, enterSettleMs: 1, pollMs: 1, verifyMs: 1 };
@@ -91,6 +96,72 @@ describe('the frames the Codex wake reads back', () => {
     expect(boxHoldsText('codex', LINE, UNSENT)).toBe(false);
     expect(readScreen('codex', holding(LINE)).kind).toBe('unsent');
     expect(boxHoldsText('codex', LINE, holding(LINE))).toBe(true);
+  });
+});
+
+describe('the exact own pointer in the captured Codex frame', () => {
+  test('a newly typed pointer with empty frame padding is submitted once', async () => {
+    const pane = wakeFake((_read, enters, typed) => enters > 0 ? WORKING : typed.length === 0 ? OWN_IDLE : OWN_FRAME);
+    const out = await deliverTypedWake(pane.host, 'pane-1', OWN_POINTER, 'codex', FAST);
+    expect(out.delivered).toBe(true);
+    expect(pane.typed).toEqual([OWN_POINTER]);
+    expect(pane.enters).toBe(1);
+  });
+
+  for (const [name, frame] of [
+    ['exact pointer', OWN_FRAME],
+    ['a suffix', OWN_FRAME.replace(OWN_POINTER, `${OWN_POINTER}!`)],
+    ['a prefix', OWN_FRAME.replace(OWN_POINTER, `x${OWN_POINTER}`)],
+    ['an extra leading space', OWN_FRAME.replace(`› ${OWN_POINTER}`, `›  ${OWN_POINTER}`)],
+    ['another row', OWN_FRAME.replace(`${OWN_POINTER}\n`, `${OWN_POINTER}\n  x\n`)],
+    ['another blank row', OWN_FRAME.replace(`${OWN_POINTER}\n`, `${OWN_POINTER}\n\n`)],
+    ['another seat', OWN_FRAME.replace('--seat worker', '--seat stranger')],
+    ['a working screen', `• Working (0s • esc to interrupt)\n${OWN_FRAME}`],
+  ] as const) {
+    test(`${name}: clear only the exact pointer and verify empty`, async () => {
+      let shown = frame;
+      const keys: string[] = [];
+      let proofs = 0;
+      const out = await clearLeftoverWake({
+        read: () => shown,
+        type: () => { throw new Error('clear must never type'); },
+        enter: () => { throw new Error('clear must never submit'); },
+        key: (_pane, key) => { keys.push(key); shown = OWN_IDLE; return true; },
+        wait: async () => {},
+      }, 'pane-1', 'codex', [OWN_POINTER], { emptyRows: true, settleMs: 1, beforeEachKey: () => { proofs++; return true; } });
+      if (name === 'exact pointer') {
+        expect(out?.removed).toBe(true);
+        expect(keys.length).toBeGreaterThan(0);
+        expect(proofs).toBe(keys.length);
+        expect(readScreen('codex', shown).kind).toBe('idle');
+      } else {
+        expect(out).toBeNull();
+        expect(keys).toEqual([]);
+        expect(shown).toBe(frame);
+      }
+    });
+  }
+
+  test('a draft changed immediately before the clear key is left alone', async () => {
+    let reads = 0;
+    const keys: string[] = [];
+    const out = await clearLeftoverWake({
+      read: () => reads++ < 2 ? OWN_FRAME : OWN_FRAME.replace(OWN_POINTER, `${OWN_POINTER}x`),
+      type: () => false, enter: () => false,
+      key: (_pane, key) => { keys.push(key); return true; },
+      wait: async () => {},
+    }, 'pane-1', 'codex', [OWN_POINTER], { emptyRows: true, settleMs: 1, beforeEachKey: () => true });
+    expect(out?.removed).toBe(false);
+    expect(keys).toEqual([]);
+  });
+
+  test('a working redraw that still holds the padded pointer is not a submission', async () => {
+    const working = `• Working (0s • esc to interrupt)\n${OWN_FRAME}`;
+    const pane = wakeFake((_read, enters, typed) => enters > 0 ? working : typed.length === 0 ? OWN_IDLE : OWN_FRAME);
+    const out = await deliverTypedWake(pane.host, 'pane-1', OWN_POINTER, 'codex', FAST);
+    expect(out.delivered).toBe(false);
+    expect(pane.typed).toEqual([OWN_POINTER]);
+    expect(pane.enters).toBe(1);
   });
 });
 

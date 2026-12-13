@@ -124,6 +124,7 @@ import { queuePlaceOf } from '../queue/append.ts';
 import { readState, readStateShared } from '../state.ts';
 import { channelReconnectHint, noteMissingChannel } from '../send/channel-health.ts';
 import { ownBoxText } from './own-box.ts';
+import { ownPointerInBox } from '../send/own-pointer.ts';
 import { claimLimitWake, heldWakeRefusal, limitContextOf, limitStateOf, pastWall, refusalProbeOf, releaseLimitWake, wallOf } from '../quota/limit-reset.ts';
 import { accountQuotaHold, accountQuotaProbeDue, claimAccountQuotaProbe, quotaRefusalOf, quotaSeat, type AccountQuotaHold } from '../quota/account-hold.ts';
 import { wakeRefusalOf } from '../quota/wake-refusal.ts';
@@ -1893,8 +1894,10 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         logLine(join(scene.root, '.agents'), 'watch', seat.name, `leftover wake line: ${leftover.note}`, scene.now);
         return true;
       };
+      const ownPointer = kind === 'unsent' ? ownPointerInBox(seat.cli, seat.name, screen) : null;
       if (kind === 'unsent' && seat.human !== true
         && await tookOutLeftover([
+          ...(ownPointer === null ? [] : [ownPointer]),
           ...sentWakeLines({ root: scene.root, session: scene.session, seat: seat.name, incarnation: seatIncarnation(scene.dir, scene.session, seat.name, pane) }, home),
           // A typed stop's exit text left unsent is TeamCLI's own too (src/watch/own-box.ts).
           ...(profileFor(seat.cli)?.exit == null ? [] : [profileFor(seat.cli)!.exit!]),

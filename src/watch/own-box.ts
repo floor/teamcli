@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import { profileFor } from '../profiles/profile.ts';
 import { captureDraft } from '../send/deliver.ts';
 import { readBox } from './screen.ts';
-import { isOwnWakeLine } from '../send/typed-wake.ts';
+import { isOwnWakeLine, ownPointerInBox, ownPointerSeat } from '../send/own-pointer.ts';
 import { rulesFileHash } from '../launch/rules-file.ts';
 
 export type OwnBox = 'exit' | 'wake' | 'rules';
@@ -46,7 +46,13 @@ export function ownBoxText(cli: string, seat: string, screen: string | null | un
   if (text === '') return null;
   const exit = profileFor(cli)?.exit ?? null;
   if (exit !== null && text === exit) return { kind: 'exit', text };
-  if (isOwnWakeLine(text, seat, recorded)) return { kind: 'wake', text };
+  if (isOwnWakeLine(text, seat, recorded)) {
+    if (cli === 'codex' && ownPointerSeat(text) !== null) {
+      const pointer = ownPointerInBox(cli, seat, screen);
+      return pointer === null ? null : { kind: 'wake', text: pointer };
+    }
+    return { kind: 'wake', text };
+  }
   if (rulesLineProven(text)) return { kind: 'rules', text };
   return null;
 }

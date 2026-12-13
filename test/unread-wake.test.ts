@@ -26,7 +26,7 @@ import { CLIENT_RULE } from '../src/client/send.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { generalBriefRecord } from '../src/launch/general-brief.ts';
 import type { GrokProcessReads } from '../src/launch/linux-grok.ts';
-import { acquireSeatLock } from '../src/launch/seat-lock.ts';
+import { acquireSeatLock, seatLockPath } from '../src/launch/seat-lock.ts';
 import { lobbyDir, resolveLobby } from '../src/lobby/gate.ts';
 import { listUnread, MESSAGE_ID, readMessage, receiptPath, writeListener } from '../src/mcp/inbox.ts';
 import { registerAgent } from '../src/registry/agents.ts';
@@ -577,8 +577,32 @@ describe('wakeUnreadDrops', () => {
       const keys: string[] = [];
       const said: string[] = [];
       const sources = withClear(liveBindings(one, calls, refused), one, keys, clears);
-      return { made, team, dropDir, one, calls, refused, keys, said, run: () => wakeUnreadDrops(sceneOf(made, team, one, said, { sources }), { unreadAfter: N }) };
+      return { made, team, dropDir, one, calls, refused, keys, said, sources, run: () => wakeUnreadDrops(sceneOf(made, team, one, said, { sources }), { unreadAfter: N }) };
     };
+
+    test('the captured padded own pointer is cleared with mail waiting under the seat lock', async () => {
+      const frame = readFileSync(new URL('./fixtures/codex/own-pointer-empty-row.txt', import.meta.url), 'utf8')
+        .replace('--seat worker', '--seat lead');
+      const at = leadScene(frame);
+      const clear = at.sources.clearWakeLine!;
+      let proofs = 0;
+      at.sources.clearWakeLine = (pane, cli, session, lines, options) => clear(pane, cli, session, lines, {
+        ...options,
+        beforeEachKey: () => {
+          expect(existsSync(seatLockPath(at.made.dir, 'acme', 'lead'))).toBe(true);
+          proofs++;
+          return options?.beforeEachKey?.() ?? false;
+        },
+      });
+      await at.run();
+      expect(at.keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect(proofs).toBe(2);
+      expect(at.calls).toEqual([]);
+      expect(readScreen('codex', at.one.screen ?? undefined).kind).toBe('idle');
+      await at.run();
+      expect(at.calls).toHaveLength(1);
+      expect(at.keys).toHaveLength(2);
+    });
 
     test('its own wake line alone in the box gets one clear, and the empty box then wakes it', async () => {
       const at = leadScene(boxed(OWN_LINE));

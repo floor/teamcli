@@ -17,7 +17,7 @@ import { realSources as restartRealSources, runRestart, USAGE, type RestartSourc
 import type { Launch } from '../src/commands/up.ts';
 import { noteLaunchedPane } from '../src/file/launched-file.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
-import { seatLockPath } from '../src/launch/seat-lock.ts';
+import { acquireSeatLock, seatLockPath } from '../src/launch/seat-lock.ts';
 import { selfRestartPath } from '../src/launch/self-restart.ts';
 import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
 import { acquireRunLock } from '../src/launch/run-lock.ts';
@@ -1192,6 +1192,94 @@ describe('team restart <seat>', () => {
     const drySources = { ...makeHarness(dryFixture).sources, autoOrder: sources.autoOrder };
     expect(await runRestart(['worker', '--dry-run'], dryIo, drySources)).toBe(0);
     expect(calls).toEqual(['acme:true']);
+  });
+
+  describe('restart recovers only the captured exact own pointer', () => {
+    const pointer = 'team: 1 unread message waiting — read them all with: team drops --read --seat worker';
+    const frame = readFileSync(new URL('./fixtures/codex/own-pointer-empty-row.txt', import.meta.url), 'utf8');
+    for (const [name, text] of [
+      ['exact pointer', frame],
+      ['suffix', frame.replace(pointer, `${pointer}x`)],
+      ['prefix', frame.replace(pointer, `x${pointer}`)],
+      ['leading space', frame.replace(`› ${pointer}`, `›  ${pointer}`)],
+      ['another row', frame.replace(`${pointer}\n`, `${pointer}\n  x\n`)],
+      ['another blank row', frame.replace(`${pointer}\n`, `${pointer}\n\n`)],
+      ['another seat', frame.replace('--seat worker', '--seat stranger')],
+      ['a working screen', `• Working (0s • esc to interrupt)\n${frame}`],
+    ] as const) {
+      test(`${name}: preserves every other draft and clears only its pointer`, async () => {
+        const fixture = makeFixture(CODEX_TEAM_YAML);
+        const run = makeHarness(fixture, { foregroundArgv0: 'codex', newPaneScreen: CODEX_NEW_IDLE });
+        let shown = text;
+        const keys: string[] = [];
+        run.sources.screen = () => readScreen('codex', shown);
+        run.sources.screenText = () => shown;
+        run.sources.upLaunch.processInfo = () => ({ shell: 300, foreground: [301] });
+        run.sources.launch!.sendKey = (_session, _pane, key) => {
+          expect(existsSync(seatLockPath(fixture.dir, 'acme', 'worker'))).toBe(true);
+          keys.push(key);
+          shown = CODEX_OLD_IDLE;
+          return true;
+        };
+        const io = testIo(fixture.root, { kind: 'owner' });
+        if (name === 'exact pointer') {
+          const dry = testIo(fixture.root, { kind: 'owner' });
+          expect(await runRestart(['worker', '--dry-run'], dry, run.sources), dry.err).toBe(0);
+          expect(dry.out).toContain('will clear its exact own unsubmitted wake pointer');
+          expect(keys).toEqual([]);
+        }
+        const code = await runRestart(['worker'], io, run.sources);
+        if (name === 'exact pointer') {
+          expect(code, io.out + io.err).toBe(0);
+          expect(keys).toEqual(['ctrl+u', 'ctrl+k']);
+          expect(run.did.closed).toEqual(['ws-old']);
+          expect(run.did.pasted).not.toContain(pointer);
+          expect(existsSync(join(fixture.dir, 'restart-drafts', 'acme', 'worker.draft'))).toBe(false);
+        } else {
+          expect(code).toBe(1);
+          expect(keys).toEqual([]);
+          expect(run.did.signals).toEqual([]);
+          expect(run.did.closed).toEqual([]);
+          expect(run.did.created).toBe(0);
+          expect(shown).toBe(text);
+        }
+      });
+    }
+
+    test('a clear that does not empty the box never stops or launches the seat', async () => {
+      const fixture = makeFixture(CODEX_TEAM_YAML);
+      const run = makeHarness(fixture, { foregroundArgv0: 'codex', newPaneScreen: CODEX_NEW_IDLE });
+      run.sources.screen = () => readScreen('codex', frame);
+      run.sources.screenText = () => frame;
+      const keys: string[] = [];
+      run.sources.launch!.sendKey = (_session, _pane, key) => { keys.push(key); return true; };
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, run.sources)).toBe(1);
+      expect(io.err).toContain('its own pointer was not cleared');
+      expect(keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect(run.did.closed).toEqual([]);
+      expect(run.did.signals).toEqual([]);
+      expect(run.did.created).toBe(0);
+    });
+
+    test('another operation holding the seat lock prevents every clear key', async () => {
+      const fixture = makeFixture(CODEX_TEAM_YAML);
+      const run = makeHarness(fixture, { foregroundArgv0: 'codex', newPaneScreen: CODEX_NEW_IDLE });
+      run.sources.screen = () => readScreen('codex', frame);
+      run.sources.screenText = () => frame;
+      const keys: string[] = [];
+      run.sources.launch!.sendKey = (_session, _pane, key) => { keys.push(key); return true; };
+      const lock = acquireSeatLock(fixture.dir, 'acme', 'worker');
+      if (!('release' in lock)) throw new Error('fixture lock was not acquired');
+      try {
+        const io = testIo(fixture.root, { kind: 'owner' });
+        expect(await runRestart(['worker'], io, run.sources)).toBe(1);
+        expect(io.err).toContain('another seat operation holds its lock');
+        expect(keys).toEqual([]);
+        expect(run.did.signals).toEqual([]);
+        expect(run.did.closed).toEqual([]);
+      } finally { lock.release(); }
+    });
   });
 
   // The Codex native route is addressed by the conversation the seat holds (`codex queue
