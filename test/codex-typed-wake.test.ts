@@ -131,6 +131,23 @@ describe('busy Codex with queued inputs', () => {
   });
 });
 
+describe('long draft captures keep the Codex wake out of the composer', () => {
+  for (const name of ['rules-fit-17', 'rules-fit-19', 'rules-fit-20', 'rules-medium', 'rules-scrolled', 'rules-scrolled-narrow', 'rules-short']) {
+    test(`${name}: a long draft is visible but never receives a typed pointer`, async () => {
+      const raw = readFileSync(join(import.meta.dir, `fixtures/codex/0.160.0/${name}.txt`), 'utf8');
+      expect(readScreen('codex', raw).kind).toBe('unsent');
+      // Scrolled drafts may hide some text. Observing a draft does not prove its full contents.
+      expect(readBox('codex', raw)).toBeNull();
+      const pane = wakeFake(() => raw);
+      const out = await deliverTypedWake(pane.host, 'pane-1', LINE, 'codex', FAST);
+      expect(out.delivered).toBe(false);
+      expect(out.typed).toBe(false);
+      expect(pane.typed).toEqual([]);
+      expect(pane.enters).toBe(0);
+    });
+  }
+});
+
 describe('the Codex typed wake: the profile’s own screens gate the keys', () => {
   test('two idle reads, one line, one Enter on the captured frames: the working row is the delivery', async () => {
     const pane = wakeFake((read, enters, typed) => (enters > 0 ? WORKING : read < 2 ? IDLE : holding(typed[typed.length - 1] ?? '')));

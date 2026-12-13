@@ -170,8 +170,8 @@ function windowOf(lines: string[]): string[] {
   return lines.map((line) => line.trimEnd()).slice(-20);
 }
 
-// The whole visible screen, for a CLI read by a screen module. Such a CLI draws where it likes,
-// and jules draws its session card at the very top of the pane, above eighteen blank rows: the
+// The whole visible screen, for a module or the Codex draft observation below. A module's CLI
+// draws where it likes, and jules draws its session card at the top, above eighteen blank rows: the
 // last-20 window never holds the card's status. The read ends its last row with a newline, and
 // that newline is not a row, so it is dropped. The module owns the reading and the core still
 // owns the stage order and the floor, which can only add caution.
@@ -198,6 +198,19 @@ export function classify(cli: string | ScreenData, lines: string[], options?: Sc
   if (!data) return { kind: 'unknown' };
   const recent = linesFor(data, lines);
   const read = classifyLines(data, recent, options);
+  if (
+    cli === 'codex' && read.kind === 'unknown'
+    && read.provenance === undefined && read.matched === undefined
+    && lines.length > recent.length
+  ) {
+    // A long Codex draft can push its prompt and blank frame above the last twenty rows
+    // (0.160.0/rules-fit-17, rules-scrolled). Observe the whole visible frame with every
+    // caution stage still ahead of the composer, so a spinner above the draft stays working.
+    // Only text or work is reported: this never proves an empty idle box, and the separate
+    // composer/box readers retain their bounded proof before any typing or draft submission.
+    const visible = classifyLines(data, wholeOf(lines), options);
+    if (visible.kind === 'unsent' || visible.kind === 'working') return visible;
+  }
   if ((cli === 'grok' || cli === 'cursor') && read.kind === 'unknown' && lines.length > recent.length) {
     // On a tall viewport the chooser or folder-trust dialog is centered near the middle and the
     // legend/footer is at the bottom, with blank rows between. Widen to the last 96 lines only

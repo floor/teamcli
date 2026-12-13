@@ -11,6 +11,24 @@ import { classifyPromptKind, reconcileStatusWithScreen } from '../src/watch/stat
 const FIXTURES = join(import.meta.dir, 'fixtures');
 const FIXTURE = join(FIXTURES, 'claude-code', '2.1.346', 'stop-hook.txt');
 
+describe('status observes long Codex drafts without declaring their boxes empty', () => {
+  const now = new Date('2026-12-13T10:00:00Z');
+  for (const name of ['rules-fit-17', 'rules-fit-19', 'rules-fit-20', 'rules-medium', 'rules-scrolled', 'rules-scrolled-narrow', 'rules-short']) {
+    test(`${name}: an idle or done seat reports its long draft`, () => {
+      const raw = readFileSync(join(FIXTURES, 'codex', '0.160.0', `${name}.txt`), 'utf8');
+      for (const status of ['idle', 'done']) {
+        const reading = readSeatState({ cli: 'codex', name: 'worker', status, screenText: raw, unsentSince: undefined, now });
+        expect(reading.state).toBe('draft ?');
+        expect(reading.screen.kind).toBe('unsent');
+        expect(reading.draft).toBeNull();
+        expect(conditionOfRow(reading)).toMatchObject({ state: 'draft', reason: null });
+      }
+      const working = readSeatState({ cli: 'codex', name: 'worker', status: 'working', screenText: raw, unsentSince: undefined, now });
+      expect(working.state).toBe('working');
+    });
+  }
+});
+
 describe('Claude Code Stop hook screen classification', () => {
   test('captured Stop-hook screen reads as working, never permission', () => {
     const raw = readFileSync(FIXTURE, 'utf8');
