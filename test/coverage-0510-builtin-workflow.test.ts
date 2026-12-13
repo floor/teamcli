@@ -4,6 +4,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   BUILTIN_DEFINITION_NAMES,
+  CYCLE_NAME,
   WORK_ITEM_NAME,
   builtinDefinition,
 } from '../src/workflow/index.ts';
@@ -83,6 +84,6 @@ describe('the built-in work-item definition', () => {
     if (first === undefined) throw new Error('the built-in work-item graph is missing');
     expect(first.workflow.name).toBe(WORK_ITEM_NAME);
     expect(builtinDefinition(WORK_ITEM_NAME)).toBe(first);
-    expect(BUILTIN_DEFINITION_NAMES).toEqual([WORK_ITEM_NAME]);
+    expect(BUILTIN_DEFINITION_NAMES).toEqual([WORK_ITEM_NAME, CYCLE_NAME]);
   });
 });

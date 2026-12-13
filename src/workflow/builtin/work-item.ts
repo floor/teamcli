@@ -6,6 +6,7 @@
 
 import { parseWorkflow } from '../schema.ts';
 import type { DefinitionId, Workflow } from '../types.ts';
+import { CYCLE_NAME, CYCLE_YAML } from './cycle.ts';
 
 export const WORK_ITEM_NAME = 'work-item';
 
@@ -326,19 +327,31 @@ export type BuiltinDefinition = {
   definition: DefinitionId;
 };
 
-export const BUILTIN_DEFINITION_NAMES: readonly string[] = [WORK_ITEM_NAME];
+export const BUILTIN_DEFINITION_NAMES: readonly string[] = [WORK_ITEM_NAME, CYCLE_NAME];
 
-let cached: BuiltinDefinition | undefined;
+const BUILTIN_SOURCES: Readonly<Record<string, string>> = {
+  [WORK_ITEM_NAME]: WORK_ITEM_YAML,
+  [CYCLE_NAME]: CYCLE_YAML,
+};
+
+const cache = new Map<string, BuiltinDefinition>();
+
+/** Raw YAML text of a pinned built-in definition, or undefined when `name` is not a built-in. */
+export function builtinDefinitionYaml(name: string): string | undefined {
+  return Object.hasOwn(BUILTIN_SOURCES, name) ? BUILTIN_SOURCES[name] : undefined;
+}
 
 /**
- * The one graph the daemon may run live (workflow-mvp-spec-draft-4 §2.4, §2.6). Any other name
- * answers undefined and is refused upstream. The text is parsed with the pin's own parser and
- * cached; a broken built-in is a programming error and throws, never a silent empty graph.
+ * The pinned built-in graphs (`work-item` and `cycle`). Any other name answers undefined and is
+ * refused upstream. Each text is parsed with the pin's own parser and cached; a broken built-in
+ * is a programming error and throws, never a silent empty graph.
  */
 export function builtinDefinition(name: string): BuiltinDefinition | undefined {
-  if (name !== WORK_ITEM_NAME) return undefined;
-  if (cached === undefined) {
-    const parsed = parseWorkflow(WORK_ITEM_YAML);
+  const yaml = builtinDefinitionYaml(name);
+  if (yaml === undefined) return undefined;
+  let entry = cache.get(name);
+  if (entry === undefined) {
+    const parsed = parseWorkflow(yaml);
     if ('invalid' in parsed) {
       const where = parsed.invalid.line > 0 ? `line ${parsed.invalid.line}: ` : '';
       throw new Error(`built-in workflow "${name}" is not valid YAML: ${where}${parsed.invalid.message}`);
@@ -350,7 +363,8 @@ export function builtinDefinition(name: string): BuiltinDefinition | undefined {
         : 'an unknown parse finding';
       throw new Error(`built-in workflow "${name}" does not parse: ${detail}`);
     }
-    cached = { name, workflow: parsed.workflow, definition: parsed.definition };
+    entry = { name, workflow: parsed.workflow, definition: parsed.definition };
+    cache.set(name, entry);
   }
-  return cached;
+  return entry;
 }

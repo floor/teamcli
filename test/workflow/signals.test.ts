@@ -3,7 +3,7 @@ import { isSignalName, SIGNAL_RECORD_TYPES, SIGNALS } from '../../src/workflow/s
 import { isEventKind } from '../../src/bus/kinds.ts';
 
 describe('the transition-signal set', () => {
-  test('is exactly the twenty-three, in the pinned order', () => {
+  test('is exactly the twenty-five, in the pinned order', () => {
     expect(SIGNALS).toEqual([
       'pr-opened',
       'pr-merged',
@@ -28,6 +28,8 @@ describe('the transition-signal set', () => {
       'lead-word',
       'step-failed',
       'lead-stop',
+      'milestone-opened',
+      'milestone-closed',
     ]);
   });
 
@@ -77,5 +79,10 @@ describe('the signal → record table', () => {
 
   test('approved names the approval record provisionally, with no signature claim', () => {
     expect(SIGNAL_RECORD_TYPES.approved).toEqual({ type: 'approval' });
+  });
+
+  test('the build-cycle milestone signals select milestone records', () => {
+    expect(SIGNAL_RECORD_TYPES['milestone-opened']).toEqual({ type: 'milestone' });
+    expect(SIGNAL_RECORD_TYPES['milestone-closed']).toEqual({ type: 'milestone' });
   });
 });

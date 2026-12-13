@@ -1,7 +1,8 @@
 // The transition signals and the record selector each one reads. The first twelve are draft 6
-// §2.1's accepted set; the last eleven are the workflow MVP's seat interactions
-// (workflow-mvp-spec-draft-4 §2.1.1, docs b0f48b3). A bus event kind is never a signal; the
-// daemon's translation is out of slices 0-1.
+// §2.1's accepted set; the next eleven are the workflow MVP's seat interactions
+// (workflow-mvp-spec-draft-4 §2.1.1, docs b0f48b3); the last two are the build-cycle milestone
+// boundaries (workflow-build-cycle.md §4). A bus event kind is never a signal; the daemon's
+// translation is out of slices 0-1.
 
 export const SIGNALS = [
   'pr-opened',
@@ -27,6 +28,8 @@ export const SIGNALS = [
   'lead-word',
   'step-failed',
   'lead-stop',
+  'milestone-opened',
+  'milestone-closed',
 ] as const;
 
 export type SignalName = (typeof SIGNALS)[number];
@@ -65,6 +68,8 @@ export const SIGNAL_RECORD_TYPES: Readonly<Record<SignalName, RecordSelector>> =
   'lead-word': { type: 'message' },
   'step-failed': { type: 'refusal' },
   'lead-stop': { type: 'message' },
+  'milestone-opened': { type: 'milestone' },
+  'milestone-closed': { type: 'milestone' },
 };
 
 const SIGNAL_SET: ReadonlySet<string> = new Set<string>(SIGNALS);
