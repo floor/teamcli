@@ -13,6 +13,8 @@ import { readTeamConfig } from '../src/file/team-config.ts';
 import { realSources as realUpSources } from '../src/commands/up.ts';
 import { runSelfRestarts, selfRestartPath } from '../src/launch/self-restart.ts';
 import { planTeamRebootRestore } from '../src/daemon/restore/reboot-restore.ts';
+import { runRemove } from '../src/commands/remove.ts';
+import { runApprove } from '../src/approve/command.ts';
 import type { Caller } from '../src/caller.ts';
 
 const bases: string[] = [];
@@ -169,4 +171,28 @@ test('self-stop defers if a draft appears at the guarded stop, then runs once af
   w.setDraft('a new user draft'); await perform(); expect(w.closed).toEqual([]);
   w.setDraft(''); await perform(); expect(w.closed).toEqual(['ws-worker']);
   await perform(); expect(w.closed).toEqual(['ws-worker']);
+});
+
+test('remove --keep stops a proven unnamed CLI before marking its declaration stopped', async () => {
+  const w = world(); const owner: Caller = { kind: 'owner' };
+  expect(await runApprove(['--file', w.file], testIo(w.root, owner), { home: w.home, now: () => NOW, ask: async () => '5', waiting: () => 'empty' })).toBe(0);
+  const agents = w.sources.agents;
+  w.sources.agents = (session) => agents(session)!.map((agent) => agent.name === 'worker' ? { ...agent, name: null } : agent);
+  const io = testIo(w.root, owner);
+  expect(await runRemove(['worker', '--keep', '--file', w.file], io, w.sources), io.err).toBe(0);
+  expect(w.closed).toEqual(['ws-worker']); expect(w.signals).toHaveLength(1);
+  expect(readState(w.dir).sessions['acme-dev']?.seats.worker).toBeUndefined();
+  expect(readFileSync(w.file, 'utf8')).toContain('stopped: true');
+});
+
+test('remove --keep refuses an unnamed process that is not the recorded CLI', async () => {
+  const w = world(); const owner: Caller = { kind: 'owner' };
+  expect(await runApprove(['--file', w.file], testIo(w.root, owner), { home: w.home, now: () => NOW, ask: async () => '5', waiting: () => 'empty' })).toBe(0);
+  const agents = w.sources.agents;
+  w.sources.agents = (session) => agents(session)!.map((agent) => agent.name === 'worker' ? { ...agent, name: null } : agent);
+  w.sources.processes = () => ({ shell: 110, foreground: [999] });
+  const io = testIo(w.root, owner);
+  expect(await runRemove(['worker', '--keep', '--file', w.file], io, w.sources)).toBe(1);
+  expect(w.closed).toEqual([]); expect(w.signals).toEqual([]);
+  expect(readFileSync(w.file, 'utf8')).toBe(w.text);
 });

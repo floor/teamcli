@@ -1,3 +1,4 @@
+import { recordedUnnamedStop } from '../launch/recorded-stop.ts';
 // A scoped stop reuses the process/endpoint/workspace executor, but never edits the roster or
 // stops shared session services. The same signed self queue runs it after its caller returns.
 import { homedir } from 'node:os';
@@ -116,8 +117,11 @@ export async function runDownSeat(name: string, args: Args, io: Io, sources: Dow
       if (queued?.stopping !== undefined && !queued.stopping()) return fail('down.deferred', `${name}: its stopping mark could not be written`);
       const notes: string[] = [];
       const stopIo = json ? { ...io, stdout: (text: string) => notes.push(text), stderr: (text: string) => notes.push(text) } : io;
+      const unnamed = seen.agent?.name === null ? recordedUnnamedStop(dir, session, name, seat.cli, sources, held) : null;
+      if (!abandon && seen.agent?.name === null && unnamed === null) return fail('down.held', `${name}: its unnamed CLI is not the recorded launch; left as it is`);
       const stopped = await stopRunning({ io: stopIo, dir, session, caller: describeCaller(caller), logCommand: 'down', sources,
-        seat: { name, cli: seat.cli, pane, workspace: held.workspace, state: seen.state }, keep: true, abandon,
+        seat: unnamed ?? { name, cli: seat.cli, pane, workspace: held.workspace, state: seen.state }, keep: true, abandon,
+        ...(unnamed === null ? {} : { unnamed: () => recordedUnnamedStop(dir, session, name, seat.cli, sources, held) !== null }),
       });
       if (!stopped) return fail('down.held', `${name}: its recorded process or endpoint could not be stopped; its record was kept`);
       if (original?.agent_session) updateState(dir, (state) => { const current = state.sessions[session]; const retained = current?.retained_seats?.[name]; if (retained) retained.agent_session = original.agent_session; });

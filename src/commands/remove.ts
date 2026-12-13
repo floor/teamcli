@@ -1,3 +1,4 @@
+import { recordedUnnamedStop } from '../launch/recorded-stop.ts';
 import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
 import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
 import { paneHoldsOnlyShell } from '../launch/identity.ts';
@@ -913,11 +914,14 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     }
   }
 
+  const unnamedStop = () => args.flags.has('keep') && agent === undefined && !human
+    ? recordedUnnamedStop(dir, session, name, cli, sources, recorded) : null;
   // An unnamed process on the recorded pane is still running. Both paths use the same check.
-  const refusesUnnamedProcess = (): boolean => {
+  const refusesUnnamedProcess = (allowProven = true): boolean => {
     if (!live || agent || human || abandon || recorded?.pane === undefined || sources.processes === undefined) return false;
     const paneNow = sources.processes(session, recorded.pane);
     if (paneNow === null || paneHoldsOnlyShell(paneNow)) return false;
+    if (allowProven && unnamedStop() !== null) return false;
     const why = `${name}: its pane ${recorded.pane} still runs a process beside its shell that the terminal host does not name; the seat was not stopped and is left running. Stop its CLI, or run \`team remove ${name} --abandon\`, then remove it again`;
     if (json) refuse(io, json, 'remove', { id: 'remove.still-running', message: why, repair: null });
     else io.stderr(`team remove: ${why}\n`);
@@ -985,7 +989,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
           : `remove ${name} from the team`;
     const pane = leave && agent ? `; would leave pane ${agent.pane} running`
       : agent && abandon ? `; would close workspace ${agent.workspace} without typing`
-        : agent ? `; would stop the seat in pane ${agent.pane}` : '';
+        : agent ? `; would stop the seat in pane ${agent.pane}` : unnamedStop() !== null ? `; would stop its recorded unnamed CLI in pane ${recorded!.pane}` : '';
     const seatWt = findSeatWorktree(readState(dir), name, session);
     const wtPlan = seatWt === null
       ? ''
@@ -1031,7 +1035,18 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       }
     }
     if (staleLead && !requireStaleProof()) return 1;
-    if (refusesUnnamedProcess()) return 1;
+    const unnamed = unnamedStop();
+    if (unnamed !== null) {
+      const stopped = await stopRunning({
+        io: noteIo, dir, session, sources, caller: whoText, logCommand: 'remove',
+        seat: unnamed, keep: true, abandon: false,
+        unnamed: () => unnamedStop() !== null,
+      });
+      if (!stopped) {
+        refuse(io, json, 'remove', { id: 'remove.still-running', message: `${name}: its recorded unnamed CLI could not be stopped; left as it is`, repair: null });
+        return 1;
+      }
+    } else if (refusesUnnamedProcess(false)) return 1;
     // A seat herdr no longer lists has no CLI left to stop, but the endpoint its launch started
     // may still be alive. It is stopped before the file and state are written; a stop that
     // cannot prove the recorded process refuses the removal and keeps the record that names it.
