@@ -22,6 +22,7 @@
 import type { HerdrAgent } from '../herdr.ts';
 import { stripSgr } from '../ansi.ts';
 import { herdrUnreliable, isNotStartedScreen, profileFor } from '../profiles/profile.ts';
+import { ownPointerInBox } from '../send/own-pointer.ts';
 import { ownBoxText } from '../watch/own-box.ts';
 import { boxUnderDeadConnection, boxUnderError, classifyComposer, readScreen, stopReading, type ScreenOptions } from '../watch/screen.ts';
 import { bareShellEmptyPrompt } from './bare-shell.ts';
@@ -70,6 +71,11 @@ export type GuardReads = {
   owned?(): boolean;
   /** A failed swap can hold a proven Linux Grok even before herdr recognizes the pane. */
   grok?: GrokIdentity;
+  /** When true, a seat sitting at a proven non-working CLI dialog (login, trust, resume picker,
+   *  vendor notice, feedback survey, exit question, permission, confirmation — with no unsent
+   *  user draft) may be signalled with SIGTERM/SIGKILL without typing any choice. Never admits
+   *  `working`, `unsent`, or `unknown`. */
+  allowBlockingDialog?: true;
   /** When true, a seat sitting at its CLI's own tool-permission prompt (`readScreen(...).kind === 'permission'`)
    *  may be signalled with SIGTERM/SIGKILL even when herdr reports status `blocked`. Never admits `working`
    *  or any other dialog (trust, login, question, unknown). */
@@ -103,9 +109,37 @@ export function boxHoldsOwnExit(cli: string, text: string | undefined, opts: Scr
   return boxHoldsText(cli, exit, text, opts) || ownBoxText(cli, '', text)?.kind === 'exit';
 }
 
-/** What a frame proves: the CLI's empty box, exactly TeamCLI's own exit text, or neither. */
+/** Proven non-working CLI dialogs that may be cleared via SIGTERM without typing any choice.
+ *  Never includes `working`, `unsent`, `unknown`, or agent-asked `question` / `plan approval`. */
+export const BLOCKING_DIALOG_KINDS: ReadonlySet<string> = new Set([
+  'login',
+  'trust',
+  'resume picker',
+  'vendor notice',
+  'feedback survey',
+  'exit question',
+  'permission',
+  'confirmation',
+]);
+
+/** Dialog kinds that belong strictly to the owner (account/sign-in/API-key prompts): TeamCLI
+ *  never answers them, stops the seat cleanly via SIGTERM, and reports the owner-reserved stop. */
+export const OWNER_RESERVED_DIALOG_KINDS: ReadonlySet<string> = new Set([
+  'login',
+]);
+
+export function isBlockingDialogKind(kind: string | undefined): boolean {
+  return typeof kind === 'string' && BLOCKING_DIALOG_KINDS.has(kind);
+}
+
+export function isOwnerReservedDialogKind(kind: string | undefined): boolean {
+  return typeof kind === 'string' && OWNER_RESERVED_DIALOG_KINDS.has(kind);
+}
+
+/** What a frame proves: the CLI's empty box, exactly TeamCLI's own exit/pointer text, or neither. */
 function frameProof(
   cli: string,
+  seatName: string,
   text: string | null | undefined,
   opts: ScreenOptions,
   allowDeadConnection = false,
@@ -123,7 +157,7 @@ function frameProof(
   if (kind === 'provider error' || kind === 'rate limit') {
     if (boxUnderError(cli, text, opts) === 'idle') return { kind: 'empty' };
   } else if (kind === 'idle' && classifyComposer(cli, text.split('\n'), opts).kind === 'idle') return { kind: 'empty' };
-  if (kind === 'unsent' && boxHoldsOwnExit(cli, text, opts)) return { kind: 'own' };
+  if (kind === 'unsent' && (boxHoldsOwnExit(cli, text, opts) || ownPointerInBox(cli, seatName, text) !== null)) return { kind: 'own' };
   return { kind: 'no', reads: `its screen reads ${kind}` };
 }
 
@@ -155,11 +189,15 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   const status = reads.status === undefined ? entry?.status : reads.status();
   const cwd = reads.foregroundCwd === undefined ? entry?.cwd : reads.foregroundCwd();
   const frame = reads.screen();
-  const screenKind = typeof frame === 'string' ? readScreen(seat.cli, frame, { cwd, home: reads.home }).kind : undefined;
+  const parsedScreen = typeof frame === 'string' ? readScreen(seat.cli, frame, { cwd, home: reads.home }) : undefined;
+  const screenKind = parsedScreen?.kind;
+  const atBlockingDialog = reads.allowBlockingDialog === true
+    && isBlockingDialogKind(screenKind)
+    && !(parsedScreen?.kind === 'login' && parsedScreen.composer === 'unsent');
   const atPermissionPrompt = reads.allowPermissionPrompt === true && screenKind === 'permission';
   const atResumePicker = reads.allowResumePicker === true && screenKind === 'resume picker';
   const atDeadConnection = reads.allowDeadConnection === true && screenKind === 'dead connection';
-  const admittedBlocked = atPermissionPrompt || atResumePicker;
+  const admittedBlocked = atBlockingDialog || atPermissionPrompt || atResumePicker;
   const atLiteUnknownIdle = reads.allowLiteUnknownIdle === true
     && screenKind !== 'working'
     && screenKind !== 'unsent'
@@ -176,7 +214,7 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   if (admittedBlocked || atLiteUnknownIdle) return null;
   if (signal === 'SIGTERM' && typeof frame === 'string' && reads.noComposer?.(frame) === true) return null;
   if (signal === 'SIGTERM' && typeof frame === 'string' && reads.savedDraft?.(frame) === true && (stopReading(readScreen(seat.cli, frame, { cwd, home: reads.home })).kind === 'unsent' || atDeadConnection)) return null;
-  const proof = frameProof(seat.cli, frame, { cwd, home: reads.home }, reads.allowDeadConnection === true);
+  const proof = frameProof(seat.cli, seat.seat, frame, { cwd, home: reads.home }, reads.allowDeadConnection === true);
   if (proof.kind === 'no') return `it is no longer free (${proof.reads})`;
   if (signal === 'SIGKILL' && proof.kind !== 'empty') return 'its screen shows no empty box';
   return null;

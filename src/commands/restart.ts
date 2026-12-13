@@ -104,7 +104,7 @@ import { inspectRecordedCodexEndpoint } from '../daemon/presence/endpoint-record
 import { GENERAL_BRIEF_SHA256, currentBriefEpochs, deliverBriefForAttribution, walkBriefDeliveries } from '../launch/general-brief.ts';
 import { leadBriefsDirForLaunch } from '../file/briefs.ts';
 import { installCliHooks, plannedCliHooks, resetCliHookState, setsSettings } from '../launch/cli-hook.ts';
-import { bindPane, boxHoldsOwnExit, closeProblem, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
+import { bindPane, boxHoldsOwnExit, closeProblem, isBlockingDialogKind, isOwnerReservedDialogKind, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
 import { cliExitedInRecordedShell, launchedIdentity, paneHoldsOnlyShell, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
 import { bareShellEmptyPrompt, screenShowsAgentMarker } from '../launch/bare-shell.ts';
 import { grokSandboxProfileName, grokSandboxUnapplied } from '../launch/grok-sandbox.ts';
@@ -2144,7 +2144,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
             cli: declared.cli,
             pane: stopObs.agent.pane,
             workspace: stopObs.agent.workspace,
-            state: closesDialog ? 'exited' : !abandon && (stopObs.brokenScreen || stopObs.permissionPrompt === true || stopObs.resumePicker === true || stopObs.deadConnection === true || stopObs.liteUnknownIdle === true || draftCopy !== undefined) ? 'free' : stopObs.where,
+            state: closesDialog ? 'exited' : !abandon && (stopObs.brokenScreen || stopObs.blockingDialog !== undefined || stopObs.permissionPrompt === true || stopObs.resumePicker === true || stopObs.deadConnection === true || stopObs.liteUnknownIdle === true || draftCopy !== undefined) ? 'free' : stopObs.where,
             ...(closesDialog ? { notStarted: true as const } : {}),
             ...(stopObs.exitInBox ? { exitInBox: true } : {}),
             ...(stopObs.atExitQuestion ? { atExitQuestion: true } : {}),
@@ -2169,6 +2169,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
           ...(stopObs.folderDialog === undefined ? {} : { notStarted: stopObs.folderDialog }),
           // The one-row draft copied above, exactly, stands for an empty box: the copy is pasted back.
           ...(draftText === undefined || draftCopy === undefined ? {} : { savedDraft: draftText }),
+          ...(stopObs.blockingDialog !== undefined ? { allowBlockingDialog: true as const } : {}),
           ...(stopObs.permissionPrompt === true ? { allowPermissionPrompt: true as const } : {}),
           ...(stopObs.resumePicker === true ? { allowResumePicker: true as const } : {}),
           ...(stopObs.deadConnection === true ? { allowDeadConnection: true as const } : {}),
@@ -2178,6 +2179,14 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       }
       if (!stopped) {
         return { kind: 'busy', message: `${name} could not be stopped; left as it is${keptAt(draftCopy)}` };
+      }
+      if (stopObs.blockingDialog !== undefined) {
+        const dialogLine = isOwnerReservedDialogKind(stopObs.blockingDialog)
+          ? `${name}: stopped cleanly via SIGTERM from owner-reserved ${stopObs.blockingDialog} dialog (never answered)`
+          : `${name}: stopped cleanly via SIGTERM from ${stopObs.blockingDialog} dialog (no key sent)`;
+        if (json) notes.push(dialogLine);
+        else out.stdout(`${plainLine(dialogLine)}\n`);
+        logLine(dir, input.command, callerText, dialogLine, sources.now());
       }
       // The pane kept at its shell is the relaunch's: its shell's identity binds the launch to
       // it. One whose stop closed it (or whose shell cannot be read) relaunches in a new
@@ -3059,6 +3068,9 @@ type InspectedSeat =
        *  it or the CLI is back at its own empty prompt under it (`endedOnError`): nothing there
        *  waits for an answer, so the pane is closed without typing and never refused as busy. */
       brokenScreen: boolean;
+      /** A proven non-working CLI dialog (login, trust, resume picker, vendor notice, feedback survey,
+       *  exit question, permission, confirmation) cleared cleanly via SIGTERM without typing any choice. */
+      blockingDialog?: string;
       /** A seat blocked at its CLI's own tool-permission prompt is stopped with SIGTERM (never keys). */
       permissionPrompt?: true;
       /** A dev-mode restart of a seat stuck on its CLI's session-not-found resume picker is stopped with SIGTERM (never keys) and launched fresh. */
@@ -3394,9 +3406,15 @@ export function inspectSeat(
     : null;
   const ended = cause !== null && agent.status !== 'working' && endedOnError(cause);
   const brokenScreen = (broken && errorScreen) || ended;
-  // A seat blocked at its CLI's own tool-permission prompt is stopped via SIGTERM (never keys,
-  // never answering the prompt) and relaunched with resume. Trust, login, question, and unknown
-  // screens still refuse.
+  // A seat blocked at a proven non-working CLI dialog (login, trust, resume picker, vendor notice,
+  // feedback survey, exit question, permission, confirmation — with no unsent user draft) is
+  // stopped cleanly via SIGTERM without pressing any choice. Owner-reserved dialogs (login/account/
+  // API-key) are never answered and are explicitly reported when stopped.
+  const blockingDialog = draftCapture && agent.status !== 'working'
+    && isBlockingDialogKind(screen.kind)
+    && !(screen.kind === 'login' && screen.composer === 'unsent')
+    ? screen.kind
+    : undefined;
   const permissionPrompt = draftCapture && screen.kind === 'permission';
   // Under dev mode, a seat stuck on its CLI's "No session found" resume picker is non-resumable:
   // stop via SIGTERM (never keys, never --abandon) and launch fresh.
@@ -3466,7 +3484,7 @@ export function inspectSeat(
     // old word stands below.
   }
 
-  if (where !== 'free' && where !== 'exited' && !abandon && !clearable && ownPointer === null && !brokenScreen && !permissionPrompt && !resumePicker && !deadConnection && !liteUnknownIdle) {
+  if (where !== 'free' && where !== 'exited' && !abandon && !clearable && ownPointer === null && !brokenScreen && blockingDialog === undefined && !permissionPrompt && !resumePicker && !deadConnection && !liteUnknownIdle) {
     const way = where !== 'unknown'
       ? ''
       : owner
@@ -3490,6 +3508,7 @@ export function inspectSeat(
     ...(ownPointer === null ? {} : { ownPointer }),
     atExitQuestion: screen.kind === 'exit question',
     brokenScreen,
+    ...(blockingDialog !== undefined ? { blockingDialog } : {}),
     ...(permissionPrompt ? { permissionPrompt: true as const } : {}),
     ...(resumePicker ? { resumePicker: true as const } : {}),
     ...(deadConnection ? { deadConnection: true as const } : {}),
@@ -4373,7 +4392,7 @@ function deferredOf(why: string, request?: SelfRequest): { kind: 'deferred'; mes
 
 function selfStrictProblem(name: string, request: SelfRequest, seen: InspectedSeat): { kind: 'deferred'; message: string } | null {
   if (seen.kind === 'ok' && seen.agent?.pane === request.pane && seen.where === 'free' && seen.draftScreen === undefined
-    && seen.settingsDialog !== true && seen.permissionPrompt !== true && seen.resumePicker !== true && seen.deadConnection !== true && seen.liteUnknownIdle !== true && !seen.exitInBox && !seen.atExitQuestion && seen.taken !== true
+    && seen.settingsDialog !== true && seen.blockingDialog === undefined && seen.permissionPrompt !== true && seen.resumePicker !== true && seen.deadConnection !== true && seen.liteUnknownIdle !== true && !seen.exitInBox && !seen.atExitQuestion && seen.taken !== true
     && (!request.restoreChannel || (seen.agent.session === request.conversation && !seen.brokenScreen
       && (seen.agent.status === 'idle' || seen.agent.status === 'done')))) return null;
   const context = request.restoreChannel ? ' in its recorded conversation' : '';

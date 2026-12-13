@@ -489,6 +489,15 @@ screen:
         - match: '^\s{8,}Not logged in · run /login\s*$'
           ignore_case: true
       at_composer: true
+    # Claude Code's custom API-key confirmation dialog (seen on provider-routed seats when
+    # ANTHROPIC_API_KEY is present) and interactive account/login method selector: owner-reserved,
+    # never answered by TeamCLI.
+    - all:
+        - '^\s*Detected a custom API key in your environment\s*$'
+        - '^\s*Do you want to use this API key\?\s*$'
+    - all:
+        - '^\s*Select login method:\s*$'
+        - '^\s*[❯›>]?\s*1\.\s+Claude account\b'
   # The prompt is back and the error is still on the pane. Herdr calls the seat done. The
   # sentence is the one a seat printed; no capture shows a retry key, so none is named. `live`
   # reads it on the live region alone: the newest turn above the box, never a turn the pane has

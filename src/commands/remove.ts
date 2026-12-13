@@ -40,6 +40,7 @@ import { emptySession, readState, updateState, withLock } from '../state.ts';
 import { registerEnd } from '../registry/sync.ts';
 import { captureDraft } from '../send/deliver.ts';
 import { boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
+import { ownPointerInBox } from '../send/own-pointer.ts';
 import { freshAgents, paneStillRunning, realSources as downSources, stateOf, stateOfPane, type DownSources } from './down.ts';
 import { removeSeatTemp, seatTempOf } from '../launch/seat-temp.ts';
 import { removeRulesFile } from '../launch/rules-file.ts';
@@ -851,9 +852,11 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     });
     const holdsExit = where === 'unsent' && restingStatus(agent.status, cli)
       && boxHoldsOwnExit(cli, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
-    // A box holding exactly the exit text is TeamCLI's own leftover: the stop signals the process
-    // and types nothing, so no clearing key is needed for it.
-    const clearable = holdsExit;
+    const holdsOwnPointer = where === 'unsent' && restingStatus(agent.status, cli)
+      && ownPointerInBox(cli, name, sources.screenText(session, agent.pane, cli)) !== null;
+    // A box holding exactly the exit text or TeamCLI's own wake pointer is TeamCLI's own leftover:
+    // the stop signals the process and types nothing, so no clearing key is needed for it.
+    const clearable = holdsExit || holdsOwnPointer;
     // A lead is never left running under another name: its swap stops a free seat or nothing.
     leave = !abandon && !lead && !ownerRun && where !== 'free' && where !== 'exited' && where !== 'working' && !clearable
       && (agent.status === 'idle' || agent.status === 'done');
@@ -1355,6 +1358,9 @@ export async function stopRunning(input: {
   /** The pane is listed under no name: the caller's proof that its own launch is in front, asked
    *  again right before each signal. */
   unnamed?: () => boolean;
+  /** The restart observed a proven non-working CLI dialog; allow SIGTERM/SIGKILL while the
+   *  live screen still classifies as a non-working blocking dialog without typing any choice. */
+  allowBlockingDialog?: true;
   /** The restart observed a pending tool-permission prompt; allow SIGTERM/SIGKILL while the
    *  live screen still classifies as `permission`. */
   allowPermissionPrompt?: true;
@@ -1409,6 +1415,7 @@ export async function stopRunning(input: {
         foregroundCwd: () => (sources.foregroundCwd ? sources.foregroundCwd(sessionName, pane) : null),
         home: sources.home,
         ...(input.unnamed === undefined ? {} : { owned: input.unnamed }),
+        ...(input.allowBlockingDialog === true ? { allowBlockingDialog: true as const } : {}),
         ...(input.allowPermissionPrompt === true ? { allowPermissionPrompt: true as const } : {}),
         ...(input.allowResumePicker === true ? { allowResumePicker: true as const } : {}),
         ...(input.allowLiteUnknownIdle === true ? { allowLiteUnknownIdle: true as const } : {}),
