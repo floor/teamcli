@@ -229,10 +229,10 @@ describe('a team record changed without a card', () => {
       return io;
     };
     const worker = callerIo(WORKER);
-    expect(await runConfig(['set', 'rules', '["worker edit"]'], worker, { home: at.home, now: () => NOW })).toBe(1);
+    expect(await runConfig(['set', 'seats.worker.label', 'worker edit'], worker, { home: at.home, now: () => NOW })).toBe(1);
     expect(worker.err).toContain(CONFIG_LINE);
     const lead = callerIo(LEAD);
-    expect(await runConfig(['set', 'rules', '["lead edit"]'], lead, { home: at.home, now: () => NOW })).toBe(0);
+    expect(await runConfig(['set', 'seats.worker.label', 'lead edit'], lead, { home: at.home, now: () => NOW })).toBe(0);
     expect(lead.err).toBe('');
     expect(logOf(at)).not.toContain('dev mode continues');
     expect(seen).toContain(undefined);
@@ -359,12 +359,16 @@ async function configAt(root: string, home: string, caller: typeof CEDAR, key: s
 describe('the main orchestrator and the teams around it', () => {
   test('it changes a team of its own entity under the main folder', async () => {
     const at = families();
+    expect(writePolicySet(at.home, { level: 'entity', target: 'floor', name: 'allowed-models',
+      value: ['claude-opus-5-5', 'claude-sonnet-5-5'] }, { now: NOW }).ok).toBe(true);
     const ran = await configAt(at.targetRoot, at.home, CEDAR, 'seats.worker.model', 'Claude Sonnet', true);
-    expect(ran.code).toBe(0);
-    expect(ran.err).toBe(`warning: ${CONFIG_LINE} cedar; dev mode continues\n`);
+    expect(ran.code, ran.err).toBe(0);
+    // 57a3d3252e admits the entity coordinator through own-team authority, without a dev lift.
+    expect(ran.err).toBe('');
     expect(readFileSync(join(at.targetRoot, '.agents', 'team.yaml'), 'utf8')).toContain('    model: Claude Sonnet\n');
-    const log = readFileSync(join(at.targetRoot, '.agents', 'team.log'), 'utf8');
-    expect(log).toContain(`config [cedar] warning: ${CONFIG_LINE} cedar; dev mode continues; admitted as lead\n`);
+    const logPath = join(at.targetRoot, '.agents', 'team.log');
+    const log = existsSync(logPath) ? readFileSync(logPath, 'utf8') : '';
+    expect(log).not.toContain('dev mode continues');
   });
 
   test('a team of another entity under the same main folder is refused', async () => {

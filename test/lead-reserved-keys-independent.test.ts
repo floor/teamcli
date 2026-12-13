@@ -1,5 +1,5 @@
 // Independent security-surface cases for the lead allowlist in src/config/edit.ts.
-// A placed lead may set and unset only rules, operator (set, depth 1), and the
+// A placed lead may set and unset only operator (set, depth 1), and the
 // allowlisted fields of a seat that is neither the orchestrator nor human.
 // Every other key stays the owner's. This file does not change src.
 import { afterEach, expect, test } from 'bun:test';
@@ -301,11 +301,10 @@ test('placed lead cannot write reserved keys; owner still can', async () => {
   await allow('lead set seats.builder-1.effort medium', ['set', 'seats.builder-1.effort', 'medium'], { holds: 'effort: medium' });
   await allow('lead set seats.builder-1.label', ['set', 'seats.builder-1.label', 'bench'], { holds: 'label: bench' });
   await allow('lead set seats.2.stopped (builder index)', ['set', 'seats.2.stopped', 'true'], { holds: 'stopped: true' });
-  // Format 3 signs rules: teamEnvelopeOf drops only operator. The allowlist admits the path;
-  // the envelope check then refuses the write and the file stays unchanged.
+  // Rules stay owner's on every team, before any signed-envelope check is needed.
   await refuse('format3 lead set rules', ['set', 'rules', '["keep commits small", "second rule"]']);
-  await allow('format2 lead set rules', ['set', 'rules', '["keep commits small", "second rule"]'], { holds: 'second rule', signed: 'format2' });
-  await allow('no-approval lead set rules', ['set', 'rules', '["keep commits small", "second rule"]'], { holds: 'second rule', signed: 'none' });
+  await refuse('format2 lead set rules', ['set', 'rules', '["keep commits small", "second rule"]'], 'format2');
+  await refuse('no-approval lead set rules', ['set', 'rules', '["keep commits small", "second rule"]'], 'none');
   await allow('lead set operator builder-1', ['set', 'operator', 'builder-1'], { holds: 'operator: builder-1' });
   await allow('owner set lite true', ['set', 'lite', 'true'], { holds: 'lite: true' }, ownerCaller);
   await allow('owner set seats.lead.label', ['set', 'seats.lead.label', 'hijacked'], { holds: 'hijacked' }, ownerCaller);
@@ -340,7 +339,8 @@ test('placed lead cannot write reserved keys; owner still can', async () => {
     ['predicate seats.1.label (human index)', ['seats', '1', 'label'], true],
     ['predicate seats.2.launch (builder index)', ['seats', '2', 'launch'], false],
     ['predicate operator set', ['operator'], false],
-    ['predicate rules', ['rules'], false],
+    ['predicate rules', ['rules'], true],
+    ['predicate rules item', ['rules', '0'], true],
     ['predicate seats.builder-1.effort', ['seats', 'builder-1', 'effort'], false],
     ['predicate seats.2.stopped (builder index)', ['seats', '2', 'stopped'], false],
   ];

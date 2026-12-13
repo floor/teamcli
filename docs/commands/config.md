@@ -130,6 +130,12 @@ may revive it with `team restart <seat>`. Every other key keeps the owner's door
 validated by the team-file validator before it is stored; the record it stores is the record the
 team runs.
 
+Team `rules` and `rules.<index>` require the owner terminal or an owner-signed
+`--request` / `--approval` change, whether the team is unsigned, legacy or signed.
+Ordinary lead admission does not cover rules. Ordinary seat fields, including `model`, keep
+their existing lead admission. Explicit owner-enabled dev/lite lifts and local skeleton
+bootstrap remain exceptions; their behavior is unchanged.
+
 | Outcome | Exit |
 | --- | --- |
 | a value printed, a change written, or nothing to change | 0 |
