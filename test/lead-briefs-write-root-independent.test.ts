@@ -34,6 +34,7 @@ type Fixture = {
   base: string;
   home: string;
   hooksHome: string;
+  entityRoot: string;
   worktrees: string;
   projRoot: string;
   sideRoot: string;
@@ -105,7 +106,7 @@ function makeFixture(): Fixture {
   const hopLink = join(worktrees, 'proj', 'hop-link');
   const chainLink = join(worktrees, 'proj', 'mid-link');
   const danglingLink = join(worktrees, 'proj', 'dangling-link');
-  const evilDir = join(dirname(worktrees), `${basename(worktrees)}-evil`, 'secret');
+  const evilDir = join(dirname(entityRoot), `${basename(entityRoot)}-evil`, 'secret');
 
   mkdirSync(join(home, '.config', 'team', 'lobby'), { recursive: true });
   mkdirSync(hooksHome, { recursive: true, mode: 0o700 });
@@ -216,7 +217,7 @@ function makeFixture(): Fixture {
   upsertTeam(home, teamIdOf(sideRoot), { project: 'side', root: sideRoot, session: 'side-sess', entity: 'acme', lobby, lifecycle: 'running', roster: [] });
   return {
     base, home, hooksHome, worktrees, projRoot, sideRoot, dir: join(projRoot, '.agents'),
-    briefsDir, outsideDir, seatWt, checkout, bareGit, gitDir, escapeLink, chainLink, danglingLink, evilDir, teamYaml,
+    entityRoot, briefsDir, outsideDir, seatWt, checkout, bareGit, gitDir, escapeLink, chainLink, danglingLink, evilDir, teamYaml,
   };
 }
 
@@ -496,7 +497,7 @@ async function expectDoor(f: Fixture, argv: string[], caller: Caller, cwd: strin
   assertNotGranted(view, [f.briefsDir, f.outsideDir, f.evilDir]);
 }
 
-describe('lead briefs write root stays inside the worktrees folder', () => {
+describe('lead briefs write root stays inside the entity folder', () => {
   test('a symlink to outside is refused and absent from launch args', () => {
     const f = makeFixture();
     expectAdmits(f);
@@ -529,13 +530,13 @@ describe('lead briefs write root stays inside the worktrees folder', () => {
     expect(validated.ok, JSON.stringify(validated)).toBe(false);
   });
 
-  test('a sibling whose name starts with the worktrees root is refused', () => {
+  test('a sibling whose name starts with the entity root is refused', () => {
     const f = makeFixture();
     expectAdmits(f);
-    expect(f.evilDir.startsWith(f.worktrees)).toBe(true);
-    expect(f.evilDir.startsWith(f.worktrees + sep)).toBe(false);
+    expect(f.evilDir.startsWith(f.entityRoot)).toBe(true);
+    expect(f.evilDir.startsWith(f.entityRoot + sep)).toBe(false);
     expectRefused(f, f.evilDir, [f.evilDir]);
-    const token = f.teamYaml(`briefs: "{worktrees}-evil/secret"`);
+    const token = f.teamYaml(`briefs: "{root}-evil/secret"`);
     const validated = validateTeamFile(token, { home: f.home, root: f.projRoot });
     expect(validated.ok, JSON.stringify(validated)).toBe(false);
     const absolute = validateTeamFile(f.teamYaml(`briefs: "${f.evilDir}"`), { home: f.home, root: f.projRoot });

@@ -351,7 +351,7 @@ export type TeamFile = {
   carrier?: 'talkyai' | 'legacy';
   /** Whether per-CLI worktree confinement settings are written at launch (under lite). */
   confinement?: boolean;
-  /** Optional declared briefs folder strictly inside the entity's worktrees root, added to the
+  /** Optional declared briefs folder strictly inside the entity root, added to the
    *  lead's allowed write roots at launch. */
   briefs?: string;
   /**

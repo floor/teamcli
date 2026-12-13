@@ -10,6 +10,7 @@ import { effectiveTeamWorktreePaths, realLanding, type EffectiveWorktreeSeat } f
 import { parseYaml, toValue } from '../yaml.ts';
 import { fillRootWords } from './root-word.ts';
 import type { TeamFile } from './types.ts';
+import { credentialGrantBoundaries } from '../launch/grok-sandbox-deny.ts';
 
 export type BriefsResolution =
   | { kind: 'none' }
@@ -83,8 +84,8 @@ function isInside(parent: string, child: string): boolean {
   return child !== parent && child.startsWith(`${parent}${sep}`);
 }
 
-function hasGitSegment(path: string, worktreesRoot: string): boolean {
-  const rel = path.slice(worktreesRoot.length + 1);
+function hasGitSegment(path: string, entityRoot: string): boolean {
+  const rel = path.slice(entityRoot.length + 1);
   return rel.split(sep).some((seg) => seg === '.git');
 }
 
@@ -241,29 +242,53 @@ export function resolveBriefsDir(input: {
     return { kind: 'refused', why: 'briefs must not contain control characters or backticks' };
   }
   if (input.entity === null || input.entity === undefined || input.entity === '') {
-    return { kind: 'refused', why: 'briefs requires entity: so the folder can be bounded to the entity worktrees root' };
+    return { kind: 'refused', why: 'briefs requires entity: so the folder can be bounded to the entity root' };
   }
   const folders = entityFolders(input.home, input.entity);
-  if (!folders.ok || folders.worktrees === null) {
-    return { kind: 'refused', why: `entity "${input.entity}" declares no worktrees root on this machine` };
+  if (!folders.ok || folders.root === null) {
+    return { kind: 'refused', why: `entity "${input.entity}" declares no entity root on this machine` };
   }
-  const worktreesRaw = resolve(expandHome(folders.worktrees, input.home));
-  const worktreesRoot = existsSync(worktreesRaw) ? realpathSync(worktreesRaw) : worktreesRaw;
+  const boundary = canonicalExistingOrResolved(resolve(expandHome(folders.root, input.home)));
+  if (!boundary.ok) return { kind: 'refused', why: `entity root: ${boundary.why}` };
+  const entityRoot = boundary.path;
 
   const expanded = expandHome(trimmed, input.home);
   if (!isAbsolute(expanded)) {
-    return { kind: 'refused', why: `briefs "${trimmed}" must be an absolute path inside the entity's worktrees root (use {worktrees}/...)` };
+    return { kind: 'refused', why: `briefs "${trimmed}" must be an absolute path inside the entity root (use {root}/...)` };
   }
   const resolved = canonicalExistingOrResolved(resolve(expanded));
   if (!resolved.ok) return { kind: 'refused', why: `briefs: ${resolved.why}` };
 
-  if (resolved.path === worktreesRoot) {
-    return { kind: 'refused', why: `briefs must be strictly inside the entity's worktrees root (${worktreesRoot}), never the root itself` };
+  if (resolved.path === entityRoot) {
+    return { kind: 'refused', why: `briefs must be strictly inside the entity root (${entityRoot}), never the root itself` };
   }
-  if (!isInside(worktreesRoot, resolved.path)) {
-    return { kind: 'refused', why: `briefs "${trimmed}" resolves to ${resolved.path}, outside the entity's worktrees root (${worktreesRoot})` };
+  if (!isInside(entityRoot, resolved.path)) {
+    return { kind: 'refused', why: `briefs "${trimmed}" resolves to ${resolved.path}, outside the entity root (${entityRoot})` };
   }
-  if (hasGitSegment(resolved.path, worktreesRoot)) {
+  if (input.root !== undefined) {
+    const teamRoot = realLanding(input.root, '.').real;
+    if (resolved.path === teamRoot || isInside(resolved.path, teamRoot)) {
+      return { kind: 'refused', why: 'briefs must be a dedicated folder, never the team root or a folder covering it' };
+    }
+  }
+  for (const credential of credentialGrantBoundaries(input.home)) {
+    let path: string;
+    try { path = realpathSync(credential); }
+    catch {
+      const read = canonicalExistingOrResolved(credential);
+      if (!read.ok) return { kind: 'refused', why: 'briefs credential boundary cannot be verified' };
+      path = read.path;
+    }
+    if (resolved.path === path || isInside(path, resolved.path) || isInside(resolved.path, path)) {
+      return { kind: 'refused', why: 'briefs overlaps a credential or owner-private path' };
+    }
+  }
+  if (folders.worktrees !== null) {
+    const worktrees = canonicalExistingOrResolved(resolve(expandHome(folders.worktrees, input.home)));
+    if (!worktrees.ok) return { kind: 'refused', why: `entity worktrees folder: ${worktrees.why}` };
+    if (resolved.path === worktrees.path) return { kind: 'refused', why: 'briefs must be a dedicated folder, never the entity worktrees folder itself' };
+  }
+  if (hasGitSegment(resolved.path, entityRoot)) {
     return { kind: 'refused', why: `briefs "${trimmed}" must not point to or inside a .git directory` };
   }
   const gitProblem = isGitDirOrWorktree(resolved.path, resolved.exists);
@@ -283,11 +308,15 @@ export function resolveBriefsDir(input: {
   }
 
   for (const otherRoot of exclusions.otherTeamRoots) {
+    // The entity root is the shared projects container even when its coordinator runs
+    // there. Its dedicated child folders remain eligible; the root itself was refused above.
+    if (otherRoot === entityRoot) continue;
     if (resolved.path === otherRoot || isInside(otherRoot, resolved.path) || isInside(resolved.path, otherRoot)) {
       return { kind: 'refused', why: `briefs "${trimmed}" overlaps another team's root (${otherRoot})` };
     }
   }
   for (const wt of exclusions.seatWorktrees) {
+    if (wt === entityRoot) continue;
     if (resolved.path === wt || isInside(wt, resolved.path) || isInside(resolved.path, wt)) {
       return { kind: 'refused', why: `briefs "${trimmed}" overlaps a seat worktree (${wt})` };
     }
