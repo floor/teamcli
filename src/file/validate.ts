@@ -112,15 +112,22 @@ function readTeam(root: YamlNode, check: Check, home?: string, fs?: FsReader, ro
       resolvedBriefs = rawBriefs;
     } else {
       const briefsEntry = top.get('briefs');
-      const seatCwds = seats
-        .map((seat) => seat.cwd)
-        .filter((cwd): cwd is string => typeof cwd === 'string' && cwd !== '' && cwd !== '.');
+      const ws = valueOf<TeamFile['workspace']>(ctx, 'workspace');
       const checked = resolveBriefsDir({
         raw: rawBriefs,
         home: home ?? leadHome ?? homedir(),
         entity: valueOf<string | null>(ctx, 'entity'),
         ...(rootDir === undefined ? {} : { root: rootDir }),
-        seatCwds,
+        project: valueOf<string>(ctx, 'project'),
+        workspaceMode: ws.mode,
+        workspacePath: ws.path,
+        seats: seats.map((seat) => ({
+          name: seat.name,
+          cli: seat.cli,
+          ...(seat.cwd === undefined ? {} : { cwd: seat.cwd }),
+          ...(seat.cwdDefaulted ? { cwdDefaulted: true as const } : {}),
+          ...(seat.mode === undefined ? {} : { mode: seat.mode }),
+        })),
         mode: 'config',
       });
       if (checked.kind === 'refused') {

@@ -1,9 +1,14 @@
 // Shared validation and resolution for a team's declared `briefs` folder.
 // Used both when validating/editing `team.yaml` (`mode: 'config'`) and when resolving
 // a lead's allowed write root at launch (`mode: 'launch'`).
-import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { entityFolders } from '../entities.ts';
+import { readTeams } from '../registry/teams.ts';
+import { readState, type SessionState } from '../state.ts';
+import { effectiveTeamWorktreePaths, realLanding, type EffectiveWorktreeSeat } from '../worktree/place.ts';
+import { parseYaml, toValue } from '../yaml.ts';
+import { fillRootWords } from './root-word.ts';
 import type { TeamFile } from './types.ts';
 
 export type BriefsResolution =
@@ -94,12 +99,124 @@ function isGitDirOrWorktree(path: string, exists: boolean): string | null {
   return null;
 }
 
+function sessionsOfState(root: string): Pick<SessionState, 'seats' | 'worktrees'>[] {
+  try {
+    const state = readState(join(root, '.agents'));
+    return Object.values(state.sessions ?? {});
+  } catch {
+    return [];
+  }
+}
+
+/** Lightly reads a sibling team's `team.yaml` (without recursive `validateTeamFile`) to extract
+ *  its `workspace` and `seats` so its effective worktrees are excluded across the whole entity. */
+function readSiblingTeamSpec(root: string, home: string): {
+  project?: string;
+  workspaceMode?: 'worktree' | 'shared';
+  workspacePath?: string | null;
+  seats: EffectiveWorktreeSeat[];
+} | null {
+  const path = join(root, '.agents', 'team.yaml');
+  if (!existsSync(path)) return null;
+  try {
+    const tree = parseYaml(readFileSync(path, 'utf8'));
+    fillRootWords(tree, home, { unfilled: 'keep' });
+    const val = toValue(tree);
+    if (val === null || typeof val !== 'object' || Array.isArray(val)) return null;
+    const obj = val as Record<string, unknown>;
+    const project = typeof obj.project === 'string' ? obj.project : undefined;
+    const ws = obj.workspace !== null && typeof obj.workspace === 'object' && !Array.isArray(obj.workspace)
+      ? (obj.workspace as Record<string, unknown>)
+      : undefined;
+    const workspaceMode = ws?.mode === 'shared' || ws?.mode === 'worktree' ? ws.mode : undefined;
+    const workspacePath = typeof ws?.path === 'string' ? ws.path : null;
+    const seats: EffectiveWorktreeSeat[] = [];
+    if (Array.isArray(obj.seats)) {
+      for (const item of obj.seats) {
+        if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
+        const s = item as Record<string, unknown>;
+        if (typeof s.name !== 'string' || s.name === '') continue;
+        seats.push({
+          name: s.name,
+          ...(typeof s.cli === 'string' ? { cli: s.cli } : {}),
+          ...(typeof s.cwd === 'string' ? { cwd: s.cwd } : {}),
+          ...(s.mode === 'worktree' || s.mode === 'shared' ? { mode: s.mode } : {}),
+        });
+      }
+    }
+    return { project, workspaceMode, workspacePath, seats };
+  } catch {
+    return null;
+  }
+}
+
+function collectEntityExclusions(input: {
+  home: string;
+  entity: string;
+  root?: string;
+  project?: string;
+  workspaceMode?: 'worktree' | 'shared';
+  workspacePath?: string | null;
+  seats?: readonly EffectiveWorktreeSeat[];
+}): { seatWorktrees: string[]; workspaceParents: string[]; otherTeamRoots: string[] } {
+  const seatWorktrees = new Set<string>();
+  const workspaceParents = new Set<string>();
+  const otherTeamRoots = new Set<string>();
+  const currentRootReal = input.root === undefined ? null : realLanding(input.root, '.').real;
+
+  if (input.root !== undefined) {
+    const own = effectiveTeamWorktreePaths({
+      root: input.root,
+      ...(input.project === undefined ? {} : { project: input.project }),
+      ...(input.workspaceMode === undefined ? {} : { workspaceMode: input.workspaceMode }),
+      ...(input.workspacePath === undefined ? {} : { workspacePath: input.workspacePath }),
+      seats: input.seats ?? [],
+      states: sessionsOfState(input.root),
+    });
+    for (const p of own.seatWorktrees) seatWorktrees.add(p);
+    for (const p of own.workspaceParents) workspaceParents.add(p);
+  }
+
+  let teams: ReturnType<typeof readTeams> = {};
+  try {
+    teams = readTeams(input.home);
+  } catch {
+    teams = {};
+  }
+  for (const record of Object.values(teams)) {
+    if (record.entity !== input.entity || typeof record.root !== 'string' || record.root === '') continue;
+    const recRootReal = realLanding(record.root, '.').real;
+    if (currentRootReal !== null && recRootReal === currentRootReal) continue;
+    otherTeamRoots.add(recRootReal);
+    const spec = readSiblingTeamSpec(record.root, input.home);
+    const sibling = effectiveTeamWorktreePaths({
+      root: record.root,
+      project: spec?.project ?? record.project,
+      ...(spec?.workspaceMode === undefined ? {} : { workspaceMode: spec.workspaceMode }),
+      ...(spec?.workspacePath === undefined ? {} : { workspacePath: spec.workspacePath }),
+      seats: spec?.seats ?? [],
+      states: sessionsOfState(record.root),
+    });
+    for (const p of sibling.seatWorktrees) seatWorktrees.add(p);
+    for (const p of sibling.workspaceParents) workspaceParents.add(p);
+  }
+
+  return {
+    seatWorktrees: [...seatWorktrees],
+    workspaceParents: [...workspaceParents],
+    otherTeamRoots: [...otherTeamRoots],
+  };
+}
+
 export function resolveBriefsDir(input: {
   raw: string | undefined | null;
   home: string;
   entity: string | null | undefined;
   root?: string;
-  seatCwds?: readonly string[];
+  project?: string;
+  workspaceMode?: 'worktree' | 'shared';
+  workspacePath?: string | null;
+  seats?: readonly EffectiveWorktreeSeat[];
   mode: 'config' | 'launch';
 }): BriefsResolution {
   if (input.raw === undefined || input.raw === null) return { kind: 'none' };
@@ -137,15 +254,29 @@ export function resolveBriefsDir(input: {
   const gitProblem = isGitDirOrWorktree(resolved.path, resolved.exists);
   if (gitProblem !== null) return { kind: 'refused', why: `briefs: ${gitProblem}` };
 
-  if (input.seatCwds !== undefined) {
-    for (const rawCwd of input.seatCwds) {
-      const absCwd = input.root !== undefined && !isAbsolute(rawCwd)
-        ? resolve(input.root, rawCwd)
-        : resolve(expandHome(rawCwd, input.home));
-      const realCwd = existsSync(absCwd) ? realpathSync(absCwd) : absCwd;
-      if (resolved.path === realCwd || isInside(realCwd, resolved.path)) {
-        return { kind: 'refused', why: `briefs "${trimmed}" must not be a seat worktree (${realCwd})` };
-      }
+  const exclusions = collectEntityExclusions({
+    home: input.home,
+    entity: input.entity,
+    ...(input.root === undefined ? {} : { root: input.root }),
+    ...(input.project === undefined ? {} : { project: input.project }),
+    ...(input.workspaceMode === undefined ? {} : { workspaceMode: input.workspaceMode }),
+    ...(input.workspacePath === undefined ? {} : { workspacePath: input.workspacePath }),
+    ...(input.seats === undefined ? {} : { seats: input.seats }),
+  });
+
+  for (const otherRoot of exclusions.otherTeamRoots) {
+    if (resolved.path === otherRoot || isInside(otherRoot, resolved.path) || isInside(resolved.path, otherRoot)) {
+      return { kind: 'refused', why: `briefs "${trimmed}" overlaps another team's root (${otherRoot})` };
+    }
+  }
+  for (const wt of exclusions.seatWorktrees) {
+    if (resolved.path === wt || isInside(wt, resolved.path) || isInside(resolved.path, wt)) {
+      return { kind: 'refused', why: `briefs "${trimmed}" overlaps a seat worktree (${wt})` };
+    }
+  }
+  for (const wp of exclusions.workspaceParents) {
+    if (resolved.path === wp || isInside(resolved.path, wp)) {
+      return { kind: 'refused', why: `briefs "${trimmed}" covers a team's worktrees folder (${wp})` };
     }
   }
 
@@ -162,7 +293,7 @@ export function resolveBriefsDir(input: {
 /** Resolves the team's declared `briefs` folder at launch time for the team's lead seat only.
  *  Non-lead seats and teams without a declared `briefs` folder always get `{ kind: 'none' }`. */
 export function leadBriefsDirForLaunch(
-  team: Pick<TeamFile, 'orchestrator' | 'entity' | 'briefs' | 'seats'> | undefined | null,
+  team: Pick<TeamFile, 'orchestrator' | 'entity' | 'project' | 'workspace' | 'briefs' | 'seats'> | undefined | null,
   home: string | undefined,
   root: string,
   seatName: string,
@@ -170,15 +301,20 @@ export function leadBriefsDirForLaunch(
   if (!team || !home || seatName !== team.orchestrator || team.briefs === undefined) {
     return { kind: 'none' };
   }
-  const seatCwds = team.seats
-    .map((seat) => seat.cwd)
-    .filter((cwd): cwd is string => typeof cwd === 'string' && cwd !== '' && cwd !== '.');
   return resolveBriefsDir({
     raw: team.briefs,
     home,
     entity: team.entity,
     root,
-    seatCwds,
+    project: team.project,
+    ...(team.workspace === undefined ? {} : { workspaceMode: team.workspace.mode, workspacePath: team.workspace.path }),
+    seats: team.seats.map((seat) => ({
+      name: seat.name,
+      cli: seat.cli,
+      ...(seat.cwd === undefined ? {} : { cwd: seat.cwd }),
+      ...(seat.cwdDefaulted ? { cwdDefaulted: true as const } : {}),
+      ...(seat.mode === undefined ? {} : { mode: seat.mode }),
+    })),
     mode: 'launch',
   });
 }

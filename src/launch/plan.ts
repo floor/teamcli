@@ -18,6 +18,7 @@ import { profileFor } from '../profiles/index.ts';
 import type { Discovery, ResolveContext } from '../launchers/resolve.ts';
 import { seatEffortLine, cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, standingRulesText, supportsCliHook, withoutResume } from '../profiles/profile.ts';
 import { isLite } from '../lite.ts';
+import { resolveSeatWorktreePath } from '../worktree/place.ts';
 import { leadBriefsDirForLaunch } from '../file/briefs.ts';
 import { applyConfinementToLaunch, isConfinementEnabled } from './confinement.ts';
 import { seatTokenPath, talkySeatAddress } from '../send/talky-carrier.ts';
@@ -1604,8 +1605,9 @@ export function upPlan(input: UpInput): Step[] {
       continue;
     }
     const inPlace = reuse !== undefined || ownLine !== undefined || (!fresh && seat.pane !== undefined);
-    if (inPlace && (profile.cli === 'grok' || profile.cli === 'cursor') && (seat.cwd === '.' || seat.cwdDefaulted === true) && seat.worktree !== undefined) {
-      cwd = resolve(input.root, seat.worktree);
+    const resolvedSeatWorktree = resolveSeatWorktreePath(input.root, seat.worktree);
+    if (inPlace && (profile.cli === 'grok' || profile.cli === 'cursor') && (seat.cwd === '.' || seat.cwdDefaulted === true) && resolvedSeatWorktree !== undefined) {
+      cwd = resolvedSeatWorktree;
     }
     if (seat.launchProblem && wouldLaunch) {
       steps.push({
@@ -1731,9 +1733,7 @@ export function upPlan(input: UpInput): Step[] {
     // The profile belongs to the seat. A launch line that names its own `--sandbox` keeps it —
     // nothing is written for a profile this run did not name. A plan with no home or no team
     // file cannot place the file, and names no profile rather than one Grok could not find.
-    const sandboxWorktree = seat.worktree === undefined
-      ? undefined
-      : isAbsolute(seat.worktree) ? seat.worktree : resolve(input.root, seat.worktree);
+    const sandboxWorktree = resolveSeatWorktreePath(input.root, seat.worktree);
     const grokSandbox = profile.cli === 'grok' && input.home !== undefined && input.team !== undefined
       ? grokSandboxOf({
         home: input.home,
