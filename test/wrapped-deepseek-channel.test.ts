@@ -715,3 +715,48 @@ test('outer pass-through wrapper allows setopt/unsetopt while still refusing eva
     expect(fallback, tc.name).not.toContain(SENTINEL);
   }
 });
+
+function ownFlagsFallback(lines: string[]): string | undefined {
+  const w = makeWorld({
+    account: '#!/usr/bin/env zsh\nexec "$@"\n',
+    provider: contractV1Script(['rules="Synthetic provider rules"'], { ownFlags: lines.join('\n') }),
+  });
+  const seat = w.team.seats.find(s => s.name === 'worker')!;
+  return channelLaunchFallback(w.team, seat, w.root, w.home);
+}
+
+test('contract-v1 own_flags accepts one plain assignment followed by two literal appends', () => {
+  expect(ownFlagsFallback([
+    'own_flags=()',
+    'own_flags+=(--model synthetic-model)',
+    'own_flags+=(--effort low)',
+  ])).toBeUndefined();
+});
+
+test('contract-v1 own_flags still refuses two plain assignments among appends', () => {
+  expect(ownFlagsFallback([
+    'own_flags=()',
+    'own_flags+=(--model synthetic-model)',
+    'own_flags=()',
+    'own_flags+=(--effort low)',
+  ])).toContain('preamble: duplicate own_flags assignment');
+});
+
+test.each([
+  'own_flags+=(--mcp-config /synthetic/config.json)',
+  'own_flags+=(--strict-mcp-config)',
+  'own_flags+=(--append-system-prompt synthetic)',
+  'own_flags+=(--dangerously-load-development-channels server:other)',
+  'own_flags+=(--)',
+  'own_flags+=("$SYNTHETIC_FLAGS")',
+  'own_flags+=($(echo synthetic))',
+  'own_flags+=(safe; echo synthetic)',
+  'own_flags[1]+=(--model synthetic)',
+  'export own_flags+=(--model synthetic)',
+])('contract-v1 own_flags append retains refusal for %s', line => {
+  expect(ownFlagsFallback(['own_flags=()', line])).toBeDefined();
+});
+
+test('contract-v1 own_flags appends cannot replace the required plain assignment', () => {
+  expect(ownFlagsFallback(['own_flags+=(--model synthetic-model)', 'own_flags+=(--effort low)'])).toBeDefined();
+});
