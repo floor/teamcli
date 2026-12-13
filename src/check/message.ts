@@ -55,7 +55,9 @@ export function findForbidden(lines: readonly string[], patterns: readonly Forbi
   const findings: Finding[] = [];
   lines.forEach((text, index) => {
     for (const pattern of patterns) {
-      if (pattern.regex.test(text)) {
+      // Exact exceptions must see suffix whitespace. Keep the prior normalised match too,
+      // so passing raw message lines cannot let an existing forbidden pattern stop matching.
+      if (pattern.regex.test(text) || pattern.regex.test(text.trimEnd())) {
         findings.push({
           kind: 'forbidden',
           message: `forbidden pattern ${pattern.source}`,

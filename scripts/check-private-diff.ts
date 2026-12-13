@@ -148,7 +148,7 @@ function checkCommitMessages(
       }
     }
 
-    for (const finding of findForbidden(lines, patterns)) {
+    for (const finding of findForbidden(message.replace(/\0/g, '').split(/\r?\n/), patterns)) {
       const pattern = finding.message.replace(/^forbidden pattern /, '');
       hits.push(`commit:${hash}:${String(finding.line ?? 1)}: it matches the forbidden pattern ${JSON.stringify(pattern)}`);
     }

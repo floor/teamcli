@@ -8,7 +8,7 @@ identity:
   since: "28f2fb56d5b4aaee51cd73e4b0a34b76dd65e803"
   forbidden_public:
     - "\\bFLO-[0-9]+\\b"
-    - "^[Cc][Oo]-[Aa][Uu][Tt][Hh][Oo][Rr][Ee][Dd]-[Bb][Yy]:"
+    - '^(?!(?:Co-authored-by: Claude <noreply@anthropic\.com>|Co-authored-by: Codex <noreply@openai\.com>|Co-authored-by: Cursor Agent <cursoragent@cursor\.com>|Co-authored-by: gemini-code-assist\[bot\] <176961590\+gemini-code-assist\[bot\]@users\.noreply\.github\.com>)(?![\s\S]))[ \t]*[Cc][Oo]-[Aa][Uu][Tt][Hh][Oo][Rr][Ee][Dd]-[Bb][Yy]:'
     - "\\bw[0-9A-Z]+:p[0-9]+\\b"
     - "\\bfloor-[0-9a-f]{2}\\b"
     - "\\bOD-(?:20[0-9]{6}-)?[0-9]+\\b"
@@ -28,6 +28,7 @@ signers:
   - { display: "Claude Opus 4.8", role: "operator", model: "Claude Opus", version: "4.8" }
   - { display: "Claude Opus 5.5", role: "orchestrator", model: "Opus", version: "5.5" }
   - { display: "Grok 4.7", role: "builder", model: "Grok", version: "4.7" }
+  - { display: "Grok 4.7", role: "tester", model: "Grok", version: "4.7" }
   - { display: "Gemini 4 Argon", role: "builder", model: "Gemini Argon", version: "4" }
   - { display: "Gemini 4 Argon", role: "operator", model: "Gemini Argon", version: "4" }
   - { display: "Gemini 3.8 Flash", role: "operator", model: "Gemini Flash", version: "3.8" }
