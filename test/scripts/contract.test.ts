@@ -53,10 +53,22 @@ test('contract:check fails when a command option list is broken by hand', () => 
   const broken = source.replace(needle, "['restore', 'json', 'request', 'approvals', 'approval-modes', 'then-up', 'force'])");
   const result = checkContract(root, new Map([[rel, broken]]));
   expect(result.ok).toBe(false);
+  expect(result.message).toContain(rel);
   expect(result.message).toContain('--force');
   expect(result.message).toContain('contract/cli.json');
   expect(result.message).toContain('docs/reference/cli.md');
   expect(result.message).toContain('contract:check: failed');
+});
+
+test('contract:check propagates errors outside renderer validation', () => {
+  for (const failure of [new Error('unexpected source read failure'), { unexpected: 'source read failure' }]) {
+    const overrides = new class extends Map<string, string> {
+      override get(_key: string): string | undefined { throw failure; }
+    }();
+    let caught: unknown;
+    try { checkContract(root, overrides); } catch (error) { caught = error; }
+    expect(caught).toBe(failure);
+  }
 });
 
 test('a command with two parser forms carries both usage lines and the union of their flags', () => {
