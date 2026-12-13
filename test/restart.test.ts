@@ -5,7 +5,7 @@ import type { StopIo } from '../src/launch/stop-signal.ts';
 import { exitedStopIo, stopIoFor } from './helpers/stop-io.ts';
 import { runUp } from '../src/commands/up.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { readScreen } from '../src/watch/screen.ts';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { Caller, CallerSources } from '../src/caller.ts';
@@ -20,6 +20,7 @@ import type { HerdrAgent } from '../src/herdr.ts';
 import { acquireSeatLock, seatLockPath } from '../src/launch/seat-lock.ts';
 import { selfRestartPath } from '../src/launch/self-restart.ts';
 import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
+import { seatTempOf } from '../src/launch/seat-temp.ts';
 import { acquireRunLock } from '../src/launch/run-lock.ts';
 import { codexEndpointSocket } from '../src/launch/codex-endpoint.ts';
 import { seatDeliveryClass } from '../src/launch/delivery-class.ts';
@@ -703,6 +704,45 @@ describe('the fixture temp folder', () => {
 });
 
 describe('team restart <seat>', () => {
+  test('a channel restart pins its generated settings after granting the seat scratch directory', async () => {
+    const fixture = makeFixture();
+    const { sources, did } = makeHarness(fixture);
+    const run = sources.upLaunch.paneRun;
+    let settingsAtLaunch: { enabledMcpjsonServers: string[]; permissions: { additionalDirectories: string[] } } | undefined;
+    sources.upLaunch.paneRun = (session, pane, command) => {
+      settingsAtLaunch = JSON.parse(readFileSync(cliHookSettingsPath(fixture.dir, 'acme', 'worker')!, 'utf8'));
+      return run(session, pane, command);
+    };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources), io.err).toBe(0);
+    expect(did.runs).toHaveLength(1);
+    expect(settingsAtLaunch?.enabledMcpjsonServers).toEqual(['team-inbox']);
+    expect(settingsAtLaunch?.permissions.additionalDirectories).toContain(seatTempOf(fixture.home, fixture.root, 'acme', 'worker').path);
+  });
+
+  test.each(['bytes', 'inode'] as const)('a channel settings %s change after final pinning stops the launch retry', async (change) => {
+    const fixture = makeFixture();
+    const { sources, did } = makeHarness(fixture);
+    let attempts = 0;
+    sources.upLaunch.seatLaunch = () => {
+      attempts++;
+      const path = cliHookSettingsPath(fixture.dir, 'acme', 'worker')!;
+      const before = readFileSync(path, 'utf8');
+      if (change === 'bytes') writeFileSync(path, `${before} `);
+      else {
+        const replacement = `${path}.replacement`;
+        writeFileSync(replacement, before, { mode: 0o600 });
+        renameSync(replacement, path);
+      }
+      return { sent: false, retry: true, why: 'synthetic shell is not ready yet' };
+    };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources)).toBe(1);
+    expect(attempts).toBe(1);
+    expect(did.runs).toEqual([]);
+    expect(io.err).toContain('its channel lease was no longer current');
+  });
+
   test.each(['launch shell', 'recorded process', 'legacy launch record', 'legacy foreign group', 'provisional launch', 'provisional other pane', 'dry run', 'rename retry', 'live name holder', 'shell draft', 'wrong sandbox', 'no sandbox', 'other worktree', 'changed process'] as const)(
     'recovers an unnamed Linux Grok launch from a stale name (%s)', async (evidence) => {
       const fixture = makeFixture(GROK_TEAM_YAML);
