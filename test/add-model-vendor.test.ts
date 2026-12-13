@@ -176,7 +176,8 @@ describe('team add --like --model across profile vendors and native Claude model
     expect(io.out).toContain(display);
     expect(io.out).toContain(`ANTHROPIC_BASE_URL=${baseUrl}`);
     expect(io.out).toContain('ANTHROPIC_AUTH_TOKEN=');
-    expect(io.out).toContain(cred);
+    expect(io.out).toContain(`printf synthetic-${cred}`);
+    expect(io.out).not.toContain('/usr/bin/security');
     expect(io.out).toContain(`ANTHROPIC_MODEL=${modelId}`);
     expect(io.out).not.toMatch(/claude-deepseek\.sh|claude-glm\.sh|claude-kimi\.sh|team-deepseek/);
   });
@@ -213,7 +214,8 @@ describe('team add --cli builds from profile default launch when no seat of that
     expect(io.out).toContain('DeepSeek Flash 4.0');
     expect(io.out).toContain('ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic');
     expect(io.out).toContain('ANTHROPIC_AUTH_TOKEN=');
-    expect(io.out).toContain('deepseek-api-key');
+    expect(io.out).toContain('printf synthetic-deepseek-api-key');
+    expect(io.out).not.toContain('/usr/bin/security');
     expect(io.out).toContain('ANTHROPIC_MODEL=deepseek-flash');
   });
 
@@ -289,6 +291,9 @@ describe('explicit vendor constraints on --cli', () => {
     expect(code, io.out + io.err).toBe(0);
     expect(io.out).toContain(display);
     if (vendor === 'anthropic') expect(io.out).not.toContain('ANTHROPIC_AUTH_TOKEN=');
-    else expect(io.out).toContain('deepseek-api-key');
+    else {
+      expect(io.out).toContain('printf synthetic-deepseek-api-key');
+      expect(io.out).not.toContain('/usr/bin/security');
+    }
   });
 });
