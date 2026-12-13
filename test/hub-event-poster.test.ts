@@ -42,7 +42,7 @@ function world() {
     ts: '2026-12-13T16:00:00Z', kind: opened ? 'cycle.milestone-opened' : 'cycle.milestone-closed',
     session: 'app', record_id: id, entity: 'floor', project: 'app', team_id: 'app-synthetic',
     integration_branch: 'int/main', integration_head: 'a'.repeat(40),
-    ...(opened ? { opened_by: 'lead@floor' } : { closed_by: 'owner' }),
+    ...(opened ? { opened_by: 'synthetic-setter@synthetic-entity' } : { closed_by: 'owner' }),
     previous: opened ? 'build' : 'milestone', cycle: opened ? 'milestone' : 'build', until: null,
   });
   const record = (id = 'milestone-one', opened = true, seq = 1) => {
