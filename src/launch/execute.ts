@@ -435,6 +435,9 @@ export type Report = {
    *  The sweep appends it to the one line it logs. Absent when both are hosted, and on a run
    *  that was not a restore. */
   daemonHostNote?: string;
+  /** Set when a restore saw unrecorded running agents that could not be proven to a declared seat
+   *  and were left untouched. */
+  unrecordedNote?: string;
 };
 
 /** One seat's outcome in a restore pass. The bucket is decided from what the run actually

@@ -242,6 +242,8 @@ export async function runRestoreSweepForRoute(input: RestoreSweepInput): Promise
     const summary = restoreSummaryOf(seen.report.restoreBuckets);
     const note = seen.report.daemonHostNote;
     if (note !== undefined && note !== '') summary.line = `${summary.line}; ${note}`;
+    const unrecordedNote = seen.report.unrecordedNote;
+    if (unrecordedNote !== undefined && unrecordedNote !== '') summary.line = `${summary.line}; ${unrecordedNote}`;
     if (channelLine !== null) summary.line = `${summary.line}; ${channelLine}`;
     const loadOnly = summary.refused_seats.length > 0 && summary.refused_seats.every((seat) => loadSeats.has(seat.seat));
     ran = { kind: 'ran', summary, failed: exit !== 0,

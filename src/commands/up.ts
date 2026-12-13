@@ -111,7 +111,14 @@ import { priorPresence, provisionalBindings } from '../launch/provisional.ts';
 import { codexThreadFreeFor, shippedCodexThreadWait, type ThreadWait } from '../launch/codex-thread-release.ts';
 import { CHANNEL_RESTORE_STEP_MS, CHANNEL_RESTORE_WINDOW_MS, liveConversationElsewhere, restoredBypassesLauncher, restorePaneBusy, restoreProof, restoreRelaunch, restoreWorktreeOf, unreadyRestoreProof, paneInOwnWorktree, type RestoreProof, type RestoreWorktree } from '../launch/restore-proof.ts';
 import { signInStop } from '../launch/named-dialog.ts';
-import { featureDialogClose, restoredPaneByConversation } from '../launch/reboot.ts';
+import {
+  classifyUnrecordedRestoreAgents,
+  featureDialogClose,
+  formatUnrecordedUntouchedNote,
+  restoredPaneByConversation,
+  type AdoptedUnrecordedAgent,
+  type UnrecordedAgentSummary,
+} from '../launch/reboot.ts';
 import { launchLineFinding, launchedCliBinary } from '../launch/line.ts';
 import { launchRefusal, readEntityModelRule, type EntityModelRule } from '../launch/model-guard.ts';
 import { charterGate } from '../charter/check.ts';
@@ -3410,6 +3417,8 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   if (retie && state !== 'running' && state !== null) {
     refusals.push({ id: 'up.retie-session', message: `session ${session} is not running; --retie re-ties a running team and starts nothing` });
   }
+  const adoptedUnrecorded = new Map<string, AdoptedUnrecordedAgent>();
+  const unrecordedUntouched: UnrecordedAgentSummary[] = [];
   const agents = state === 'running' ? sources.agents(session) : [];
   if (state === 'running') {
     const recorded = readState(dir).sessions[session]?.seats ?? {};
@@ -3522,10 +3531,26 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
           !orphanPanes.has(agent.pane),
       );
       if (unknown.length) {
-        refusals.push({
-          id: 'up.unknown',
-          message: `session ${session} has ${unknown.length} agent${unknown.length === 1 ? '' : 's'} this file's state doesn't record: \`up\` never touches a running team`,
-        });
+        if (internal?.restore === true || internal?.restoreMissingOnly === true) {
+          const classified = classifyUnrecordedRestoreAgents({
+            home: sources.home,
+            session,
+            seats: team.seats,
+            recorded,
+            unknown,
+            workspacePanes: (workspace) => sources.launch?.workspacePanes?.(session, workspace) ?? null,
+            paneCwd: (pane) => sources.launch?.paneCwd?.(session, pane) ?? null,
+            foreground: (pane) => sources.launch?.foreground(session, pane) ?? null,
+            processes: (pane) => sources.launch?.processInfo?.(session, pane) ?? null,
+          });
+          for (const one of classified.adopted) adoptedUnrecorded.set(one.seat, one);
+          unrecordedUntouched.push(...classified.untouched);
+        } else {
+          refusals.push({
+            id: 'up.unknown',
+            message: `session ${session} has ${unknown.length} agent${unknown.length === 1 ? '' : 's'} this file's state doesn't record: \`up\` never touches a running team`,
+          });
+        }
       }
     }
   }
@@ -3557,6 +3582,9 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   const restoreOriginals = new Map<string, RecordedPane>(Object.entries(recorded?.seats ?? {})
     .map(([name, seat]) => [name, { pane: seat.pane, workspace: seat.workspace }]));
   const restoreKept = new Map<string, NonNullable<UpSeat['restoreKeep']>>();
+  for (const adopted of adoptedUnrecorded.values()) {
+    restoreKept.set(adopted.seat, { reason: 'adopted unrecorded agent in place', uncertain: false });
+  }
   const restoreAtShell = new Set<string>();
   const managedScope = { root, dir, session, team, sources };
   const managedTargets = new Map<string, ManagedRestore>();
@@ -4103,7 +4131,8 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   // back, each closed only from fresh readings and never while any record, the seat's own
   // included, names it.
   if (internal?.restore === true) {
-    vacated.push(...labelledLeftovers(team.seats, recorded?.seats ?? {}, workspaces, vacated)
+    const protectedWorkspaces = [...vacated, ...unrecordedUntouched.map((u) => ({ workspace: u.workspace }))];
+    vacated.push(...labelledLeftovers(team.seats, recorded?.seats ?? {}, workspaces, protectedWorkspaces)
       .map((one) => ({ ...one, orphan: true as const })));
   }
   // The policy this run resolved per seat, cached before any writer runs: a later writer must
@@ -5842,7 +5871,31 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     for (const entry of restoreSummaryOf(report.restoreBuckets).refused_seats) {
       if (managedTargets.has(entry.seat)) internal?.onHandoffHold?.(entry.seat, entry.reason);
     }
-    internal?.onReport?.(daemonLine === '' ? report : { ...report, daemonHostNote: daemonLine });
+    const unrecordedNote = formatUnrecordedUntouchedNote(unrecordedUntouched);
+    if (adoptedUnrecorded.size > 0) {
+      updateState(dir, (s) => {
+        const sess = (s.sessions[session] ??= emptySession());
+        for (const adopted of adoptedUnrecorded.values()) {
+          sess.seats[adopted.seat] = {
+            stage: 'ready',
+            pane: adopted.pane,
+            workspace: adopted.workspace,
+            cli: adopted.cli,
+            launched: adopted.launched,
+            ...(adopted.agentSession ? { agent_session: adopted.agentSession } : {}),
+          };
+        }
+      });
+      for (const adopted of adoptedUnrecorded.values()) {
+        logLine(dir, 'up', callerLabel(caller), `${adopted.seat}: adopted unrecorded running agent at ${adopted.pane} (pane, process and CLI verified)`, now());
+      }
+    }
+    if (unrecordedNote !== '') logLine(dir, 'up', callerLabel(caller), unrecordedNote, now());
+    internal?.onReport?.({
+      ...report,
+      ...(daemonLine === '' ? {} : { daemonHostNote: daemonLine }),
+      ...(unrecordedNote === '' ? {} : { unrecordedNote }),
+    });
     // A fresh install minted a binding for every seat this run planned to launch. A seat whose
     // line ran keeps the successor `sessionStarted` wrote back. A seat whose line never ran —
     // refused before it, or its step left out — never loaded the settings file that names the
@@ -5972,7 +6025,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     const pullOnlyLine = pullOnly
       .map((one) => `pull-only: ${plainText(one.seat)} (${plainText(one.why)})`)
       .join('; ');
-    const summaryLine = [plainText(restoreSummary.line), pullOnlyLine, daemonLine].filter((part) => part !== '').join('; ');
+    const summaryLine = [plainText(restoreSummary.line), pullOnlyLine, daemonLine, unrecordedNote].filter((part) => part !== '').join('; ');
     const cleanedRestoreSummary: RestoreSweepSummary = {
       ...restoreSummary,
       refused_seats: restoreSummary.refused_seats.map((entry) => ({

@@ -5,7 +5,7 @@
 import { recordedCliAtPane } from '../placement/recorded-cli.ts';
 import type { PaneProcesses } from '../herdr.ts';
 import { reportedLiveAgent } from './agent.ts';
-import { launchedIdentity, seatProcessVerdict, type LaunchedIdentity } from './identity.ts';
+import { launchedIdentity, paneHoldsOnlyShell, seatProcessVerdict, type LaunchedIdentity } from './identity.ts';
 import { channelLaunchEnabled } from '../mcp/channel.ts';
 import { profileFor } from '../profiles/index.ts';
 import { isNotStartedScreen } from '../profiles/profile.ts';
@@ -111,4 +111,143 @@ export function restoredPaneByConversation(input: {
   }
   if (hits.length !== 1) return null;
   return hits[0]!;
+}
+
+export type AdoptedUnrecordedAgent = {
+  seat: string;
+  pane: string;
+  workspace: string;
+  cli: string;
+  launched: LaunchedIdentity;
+  agentSession?: string;
+};
+
+export type UnrecordedAgentSummary = {
+  pane: string;
+  workspace: string;
+  name: string | null;
+  agent: string | null;
+};
+
+export function formatUnrecordedUntouchedNote(untouched: readonly UnrecordedAgentSummary[]): string {
+  if (untouched.length === 0) return '';
+  const items = untouched.map((u) => `${u.name ?? 'unnamed'}${u.agent && u.agent !== '-' ? ` (${u.agent})` : ''} at ${u.pane}`);
+  return `unrecorded left untouched: ${items.join(', ')}`;
+}
+
+/**
+ * Classifies unrecorded running agents seen during a restore pass.
+ * An agent is adopted ONLY when it uniquely matches a declared, active, unrecorded seat AND its
+ * pane, workspace membership, live process table, and CLI foreground match that seat.
+ * Every other unrecorded agent is returned in `untouched` so restore names it and leaves it alone.
+ */
+export function classifyUnrecordedRestoreAgents(input: {
+  home: string;
+  session: string;
+  seats: readonly { name: string; cli: string; human?: boolean; stopped?: boolean }[];
+  recorded: Readonly<Record<string, { pane?: string }>>;
+  unknown: readonly { name: string | null; agent: string | null; pane: string; workspace: string; session?: string }[];
+  uniqueSeatCwds?: ReadonlyMap<string, string>;
+  workspacePanes?: (workspace: string) => readonly string[] | null;
+  paneCwd?: (pane: string) => string | null;
+  foreground?: (pane: string) => readonly string[] | null;
+  processes?: (pane: string) => PaneProcesses | null;
+}): { adopted: AdoptedUnrecordedAgent[]; untouched: UnrecordedAgentSummary[] } {
+  const eligibleSeats = input.seats.filter(
+    (seat) => !seat.human && !seat.stopped && !Object.hasOwn(input.recorded, seat.name),
+  );
+  const eligibleByName = new Map(eligibleSeats.map((seat) => [seat.name, seat]));
+  const nameCounts = new Map<string, number>();
+  for (const agent of input.unknown) {
+    if (agent.name) nameCounts.set(agent.name, (nameCounts.get(agent.name) ?? 0) + 1);
+  }
+  let agentRecords: ReturnType<typeof readAgents> = [];
+  try {
+    agentRecords = readAgents(input.home);
+  } catch {
+    agentRecords = [];
+  }
+
+  const candidateBySeat = new Map<string, AdoptedUnrecordedAgent[]>();
+  const matchedPanes = new Set<string>();
+
+  for (const agent of input.unknown) {
+    if (!agent.pane || !agent.workspace) continue;
+    let seat: { name: string; cli: string } | undefined;
+    if (agent.name !== null) {
+      if (nameCounts.get(agent.name) === 1) seat = eligibleByName.get(agent.name);
+    } else if (agent.session) {
+      const hits = agentRecords.filter(
+        (rec) =>
+          rec.lifecycle !== 'retired'
+          && rec.reach.session === input.session
+          && rec.reach.agent_session === agent.session
+          && rec.reach.seat !== undefined
+          && eligibleByName.has(rec.reach.seat),
+      );
+      if (hits.length === 1 && hits[0]!.reach.seat !== undefined) {
+        const candidate = eligibleByName.get(hits[0]!.reach.seat);
+        if (candidate && hits[0]!.cli === candidate.cli) seat = candidate;
+      }
+    } else if (input.uniqueSeatCwds && input.paneCwd) {
+      const cwd = input.paneCwd(agent.pane);
+      if (cwd !== null) {
+        const seatName = input.uniqueSeatCwds.get(cwd);
+        if (seatName !== undefined) seat = eligibleByName.get(seatName);
+      }
+    }
+    if (!seat) continue;
+
+    // Pane membership, CLI foreground, and live process proof (all mandatory).
+    if (input.workspacePanes) {
+      const panes = input.workspacePanes(agent.workspace);
+      if (panes === null || !panes.includes(agent.pane)) continue;
+    }
+    const names = profileFor(seat.cli)?.processNames ?? [];
+    if (names.length === 0) continue;
+    const fg = input.foreground?.(agent.pane) ?? null;
+    if (fg === null || !reportedLiveAgent(fg, names)) continue;
+    const procs = input.processes?.(agent.pane) ?? null;
+    if (procs === null || paneHoldsOnlyShell(procs)) continue;
+    const launched = launchedIdentity(procs);
+    if (launched === null) continue;
+    if (agent.session) {
+      const placed = recordedCliAtPane({
+        home: input.home,
+        session: input.session,
+        pane: agent.pane,
+        agentSession: agent.session,
+        processes: procs,
+        foreground: fg,
+      });
+      if (placed.kind !== 'absent' && placed.seat !== seat.name) continue;
+    }
+    const list = candidateBySeat.get(seat.name) ?? [];
+    list.push({
+      seat: seat.name,
+      pane: agent.pane,
+      workspace: agent.workspace,
+      cli: seat.cli,
+      launched,
+      ...(agent.session ? { agentSession: agent.session } : {}),
+    });
+    candidateBySeat.set(seat.name, list);
+  }
+
+  const adopted: AdoptedUnrecordedAgent[] = [];
+  for (const list of candidateBySeat.values()) {
+    if (list.length === 1) {
+      adopted.push(list[0]!);
+      matchedPanes.add(list[0]!.pane);
+    }
+  }
+  const untouched: UnrecordedAgentSummary[] = input.unknown
+    .filter((agent) => !matchedPanes.has(agent.pane))
+    .map((agent) => ({
+      pane: agent.pane,
+      workspace: agent.workspace,
+      name: agent.name,
+      agent: agent.agent ?? null,
+    }));
+  return { adopted, untouched };
 }
