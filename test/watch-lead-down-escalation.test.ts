@@ -227,4 +227,42 @@ describe('watch alerts escalate to entity coordinator when team lead is down', (
     );
     expect(sentSelf).toEqual(['lead']);
   });
+
+  test('three watch passes for the same episode with a lead that has no pane send exactly one coordinator message', async () => {
+    const sent: { seat: string; id: string }[] = [];
+    const memory = newMemory();
+    memory.slots['seat-cant-work'] = { 'writer-1': { since: Date.parse('2026-12-13T01:00:00Z'), open: true } };
+    const team = { project: 'market', orchestrator: 'lead', session: 'market', entity: 'acme' } as unknown as TeamFile;
+    const reports = [{ key: 'cant-work:writer-1', text: 'writer-1: not delivered: no CLI', to: 'lead' }];
+
+    for (let pass = 0; pass < 3; pass += 1) {
+      const ts = new Date(Date.parse('2026-12-13T01:05:00.000Z') + pass * 60_000).toISOString();
+      await sendHostedBlockedEpisodes(
+        join(base, 'home'),
+        root,
+        team,
+        'market',
+        reports,
+        ts,
+        new Set(),
+        memory,
+        dir,
+        () => new Date(ts),
+        () => null,
+        () => true,
+        {
+          main: () => ({ root: mainRoot, session: 'main', seat: 'coord' }),
+          send: async (target, _body, id) => {
+            sent.push({ seat: target.seat, id });
+            if (target.seat === 'lead') return { ok: false, text: 'no pane' };
+            return { ok: true, text: 'delivered' };
+          },
+        },
+      );
+    }
+
+    const coordMessages = sent.filter((s) => s.seat === 'coord');
+    expect(coordMessages).toHaveLength(1);
+    expect(sent.filter((s) => s.seat === 'lead').length).toBe(3);
+  });
 });
