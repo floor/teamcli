@@ -3203,7 +3203,7 @@ function foldedWatchEvents(
 
 /** One blocked episode waiting on a daemon notice. `id` is the episode's start. `sent` is
  *  set only after a send succeeds, so a refusal keeps this same id for the next pass. */
-type PendingBlockedNotice = { body: string; id: string; sent: boolean; kept?: true };
+type PendingBlockedNotice = { body: string; id: string; sent: boolean; kept?: true; escalated?: true };
 
 /** A notice the send did not deliver but kept in the lead's inbox: the record stands and the lead
  *  reads it when it is reached, so it is not written again under the same id (a retry is refused),
@@ -3338,7 +3338,7 @@ async function sendSeatNotices(
   }
 }
 
-async function sendHostedBlockedEpisodes(
+export async function sendHostedBlockedEpisodes(
   home: string,
   root: string,
   team: TeamFile,
@@ -3351,6 +3351,10 @@ async function sendHostedBlockedEpisodes(
   now: () => Date,
   excerpt: (seat: string) => string | null,
   active: () => boolean,
+  deps?: {
+    send?: (target: { root: string; session: string; seat: string }, body: string, id: string) => Promise<{ ok: boolean; text: string }>;
+    main?: () => { root: string; session: string; seat: string } | null;
+  },
 ): Promise<void> {
   const lead = team.orchestrator;
   if (lead === '') return;
@@ -3361,22 +3365,54 @@ async function sendHostedBlockedEpisodes(
     if (!active()) return;
     if (episodes?.[seat] === undefined) delete pending[seat];
   }
-  const sendNotice = async (body: string, id: string): Promise<{ ok: boolean; text: string }> => {
+  const sendTarget = async (
+    target: { root: string; session: string; seat: string },
+    body: string,
+    id: string,
+  ): Promise<{ ok: boolean; text: string }> => {
     try {
+      if (deps?.send !== undefined) return await deps.send(target, body, id);
       const sent = await sendWatchNotice(
         {
           reminder: 'seat-blocked',
           due: ts,
-          recipients: [{ root, session, seat: lead }],
+          recipients: [target],
           notice: 'seat-blocked',
         },
-        { root, seat: lead, body, id },
+        { root: target.root, seat: target.seat, body, id },
         home, now,
       );
       return { ok: sent.ok, text: sent.text };
     } catch (error) {
       return { ok: false, text: (error as Error).message };
     }
+  };
+  const sendNotice = (body: string, id: string): Promise<{ ok: boolean; text: string }> =>
+    sendTarget({ root, session, seat: lead }, body, id);
+  const isLeadDownReason = (text: string): boolean => {
+    const trimmed = text.trim();
+    if (trimmed === '' || trimmed === 'refused') return true;
+    if (/model-drift|model drift|the watch stopped|notice delivery deadline passed/i.test(trimmed)) return false;
+    return /no cli|no live route|not delivered|not running|no pane|cannot be reached|not woken|no route|gone|exited|stopped|kept in inbox/i.test(trimmed);
+  };
+  const escalateToEntityCoordinator = async (seat: string, body: string, id: string): Promise<boolean> => {
+    const main = deps?.main !== undefined ? deps.main() : readEntityOrchestrator(home, teamIdOf(root));
+    const heading = `Team ${team.project}: its lead ${lead} cannot be reached, so this comes to you.\n`;
+    if (main !== null && !(main.root === root && main.session === session && main.seat === lead)) {
+      const climbed = await sendTarget(main, `${heading}${body}`, `${id}-main`);
+      if (!climbed.ok) {
+        logLine(dir, 'watch', 'watch', `${seat}: entity coordinator escalation was not sent — ${climbed.text}`, now());
+        return false;
+      }
+      return true;
+    }
+    if (main === null) {
+      const kept = keepSeatNoticeRemote({
+        home, root, project: team.project, seat, id: `evt-blocked-${id}`, text: `${heading}${body}`, at: now().toISOString(),
+      });
+      return kept === 'queued';
+    }
+    return false;
   };
   // A prompt, or a screen nobody recognises, is its own cause: it goes out under its own id even
   // while a can't-work episode for the same seat is open, so a seat that moves from a wake it did
@@ -3389,10 +3425,21 @@ async function sendHostedBlockedEpisodes(
       prompts[seat] = { id, body, sent: true, tries: 1 };
       return;
     }
+    const alreadyEscalated = held !== undefined && held.id === id && held.escalated === true;
     const tries = held !== undefined && held.id === id ? held.tries + 1 : 1;
     const sent = await sendNotice(body, id);
-    prompts[seat] = { id, body, sent: sent.ok, tries, ...(!sent.ok && keptInInbox(sent.text) ? { kept: true as const } : {}) };
-    if (!sent.ok) logLine(dir, 'watch', 'watch', `${seat}: the prompt notice was not sent — ${sent.text}`, now());
+    let escalated = alreadyEscalated;
+    if (!sent.ok) {
+      logLine(dir, 'watch', 'watch', `${seat}: the prompt notice was not sent — ${sent.text}`, now());
+      if (isLeadDownReason(sent.text) && !alreadyEscalated) {
+        escalated = await escalateToEntityCoordinator(seat, body, id);
+      }
+    }
+    prompts[seat] = {
+      id, body, sent: sent.ok, tries,
+      ...(!sent.ok && keptInInbox(sent.text) ? { kept: true as const } : {}),
+      ...(escalated ? { escalated: true as const } : {}),
+    };
   };
   const deliver = async (seat: string, body: string, id: string): Promise<void> => {
     const held = pending[seat];
@@ -3401,24 +3448,24 @@ async function sendHostedBlockedEpisodes(
       pending[seat] = { body, id, sent: true };
       return;
     }
+    const alreadyEscalated = held !== undefined && held.id === id && held.escalated === true;
     try {
-      const sent = await sendWatchNotice(
-        {
-          reminder: 'seat-blocked',
-          due: ts,
-          recipients: [{ root, session, seat: lead }],
-          notice: 'seat-blocked',
-        },
-        { root, seat: lead, body, id },
-        home, now,
-      );
+      const sent = await sendTarget({ root, session, seat: lead }, body, id);
       if (sent.ok) pending[seat] = { body, id, sent: true };
       else {
-        pending[seat] = { body, id, sent: false, ...(keptInInbox(sent.text) ? { kept: true as const } : {}) };
         logLine(dir, 'watch', 'watch', `${seat}: the blocked episode was not sent — ${sent.text}`, now());
+        let escalated = alreadyEscalated;
+        if (isLeadDownReason(sent.text) && !alreadyEscalated) {
+          escalated = await escalateToEntityCoordinator(seat, body, id);
+        }
+        pending[seat] = {
+          body, id, sent: false,
+          ...(keptInInbox(sent.text) ? { kept: true as const } : {}),
+          ...(escalated ? { escalated: true as const } : {}),
+        };
       }
     } catch (error) {
-      pending[seat] = { body, id, sent: false };
+      pending[seat] = { body, id, sent: false, ...(alreadyEscalated ? { escalated: true as const } : {}) };
       logLine(dir, 'watch', 'watch', `${seat}: the blocked episode was not sent — ${(error as Error).message}`, now());
     }
   };
@@ -3774,7 +3821,7 @@ async function sendHostedClimbs(
 
 /** One prompt notice: its id names the seat, the cause's digest and the pass that said the spell.
  *  `tries` caps the retries of a notice whose send did not succeed. A seat keeps its latest one. */
-type PendingPromptNotice = { id: string; body: string; sent: boolean; tries: number; kept?: true };
+type PendingPromptNotice = { id: string; body: string; sent: boolean; tries: number; kept?: true; escalated?: true };
 
 const PROMPT_NOTICE_TRIES = 5;
 
