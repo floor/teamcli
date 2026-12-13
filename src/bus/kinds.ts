@@ -102,6 +102,8 @@ export const EVENT_KINDS = [
   'team.grant-revoked',
   'team.grant-expired',
   'team.policy-changed',
+  'cycle.milestone-opened',
+  'cycle.milestone-closed',
   'team.policy-refused',
   // A signed settings record changed: one event per key, carrying the key, the
   // level, and the value before and after. A change the bus's reconcile pass finds without one is
@@ -150,6 +152,8 @@ export const DEFAULT_PRIVILEGED_KINDS: readonly EventKind[] = [
   'team.grant-revoked',
   'team.grant-expired',
   'team.policy-changed',
+  'cycle.milestone-opened',
+  'cycle.milestone-closed',
   'team.policy-refused',
   'record.invalid',
   'security.refused',
@@ -177,6 +181,8 @@ export const DEFAULT_OWNER_AT_ONCE_KINDS: readonly EventKind[] = [
   'team.grant-revoked',
   'team.grant-expired',
   'team.policy-changed',
+  'cycle.milestone-opened',
+  'cycle.milestone-closed',
   'team.policy-refused',
   'release.ready',
   'decision.needed',

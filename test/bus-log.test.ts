@@ -76,7 +76,11 @@ afterEach(() => {
 
 describe('bus kinds, privileged self-subscription, and routing (RFC 002 Amendment 01 §4.3, §4.4)', () => {
   test('validates closed event kinds, privileged kinds, owner-at-once defaults, and threshold constants', () => {
-    expect(EVENT_KINDS.length).toBe(40);
+    expect(EVENT_KINDS.length).toBe(42);
+    expect(isEventKind('cycle.milestone-opened')).toBe(true);
+    expect(isEventKind('cycle.milestone-closed')).toBe(true);
+    expect(isPrivilegedKind('cycle.milestone-opened')).toBe(true);
+    expect(isPrivilegedKind('cycle.milestone-closed')).toBe(true);
     expect(isEventKind('seat.status')).toBe(true);
     expect(isEventKind('config.changed')).toBe(true);
     expect(isEventKind('message.arrived')).toBe(true);

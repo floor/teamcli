@@ -58,6 +58,7 @@ export const USAGE = `Usage: team remote-main allow --entity <entity> --seat <ad
        team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]
        team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]
        team remote-main daemon-refresh --entity <entity> --as <address> --from-machine <name> [--dry-run] [--json]
+       team remote-main policy-set --entity <entity> --as <address> --from-machine <name> --team <team> --name cycle --value <build|milestone> [--level entity|project|team] [--until <iso>] [--dry-run] [--json]
        team remote-main project-join --entity <entity> --as <address> --from-machine <name> --team <team> --project <project> [--dry-run] [--json]
        team remote-main seat-restart --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
        team remote-main seat-swap --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --preset <preset> [--vendor <v>] [--model <m>] [--version <v>] [--effort <e>] [--dry-run] [--json]
@@ -173,7 +174,7 @@ export async function runRemoteMain(argv: string[], rawIo: Io, sources: RemoteMa
 export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainSources = {}): number | Promise<number> {
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['entity', 'seat', 'from-machine', 'as', 'for', 'approval', 'reason', 'subject', 'lead-key', 'local-lead-key', 'source-uid', 'private-key', 'team', 'project', 'preset', 'vendor', 'model', 'version', 'effort', 'root', 'recipe', 'role', 'access', 'like', 'worktree', 'until', 'key', 'value'], ['json', 'request', 'stdin', 'lead', 'dry-run', 'temporary', 'wait']);
+  const args = readArgs(argv, ['entity', 'seat', 'from-machine', 'as', 'for', 'approval', 'reason', 'subject', 'lead-key', 'local-lead-key', 'source-uid', 'private-key', 'team', 'project', 'preset', 'vendor', 'model', 'version', 'effort', 'root', 'recipe', 'role', 'access', 'like', 'worktree', 'until', 'key', 'value', 'name', 'level'], ['json', 'request', 'stdin', 'lead', 'dry-run', 'temporary', 'wait']);
   if (args.error) return invocation(io, json, args.error);
   const verb = args.rest[0];
   const words = args.rest.slice(1);
@@ -307,23 +308,23 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     return 0;
   }
 
-  const isAdminVerb = verb === 'daemon-refresh' || verb === 'project-join' || verb === 'seat-restart' || verb === 'seat-swap' || verb === 'seat-remove' || verb === 'channel-setup' || verb === 'team-init' || verb === 'team-add' || verb === 'team-up' || verb === 'team-down' || verb === 'team-pause' || verb === 'team-resume' || verb === 'entity-config-set' || verb === 'legacy-trust';
+  const isAdminVerb = verb === 'daemon-refresh' || verb === 'project-join' || verb === 'seat-restart' || verb === 'seat-swap' || verb === 'seat-remove' || verb === 'channel-setup' || verb === 'team-init' || verb === 'team-add' || verb === 'team-up' || verb === 'team-down' || verb === 'team-pause' || verb === 'team-resume' || verb === 'entity-config-set' || verb === 'policy-set' || verb === 'legacy-trust';
   if (verb !== 'send' && verb !== 'reply' && verb !== 'export' && verb !== 'ack' && !isAdminVerb) return invocation(io, json, `unknown verb "${plainLine(verb)}"`);
   if (isAdminVerb && (args.flags.has('request') || args.values.approval !== undefined || (args.values.reason !== undefined && verb !== 'team-pause'))) {
     return invocation(io, json, `--request, --approval and --reason are owner-only and not accepted by ${verb}`);
   }
-  if (args.flags.has('dry-run') && verb !== 'send' && verb !== 'daemon-refresh' && verb !== 'project-join' && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'entity-config-set') {
+  if (args.flags.has('dry-run') && verb !== 'send' && verb !== 'daemon-refresh' && verb !== 'project-join' && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'entity-config-set' && verb !== 'policy-set') {
     return invocation(io, json, `--dry-run is not accepted by ${verb}`);
   }
   if (args.flags.has('wait') && verb !== 'team-down') {
     return invocation(io, json, `--wait is accepted only by team-down`);
   }
-  if (args.values.team !== undefined && verb !== 'project-join' && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'team-pause' && verb !== 'team-resume') {
+  if (args.values.team !== undefined && verb !== 'project-join' && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'team-pause' && verb !== 'team-resume' && verb !== 'policy-set') {
     return invocation(io, json, `--team is not accepted by ${verb}`);
   }
   if (args.values.project !== undefined && verb !== 'project-join' && verb !== 'team-init') return invocation(io, json, '--project is accepted only by project-join or team-init');
   if (args.values.root !== undefined && verb !== 'team-init') return invocation(io, json, '--root is accepted only by team-init');
-  if ((args.values.key !== undefined || args.values.value !== undefined) && verb !== 'entity-config-set') {
+  if ((args.values.key !== undefined || args.values.value !== undefined) && verb !== 'entity-config-set' && !(verb === 'policy-set' && args.values.key === undefined)) {
     return invocation(io, json, '--key and --value are accepted only by entity-config-set');
   }
   if (args.values.seat !== undefined && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-pause' && verb !== 'team-resume') {
@@ -332,9 +333,11 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
   if ((args.values.preset !== undefined || args.values.vendor !== undefined || args.values.model !== undefined || args.values.version !== undefined || args.values.effort !== undefined) && verb !== 'seat-swap' && verb !== 'team-add') {
     return invocation(io, json, '--preset, --vendor, --model, --version and --effort are accepted only by seat-swap or team-add');
   }
-  if ((args.values.recipe !== undefined || args.values.role !== undefined || args.values.access !== undefined || args.values.like !== undefined || args.values.worktree !== undefined || args.values.until !== undefined || args.flags.has('temporary')) && verb !== 'team-add') {
+  if ((args.values.recipe !== undefined || args.values.role !== undefined || args.values.access !== undefined || args.values.like !== undefined || args.values.worktree !== undefined || args.flags.has('temporary')) && verb !== 'team-add') {
     return invocation(io, json, '--recipe, --role, --access, --like, --worktree, --until and --temporary are accepted only by team-add');
   }
+  if (args.values.until !== undefined && verb !== 'team-add' && verb !== 'policy-set') return invocation(io, json, '--until is accepted only by team-add or policy-set');
+  if ((args.values.name !== undefined || args.values.level !== undefined) && verb !== 'policy-set') return invocation(io, json, '--name and --level are accepted only by policy-set');
   if (leadTransport && isAdminVerb) return invocation(io, json, `--lead is not accepted by ${verb}`);
   const as = args.values.as === undefined ? null : splitSeatAddress(args.values.as);
   const fromMachine = args.values['from-machine'];
@@ -458,6 +461,34 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     else io.stdout(`team remote-main: team ${targetTeam.project} joined project ${projectName}\n`);
     // exit: remote-main.project-join
     return 0;
+  }
+
+  if (verb === 'policy-set') {
+    const allowed = new Set(['entity', 'as', 'from-machine', 'team', 'name', 'value', 'level', 'until']);
+    if (words.length !== 0 || Object.keys(args.values).some((key) => !allowed.has(key))
+      || [...args.flags].some((flag) => flag !== 'json' && flag !== 'dry-run')) {
+      return invocation(io, json, 'policy-set accepts only its target, cycle value, level, expiry, dry-run and json');
+    }
+    const teamName = args.values.team;
+    const name = args.values.name;
+    const value = args.values.value;
+    const level = args.values.level ?? 'team';
+    if (teamName === undefined || !PROJECT_NAME.test(teamName) || name !== 'cycle'
+      || (value !== 'build' && value !== 'milestone') || !['entity', 'project', 'team'].includes(level)) {
+      return invocation(io, json, 'policy-set needs --team <team> --name cycle --value <build|milestone> [--level entity|project|team]');
+    }
+    const admitted = admitRemoteMain(rawIo, home, ask, store, now());
+    if (!admitted.ok) return refused(io, json, admitted.why);
+    const bound = bindRemoteTargetConfig(home, teamName, admitted.claim.entity);
+    if (!bound.ok) return refused(io, json, bound.why);
+    const policyIo: Io = { ...rawIo, cwd: bound.root, caller: {
+      kind: 'remote-main', entity: admitted.claim.entity, seat: admitted.claim.seat,
+      team: admitted.claim.team, machine: admitted.claim.fromMachine,
+    } };
+    return runRemotePolicySet(policyIo, ['set', level, name, value,
+      ...(args.values.until === undefined ? [] : ['--until', args.values.until]),
+      ...(args.flags.has('dry-run') ? ['--dry-run'] : []), ...(json ? ['--json'] : []),
+    ], home, bound, now(), () => admitRemoteMain(rawIo, home, ask, store, now()));
   }
 
   if (verb === 'seat-restart') {
@@ -960,6 +991,14 @@ function bindRemoteTargetConfig(
     record: targetTeam,
     loaded,
   };
+}
+
+async function runRemotePolicySet(io: Io, argv: string[], home: string, bound: BoundRemoteTarget, now: Date,
+  recheck: () => ReturnType<typeof admitRemoteMain>): Promise<number> {
+  const { runPolicy } = await import('./policy.ts');
+  const current = recheck();
+  if (!current.ok) return refused(io, argv.includes('--json'), current.why);
+  return runPolicy(argv, io, { home, now, boundTarget: { root: bound.root, team: bound.loaded.team } });
 }
 
 async function runRemoteTeamPause(

@@ -92,6 +92,8 @@ export const EVENT_ROUTING_DEFAULTS: EventRouting = {
   'team.grant-revoked': ['lead', 'subject', 'owner'],
   'team.grant-expired': ['lead', 'subject', 'owner'],
   'team.policy-changed': ['lead', 'subject', 'owner'],
+  'cycle.milestone-opened': ['lead', 'owner'],
+  'cycle.milestone-closed': ['lead', 'owner'],
   // A setting is a value, not a limit, so the audience is the same as a policy change's without
   // the refusal's owner-only treatment: the lead, the seat it concerns and the owner.
   'config.changed': ['lead', 'subject', 'owner'],
@@ -124,6 +126,7 @@ export const EVENT_KINDS: readonly string[] = Object.keys(EVENT_ROUTING_DEFAULTS
 export const PRIVILEGED_KINDS: readonly string[] = [
   'team.grant-*',
   'team.policy-*',
+  'cycle.*',
   'seat.at-prompt',
   'seat.prompt-escalated',
   'record.invalid',

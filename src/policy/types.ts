@@ -180,6 +180,7 @@ export const ENFORCED_POLICY_NAMES = [
   'seat-self-restart',
   'lead-orchestrator-edit',
   'down-grant-required',
+  'cycle',
 ] as const;
 
 export type EnforcedPolicyName = (typeof ENFORCED_POLICY_NAMES)[number];
@@ -472,6 +473,8 @@ function parseLeadsAuthority(raw: unknown): LeadsAuthorityValue | null {
 }
 
 export type OnOffPolicyValue = 'on' | 'off';
+
+export type CyclePhase = 'build' | 'milestone';
 
 function parseOnOffPolicy(raw: unknown): OnOffPolicyValue | null {
   return raw === 'on' || raw === 'off' ? raw : null;
@@ -1516,6 +1519,18 @@ function parseWakeLimit(raw: unknown): number | 'off' | null {
 }
 
 export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<any>>> = {
+  // Existing teams retain their release default. Unverifiable chains are closed separately
+  // by teamCyclePhase; a lower level may close a milestone but cannot reopen a build phase.
+  cycle: {
+    name: 'cycle',
+    kind: 'enforced',
+    levels: ['entity', 'project', 'team'],
+    defaultValue: 'milestone',
+    gateLifting: false,
+    needsOwner: true,
+    parseValue: (raw: unknown) => raw === 'build' || raw === 'milestone' ? raw : null,
+    isWithin: (lower: CyclePhase, higher: CyclePhase) => lower === higher || lower === 'build',
+  },
   'dev-mode': {
     name: 'dev-mode',
     kind: 'enforced',
