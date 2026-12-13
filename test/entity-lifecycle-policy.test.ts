@@ -12,6 +12,7 @@ import { realSources as realRestartSources, runRestart } from '../src/commands/r
 import { readTeamConfig } from '../src/file/team-config.ts';
 import { entityLifecyclePolicyOf } from '../src/policy/lifecycle.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
+import { get as getProject, upsertProject } from '../src/registry/projects.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { emptySession, updateState } from '../src/state.ts';
 import { runPresetSwap } from '../src/swap/preset.ts';
@@ -358,5 +359,50 @@ describe('entity lifecycle policy defaults and narrow overrides', () => {
       leadOrchestratorEdit: 'owner-only',
       downGrantRequired: 'when-declared',
     });
+  });
+
+  test('tampered applicable project policy fails closed to restrictive lifecycle values even when entity and team policies are sound', async () => {
+    const w = makeWorld();
+    upsertProject(w.home, 'widgets', { name: 'Widgets', entity: 'acme' });
+    upsertTeam(w.home, teamIdOf(w.subRoot), { projectId: 'widgets', projects: ['widgets'] });
+    setEntityPolicy(w.home, 'coordinator-lead-management', 'on');
+
+    const projWritten = writePolicySet(
+      w.home,
+      { level: 'project', target: 'widgets', name: 'dev-mode', value: 'off' },
+      { now: NOW },
+    );
+    if (!projWritten.ok) throw new Error(projWritten.why);
+    // Tamper ONLY the project policy's signature.
+    const proj = getProject(w.home, 'widgets');
+    const devEntry = proj?.policies?.['dev-mode'] as Record<string, unknown> | undefined;
+    if (!devEntry || typeof devEntry.signature !== 'string') throw new Error('missing project policy signature');
+    const badSig = devEntry.signature.slice(0, -2) + (devEntry.signature.endsWith('aa') ? 'bb' : 'aa');
+    upsertProject(w.home, 'widgets', {
+      policies: { ...proj!.policies, 'dev-mode': { ...devEntry, signature: badSig } },
+    });
+
+    const loaded = readTeamConfig(w.subRoot, { home: w.home });
+    if (!loaded.ok) throw new Error('load failed');
+    expect(entityLifecyclePolicyOf(w.home, w.subRoot, NOW, loaded.team)).toEqual({
+      coordinatorLeadManagement: 'off',
+      seatSelfRestart: 'off',
+      leadOrchestratorEdit: 'owner-only',
+      downGrantRequired: 'when-declared',
+    });
+
+    // Coordinator lead swap is refused because the chain fails closed.
+    const rmIo = testIo(w.subRoot, w.coordCaller);
+    const rmCode = await runRemove(['lead', '--keep', '--dry-run'], rmIo, {
+      ...realRemoveSources,
+      home: w.home,
+      now: () => NOW,
+      sessionRunning: () => false,
+      agents: () => [],
+      foreground: () => [],
+      screen: () => ({ kind: 'idle' as const }),
+      status: () => 'idle',
+    });
+    expect(rmCode).toBe(1);
   });
 });

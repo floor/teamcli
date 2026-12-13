@@ -3,6 +3,8 @@
 // Only changing a key is owner-only (needsOwner: true in src/policy/types.ts).
 // An unreadable or tampered policy chain fails closed to the narrowest value for every key.
 import type { TeamFile } from '../file/types.ts';
+import { byName, ofTeam, projectIdOf } from '../registry/projects.ts';
+import { getTeam, teamIdOf } from '../registry/teams.ts';
 import { loadAndResolvePolicyChain } from './sources.ts';
 import type { DownGrantRequiredValue, LeadOrchestratorEditValue, OnOffPolicyValue } from './types.ts';
 
@@ -40,18 +42,36 @@ const ENTITY_LIFECYCLE_FAIL_CLOSED: Readonly<EntityLifecyclePolicy> = {
   downGrantRequired: 'when-declared',
 };
 
+function resolveLifecycleProjectId(home: string, root: string, team: TeamFile | null | undefined): string | null {
+  const tid = teamIdOf(root);
+  const byTeam = ofTeam(home, tid);
+  if (byTeam?.id) return byTeam.id;
+  const regProjectId = getTeam(home, tid)?.projectId;
+  if (regProjectId) return regProjectId;
+  if (team?.inProject) return byName(home, team.inProject)?.id ?? projectIdOf(team.inProject);
+  if (team?.project) return projectIdOf(team.project);
+  return null;
+}
+
 /** Resolves the four entity lifecycle policy keys for a team, applying defaults when unset and
- *  failing closed when the policy chain cannot be verified. */
+ *  failing closed when the policy chain (including applicable project policies) cannot be verified. */
 export function entityLifecyclePolicyOf(
   home: string,
   root: string,
   now: Date,
   team?: TeamFile | null,
 ): EntityLifecyclePolicy {
+  let projectId: string | null;
+  try {
+    projectId = resolveLifecycleProjectId(home, root, team);
+  } catch {
+    return { ...ENTITY_LIFECYCLE_FAIL_CLOSED };
+  }
   const chain = loadAndResolvePolicyChain(
     {
       home,
       entity: team?.entity ?? null,
+      projectId,
       teamRoot: root,
       team: team ?? null,
     },
