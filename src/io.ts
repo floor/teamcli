@@ -36,7 +36,9 @@ export type Io = {
   /** Set with `handoverOwner`: a read run under it names, just before each stdout write, the ids
    *  of the messages whose bodies that write holds whole, so the relay saves them with it. */
   handedIds?: (ids: readonly string[]) => void;
-  // Set by tests only. A command asks `callerOf(io)`, which otherwise reads the processes.
+  // A caller already proved by a trusted runtime boundary (such as the seat-bound MCP server
+  // or outbox relay), or injected by a test. Never populated from tool arguments or the environment.
+  // Without one, `callerOf(io)` reads the process tree itself.
   caller?: Caller;
   // Set by tests only. A command asks `callerOf(io, session)`, which otherwise reads the
   // processes: these sources stand in for them, asked about the same session, so the placement

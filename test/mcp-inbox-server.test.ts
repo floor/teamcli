@@ -226,7 +226,7 @@ describe('team mcp serve', () => {
         id: 1,
         result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'team-inbox' } },
       });
-      expect(replies[1]!.result.tools.map((tool: { name: string }) => tool.name)).toEqual(['inbox_check', 'inbox_read']);
+      expect(replies[1]!.result.tools.map((tool: { name: string }) => tool.name)).toEqual(['inbox_check', 'inbox_read', 'inbox_ack', 'inbox_reply', 'inbox_send']);
       expect(existsSync(listenerPath(at.dropDir('lead')))).toBe(false);
     } finally {
       at.cleanup();

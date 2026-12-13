@@ -1,8 +1,5 @@
-// A CLI that sandboxes its shell commands (Claude Code's Bash sandbox runs a chained or looped
-// command inside a Seatbelt profile, and a lone `team …` outside it) leaves a `team` command it
-// sandboxed unable to read its parents: `ps` is refused and the kernel reader is off under any
-// profile. Such a caller stays unplaced, exactly as before. The refusal now says why and what
-// works (the command on its own), and the reader's failures are not repeated on stderr.
+// A command sandbox can hide parent processes even for a standalone command. Placement
+// stays refused; the remedy is the seat-bound MCP mail tools, never a forged caller hint.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -32,8 +29,9 @@ describe('an unreadable walk inside a sandbox', () => {
     expect(caller).toEqual({ kind: 'unplaced', reason: SANDBOXED_WALK_REASON });
   });
 
-  test('the reason names the remedy: the command on its own', () => {
-    expect(SANDBOXED_WALK_REASON).toContain('as a command of its own');
+  test('the reason names the seat-bound inbox mail tools', () => {
+    for (const name of ['inbox_ack', 'inbox_reply', 'inbox_send']) expect(SANDBOXED_WALK_REASON).toContain(name);
+    expect(SANDBOXED_WALK_REASON).not.toContain('as a command of its own');
   });
 
   test('outside a sandbox the reason is unchanged', () => {
