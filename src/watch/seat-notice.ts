@@ -593,6 +593,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
 
   const lines: Due[] = [];
   const toMain: Due[] = [];
+  const permissionToMain: Due[] = [];
   const keptForLead: Due[] = [];
 
   // Permission drift remains one episode across busy turns, a watch restart and unread
@@ -763,7 +764,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
           ? `To restart it, in team ${input.project}: team restart ${name}`
           : '';
       const dialogNotice = one.dialogNotice;
-      const detail = dialogNotice === undefined ? '' : plainLine(` Pane ${dialogNotice.pane}; ${dialogNotice.prompt.kind}: ${dialogNotice.prompt.question}; options: ${dialogNotice.prompt.options.map(option => `${option.option}. ${option.label}`).join('; ') || 'unreadable'}; policy: ${dialogNotice.policy.verdict} (${dialogNotice.policy.reason}).${dialogNotice.policy.verdict === 'lead' ? ` Answer within 2 minutes with team answer ${name} <option> --notice ${dialogAnswerId(input.root, input.session, dialogNotice)}, or escalate.` : ' Escalate; do not press a choice.'}`).slice(0, 3400);
+      const detail = dialogNotice === undefined ? '' : plainLine(` Pane ${dialogNotice.pane}; ${dialogNotice.prompt.kind}: ${dialogNotice.prompt.question}; options: ${dialogNotice.prompt.options.map(option => `${option.option}. ${option.label}`).join('; ') || 'unreadable'}; policy: ${dialogNotice.policy.verdict} (${dialogNotice.policy.reason}).${dialogNotice.policy.verdict === 'lead' ? ` entity main answers: answer within 2 minutes with team answer ${name} <option> --notice ${dialogAnswerId(input.root, input.session, dialogNotice)}, or escalate.` : ' Escalate; do not press a choice.'}`).slice(0, 3400);
       const due: Due = {
         seat: name,
         key: `stuck:${name}:${stuck.cause}:${String(stuck.since)}`,
@@ -778,6 +779,10 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       };
       // A lead is never told about itself: its own trouble goes to the main orchestrator.
       if (name === input.lead) toMain.push(due);
+      // OD-20261213-11: an admitted in-scope permission prompt routes to the entity main
+      // orchestrator so it can answer directly; falls back to the local lead when no distinct
+      // entity main orchestrator exists.
+      else if (dialogNotice?.policy.verdict === 'lead') permissionToMain.push(due);
       // The older notice is already kept in the lead's inbox, not delivered: the lead is not
       // written to twice, and the main orchestrator still hears that it was not reached.
       else if (elsewhere === 'kept') keptForLead.push(due);
@@ -833,7 +838,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
     input.log(`${target.seat}: a seat notice was not delivered: ${sent.text.replace(/\s+/g, ' ').trim().slice(0, 200)}`);
     return isReachabilityFailure(sent.text) ? 'unreachable' : 'other';
   };
-  const mainTarget = lines.length > 0 || toMain.length > 0 || keptForLead.length > 0 ? input.main() : null;
+  const mainTarget = lines.length > 0 || toMain.length > 0 || permissionToMain.length > 0 || keptForLead.length > 0 ? input.main() : null;
   const mainIsLead = mainTarget !== null && mainTarget.root === input.root && mainTarget.seat === input.lead;
   const viaMain = mainTarget !== null && !mainIsLead ? mainTarget : null;
   // No main team on this machine: the up-route is the alarm outbox. Its id is the notice's own,
@@ -853,6 +858,15 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
 
   const inRestartGrace = input.restartedAt !== undefined && input.now >= input.restartedAt && input.now - input.restartedAt < POST_RESTART_LEAD_GRACE_MS;
 
+  if (permissionToMain.length > 0) {
+    if (viaMain !== null) {
+      settle(permissionToMain, (await deliver(viaMain, permissionToMain, `Team ${input.project}: `)) === 'delivered', 'no route took it');
+    } else {
+      const outbox = keep(permissionToMain, `Team ${input.project}: `);
+      if (outbox !== null) settle(permissionToMain, outbox, 'the alarm outbox did not take it');
+      else lines.push(...permissionToMain);
+    }
+  }
   if (lines.length > 0) {
     const heading = lines.length === 1 ? '' : `${String(lines.length)} seats need a look:\n`;
     const localOutcome: DeliverOutcome = leadOff ? 'unreachable' : await deliver(here, lines, heading);

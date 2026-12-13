@@ -302,3 +302,88 @@ test('declared entity roots cover work outside a checkout and malformed root dec
     expect(await runAnswer(restricted.argv(), restricted.io(), restricted.host)).toBe(1); expect(restricted.keys).toEqual([]);
   }
 });
+
+test('vault-root and worktree permission prompts route to entity main with entity main answers; credentials stay refused', async () => {
+  const w = world();
+  const vault = join(dirname(w.root), 'vault');
+  const worktree = join(dirname(w.root), 'worktree-branch');
+  mkdirSync(vault, { recursive: true });
+  mkdirSync(worktree, { recursive: true });
+  upsertProject(w.home, 'widgets', { name: 'Widgets', entity: 'example' });
+  upsertTeam(w.home, teamIdOf(w.root), { projectId: 'widgets', projects: ['widgets'] });
+  const written = writePolicySet(w.home, { level: 'project', target: 'widgets', name: 'vault-root', value: vault }, { now: NOW });
+  if (!written.ok) throw new Error(written.why);
+  updateState(w.dir, (state) => {
+    state.sessions.project!.worktrees = {
+      branch: { seat: 'worker', branch: 'feat/wt', path: worktree, base: 'main', createdAt: NOW.toISOString() },
+    };
+  });
+
+  // File inside resolved vault-root and file inside recorded worktree are admitted with 'entity main answers'.
+  for (const target of [join(vault, 'spec.md'), join(worktree, 'notes.md')]) {
+    const prompt = readPermissionPrompt('claude-code', create.replaceAll('synthetic-note.txt', target))!;
+    const verdict = permissionPolicy({ home: w.home, root: w.root, team: w.team, cwd: w.root, prompt, now: NOW });
+    expect(verdict.verdict).toBe('lead');
+    expect(verdict.reason).toContain('entity main answers');
+  }
+
+  // Credential paths inside vault-root or worktree remain strictly refused.
+  for (const secret of [join(vault, '.env'), join(vault, 'secrets', 'token.txt'), join(worktree, '.ssh', 'id_ed25519')]) {
+    mkdirSync(dirname(secret), { recursive: true });
+    const prompt = readPermissionPrompt('claude-code', create.replaceAll('synthetic-note.txt', secret))!;
+    const verdict = permissionPolicy({ home: w.home, root: w.root, team: w.team, cwd: w.root, prompt, now: NOW });
+    expect(verdict.verdict).toBe('refuse');
+  }
+
+  // Admitted permission prompt routes to the entity main orchestrator with 'entity main answers',
+  // NOT 'Escalate; do not press a choice.'.
+  const delivered: Array<{ seat: string; body: string }> = [];
+  const vaultScreen = create.replaceAll('synthetic-note.txt', join(vault, 'spec.md'));
+  const obs = {
+    name: 'worker',
+    seat: w.team.seats[1],
+    cli: 'claude-code',
+    screen: { kind: 'permission' },
+    agent: { name: 'worker', pane: 'pane-worker', cwd: w.root },
+    running: true,
+    identity: 'same',
+    herdr: true,
+    quiet: true,
+    stopped: false,
+    parked: false,
+    dialogText: null,
+    dialogPrompt: readPermissionPrompt('claude-code', vaultScreen),
+  } as SeatObservation;
+  const mainTarget = { root: join(w.home, 'entity-main'), session: 'example', seat: 'entity-main' };
+  for (const delta of [0, STUCK_CONFIRM_MS]) {
+    await runSeatNotices({
+      dir: w.dir, root: w.root, session: 'project', project: 'project', lead: 'lead',
+      observations: [obs], nativeWorking: new Set(), now: NOW.getTime() + delta, delayOf: () => 10_000,
+      history: () => [], main: () => mainTarget,
+      dialogPolicy: (observation) => permissionPolicy({ home: w.home, root: w.root, team: w.team, cwd: w.root, prompt: observation.dialogPrompt!, now: NOW }),
+      send: async (target, body) => { delivered.push({ seat: target.seat, body }); return { ok: true, text: '' }; },
+      log: () => {},
+    });
+  }
+  expect(delivered).toHaveLength(1);
+  expect(delivered[0]!.seat).toBe('entity-main');
+  expect(delivered[0]!.body).toContain('entity main answers');
+  expect(delivered[0]!.body).not.toContain('Escalate; do not press a choice.');
+});
+
+test('subscription dialogs stay owner-only and out-of-scope prompts keep escalate guidance', async () => {
+  const w = world();
+  const subPrompt = {
+    ...readPermissionPrompt('claude-code', create)!,
+    question: 'Choose a subscription tier to continue',
+  };
+  const subVerdict = permissionPolicy({ home: w.home, root: w.root, team: w.team, cwd: w.root, prompt: subPrompt, now: NOW });
+  expect(subVerdict.verdict).toBe('owner');
+  expect(subVerdict.reason).toContain('subscription');
+
+  const outside = create.replaceAll('synthetic-note.txt', '/outside/file.txt');
+  await w.notice(outside);
+  expect(w.sent[0]).toContain('policy: refuse');
+  expect(w.sent[0]).toContain('Escalate; do not press a choice.');
+  expect(w.sent[0]).not.toContain('entity main answers');
+});
