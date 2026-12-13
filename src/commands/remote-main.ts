@@ -19,7 +19,7 @@
 //   reply   one answer to a message the main orchestrator outbox carried from a seat here;
 //   export  the main orchestrator outbox of the entity, signed, and the entity's teams here;
 //   ack     marks outbox messages the other machine wrote into the orchestrator's mailbox.
-import { readFileSync, readSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { readArgs } from '../args.ts';
 import { callerOf, describeCaller } from '../caller.ts';
@@ -621,7 +621,7 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     if (!admitted.ok) return refused(io, json, admitted.why);
     const bound = bindRemoteTargetConfig(home, teamName, admitted.claim.entity);
     if (!bound.ok) return refused(io, json, bound.why);
-    if (forOrigin !== null && !teamInProject(bound.record, forOrigin.team, bound.loaded.team.project, bound.loaded.team.inProject)) {
+    if (forOrigin !== null && !boundTeamInProject(bound.loaded.team, forOrigin.team)) {
       return refused(io, json, `team "${bound.loaded.team.project}" is not in project ${forOrigin.team}; nothing was started`);
     }
     return runRemoteTeamUp(rawIo, sources, home, bound, {
@@ -640,7 +640,7 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     if (!admitted.ok) return refused(io, json, admitted.why);
     const bound = bindRemoteTargetConfig(home, teamName, admitted.claim.entity, { unfilled: 'keep' });
     if (!bound.ok) return refused(io, json, bound.why);
-    if (forOrigin !== null && !teamInProject(bound.record, forOrigin.team, bound.loaded.team.project, bound.loaded.team.inProject)) {
+    if (forOrigin !== null && !boundTeamInProject(bound.loaded.team, forOrigin.team)) {
       return refused(io, json, `team "${bound.loaded.team.project}" is not in project ${forOrigin.team}; nothing was stopped`);
     }
     return runRemoteTeamDown(rawIo, sources, home, bound, {
@@ -975,13 +975,22 @@ function bindRemoteTargetConfig(
   const targetTeam = mine[0]!;
   let resolvedRoot: string;
   try {
+    if (lstatSync(targetTeam.root).isSymbolicLink()) {
+      return { ok: false, why: `team "${teamName}" root must not be a symbolic link` };
+    }
     resolvedRoot = realpathSync(targetTeam.root);
   } catch {
     return { ok: false, why: `team "${teamName}" root could not be resolved` };
   }
+  if (targetTeam.id !== undefined && teamIdOf(resolvedRoot) !== targetTeam.id) {
+    return { ok: false, why: `team "${teamName}" root resolves to a different team root` };
+  }
   const loaded = readTeamConfig(resolvedRoot, { home, ...(readOptions ?? {}) });
   if (!loaded.ok) {
     return { ok: false, why: `team "${teamName}" configuration could not be read` };
+  }
+  if (loaded.root !== resolvedRoot) {
+    return { ok: false, why: `team "${teamName}" configuration root does not match the registered root` };
   }
   const configEntity = loaded.team.entity?.normalize('NFC') ?? null;
   if (configEntity === null || configEntity !== expectedEntity) {
@@ -1096,28 +1105,36 @@ function entityTeams(home: string, entity: string): string[] {
   }
 }
 
-/** Whether `team` belongs to `projectName`. When the bound team configuration is supplied,
- *  its own `in_project` (when declared) and `project` govern rather than a stale registry row. */
-function teamInProject(team: TeamRecord, projectName: string, loadedProject?: string, loadedInProject?: string | null): boolean {
+/** Whether the bound team configuration belongs to `projectName`: uses only the checked
+ *  document's own `in_project` (when declared) or `project`, never a stale registry row. */
+function boundTeamInProject(team: LoadedTeamConfig['team'], projectName: string): boolean {
   let id: string;
   try {
     id = projectIdOf(projectName);
   } catch {
     return false;
   }
-  if (loadedInProject !== undefined && loadedInProject !== null) {
-    try {
-      return projectIdOf(loadedInProject) === id;
-    } catch {
-      return false;
-    }
+  const declared = team.inProject ?? team.project;
+  try {
+    return projectIdOf(declared) === id;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether `team` (from this machine's registry) belongs to `projectName`. */
+function teamInProject(team: TeamRecord, projectName: string): boolean {
+  let id: string;
+  try {
+    id = projectIdOf(projectName);
+  } catch {
+    return false;
   }
   if (team.projectId === id) return true;
   if (team.projects?.includes(id) === true) return true;
   if (team.projectId === null) {
-    const ownProject = loadedProject ?? team.project;
     try {
-      return projectIdOf(ownProject) === id;
+      return projectIdOf(team.project) === id;
     } catch {
       return false;
     }

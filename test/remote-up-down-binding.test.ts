@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Caller, CallerSources, Process } from '../src/caller.ts';
@@ -340,5 +340,100 @@ describe('remote team-up and team-down entity and project binding', () => {
     const upCode = await runUp(['--dry-run'], upIo, upSources);
     expect(upCode === 0 || upCode === 1).toBe(true);
     expect(upIo.out + upIo.err).not.toContain('rewritten-beta');
+  });
+
+  test('--for uses loaded project when in_project is absent: refuses stale registry projectId and admits matching loaded project', async () => {
+    const srv = await setupServer('acme');
+    // Direction 1: loaded project is `work` (no in_project), registry projectId is `widgets` -> --for grand@widgets must be REFUSED.
+    makeTeam(srv.dir, srv.home, 'work-team', {
+      entity: 'acme',
+      yamlEntity: 'acme',
+      yamlProject: 'work',
+      projectId: 'widgets',
+    });
+    // Direction 2 (inverse): loaded project is `widgets` (no in_project), registry projectId is `otherproj` -> --for grand@widgets must be ADMITTED.
+    makeTeam(srv.dir, srv.home, 'widgets-team', {
+      entity: 'acme',
+      yamlEntity: 'acme',
+      yamlProject: 'widgets',
+      projectId: 'otherproj',
+    });
+
+    let upCalls = 0;
+    let downCalls = 0;
+    const upRunner = async () => { upCalls++; return 0; };
+    const downRunner = async () => { downCalls++; return 0; };
+
+    for (const [verb, runner] of [['team-up', upRunner], ['team-down', downRunner]] as const) {
+      const refIo = sshIo(srv.home);
+      expect(
+        await runRemoteMain(
+          [verb, '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--for', 'grand@widgets', '--team', 'work-team'],
+          refIo,
+          { home: srv.home, now: () => NOW, ownerSeatStore: srv.store, upRunner: runner, downRunner: runner },
+        ),
+      ).toBe(1);
+      expect(refIo.err).toContain('not in project widgets');
+    }
+    expect(upCalls).toBe(0);
+    expect(downCalls).toBe(0);
+
+    for (const [verb, runner] of [['team-up', upRunner], ['team-down', downRunner]] as const) {
+      const okIo = sshIo(srv.home);
+      expect(
+        await runRemoteMain(
+          [verb, '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--for', 'grand@widgets', '--team', 'widgets-team'],
+          okIo,
+          { home: srv.home, now: () => NOW, ownerSeatStore: srv.store, upRunner: runner, downRunner: runner },
+        ),
+        okIo.err,
+      ).toBe(0);
+    }
+    expect(upCalls).toBe(1);
+    expect(downCalls).toBe(1);
+  });
+
+  test('registry root symlinked to a different same-entity team is refused on both team-up and team-down', async () => {
+    const srv = await setupServer('acme');
+    const siblingRoot = makeTeam(srv.dir, srv.home, 'sibling-team', { entity: 'acme', yamlEntity: 'acme' });
+    const linkRoot = join(srv.dir, 'linked-team');
+    symlinkSync(siblingRoot, linkRoot);
+    upsertTeam(srv.home, teamIdOf(linkRoot), {
+      project: 'linked-team',
+      entity: 'acme',
+      projectId: null,
+      session: 'linked-team',
+      root: linkRoot,
+      roster: [
+        { agent: 'agt_111111111111', seat: 'orchestrator', role: 'coordinator', leads: true },
+      ],
+      lifecycle: 'running',
+      at: NOW.toISOString(),
+    });
+
+    let upCalls = 0;
+    let downCalls = 0;
+    const upRunner = async () => { upCalls++; return 0; };
+    const downRunner = async () => { downCalls++; return 0; };
+
+    const upIo = sshIo(srv.home);
+    expect(
+      await runRemoteMain(
+        ['team-up', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--team', 'linked-team'],
+        upIo,
+        { home: srv.home, now: () => NOW, ownerSeatStore: srv.store, upRunner },
+      ),
+    ).toBe(1);
+    expect(upCalls).toBe(0);
+
+    const downIo = sshIo(srv.home);
+    expect(
+      await runRemoteMain(
+        ['team-down', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--team', 'linked-team'],
+        downIo,
+        { home: srv.home, now: () => NOW, ownerSeatStore: srv.store, downRunner },
+      ),
+    ).toBe(1);
+    expect(downCalls).toBe(0);
   });
 });
