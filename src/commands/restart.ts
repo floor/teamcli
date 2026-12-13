@@ -129,10 +129,13 @@ import { readLaunchAuth, relaunchLoginProblem, type LaunchAuthCommand } from '..
 import { rulesFileHash, rulesFileHolds, rulesFilePath, seatDeliveryOf, typeablePath, writeRulesFile } from '../launch/rules-file.ts';
 import { inheritedRulesProblem, rulesOf, rulesOriginOf, type RulesOrigin, withRulesProblem } from '../launch/rules.ts';
 import { acquireRunLockWithin, runLockText } from '../launch/run-lock.ts';
+import { acquireSeatLock } from '../launch/seat-lock.ts';
 import { logLine } from '../log.ts';
 import { registerInbox } from '../mcp/register.ts';
 import { hasJsonFlag, planStepsOf, refuse, writeJson, type PlanStep } from '../output/index.ts';
 import { captureDraft, pasteDraftBack, type DeliverHost } from '../send/deliver.ts';
+import { ownPointerInBox } from '../send/own-pointer.ts';
+import { clearLeftoverWake } from '../send/typed-wake.ts';
 import { sidebarPolicy } from '../settings/sidebar-policy.ts';
 import { dropMessage } from '../send/native.ts';
 import { nativePushBindingFor } from '../send/push.ts';
@@ -1706,6 +1709,8 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     }
   }
   if (dry) {
+    const pointerStep = inspected.ownPointer === undefined ? ''
+      : `${plainLine(name)}: will clear its exact own unsubmitted wake pointer, then verify the box empty\n`;
     const stopStep = inspected.agent
       ? `stop ${plainLine(name)} in ${plainLine(inspected.agent.pane)} (${inspected.where})\n`
       : `${plainLine(name)}: not currently running\n`;
@@ -1731,8 +1736,11 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         : [{ step: 'stop', seat: name, detail: 'not currently running', prefix: 'skip' }];
     return {
       kind: 'dry',
-      text: `${stopStep}${permissionStep}${draftStep}${plainText(formatPlan(preview))}`,
-      plan: [...stopPlan, ...planStepsOf(preview)],
+      text: `${pointerStep}${stopStep}${permissionStep}${draftStep}${plainText(formatPlan(preview))}`,
+      plan: [
+        ...(inspected.ownPointer === undefined ? [] : [{ step: 'clear', seat: name, detail: 'clear its exact own unsubmitted wake pointer and verify empty', prefix: '+' } as PlanStep]),
+        ...stopPlan, ...planStepsOf(preview),
+      ],
     };
   }
 
@@ -1743,7 +1751,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       return { kind: 'not-ready', message: `${next.name}: ${folderError}` };
     }
   }
-  // The stop below is this run's first effect, so the session mutator lock is taken before it —
+  // Clearing an own pointer or stopping the seat is this run's first effect, so take the lock —
   // standing aside while another run (the watch's restore, a launch) holds it, and refusing with
   // the holder named and nothing stopped once the wait is spent.
   const runLock = await acquireRunLockWithin(dir, session, { sleep: (ms) => sources.upLaunch.sleep(ms) });
@@ -1811,7 +1819,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       const login = relaunchLoginProblem({ seat: next, team, root, home }, sources.authCommand);
       if (login !== null) return { kind: 'not-ready', message: `${name}: ${login}; nothing stopped` };
     }
-    const rechecked = inspect(freshRecorded, freshAgents, readState(dir).sessions[session]?.seats ?? {});
+    let rechecked = inspect(freshRecorded, freshAgents, readState(dir).sessions[session]?.seats ?? {});
     if (rechecked.kind === 'replaced') return { kind: 'replaced', takeable: rechecked.takeable };
     if (rechecked.kind === 'abandon-working') return { kind: 'abandon-working' };
     if (rechecked.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(rechecked), input.selfRequest) : { kind: 'busy', message: busyText(rechecked) };
@@ -1825,6 +1833,49 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       }
       const strict = selfStrictProblem(name, input.selfRequest, rechecked);
       if (strict !== null) return strict;
+    }
+
+    if (input.command === 'restart' && !abandon && rechecked.ownPointer !== undefined && rechecked.agent !== undefined) {
+      const pointer = rechecked.ownPointer;
+      const pane = rechecked.agent.pane;
+      const launch = sources.launch;
+      if (launch === undefined) return { kind: 'busy', message: `${name}: its own pointer could not be cleared; left as it is` };
+      const lock = acquireSeatLock(dir, session, name);
+      if (!('release' in lock)) return { kind: 'busy', message: `${name}: another seat operation holds its lock; its own pointer was left as it is` };
+      try {
+        const cleared = await clearLeftoverWake({
+          read: () => sources.screenText(session, pane, declared.cli) ?? null,
+          type: () => false,
+          enter: () => false,
+          key: (_pane, key) => launch.sendKey?.(session, pane, key) ?? false,
+          wait: async (ms) => { await (sources.sleep ?? sources.upLaunch.sleep)(ms); },
+        }, pane, declared.cli, [pointer], {
+          beforeEachKey: () => {
+            const agents = sources.agents(session);
+            if (agents === null) return false;
+            const records = readState(dir).sessions[session]?.seats ?? {};
+            const seen = inspect(records[name], agents, records);
+            return seen.kind === 'ok' && seen.agent?.pane === pane
+              && (seen.ownPointer === pointer || seen.where === 'free');
+          },
+        });
+        if (cleared?.removed !== true) {
+          return { kind: 'busy', message: `${name}: its own pointer was not cleared (${cleared?.note ?? 'the box changed'}); left as it is` };
+        }
+        const agents = sources.agents(session);
+        if (agents === null) return { kind: 'herdr' };
+        const records = readState(dir).sessions[session]?.seats ?? {};
+        rechecked = inspect(records[name], agents, records);
+        if (rechecked.kind !== 'ok' || rechecked.where !== 'free') {
+          return { kind: 'busy', message: `${name}: its pane changed after clearing its own pointer; left as it is` };
+        }
+        const said = `${name}: cleared its own unsubmitted wake pointer`;
+        if (json) notes.push(said);
+        else out.stdout(`${plainLine(said)}\n`);
+        logLine(dir, 'restart', callerText, said, sources.now());
+      } finally {
+        lock.release();
+      }
     }
 
     // The unsent text, copied under the run lock before the pane is closed, so neither a failed
@@ -3002,6 +3053,8 @@ type InspectedSeat =
       /** The raw screen the unsent box was read from, when its text can be copied and pasted
        *  back: the restart moves it out of the old pane and into the new one. */
       draftScreen?: string;
+      /** An exact canonical own pointer, cleared under the seat lock before the stop. */
+      ownPointer?: string;
       /** The screen reads as the CLI's rate limit or provider error and either the caller observed
        *  it or the CLI is back at its own empty prompt under it (`endedOnError`): nothing there
        *  waits for an answer, so the pane is closed without typing and never refused as busy. */
@@ -3325,6 +3378,8 @@ export function inspectSeat(
     && boxHoldsOwnExit(declared.cli, sources.screenText(session, agent.pane, declared.cli), { cwd: liveCwd ?? undefined, home: sources.home });
   // Nothing is typed to clear it: the stop signals the process.
   const clearable = holdsExit;
+  const ownPointer = draftCapture && where === 'unsent' && restingStatus(agent.status, declared.cli)
+    ? ownPointerInBox(declared.cli, name, sources.screenText(session, agent.pane, declared.cli)) : null;
   // A broken seat is closed without typing: the screen is at the CLI's rate limit or provider
   // error and the caller observed it (`broken`), so the pane cannot run a turn and cannot answer
   // an exit. The screen is read again here, so a seat that recovered between the observation and
@@ -3386,7 +3441,7 @@ export function inspectSeat(
   // refusal is a text no measured surface can copy faithfully, and a seat herdr reports
   // mid-turn — its turn is not this command's to end. The CLI's own exit text in the box is
   // never pasted into the new pane; it stays the clearable case above.
-  if (draftCapture && where === 'unsent' && !abandon && !clearable && !holdsExit) {
+  if (draftCapture && where === 'unsent' && !abandon && !clearable && !holdsExit && ownPointer === null) {
     if (profile !== null && profile.input !== null && (agent.status === 'idle' || agent.status === 'done')) {
       const raw = sources.screenText(session, agent.pane, declared.cli);
       const capture = raw === undefined ? { why: 'but its screen could not be read' } : captureDraft(declared.cli, raw);
@@ -3411,7 +3466,7 @@ export function inspectSeat(
     // old word stands below.
   }
 
-  if (where !== 'free' && where !== 'exited' && !abandon && !clearable && !brokenScreen && !permissionPrompt && !resumePicker && !deadConnection && !liteUnknownIdle) {
+  if (where !== 'free' && where !== 'exited' && !abandon && !clearable && ownPointer === null && !brokenScreen && !permissionPrompt && !resumePicker && !deadConnection && !liteUnknownIdle) {
     const way = where !== 'unknown'
       ? ''
       : owner
@@ -3432,6 +3487,7 @@ export function inspectSeat(
     agent,
     where,
     exitInBox: clearable,
+    ...(ownPointer === null ? {} : { ownPointer }),
     atExitQuestion: screen.kind === 'exit question',
     brokenScreen,
     ...(permissionPrompt ? { permissionPrompt: true as const } : {}),
