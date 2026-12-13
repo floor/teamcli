@@ -284,37 +284,37 @@ seats:
     launch: claude --model claude-sonnet-5-5
     cwd: .
   - role: builder
-    name: argon
-    cli: antigravity
-    vendor: google
-    model: Gemini Argon
-    version: "4"
-    launch: zsh ./account.sh agy --model=gemini-4-argon-medium
-    cwd: .
-`;
-    writeFileSync(yamlPath, baseYaml);
-    const opts = { home, now: () => NOW, modelCatalogue: () => ['gemini-4-neon-medium'] };
-
-    // Unused Google model (same cost class) is refused for lead with owner widening command (no invalid --request hint)
-    const denied = testIo(root, LEAD);
-    const deniedCode = await runConfig(['set', 'seats.argon.model=Gemini 4 Neon', '.version=4'], denied, opts);
-    expect(deniedCode).toBe(1);
-    expect(denied.err).toContain('is outside entity limit allowed-models (in use:');
-    expect(denied.err).toContain('owner widens: team policy set --entity acme-ent allowed-models');
-    expect(denied.err).not.toContain('--request');
-
-    // Once another seat uses Gemini Neon 4 (gemini-4-neon-medium), migrating argon passes
-    writeFileSync(yamlPath, `${baseYaml}  - role: builder
-    name: neon-peer
+    name: neon
     cli: antigravity
     vendor: google
     model: Gemini Neon
     version: "4"
     launch: zsh ./account.sh agy --model=gemini-4-neon-medium
     cwd: .
+`;
+    writeFileSync(yamlPath, baseYaml);
+    const opts = { home, now: () => NOW, modelCatalogue: () => ['gemini-4-hydrogen-medium'] };
+
+    // Unused non-successor Google model (lower cost class, non-retired source) is refused for lead with owner widening command (no invalid --request hint)
+    const denied = testIo(root, LEAD);
+    const deniedCode = await runConfig(['set', 'seats.neon.model=Gemini 4 Hydrogen', '.version=4'], denied, opts);
+    expect(deniedCode).toBe(1);
+    expect(denied.err).toContain('is outside entity limit allowed-models (in use:');
+    expect(denied.err).toContain('owner widens: team policy set --entity acme-ent allowed-models');
+    expect(denied.err).not.toContain('--request');
+
+    // Once another seat uses Gemini Hydrogen 4 (gemini-4-hydrogen-medium), migrating neon passes
+    writeFileSync(yamlPath, `${baseYaml}  - role: builder
+    name: hydrogen-peer
+    cli: antigravity
+    vendor: google
+    model: Gemini Hydrogen
+    version: "4"
+    launch: zsh ./account.sh agy --model=gemini-4-hydrogen-medium
+    cwd: .
 `);
     const allowed = testIo(root, LEAD);
-    const allowedCode = await runConfig(['set', 'seats.argon.model=Gemini 4 Neon', '.version=4'], allowed, opts);
+    const allowedCode = await runConfig(['set', 'seats.neon.model=Gemini 4 Hydrogen', '.version=4'], allowed, opts);
     expect(allowedCode, allowed.out + allowed.err).toBe(0);
   });
 

@@ -88,6 +88,9 @@ test('a placed lead records a new wrapped Antigravity seat and its effort togeth
   const cap = writePolicySet(w.home, { level: 'team', target: teamIdOf(w.root), teamRoot: w.root,
     name: 'seat-effort-max', value: 'writer=medium' }, { now: now() });
   expect(cap.ok).toBe(true);
+  const models = writePolicySet(w.home, { level: 'team', target: teamIdOf(w.root), teamRoot: w.root,
+    name: 'allowed-models', value: 'gemini-4-neon-high,gemini-4-neon-medium' }, { now: now() });
+  expect(models.ok).toBe(true);
   const old = w.text();
   const options = { ...w.options, modelCatalogue: () => ['gemini-4-neon-medium'] };
   const wider = testIo(w.root, lead);

@@ -4,12 +4,15 @@ import type { Seat, TeamFile } from '../file/types.ts';
 import { launchAccountFor } from '../launchers/accounts.ts';
 import { shippedLauncher } from '../launchers/shipped.ts';
 import { loadAndResolvePolicyChain } from '../policy/sources.ts';
+import { labOfModel } from '../policy/model-rule.ts';
 import { DEFAULT_ALLOWED_ROLES } from '../policy/types.ts';
 import { effortRank, seatEffortCap } from '../profiles/efforts.ts';
 import { profileFor } from '../profiles/index.ts';
+import { retiredModelId, retiredModelReplacement } from '../profiles/model-retirements.ts';
 import { explicitSeatModel, supportsEffortLaunch } from '../profiles/profile.ts';
 import { readTeams } from '../registry/teams.ts';
 import { launchEffortWord } from './seat-effort.ts';
+import { verifiedModelClass } from './seat-model.ts';
 import { checkSeatModelPolicy } from './value.ts';
 
 function entityFlag(team: TeamFile): string {
@@ -29,20 +32,29 @@ function seatModelTupleLabel(seat: Pick<Seat, 'cli' | 'vendor' | 'model' | 'vers
   return `${seat.cli}/${seat.vendor}/${seat.model}${version ? `@${version}` : ''}`;
 }
 
+const EFFORT_SUFFIX = /-(?:low|medium|high|xhigh|max)(?:-fast)?$/i;
+
+export type InUseSeatModel = { cli: string; vendor: string; modelId: string };
+
 /** Collects the `(cli, vendor, model, version)` tuples and explicit launch model IDs already
  *  declared by seats across the entity's teams (always including `baselineTeam` for the current
  *  team's pre-edit state). */
 export function entityInUseModelTuples(home: string, root: string, baselineTeam: TeamFile): {
   tuples: Map<string, string>;
   modelIds: Set<string>;
+  seats: InUseSeatModel[];
 } {
   const tuples = new Map<string, string>();
   const modelIds = new Set<string>();
+  const seats: InUseSeatModel[] = [];
   const recordSeat = (seat: Seat, seatTeam: TeamFile) => {
     const key = seatModelTupleKey(seat);
     if (!tuples.has(key)) tuples.set(key, seatModelTupleLabel(seat));
     const id = declarationModelId(seat, seatTeam, home);
-    if (id) modelIds.add(id.trim().toLowerCase());
+    if (id) {
+      modelIds.add(id.trim().toLowerCase());
+      seats.push({ cli: seat.cli, vendor: seat.vendor, modelId: id.trim() });
+    }
   };
   for (const seat of baselineTeam.seats) recordSeat(seat, baselineTeam);
   if (baselineTeam.entity) {
@@ -58,7 +70,48 @@ export function entityInUseModelTuples(home: string, root: string, baselineTeam:
       // Single-team or unreadable registry falls back to baselineTeam's own seats.
     }
   }
-  return { tuples, modelIds };
+  return { tuples, modelIds, seats };
+}
+
+/** True when `modelId` is the catalogue-named, non-retired replacement of an in-use retired model
+ *  at the same CLI and vendor and at the same or a lower verified cost class. */
+export function isRetiredModelSuccessor(input: {
+  seat: Pick<Seat, 'cli' | 'vendor' | 'model' | 'version'>;
+  modelId: string | undefined;
+  inUseSeats: readonly InUseSeatModel[];
+  lookupReplacement?: (cli: string, id: string) => string | null;
+}): boolean {
+  const reqId = input.modelId?.trim();
+  if (!reqId) return false;
+  if (retiredModelId(input.seat.cli, reqId) !== null) return false;
+  const profile = profileFor(input.seat.cli);
+  if (profile === null) return false;
+  const option = profile.modelFlag('', '').option;
+  const vendor = profile.vendors.find((entry) => entry.name === input.seat.vendor);
+  const identify = (id: string) => vendor?.models.find((entry) => entry.id === id) ?? profile.modelOf(`${option} ${id}`);
+  const target = identify(reqId);
+  if (target === null) return false;
+  if (vendor === undefined && labOfModel(target.model) !== input.seat.vendor) return false;
+  if (target.model.trim().toLowerCase() !== input.seat.model.trim().toLowerCase()) return false;
+  if (target.version.trim().toLowerCase() !== (input.seat.version ?? '').trim().toLowerCase()) return false;
+  const toClass = verifiedModelClass(input.seat.vendor, target.model, target.version);
+  if (toClass === undefined) return false;
+
+  const targetBase = reqId.replace(EFFORT_SUFFIX, '').toLowerCase();
+  const lookup = input.lookupReplacement ?? retiredModelReplacement;
+  for (const existing of input.inUseSeats) {
+    if (existing.cli.toLowerCase() !== input.seat.cli.toLowerCase()) continue;
+    if (existing.vendor.toLowerCase() !== input.seat.vendor.toLowerCase()) continue;
+    const replacement = lookup(existing.cli, existing.modelId);
+    if (replacement === null || targetBase !== replacement.toLowerCase()) continue;
+    const from = identify(existing.modelId);
+    if (from === null) continue;
+    if (vendor === undefined && labOfModel(from.model) !== existing.vendor) continue;
+    const fromClass = verifiedModelClass(existing.vendor, from.model, from.version);
+    if (fromClass === undefined || toClass > fromClass) continue;
+    return true;
+  }
+  return false;
 }
 
 export function seatInUseModelDefaultProblem(input: {
@@ -74,6 +127,7 @@ export function seatInUseModelDefaultProblem(input: {
   const tupleAllowed = inUse.tuples.has(seatModelTupleKey(input.seat));
   const launchIdAllowed = input.modelId === undefined || inUse.modelIds.has(input.modelId.trim().toLowerCase());
   if (tupleAllowed && launchIdAllowed) return null;
+  if (isRetiredModelSuccessor({ seat: input.seat, modelId: input.modelId, inUseSeats: inUse.seats })) return null;
   const scope = entityFlag(input.baselineTeam);
   const version = (input.seat.version ?? '').trim();
   const requested = !tupleAllowed

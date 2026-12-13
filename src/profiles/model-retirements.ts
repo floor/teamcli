@@ -17,6 +17,14 @@ export function retiredModelId(cli: string, id: string): { label: string; replac
   return null;
 }
 
+export function retiredModelReplacement(cli: string, id: string): string | null {
+  if (cli !== 'antigravity') return null;
+  for (const model of RETIRED_AGY_MODELS) {
+    if (model.ids.test(id)) return model.replacement;
+  }
+  return null;
+}
+
 export function retiredModelDeclaration(cli: string, model: string, version: string): string | null {
   if (cli !== 'antigravity') return null;
   const name = model.toLowerCase().trim().replace(/\s+/g, ' ');

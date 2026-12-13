@@ -352,7 +352,7 @@ async function configAt(root: string, home: string, caller: typeof CEDAR, key: s
   io.env = { TEAMCLI_DEV_MODE: '1' };
   // Only the deliberately cross-team positive needs cwd to win over pane placement.
   if (cwdReach) cwdTargetForReach(home, root, io, caller.session);
-  const code = await runConfig(['set', key, value], io, { home, env: io.env, now: () => NOW });
+  const code = await runConfig(['set', key, value], io, { home, env: io.env, now: () => NOW, agents: () => [] });
   return { code, err: io.err };
 }
 
@@ -390,7 +390,7 @@ describe('the main orchestrator and the teams around it', () => {
 
   test('the target team\'s own lead is admitted, so the proof is the team and not the folder', async () => {
     const at = families();
-    const ran = await configAt(at.targetRoot, at.home, MILL, 'seats.worker.model', 'Claude Sonnet');
+    const ran = await configAt(at.targetRoot, at.home, MILL, 'seats.worker.label', 'Builder');
     expect(ran.code).toBe(0);
     expect(ran.err).not.toContain(CONFIG_LINE);
   });

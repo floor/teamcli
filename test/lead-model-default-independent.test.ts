@@ -294,7 +294,7 @@ test('the owner can set an unused pricier model when no allowed-models policy is
   expect(yamlOf(root)).toContain('Claude Opus');
 });
 
-test('retired-model migration cannot write an unused same-class replacement', async () => {
+test('retired-model migration admits the named same-class successor', async () => {
   const unused = makeScene({ argon: true });
   const before = yamlOf(unused.root);
   const neon = testIo(unused.root, LEAD);
@@ -302,9 +302,9 @@ test('retired-model migration cannot write an unused same-class replacement', as
     ...unused.configOpts,
     modelCatalogue: () => ['gemini-4-neon-medium'],
   });
-  expect(neonCode, neon.out + neon.err).not.toBe(0);
-  expect(yamlOf(unused.root)).toBe(before);
-  expect(neon.err).toContain('allowed-models');
+  expect(neonCode, neon.out + neon.err).toBe(0);
+  expect(yamlOf(unused.root)).toContain('gemini-4-neon-medium');
+  expect(yamlOf(unused.root)).not.toBe(before);
 });
 
 test('retired-model migration cannot write an unused lower-class model', async () => {
