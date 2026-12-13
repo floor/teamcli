@@ -15,6 +15,27 @@ key is pressed and no line is typed; left as it is.
 
     team answer <seat> trust [--session <name>] [--file <path>] [--json]
     team answer <seat> question [--session <name>] [--file <path>] [--json]
+    team answer <seat> <option> --notice <id> [--session <name>] [--file <path>] [--json]
+
+A numbered `<option>` answers an unchanged permission dialog from a delivered watch notice.
+The notice names the pane, question, options and policy verdict. The caller must pass the
+existing answer admission, or be the placed coordinator of the target entity. The fresh policy
+must prove the action stays inside that entity. Login, account and credential dialogs always
+refuse, including for the owner. Folder trust keeps its existing rule.
+
+Use the notice's copyable command with the required `--notice <id>` to bind the answer to that
+exact notification. An answer with a missing or stale id refuses rather than applying an option
+chosen from an earlier notice to its replacement.
+
+The captured adapters cover one-time file creation, edits and reads in Claude Code, and the
+captured single-file `touch` tool request in Claude Code and Codex. Other actions or unreadable scope refuse; a generic
+shell command is never treated as safe because its working folder is inside the entity.
+Permission keys are enabled only for the installed CLI versions with captured records: Claude
+Code 2.1.289, 2.1.299, 2.1.302 and 2.1.346; Codex 0.157.0, 0.161.0 and 0.167.0. Other versions refuse.
+Persistent approvals have no permitted key. After pressing the recorded key, the command reads
+again to confirm the dialog is gone and logs the option, pane and dialog fingerprint. An
+uncertain answer is recorded before the key and never repeated. A lead answers a notice within
+two minutes or escalates.
 
 `<seat>` names one seat of the team file. `trust` and `question` are the dialog words. No option takes a key, a text, or another dialog. The pane is the one agent of that name the terminal host lists; a pane recorded in the state selects nothing. A name the file does not carry is left as it is. Two agents of the name send nothing.
 
@@ -22,6 +43,7 @@ key is pressed and no line is typed; left as it is.
 
 | Flag | Value | Effect |
 | --- | --- | --- |
+| `--notice` | `<id>` | required for a numbered permission choice; binds the command to the delivered notice |
 | `--session` | `<name>` | the terminal host session, instead of `team.session`; the owner's alone |
 | `--file` | `<path>` | deprecated: a legacy team file to read instead of the team's registry record; the owner's alone |
 | `--json` | — | print one JSON document and nothing on stderr; a failure is the structured error document |

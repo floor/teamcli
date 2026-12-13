@@ -2515,7 +2515,7 @@ export const ANSWER_OUTPUT_SCHEMA: CommandSchemaSpec = buildActionSchemaSpec({
   properties: {
     seat: { type: 'string', minLength: 1 },
     pane: { type: ['string', 'null'] },
-    dialog: { type: 'string', enum: ['trust', 'question'] },
+    dialog: { type: 'string', enum: ['trust', 'question', 'permission'] },
     dialog_kind: { type: 'string', enum: ['question', 'plan approval', 'confirmation'] },
     state: { type: 'string', const: 'ready' },
     folder: { type: 'string', minLength: 1 },
