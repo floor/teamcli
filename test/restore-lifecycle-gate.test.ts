@@ -19,7 +19,7 @@ function world() {
   return { base, root, home };
 }
 type World = ReturnType<typeof world>;
-const problem = (w: World) => restoreLifecycleProblem(w.home, w.root, 'acme');
+const problem = (w: World) => restoreLifecycleProblem(w.home, w.root, { project: 'acme' });
 function registered(w: World, lifecycle: 'running' | 'stopped' | 'defined' = 'running', id = teamIdOf(w.root)) {
   return upsertTeam(w.home, id, { root: w.root, project: 'acme', session: 'acme-dev', lifecycle });
 }
@@ -73,4 +73,10 @@ test('a stop after an earlier memoized read is observed', () => {
   withRunMemo(memo, () => { readTeams(w.home); });
   registered(w, 'stopped');
   expect(withRunMemo(memo, () => problem(w))).toContain('registry team is stopped');
+});
+
+
+test('a test world is never automatically restored even with a matching running row', () => {
+  const w = world(); registered(w);
+  expect(restoreLifecycleProblem(w.home, w.root, { project: 'acme', testWorld: true })).toContain('test_world');
 });

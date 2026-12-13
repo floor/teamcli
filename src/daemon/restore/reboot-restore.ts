@@ -281,7 +281,7 @@ export function planTeamRebootRestore(
   const { team } = loaded;
   const session = team.session;
   const dir = dirname(loaded.path);
-  const lifecycleProblem = restoreLifecycleProblem(deps.home, loaded.root, team.project);
+  const lifecycleProblem = restoreLifecycleProblem(deps.home, loaded.root, team);
   if (lifecycleProblem !== null) {
     return { ...base, team: session, session, skippedTeam: lifecycleProblem };
   }

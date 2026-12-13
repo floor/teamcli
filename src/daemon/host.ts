@@ -3578,7 +3578,19 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         return `the team's session is now "${loaded.team.session}", not the watched "${route.session}"`;
       }
       if (loaded.team.project !== route.team) return `the team is now "${loaded.team.project}", not the watched "${route.team}"`;
-      return null;
+      return restoreLifecycleProblem(home, route.root, loaded.team);
+    };
+    // Every automatic path reads the route's actual file, including explicit --file routes.
+    // A cached hosted name alone cannot prove that the current config is not a test world.
+    const routeLifecycleProblem = (root: string, team: string): string | null => {
+      const entry = routeTeams.get(root);
+      if (entry === undefined) return 'the root is no longer hosted';
+      try {
+        const loaded = readRouteTeam(entry, home);
+        if (!loaded.ok) return 'the team config cannot be verified; automatic restore is disabled';
+        if (loaded.team.project !== team) return 'the hosted team changed; automatic restore is disabled';
+        return restoreLifecycleProblem(home, root, loaded.team);
+      } catch { return 'the team config cannot be verified; automatic restore is disabled'; }
     };
     // Production only: an injected runner (a test) never starts a terminal-host server.
     const bootSessionsEnabled = input.bootSessions !== false && typeof input.restoreSweep !== 'function';
@@ -3641,7 +3653,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       factsNow: (root, boot) => factsNow(root, boot),
       hosted: () => routes.map((route) => ({ root: route.root, team: route.team, session: route.session })),
       liveSeatsOf: async (route) => observeLiveSeatsForRoute(route),
-      lifecycleProblem: (root, team) => restoreLifecycleProblem(home, root, team),
+      lifecycleProblem: routeLifecycleProblem,
       loadPerCore: () => (loadavg()[0] ?? 0) / Math.max(1, cpus().length),
       wait: (ms) => waitAbortable(ms),
       now: () => Date.now(),
@@ -3728,9 +3740,9 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
             logLine(`restore ${route.root}: ${changed}; the watched restore was dropped, nothing was restored`);
             return 'done';
           }
-          let lifecycleProblem = restoreLifecycleProblem(home, route.root, route.team);
+          let lifecycleProblem = routeLifecycleProblem(route.root, route.team);
           if (lifecycleProblem !== null && await noteLiveStopped(route)) {
-            lifecycleProblem = restoreLifecycleProblem(home, route.root, route.team);
+            lifecycleProblem = routeLifecycleProblem(route.root, route.team);
           }
           if (lifecycleProblem !== null) {
             logLine(`restore ${route.root}: ${lifecycleProblem}`);
@@ -3781,9 +3793,9 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         if (await legacySweepStandsDown()) return false;
         const entry = routeTeams.get(route.root);
         if (entry === undefined) return false;
-        let lifecycleProblem = restoreLifecycleProblem(home, route.root, route.team);
+        let lifecycleProblem = routeLifecycleProblem(route.root, route.team);
         if (lifecycleProblem !== null && await noteLiveStopped(route)) {
-          lifecycleProblem = restoreLifecycleProblem(home, route.root, route.team);
+          lifecycleProblem = routeLifecycleProblem(route.root, route.team);
         }
         if (lifecycleProblem !== null) {
           logLine(`restore ${route.root}: ${lifecycleProblem}`);
