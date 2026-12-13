@@ -1,4 +1,5 @@
-import { maybeRouteSendViaTalky } from '../send/talky-route.ts';
+import { routeAdmittedSendViaTalky } from '../send/talky-route.ts';
+import { talkySeatAddress } from '../send/talky-carrier.ts';
 import { attemptLedger, copyHistory, deliveryHeader, EXPOSURES, MAX_RESEND_ATTEMPTS, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
 import { SOCKET_OFF_ON_ACTIVE, socketSuppressed } from '../queue/floor.ts';
 import { withSignedIdentity } from '../comms/identity.ts';
@@ -1654,8 +1655,6 @@ export async function runSend(argv: string[], rawIo: Io, rawHost: SendHost): Pro
   const host = snapshotSendHost(rawHost);
   enterRunMemo();
   try {
-    const talkyResult = await maybeRouteSendViaTalky(argv, rawIo, rawHost.home);
-    if (talkyResult !== null) return talkyResult;
     // A seat its sandbox confines cannot write the recipient's drop or lock: its outbox carries
     // the send to the team's watch, which runs this same command as that seat. The placement is
     // the snapshot's own, so the send's gate reads the same one.
@@ -2210,6 +2209,21 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   const outputLines = outputMarkerLines(body);
   if (body.includes('\n') && outputLines >= 2) {
     io.stderr(`team send: ${to.seat}: the body looks like pasted output (${pluralCount(outputLines, 'line')} start with a check mark or a bracketed number); use --file <path> or --file - (standard input) when a body must arrive exactly as written\n`);
+  }
+  // Talky carrier routing runs only after every ordinary send gate above (owner-reserved rules,
+  // envelope/approval standing, roster, admission, model policy, brief-transport, and cycle=build
+  // / Work-Kind by role) has passed. Dry runs never carry a message over the hub.
+  if (!args.flags.has('dry-run')) {
+    const talkyResult = await routeAdmittedSendViaTalky({
+      team,
+      root,
+      target: label,
+      toAddr: talkySeatAddress(to.seat, to.project),
+      text: body,
+      io,
+      home: host.home,
+    });
+    if (talkyResult !== null) return talkyResult;
   }
   // The receiver sees the sender before the message: the drop file, the frame and the daemon's
   // own write all carry the same first lines. The headline is the reading team's word on how a
