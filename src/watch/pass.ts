@@ -26,6 +26,7 @@ import type { Live } from '../status/compare.ts';
 import { workspaceLabel } from '../file/sections/seats.ts';
 import { limitStateOf } from '../quota/limit-reset.ts';
 import { wakeRefusalOf } from '../quota/wake-refusal.ts';
+import { launchPermissionMode, runningPermissionMode } from '../status/permission-mode.ts';
 import { recordSignedModel, runningModel, seatModel } from '../status/statusline.ts';
 import { liveDisplayAgent } from './seat-label.ts';
 import { seatCanWork, type SeatWorkRestart } from './seat-can-work.ts';
@@ -628,6 +629,13 @@ export function pass({
       liveSession: agent.session,
     });
     const signed = signing?.get(name);
+    const recordedConversation = continuitySessionOf(continuityIds, name, state.seats[name]?.agent_session);
+    const otherConversation = recordedConversation !== undefined && recordedConversation !== ''
+      && agent.session !== undefined && agent.session !== '' && agent.session !== recordedConversation;
+    const modeProven = seat !== undefined && verdict !== 'gone' && !otherConversation && continuityIds?.get(name) !== null
+      && (verdict !== 'replaced' || continuity === 'restored');
+    const modeCli = signed?.cli ?? state.seats[name]?.cli ?? cli;
+    const modeLaunch = signing !== undefined && signed === null ? undefined : signed?.launch ?? state.seats[name]?.launch_line;
     observations.push({
       name,
       seat,
@@ -636,6 +644,9 @@ export function pass({
       agent,
       herdr: live.running,
       screen,
+      ...(modeProven ? { permissionMode: {
+        recorded: launchPermissionMode(modeCli, modeLaunch), measured: runningPermissionMode(modeCli, pane),
+      } } : {}),
       cli,
       vendor,
       account,

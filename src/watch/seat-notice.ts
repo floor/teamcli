@@ -234,6 +234,8 @@ export type SeatEntry = {
   boot?: true;
   /** Durable episode tracker for a seat sitting idle with unread mail past `IDLE_UNREAD_STUCK_MS`. */
   idleUnread?: { since: number; told?: true };
+  /** Independent of turns: a drift ends only on a measured match or when the seat stops. */
+  permissionMode?: { since: number; told?: true };
 };
 
 /** Non-quota limit screens and repeated API errors can persist across reported turns. */
@@ -566,6 +568,35 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
   const lines: Due[] = [];
   const toMain: Due[] = [];
   const keptForLead: Due[] = [];
+
+  // Permission drift remains one episode across busy turns, a watch restart and unread
+  // redraws. Only a current measured mismatch is sent; no keys or restart action are involved.
+  for (const observation of input.observations) {
+    const name = observation.name;
+    const entry = seats[name];
+    if (entry === undefined || !observation.running || observation.identity === 'gone' || observation.stopped || observation.parked) continue;
+    const prior = held[name]?.permissionMode;
+    const mode = observation.permissionMode;
+    if (mode === undefined || mode.recorded === null || mode.measured === null) {
+      if (prior !== undefined) entry.permissionMode = prior;
+      continue;
+    }
+    if (mode.recorded === mode.measured) {
+      delete entry.permissionMode;
+      continue;
+    }
+    const episode = prior ?? { since: input.now };
+    entry.permissionMode = episode;
+    if (episode.told === true || delayOf(name) === null) continue;
+    const due: Due = {
+      seat: name,
+      key: `permission-mode:${name}:${String(episode.since)}`,
+      line: `${name}: permission mode ${mode.measured}; recorded launch says ${mode.recorded}; fix: team restart ${name}`,
+      mark: (e) => { if (e.permissionMode !== undefined) e.permissionMode.told = true; },
+    };
+    if (name === input.lead) toMain.push(due);
+    else lines.push(due);
+  }
 
   // Generic idle-with-unread-mail bound: a seat sitting idle with unread direct mail past
   // `IDLE_UNREAD_STUCK_MS` (EVENT_THRESHOLDS.held_threshold_seconds) is reported once per episode
