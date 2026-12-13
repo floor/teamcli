@@ -1085,7 +1085,7 @@ export async function ensureCodexEndpoint(
  * with the line saying why.
  */
 export async function launchCodexEndpoint(
-  input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string; deps?: CodexEndpointDeps },
+  input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string; threadIsolation?: { threadsFile: string }; deps?: CodexEndpointDeps },
 ): Promise<ManagedEndpointRead> {
   if (isPresenceSeatName(input.seat)) {
     try {
@@ -1109,10 +1109,21 @@ export async function launchCodexEndpoint(
   }
   const read = await ensureCodexEndpoint(input);
   rememberEndpointFallback(input, read.kind === 'unmanaged' ? read.why : null);
-  if (read.kind === 'up' && input.deps === undefined && process.platform === 'linux') {
+  const wantRelay = input.threadIsolation !== undefined || process.platform === 'linux';
+  if (read.kind === 'up' && input.deps === undefined && wantRelay) {
     const { startCodexTurnRelay } = await import('./codex-live-effort.ts');
-    const attachUrl = await startCodexTurnRelay(input, read.url).catch(() => null);
+    const attachUrl = await startCodexTurnRelay(
+      input,
+      read.url,
+      input.threadIsolation === undefined ? undefined : { threadsFile: input.threadIsolation.threadsFile },
+    ).catch(() => null);
     if (attachUrl !== null) return { ...read, attachUrl };
+    if (input.threadIsolation !== undefined) {
+      if (read.started) stopSeatCodexEndpoint({ dir: input.dir, session: input.session, seat: input.seat, expectedUrl: read.url });
+      const why = 'the isolated Codex thread relay did not start';
+      rememberEndpointFallback(input, why);
+      return { kind: 'unmanaged', why };
+    }
   }
   return read;
 }

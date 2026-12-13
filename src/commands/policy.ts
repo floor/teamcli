@@ -513,10 +513,18 @@ type TargetContext = {
 
 type EntityMainPolicySetter = { tag: string; said: string };
 
-/** Operational cycle changes alone are delegated to the placed entity main. Client grants,
- * project grand orchestrators, and unrelated or unregistered target teams gain no admission. */
+const ENTITY_MAIN_POLICY_KEYS = new Set(['cycle', 'codex-thread-isolation']);
+
+function isEntityMainPolicyKey(name: string): boolean {
+  return ENTITY_MAIN_POLICY_KEYS.has(normalizePolicyName(name));
+}
+
+/** Operational cycle and codex-thread-isolation changes alone are delegated to the placed entity
+ * main. Client grants, project grand orchestrators, and unrelated or unregistered target teams
+ * gain no admission. */
 function entityMainPolicyAdmits(io: Io, home: string, name: string, level: PolicyLevel, ctx: TargetContext): EntityMainPolicySetter | null {
-  if (normalizePolicyName(name) !== 'cycle' || io.general !== undefined) return null;
+  const canonical = normalizePolicyName(name);
+  if (!ENTITY_MAIN_POLICY_KEYS.has(canonical) || io.general !== undefined) return null;
   try {
     const caller = walkCaller(io);
     const main = caller.kind === 'remote-main'
@@ -527,14 +535,16 @@ function entityMainPolicyAdmits(io: Io, home: string, name: string, level: Polic
       : level === 'project' ? getProject(home, ctx.target)?.entity
       : ctx.team?.entity;
     if (!entity || entity !== main.entity) return null;
-    if (level === 'team') {
+    if (level === 'team' || level === 'seat') {
+      if (level === 'seat' && canonical !== 'codex-thread-isolation') return null;
       if (!ctx.teamRoot) return null;
       const record = getTeam(home, teamIdOf(ctx.teamRoot));
       if (record?.entity !== entity || !sameRecordRoot(record.root, ctx.teamRoot)) return null;
       const current = readTeamConfig(ctx.teamRoot, { home });
       if (!current.ok || current.team.entity !== entity || !sameRecordRoot(current.root, ctx.teamRoot)) return null;
+    } else if (level !== 'entity' && level !== 'project') {
+      return null;
     }
-    if (level !== 'entity' && level !== 'project' && level !== 'team') return null;
     const tag = `${main.seat}@${main.team}`;
     return { tag, said: `${tag}, entity main orchestrator${caller.kind === 'remote-main' ? ` on ${caller.machine}` : ''}` };
   } catch { return null; }
@@ -773,29 +783,34 @@ function executePolicySet(
   }
 
   const caller = walkCaller(rawIo);
-  const cycle = normalizePolicyName(rest[1] ?? '') === 'cycle';
-  const cycleTarget = cycle && ['entity', 'project', 'team'].includes(rest[0] ?? '')
-    ? resolveWriteTarget(options.home ?? homedir(), rest[0] as PolicyLevel, undefined, rest[1]!, values, rawIo.cwd, options.boundTarget) : null;
-  const cycleMain = cycleTarget?.ok && values.file === undefined && values.seat === undefined
-    ? entityMainPolicyAdmits(rawIo, options.home ?? homedir(), rest[1]!, rest[0] as PolicyLevel, cycleTarget.ctx) : null;
-  if (cycle && rawIo.general !== undefined) {
-    if (json) writeJsonError(rawIo, 'policy.refused', 'client grants never switch cycle; only the owner or placed entity main orchestrator may do so', null);
-    else io.stderr('team policy: client grants never switch cycle; only the owner or placed entity main orchestrator may do so\n');
+  const canonicalName = normalizePolicyName(rest[1] ?? '');
+  const cycle = canonicalName === 'cycle';
+  const entityMainKey = isEntityMainPolicyKey(canonicalName);
+  const parsedMainLevel = entityMainKey ? parseLevelArg(rest[0] ?? '', values.seat) : null;
+  const mainLevel = parsedMainLevel !== null && !('error' in parsedMainLevel) ? parsedMainLevel : null;
+  const cycleTarget = entityMainKey && mainLevel !== null && (cycle ? ['entity', 'project', 'team'].includes(mainLevel.level) : true)
+    ? resolveWriteTarget(options.home ?? homedir(), mainLevel.level, mainLevel.seatName, rest[1]!, values, rawIo.cwd, options.boundTarget) : null;
+  const cycleMain = cycleTarget?.ok && mainLevel !== null && values.file === undefined && (!cycle || values.seat === undefined)
+    ? entityMainPolicyAdmits(rawIo, options.home ?? homedir(), rest[1]!, mainLevel.level, cycleTarget.ctx) : null;
+  if (entityMainKey && rawIo.general !== undefined) {
+    const why = `client grants never switch ${canonicalName}; only the owner or placed entity main orchestrator may do so`;
+    if (json) writeJsonError(rawIo, 'policy.refused', why, null);
+    else io.stderr(`team policy: ${why}\n`);
     return 'refused';
   }
   let lifted: DevModeOwnerLift | null = null;
   const leadSet = rest[1] !== undefined ? leadPolicyRun(rawIo, options, rest[0] ?? '', rest[1], values.seat, values.file) : null;
   if (leadSet !== null) io.stderr(`team policy: ${leadSet.warning}\n`);
   // A dry run prints the plan and writes nothing, so it never asks for Touch ID.
-  if ((!flags.has('dry-run') || cycle) && !isOwner(caller) && leadSet === null && cycleMain === null) {
-    const msg = cycle ? `only the owner or placed entity main orchestrator may switch cycle; this call is ${describeCaller(caller)}`
+  if ((!flags.has('dry-run') || entityMainKey) && !isOwner(caller) && leadSet === null && cycleMain === null) {
+    const msg = entityMainKey ? `only the owner or placed entity main orchestrator may switch ${canonicalName}; this call is ${describeCaller(caller)}`
       : `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
-    // The owner's dev-mode admission for exactly this gate, skipped for owner-only lifecycle keys.
-    const lift = cycle || isEntityLifecyclePolicyKey(rest[1] ?? '')
+    // The owner's dev-mode admission for exactly this gate, skipped for owner-only lifecycle keys and entity-main keys.
+    const lift = entityMainKey || isEntityLifecyclePolicyKey(rest[1] ?? '')
       ? null
       : devModeOwnerLiftAtCwd(rawIo, { command: 'policy', gate: 'set', refusal: msg, home: options.home ?? homedir(), admitsOperator: true });
     // Without the owner terminal, the owner's device: once an owner seat exists, one Touch ID from it.
-    const consent = !flags.has('dry-run') && (!cycle || caller.kind !== 'remote-main') && (lift === null || !lift.lifted) && (flags.has('owner-device') || readOwnerSeat(options.home ?? homedir()) !== null)
+    const consent = !flags.has('dry-run') && (!entityMainKey || caller.kind !== 'remote-main') && (lift === null || !lift.lifted) && (flags.has('owner-device') || readOwnerSeat(options.home ?? homedir()) !== null)
       ? ownerDeviceConsent(options.home ?? homedir(), options.ownerSeatStore ?? systemOwnerSeatKeyStore(ownerSeatHelperPath(options.home ?? homedir())), { act: 'policy set', args: rest }, `TeamCLI: policy set ${rest.join(' ')}`)
       : null;
     if ((lift === null || !lift.lifted) && consent?.ok !== true) {
@@ -1039,29 +1054,34 @@ function executePolicyUnset(
   }
 
   const caller = walkCaller(rawIo);
-  const cycle = normalizePolicyName(rest[1] ?? '') === 'cycle';
-  const cycleTarget = cycle && ['entity', 'project', 'team'].includes(rest[0] ?? '')
-    ? resolveWriteTarget(options.home ?? homedir(), rest[0] as PolicyLevel, undefined, rest[1]!, values, rawIo.cwd, options.boundTarget) : null;
-  const cycleMain = cycleTarget?.ok && values.file === undefined && values.seat === undefined
-    ? entityMainPolicyAdmits(rawIo, options.home ?? homedir(), rest[1]!, rest[0] as PolicyLevel, cycleTarget.ctx) : null;
-  if (cycle && rawIo.general !== undefined) {
-    if (json) writeJsonError(rawIo, 'policy.refused', 'client grants never switch cycle; only the owner or placed entity main orchestrator may do so', null);
-    else io.stderr('team policy: client grants never switch cycle; only the owner or placed entity main orchestrator may do so\n');
+  const canonicalName = normalizePolicyName(rest[1] ?? '');
+  const cycle = canonicalName === 'cycle';
+  const entityMainKey = isEntityMainPolicyKey(canonicalName);
+  const parsedMainLevel = entityMainKey ? parseLevelArg(rest[0] ?? '', values.seat) : null;
+  const mainLevel = parsedMainLevel !== null && !('error' in parsedMainLevel) ? parsedMainLevel : null;
+  const cycleTarget = entityMainKey && mainLevel !== null && (cycle ? ['entity', 'project', 'team'].includes(mainLevel.level) : true)
+    ? resolveWriteTarget(options.home ?? homedir(), mainLevel.level, mainLevel.seatName, rest[1]!, values, rawIo.cwd, options.boundTarget) : null;
+  const cycleMain = cycleTarget?.ok && mainLevel !== null && values.file === undefined && (!cycle || values.seat === undefined)
+    ? entityMainPolicyAdmits(rawIo, options.home ?? homedir(), rest[1]!, mainLevel.level, cycleTarget.ctx) : null;
+  if (entityMainKey && rawIo.general !== undefined) {
+    const why = `client grants never switch ${canonicalName}; only the owner or placed entity main orchestrator may do so`;
+    if (json) writeJsonError(rawIo, 'policy.refused', why, null);
+    else io.stderr(`team policy: ${why}\n`);
     return 'refused';
   }
   let lifted: DevModeOwnerLift | null = null;
   const leadUnset = rest[1] !== undefined ? leadPolicyRun(rawIo, options, rest[0] ?? '', rest[1], values.seat, values.file) : null;
   if (leadUnset !== null) io.stderr(`team policy: ${leadUnset.warning}\n`);
   // A dry run prints the plan and writes nothing, so it never asks for Touch ID.
-  if ((!flags.has('dry-run') || cycle) && !isOwner(caller) && leadUnset === null && cycleMain === null) {
-    const msg = cycle ? `only the owner or placed entity main orchestrator may switch cycle; this call is ${describeCaller(caller)}`
+  if ((!flags.has('dry-run') || entityMainKey) && !isOwner(caller) && leadUnset === null && cycleMain === null) {
+    const msg = entityMainKey ? `only the owner or placed entity main orchestrator may switch ${canonicalName}; this call is ${describeCaller(caller)}`
       : `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
-    // The owner's dev-mode admission for exactly this gate, skipped for owner-only lifecycle keys.
-    const lift = cycle || isEntityLifecyclePolicyKey(rest[1] ?? '')
+    // The owner's dev-mode admission for exactly this gate, skipped for owner-only lifecycle keys and entity-main keys.
+    const lift = entityMainKey || isEntityLifecyclePolicyKey(rest[1] ?? '')
       ? null
       : devModeOwnerLiftAtCwd(rawIo, { command: 'policy', gate: 'unset', refusal: msg, home: options.home ?? homedir(), admitsOperator: true });
     // Without the owner terminal, the owner's device: once an owner seat exists, one Touch ID from it.
-    const consent = !flags.has('dry-run') && (!cycle || caller.kind !== 'remote-main') && (lift === null || !lift.lifted) && (flags.has('owner-device') || readOwnerSeat(options.home ?? homedir()) !== null)
+    const consent = !flags.has('dry-run') && (!entityMainKey || caller.kind !== 'remote-main') && (lift === null || !lift.lifted) && (flags.has('owner-device') || readOwnerSeat(options.home ?? homedir()) !== null)
       ? ownerDeviceConsent(options.home ?? homedir(), options.ownerSeatStore ?? systemOwnerSeatKeyStore(ownerSeatHelperPath(options.home ?? homedir())), { act: 'policy unset', args: rest }, `TeamCLI: policy unset ${rest.join(' ')}`)
       : null;
     if ((lift === null || !lift.lifted) && consent?.ok !== true) {

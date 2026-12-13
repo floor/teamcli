@@ -63,6 +63,7 @@ import { inboxLive } from '../mcp/inbox.ts';
 import { recordCarriedBrief } from './carried-brief.ts';
 import { codexLineModel, resumeCodexEffort, startStandingThread, startStandingTurn, type ResumeEffortInput, type StandingThread, type StandingThreadInput } from './codex-standing-thread.ts';
 import { turnAttachmentOf, type CodexTurnAttachment } from './codex-live-effort.ts';
+import { recordSeatAllowedThreads } from './codex-thread-isolation.ts';
 import { mailFirstTurn } from './first-turn.ts';
 import { seatDropDir } from '../queue/mail-tree.ts';
 import { codexCommandHasFlag, codexEndpointConfig, codexEndpointStartConfig, IDLE_POLL_MS, remoteCodexCommand, type Op, type Step, type UpSeat } from './plan.ts';
@@ -155,7 +156,7 @@ export type Host = {
    * when this answers `up`. Absent on a host that starts no endpoint: the seat then launches on
    * its own line and its presence stays unproven.
    */
-  managedCodexEndpoint?(input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string }): Promise<ManagedEndpointRead>;
+  managedCodexEndpoint?(input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string; threadIsolation?: { threadsFile: string } }): Promise<ManagedEndpointRead>;
   /** Starts a fresh seat's thread with its standing instructions on its endpoint. The shipped one
    *  speaks the app-server protocol over the socket (`startStandingThread`). */
   standingThread?(input: StandingThreadInput): Promise<StandingThread>;
@@ -2416,11 +2417,39 @@ export async function executePlan(
         }
         if (op.codexEndpoint !== undefined) {
           const effort = op.codexEndpoint.effort;
-          const config = codexEndpointStartConfig(command, op.desktopControl !== false);
+          const isolateThreads = op.codexEndpoint.threadIsolation === true;
+          const isoHome = host.home ?? homedir();
+          const isoRoot = op.codexEndpoint.root ?? op.standingRoot ?? op.cwd;
+          let threadIsolation: { threadsFile: string } | undefined;
+          if (isolateThreads) {
+            if (isoRoot === undefined) {
+              leftOut(op.seat, 'codex-thread-isolation requires a team root to prepare the seat thread allowlist; nothing was launched');
+              break;
+            }
+            const seedIds: string[] = [];
+            const resumeSeed = namedResumeTarget('codex', command);
+            if (resumeSeed !== null && resumeSeed !== '') seedIds.push(resumeSeed);
+            const stateSession = host.seatStates?.(session)?.[op.seat]?.agent_session;
+            if (typeof stateSession === 'string' && stateSession.trim() !== '') seedIds.push(stateSession.trim());
+            try {
+              const threadsFile = recordSeatAllowedThreads(isoHome, isoRoot, session, op.seat, seedIds);
+              threadIsolation = { threadsFile };
+            } catch (error) {
+              const why = error instanceof Error ? error.message : 'seat thread allowlist could not be prepared';
+              leftOut(op.seat, `codex-thread-isolation failed closed: ${why}`);
+              break;
+            }
+          }
+          const config = codexEndpointStartConfig(command, op.desktopControl !== false, isolateThreads);
           const read = host.managedCodexEndpoint === undefined
             ? { kind: 'unmanaged' as const, why: 'this launch starts no managed Codex endpoint' }
-            : await host.managedCodexEndpoint({ dir: op.codexEndpoint.dir, session, seat: op.seat, config, ...(tempDir === undefined ? {} : { tempDir }), ...(here ? { pane: here.pane } : {}), ...(op.cwd === undefined ? {} : { cwd: op.cwd }) });
+            : await host.managedCodexEndpoint({ dir: op.codexEndpoint.dir, session, seat: op.seat, config, ...(tempDir === undefined ? {} : { tempDir }), ...(here ? { pane: here.pane } : {}), ...(op.cwd === undefined ? {} : { cwd: op.cwd }), ...(threadIsolation === undefined ? {} : { threadIsolation }) });
           if (read.kind === 'up') {
+            if (isolateThreads && read.attachUrl === undefined) {
+              if (read.started) host.stopManagedCodexEndpoint?.({ dir: op.codexEndpoint.dir, session, seat: op.seat });
+              leftOut(op.seat, 'codex-thread-isolation requires attaching through the isolated per-seat relay; nothing was launched');
+              break;
+            }
             const model = codexLineModel(command);
             const threadId = namedResumeTarget('codex', command);
             if (effort !== undefined && /^[a-z]+$/.test(effort) && threadId !== null && threadId !== '') {
@@ -2449,6 +2478,16 @@ export async function executePlan(
               });
               const resumed = thread.ok ? withResume('codex', command, thread.threadId) : null;
               if (thread.ok && resumed !== null) {
+                if (isolateThreads && isoRoot !== undefined) {
+                  try {
+                    recordSeatAllowedThreads(isoHome, isoRoot, session, op.seat, [thread.threadId]);
+                  } catch (error) {
+                    const why = error instanceof Error ? error.message : 'standing thread could not be recorded in seat allowlist';
+                    if (read.started) host.stopManagedCodexEndpoint?.({ dir: op.codexEndpoint.dir, session, seat: op.seat });
+                    leftOut(op.seat, `codex-thread-isolation failed closed: ${why}`);
+                    break;
+                  }
+                }
                 command = resumed;
                 prompt = op.standingPrompt;
                 standingThreads.set(op.seat, { url: read.url, threadId: thread.threadId, prompted: prompt !== undefined });

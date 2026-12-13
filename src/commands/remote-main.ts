@@ -329,7 +329,7 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
   if ((args.values.key !== undefined || args.values.value !== undefined) && verb !== 'entity-config-set' && !(verb === 'policy-set' && args.values.key === undefined)) {
     return invocation(io, json, '--key and --value are accepted only by entity-config-set');
   }
-  if (args.values.seat !== undefined && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'team-pause' && verb !== 'team-resume') {
+  if (args.values.seat !== undefined && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'team-pause' && verb !== 'team-resume' && verb !== 'policy-set') {
     return invocation(io, json, `--seat is not accepted by ${verb}`);
   }
   if ((args.values.preset !== undefined || args.values.vendor !== undefined || args.values.model !== undefined || args.values.version !== undefined || args.values.effort !== undefined) && verb !== 'seat-swap' && verb !== 'team-add') {
@@ -466,18 +466,26 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
   }
 
   if (verb === 'policy-set') {
-    const allowed = new Set(['entity', 'as', 'from-machine', 'team', 'name', 'value', 'level', 'until']);
+    const allowed = new Set(['entity', 'as', 'from-machine', 'team', 'name', 'value', 'level', 'seat', 'until']);
     if (words.length !== 0 || Object.keys(args.values).some((key) => !allowed.has(key))
       || [...args.flags].some((flag) => flag !== 'json' && flag !== 'dry-run')) {
-      return invocation(io, json, 'policy-set accepts only its target, cycle value, level, expiry, dry-run and json');
+      return invocation(io, json, 'policy-set accepts only its target, policy name, value, level, seat, expiry, dry-run and json');
     }
     const teamName = args.values.team;
     const name = args.values.name;
     const value = args.values.value;
     const level = args.values.level ?? 'team';
-    if (teamName === undefined || !PROJECT_NAME.test(teamName) || name !== 'cycle'
-      || (value !== 'build' && value !== 'milestone') || !['entity', 'project', 'team'].includes(level)) {
-      return invocation(io, json, 'policy-set needs --team <team> --name cycle --value <build|milestone> [--level entity|project|team]');
+    const seatName = args.values.seat;
+    const validCycle = name === 'cycle'
+      && (value === 'build' || value === 'milestone')
+      && ['entity', 'project', 'team'].includes(level)
+      && seatName === undefined;
+    const validIsolation = name === 'codex-thread-isolation'
+      && (value === 'on' || value === 'off')
+      && ['entity', 'project', 'team', 'seat'].includes(level)
+      && (level === 'seat' ? seatName !== undefined && PROJECT_NAME.test(seatName) : seatName === undefined);
+    if (teamName === undefined || !PROJECT_NAME.test(teamName) || (!validCycle && !validIsolation)) {
+      return invocation(io, json, 'policy-set needs --team <team> --name <cycle|codex-thread-isolation> --value <val> [--level <level>] [--seat <seat>]');
     }
     const admitted = admitRemoteMain(rawIo, home, ask, store, now());
     if (!admitted.ok) return refused(io, json, admitted.why);
@@ -488,6 +496,7 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
       team: admitted.claim.team, machine: admitted.claim.fromMachine,
     } };
     return runRemotePolicySet(policyIo, ['set', level, name, value,
+      ...(seatName === undefined ? [] : ['--seat', seatName]),
       ...(args.values.until === undefined ? [] : ['--until', args.values.until]),
       ...(args.flags.has('dry-run') ? ['--dry-run'] : []), ...(json ? ['--json'] : []),
     ], home, bound, now(), () => admitRemoteMain(rawIo, home, ask, store, now()));

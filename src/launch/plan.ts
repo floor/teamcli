@@ -13,6 +13,7 @@ import { isLeadSeat } from '../file/sections/lead.ts';
 import { channelOnLaunch, mcpConfigOnLaunch } from '../mcp/setup.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { codexDaemonForSeat, type CodexDaemonValue } from '../policy/codex-daemon.ts';
+import { codexThreadIsolationForSeat, type CodexThreadIsolationValue } from '../policy/codex-thread-isolation.ts';
 import { sidebarRowsWord } from '../policy/types.ts';
 import type { SidebarIndicator } from '../settings/sidebar-policy.ts';
 import { profileFor } from '../profiles/index.ts';
@@ -155,7 +156,7 @@ export type Op =
        * state folder the endpoint's record is written in, carried by the plan so the launch's
        * host methods take no folder of their own.
        */
-      codexEndpoint?: { dir: string; effort?: string };
+      codexEndpoint?: { dir: string; effort?: string; threadIsolation?: true; root?: string };
       /**
        * A Grok seat's sandbox profile, written at launch before the pane's command runs. Set
        * only when this plan named the profile on the line. A file that cannot be written
@@ -538,6 +539,9 @@ export interface UpSeat {
   /** The resolved `codex-daemon` policy (`on | off`) for a Codex seat. When omitted, `upPlan`
    *  resolves it from the signed policy chain (`entity -> project -> team -> seat`). */
   codexDaemon?: CodexDaemonValue;
+  /** The resolved `codex-thread-isolation` policy (`on | off`) for a Codex seat. When omitted,
+   *  `upPlan` resolves it from the signed policy chain (`entity -> project -> team -> seat`). */
+  codexThreadIsolation?: CodexThreadIsolationValue;
   /** The seat's resolved `desktop_control` (src/settings/desktop-control.ts). When omitted,
    *  `upPlan` reads it from the team file and the signed settings chain; on unless a word sets
    *  it false. */
@@ -1109,8 +1113,16 @@ export function codexEndpointConfig(command: string): string[] {
  * team's even for a line whose pins a wrapper script adds where no reader can see them, and an
  * attached TUI — which runs its turns under the server's configuration — gets that set too.
  */
-export function codexEndpointStartConfig(command: string, desktopControl = true): string[] {
-  return withPinnedConfig(codexEndpointConfig(command), seatPins(profileFor('codex'), desktopControl));
+export function codexEndpointStartConfig(
+  command: string,
+  desktopControl = true,
+  threadIsolation = false,
+): string[] {
+  const pins = seatPins(profileFor('codex'), desktopControl);
+  const effectivePins = threadIsolation
+    ? { ...pins, config: [...pins.config, 'history.persistence="none"'] }
+    : pins;
+  return withPinnedConfig(codexEndpointConfig(command), effectivePins);
 }
 
 /**
@@ -1655,6 +1667,18 @@ export function upPlan(input: UpInput): Step[] {
         session,
       });
     }
+    let codexThreadIsolation: CodexThreadIsolationValue | undefined = seat.codexThreadIsolation;
+    if (codexThreadIsolation === undefined && profile.cli === 'codex' && input.home !== undefined) {
+      codexThreadIsolation = codexThreadIsolationForSeat({
+        home: input.home,
+        root: input.root,
+        ...(input.team !== undefined
+          ? { team: input.team }
+          : input.teamFile === undefined ? {} : { teamFile: input.teamFile }),
+        seat: seat.name,
+        session,
+      });
+    }
     // Whether this seat may control the computer: on unless the seat's own word, or the team's
     // under it, sets it false. Off, its launch carries the profile's computer, browser and
     // connector pins.
@@ -2127,6 +2151,7 @@ export function upPlan(input: UpInput): Step[] {
     }, seat.sessionName, {
       ...(profile.cli === 'codex' && gitIdentity !== undefined ? { codexDaemon: 'off' as const }
         : codexDaemon === undefined ? {} : { codexDaemon }),
+      ...(codexThreadIsolation === undefined ? {} : { codexThreadIsolation }),
       desktopControl, cliPermissions,
     }, prompt, warn, cwd, plannedSandbox?.profile, wouldLaunch);
     // A launch line whose shape this version cannot prove keeps 0.5.10's placement of the options
@@ -2309,7 +2334,11 @@ export function upPlan(input: UpInput): Step[] {
       const watched = watcherNote(watcher);
       const codexEndpoint = (fromResolver && !shippedLaunch) || !managedCodex || input.stateDir === undefined
         ? undefined
-        : { dir: input.stateDir, ...(seat.effort === undefined ? {} : { effort: seat.effort }) };
+        : {
+            dir: input.stateDir,
+            ...(seat.effort === undefined ? {} : { effort: seat.effort }),
+            ...(codexThreadIsolation === 'on' ? { threadIsolation: true as const, root: input.root } : {}),
+          };
       // `would launch` joins a notice or a resume gap; a plain watcher note stands alone.
       const permissions = seat.permissionMode === undefined ? undefined : `permission mode ${seat.permissionMode}`;
       const launchNote = [said, channelFallback, resumeGap, said === undefined && channelFallback === undefined && resumeGap === undefined ? undefined : 'would launch', permissions, watched]

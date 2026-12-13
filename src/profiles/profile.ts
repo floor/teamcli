@@ -582,7 +582,7 @@ export function launchCommandOrRefusal(
   cliHook?: string | null,
   place?: InboxPlace,
   displayName?: string,
-  runtimePolicies?: { codexDaemon?: 'on' | 'off'; desktopControl?: boolean; cliPermissions?: boolean },
+  runtimePolicies?: { codexDaemon?: 'on' | 'off'; codexThreadIsolation?: 'on' | 'off'; desktopControl?: boolean; cliPermissions?: boolean },
   rulesLine?: string,
   warn?: (text: string) => void,
   /** The seat's absolute launch folder, filled into a profile settings value's `{cwd}`. Absent:
@@ -711,6 +711,9 @@ export function launchCommandOrRefusal(
   // pins the profile names; off carries every feature pin and the profile's computer, browser and
   // connector config pairs (src/launch/desktop-control.ts).
   options.push(...seatPinWords(seatPins(profile, runtimePolicies?.desktopControl !== false)));
+  if (profile.cli === 'codex' && runtimePolicies?.codexThreadIsolation === 'on') {
+    options.push('-c', 'history.persistence="none"');
+  }
   // Codex's TUI-only config (`CODEX_TUI_CONFIG`): the rate-limit model nudge off, on the TUI's
   // words alone. The managed app-server's start words never carry it (`codexEndpointConfig`).
   // Best effort, unmeasured against a managed app-server.
@@ -782,7 +785,7 @@ export function launchCommand(
   cliHook?: string | null,
   place?: InboxPlace,
   displayName?: string,
-  runtimePolicies?: { codexDaemon?: 'on' | 'off'; desktopControl?: boolean },
+  runtimePolicies?: { codexDaemon?: 'on' | 'off'; codexThreadIsolation?: 'on' | 'off'; desktopControl?: boolean },
   rulesLine?: string,
   warn?: (text: string) => void,
   cwd?: string,
