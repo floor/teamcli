@@ -310,6 +310,16 @@ test('lead --model and --effort on an ordinary declared seat are allowed', async
 
 test('lead --model and --effort on the orchestrator, operator, and human are refused by name and by index', async () => {
   const { root, sources, home } = makeScene({ operator: 'worker' });
+  const file = join(root, '.agents', 'team.yaml');
+  writeFileSync(file, readFileSync(file, 'utf8')
+    .replace(
+      'name: lead\n    cli: claude-code\n    vendor: anthropic\n    model: Claude Opus\n',
+      'name: lead\n    cli: claude-code\n    vendor: anthropic\n    model: Claude Haiku\n',
+    )
+    .replace(
+      'name: worker\n    cli: claude-code\n    vendor: anthropic\n    model: Claude Opus\n',
+      'name: worker\n    cli: claude-code\n    vendor: anthropic\n    model: Claude Sonnet\n',
+    ));
   const before = yamlOf(root);
   const opts = sources;
   const lead = testIo(root, LEAD);
