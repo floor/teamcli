@@ -4,7 +4,7 @@ import { mkdirSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isBriefEpoch } from '../launch/brief-id.ts';
-import { seatProgramPath, seatRunner } from '../launch/seat-program.ts';
+import { historicalSeatRunner, seatProgramPath, seatRunner } from '../launch/seat-program.ts';
 import { isLite } from '../lite.ts';
 import { assertNoDuplicateJsonKeys } from '../mcp/json-text.ts';
 import { shippedStartupReads } from '../profiles/profile.ts';
@@ -200,6 +200,11 @@ export interface VerifyLobbyOptions {
    *  names (plus any top-level startup-read directories). Top-level entries (symlinks, ownership,
    *  startup-read files) and the lobby root chain are always verified. Omitted keeps the full walk. */
   seatFolders?: readonly string[];
+  /** Actual fresh starts, separate from the whole declared team's closed walk. */
+  launchingSeats?: readonly string[];
+  /** A verified generated pair belongs to a seat outside this launch. `finding`
+   * is the gate-authored startup refusal it supersedes, for a caller's earlier doctor pass. */
+  onSkippedChannelPair?: (detail: { seat: string; path: string; finding: string }) => void;
 }
 
 function isOwnClaudeSettingsSymlink(
@@ -268,14 +273,17 @@ function readOwnedRegularJson(path: string, myUid: number, fs: FsReader): Record
   }
 }
 
-/** Admits ONLY a TeamCLI-generated per-seat channel pair (`lobby/<seat>/.mcp.json` paired with
+/** Verifies ONLY a TeamCLI-generated per-seat channel pair (`lobby/<seat>/.mcp.json` paired with
  *  `lobby/<seat>/.claude/settings.local.json`) for the seat being checked:
  *  - strictly `<seat>/.mcp.json` (never root `.mcp.json`, never deeper, never a symlink);
  *  - when `scopedSeats` is set, `<seat>` must belong to the launched team and its channel scope
  *    must match `options.projectRoot`;
  *  - `.mcp.json` holds ONLY `mcpServers['team-inbox']` invoking TeamCLI's own runner for `<seat>`;
  *  - approval holds ONLY `enabledMcpjsonServers: ['team-inbox']`, or the absent/empty
- *    legacy approval that the launch planner repairs before starting the CLI. */
+ *    legacy approval that the launch planner repairs before starting the CLI.
+ *  For another unlaunched seat, the runner may be a historical installed CLI and the scope
+ *  belongs to that seat's own team/session; its exact named approval must already exist.
+ *  This shape can be skipped, never used to launch or admit that other seat's channel. */
 function isOwnGeneratedChannelPair(
   lobby: string,
   childRel: string,
@@ -286,12 +294,15 @@ function isOwnGeneratedChannelPair(
   scopedSeats: ReadonlySet<string> | null,
   foldName: (segment: string) => string,
   options?: VerifyLobbyOptions,
+  otherSeat = false,
 ): boolean {
   const parts = childRel.split('/');
   if (parts.length !== 2 || parts[1] !== '.mcp.json') return false;
   const seat = parts[0]!;
   if (seat === '' || seat === '.' || seat === '..') return false;
-  if (scopedSeats !== null && !scopedSeats.has(foldName(seat))) return false;
+  // Generated seat folders use the team schema's ASCII seat-name alphabet.
+  if (otherSeat && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(seat)) return false;
+  if (!otherSeat && scopedSeats !== null && !scopedSeats.has(foldName(seat))) return false;
 
   const mcp = readOwnedRegularJson(full, myUid, fs);
   if (mcp === null) return false;
@@ -309,7 +320,8 @@ function isOwnGeneratedChannelPair(
   const args = entry.args as string[];
   if ((args.length !== 7 && args.length !== 9)
     || !((entry.command === runner.command && args[0] === runner.entry)
-      || (entry.command === '/bin/sh' && args[0] === seatProgramPath(home)))
+      || (entry.command === '/bin/sh' && args[0] === seatProgramPath(home))
+      || (otherSeat && historicalSeatRunner(home, entry.command, args[0]!)))
     || args[1] !== 'mcp' || args[2] !== 'serve'
     || args[3] !== '--seat' || args[4] !== seat
     || args[5] !== '--session' || args[6] === ''
@@ -336,7 +348,8 @@ function isOwnGeneratedChannelPair(
     || typeof scope.team !== 'string' || scope.team === '') {
     return false;
   }
-  if (options?.projectRoot !== undefined && scopedSeats !== null) {
+  if (otherSeat && (Object.keys(scope).sort().join(',') !== 'seat,session,team,v' || !/^[0-9a-f]{12}$/.test(scope.team))) return false;
+  if (!otherSeat && options?.projectRoot !== undefined && scopedSeats !== null) {
     let realProjectDir: string;
     try { realProjectDir = fs.realpath(options.projectRoot); }
     catch { realProjectDir = resolve(options.projectRoot); }
@@ -351,16 +364,17 @@ function isOwnGeneratedChannelPair(
     const dirStat = fs.lstat(claudeDir);
     if (dirStat.isSymbolicLink() || !dirStat.isDirectory() || dirStat.uid !== myUid) return false;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+    return !otherSeat && (error as NodeJS.ErrnoException).code === 'ENOENT';
   }
   const approvalPath = join(claudeDir, 'settings.local.json');
   try { fs.lstat(approvalPath); }
-  catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT'; }
+  catch (error) { return !otherSeat && (error as NodeJS.ErrnoException).code === 'ENOENT'; }
   const settings = readOwnedRegularJson(approvalPath, myUid, fs);
   if (settings === null) return false;
   const settingKeys = Object.keys(settings);
   if (settingKeys.some((key) => key !== 'enabledMcpjsonServers')) return false;
   const enabled = settings.enabledMcpjsonServers;
+  if (otherSeat && (!Array.isArray(enabled) || enabled.length !== 1 || enabled[0] !== 'team-inbox')) return false;
   if (enabled !== undefined && (!Array.isArray(enabled) || enabled.length > 1 || enabled.some((name) => name !== 'team-inbox'))) return false;
   return true;
 }
@@ -400,7 +414,7 @@ function readBy(rel: string, reads: readonly LobbyRead[]): readonly string[] {
  *  the file and those CLIs. Everything else passes. The gate only ever lists and stats:
  *  it opens none of these files, and never follows a name that might be a link. */
 function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReader, myUid: number, checkout?: VerifyLobbyOptions['checkout'], home: string = homedir(), options?: VerifyLobbyOptions): TreeCheck {
-  const refuseRead = (rel: string, clis: readonly string[]): TreeCheck => ({
+  const refuseRead = (rel: string, clis: readonly string[]): Extract<TreeCheck, { ok: false }> => ({
     ok: false, problem: 'startup-read',
     text: `the lobby ${lobby}: ${rel} is read at start by ${cliList(clis)}`,
     words: `the lobby: ${rel} is read at start by ${cliList(clis)}`,
@@ -472,6 +486,13 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
       }
       const clis = checkReads && !ownCheckout ? readBy(childRel, reads) : [];
       if (clis.length) {
+        const seat = childRel.split('/')[0]!;
+        if (options?.launchingSeats !== undefined
+          && !options.launchingSeats.includes(seat)
+          && isOwnGeneratedChannelPair(lobby, childRel, full, myUid, home, fs, scopedSeats, foldName, options, true)) {
+          options.onSkippedChannelPair?.({ seat, path: childRel, finding: refuseRead(childRel, clis).text });
+          continue;
+        }
         if (childRel.endsWith('/.mcp.json')
           && isOwnGeneratedChannelPair(lobby, childRel, full, myUid, home, fs, scopedSeats, foldName, options)) {
           continue;
