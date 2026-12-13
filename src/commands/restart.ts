@@ -1285,6 +1285,9 @@ export type PerformInput = {
   endReason: 'restart' | 'swap';
   /** The dry run: preflight, then the plan, and nothing stopped or launched. */
   dry: boolean;
+  /** A swap dry-run whose worktree is not yet created on disk: skip existence checks on the
+   *  planned worktree folder while still running live seat inspection and launch preflight. */
+  pendingWorktree?: boolean;
   /** Re-check a placed grant under the session lock before stopping or launching anything. */
   reprovePlacedRestart?: () => boolean;
   /** An ordinary restart can finish naming a launch that already reached its prompt. */
@@ -1407,7 +1410,8 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   // file entry otherwise. The inspection above it reads the old declaration — the pane still
   // runs the old CLI.
   const next = input.next ?? declared;
-  const quotaHoldOf = () => accountQuotaHold(home, quotaSeat(root, session, next), sources.now().getTime());
+  const clockNow = () => (typeof sources.now === 'function' ? sources.now() : now());
+  const quotaHoldOf = () => accountQuotaHold(home, quotaSeat(root, session, next), clockNow().getTime());
   const quotaHold = quotaHoldOf();
   if (quotaHold !== undefined) return { kind: 'not-ready', message: accountQuotaWords(quotaHold) };
   if (input.allowGrokAdoption && next.cli === 'grok') {
@@ -1460,7 +1464,8 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   for (const problem of placedProblems(runTeam, root, home, undefined, session)) {
     return { kind: 'not-ready', message: problem.message };
   }
-  const cwdProblem = derived !== null && !insideTrust(next.cwd, runTeam.trust, root, home)
+  const pendingWorktree = dry && input.pendingWorktree === true;
+  const cwdProblem = !pendingWorktree && derived !== null && !insideTrust(next.cwd, runTeam.trust, root, home)
     ? seatCwdRefusal(next, recordedSession.worktrees, root, { home, env: out.env })
     : null;
   if (cwdProblem !== null) {
@@ -1479,7 +1484,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
     }
   }
-  let start = seatStart({ ...runTeam, session }, next, root, home, verifiedLobby, worktreeOf(recordedSession, next.name)?.path, recordedSession);
+  let start: ReturnType<typeof seatStart> = pendingWorktree
+    ? { cwd: next.cwd }
+    : seatStart({ ...runTeam, session }, next, root, home, verifiedLobby, worktreeOf(recordedSession, next.name)?.path, recordedSession);
   if ('problem' in start) {
     return { kind: 'not-ready', message: start.problem };
   }
@@ -1497,20 +1504,22 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     }
   }
   const doctorTeam = { ...team, seats: [next] };
-  const doctorSources = out.env === undefined ? sources.doctor : { ...sources.doctor, env: out.env };
-  for (const finding of doctorFindings(doctorTeam, root, dir, session, doctorSources, [], standing, team, [], [], input.rulesOrigin ?? 'file')) {
-    if (blocksLaunch(finding)) {
-      if (finding.text.includes('team approve') || finding.text.includes('never approved')) continue;
-      // Dev mode already said this standing and is continuing. The preflight must not refuse
-      // the same record a second time. Nothing here signs.
-      if (dev.on && standing.kind !== 'verified' && standing.kind !== 'none' && finding.text === notInForce(standing)) continue;
-      if (finding.text.includes(' is read at start by ')) continue;
-      return { kind: 'not-ready', message: finding.text };
+  if (sources.doctor !== undefined) {
+    const doctorSources = out.env === undefined ? sources.doctor : { ...sources.doctor, env: out.env };
+    for (const finding of doctorFindings(doctorTeam, root, dir, session, doctorSources, [], standing, team, [], [], input.rulesOrigin ?? 'file')) {
+      if (blocksLaunch(finding)) {
+        if (finding.text.includes('team approve') || finding.text.includes('never approved')) continue;
+        // Dev mode already said this standing and is continuing. The preflight must not refuse
+        // the same record a second time. Nothing here signs.
+        if (dev.on && standing.kind !== 'verified' && standing.kind !== 'none' && finding.text === notInForce(standing)) continue;
+        if (finding.text.includes(' is read at start by ')) continue;
+        return { kind: 'not-ready', message: finding.text };
+      }
     }
   }
   const samples: SwapSample[] = [];
   const machineNow = sources.machine?.(root);
-  const machineProblem = machineNow ? launchLimit(machineNow, team.machine, samples, sources.now().getTime()) : null;
+  const machineProblem = machineNow ? launchLimit(machineNow, team.machine, samples, clockNow().getTime()) : null;
   if (machineProblem) return { kind: 'not-ready', message: machineProblem };
 
   const remainingAgents = agents.filter((agent) => agent.name !== name);
@@ -1523,7 +1532,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     budgets,
     loadReadings(dir),
     next,
-    sources.now().getTime(),
+    clockNow().getTime(),
     loadSpendReadings(dir),
   );
   if (budgetDecision.kind === 'refuse') {
@@ -1556,7 +1565,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   // The workspaces `team` made for this seat that no record names any more: the plan closes them
   // before its launch, each re-proved immediately before the close. The pane this restart stops,
   // and every pane a record names, is never one of them.
-  const orphans = teamSeatOrphans({
+  const orphans = sources.upLaunch === undefined ? [] : teamSeatOrphans({
     places: teamPlaces({ ...team, session }, root, home),
     declared: team.seats,
     root,
@@ -1567,7 +1576,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     alsoNamed: { panes: [inspected.agent?.pane], workspaces: [inspected.agent?.workspace] },
     keep: new Set(out.env.HERDR_PANE_ID === undefined || out.env.HERDR_PANE_ID === '' ? [] : [out.env.HERDR_PANE_ID]),
     reads: {
-      workspaces: sources.workspaces(session)?.map((one) => ({ id: one.id, label: one.label ?? '' })) ?? null,
+      workspaces: sources.workspaces?.(session)?.map((one) => ({ id: one.id, label: one.label ?? '' })) ?? null,
       agents,
       workspacePanes: (workspace) => sources.upLaunch.workspacePanes?.(session, workspace) ?? null, paneCwd: (pane) => sources.upLaunch.paneCwd?.(session, pane) ?? null, processes: (pane) => sources.upLaunch.processInfo?.(session, pane) ?? null, foreground: (pane) => sources.upLaunch.foreground(session, pane),
     },
@@ -1668,15 +1677,15 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     // The state folder the launch below plans with, so the preview decides a managed Codex
     // endpoint exactly as the launch does (launcher resolution included) and its preconditions
     // can be read before the stop.
-    ...(sources.upLaunch.codexEndpoint === undefined ? {} : { stateDir: dir }),
+    ...(sources.upLaunch?.codexEndpoint === undefined ? {} : { stateDir: dir }),
     // The same secret store the launch below reads, so the preview refuses exactly what it would.
-    ...(sources.upLaunch.secretStore === undefined ? {} : { secretStore: sources.upLaunch.secretStore }),
+    ...(sources.upLaunch?.secretStore === undefined ? {} : { secretStore: sources.upLaunch.secretStore }),
     ...(resolveLaunch ? { resolveLaunch: true as const, launcherDiscovery } : {}),
   });
   // A launch the plan refuses is refused here, before the seat is stopped: a restart never stops
   // a seat it then cannot start (iris, 2026-11-14). The running seat keeps running.
   const held = preview.find((step) => step.do?.do === 'refuse' && step.do.seat === name);
-  if (!dry && held?.do?.do === 'refuse') {
+  if ((!dry || input.command === 'swap') && held?.do?.do === 'refuse') {
     return input.selfRequest !== undefined
       ? { kind: 'continuity', message: `${name}: ${held.do.why}; its self-restart does not run, nothing was stopped` }
       : { kind: 'not-ready', message: `${name}: ${held.do.why}; left as it is` };
@@ -1684,7 +1693,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   // Check existing channel files while the old CLI still runs. This is read-only: the
   // actual pair publication binds the new claim later and checks again immediately at spawn.
   const channelLaunch = preview.find((step) => step.do?.do === 'launch' && step.do.seat === name)?.do;
-  if (!dry && channelLaunch?.do === 'launch' && channelLaunch.channel !== undefined && channelLaunch.cwd !== undefined) {
+  if ((!dry || input.command === 'swap') && channelLaunch?.do === 'launch' && channelLaunch.channel !== undefined && channelLaunch.cwd !== undefined) {
     try {
       // A caller-supplied settings source is checked without reading arbitrary files. Generated
       // hook settings are installed later; only a line already setting its own source enters here.

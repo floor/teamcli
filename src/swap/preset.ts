@@ -481,6 +481,27 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
     return [k, { from: declared[key] ?? null, to: next[key] ?? null }];
   }));
   if (args.flags.has('dry-run')) {
+    if (sessionUp) {
+      const agents = sources.agents(team.session);
+      if (agents === null) return fail('swap.herdr', 'the terminal host cannot be read');
+      const old = agents.find(agent => agent.name === name);
+      const screen = old === undefined ? undefined : sources.screen(team.session, old.pane, declared.cli,
+        sources.foregroundCwd?.(team.session, old.pane) ?? null);
+      const broken = screen?.kind === 'rate limit' || screen?.kind === 'provider error';
+      const dryNotes: string[] = [];
+      const dryOut: Io = { ...io, stdout: () => {}, stderr: () => {} };
+      const preflight = await performRestart({
+        out: dryOut, json: true, notes: dryNotes, dir, root, home, path, team,
+        rulesOrigin: rulesOriginOf(current.source),
+        session: team.session, name, declared, next, recorded: readState(dir).sessions[team.session]?.seats[name], agents,
+        abandon: false, broken, owner, callerText: describeCaller(judged.caller), standing: approvalStanding(root, home), ceilings: ceilingsOf(team),
+        dev: NO_DEV, devFolded: false, command: 'swap', endReason: 'swap', dry: true, pendingWorktree: folder.create !== undefined, now: () => now, sources,
+        resumeNote: 'preset swap starts a fresh conversation',
+      });
+      if (preflight.kind !== 'dry') {
+        return fail('swap.run-failed', 'message' in preflight ? preflight.message : `restart ${preflight.kind}`);
+      }
+    }
     const accountNotice = swapAccountNotice(declared, next);
     if (json) writeJson(io, 'team.swap', { format: 1, dry_run: true, project: team.project, session: team.session, seat: name, preset, ...credit,
       status: 'planned', action_summary: `swap: ${name} to ${preset}${copied}`, changes, worktree: folder.create ?? null, fresh: true,
