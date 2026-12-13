@@ -10,6 +10,7 @@ import { validateTeamFile } from '../src/file/validate.ts';
 import { executePlan, type Host } from '../src/launch/execute.ts';
 import { grokLaunchUsesDontAsk } from '../src/launch/grok-settings.ts';
 import { upPlan } from '../src/launch/plan.ts';
+import { sendSeatLaunchLine } from '../src/launch/shell-launch.ts';
 
 const made: string[] = [];
 const ambientGrokHome = process.env.GROK_HOME;
@@ -289,5 +290,61 @@ describe('Grok deny-by-default project settings', () => {
     expect(profileText).toContain('WebSearch');
     expect(profileText).toMatch(/remembered grants/i);
     expect(profileText).toMatch(/untrusted folder/i);
+  });
+
+  test('refuses non-private .claude directories (0755 and 0750) without creating settings.json or launching', async () => {
+    for (const mode of [0o755, 0o750]) {
+      const s = scene('grok --model grok-4.7 --permission-mode dontAsk --allow "Read"');
+      const claudeDir = join(s.seatCwd, '.claude');
+      mkdirSync(claudeDir, { recursive: true, mode });
+      chmodSync(claudeDir, mode);
+
+      await executePlan(s.plan(), 'acme', s.host);
+
+      expect(s.runs).toHaveLength(0);
+      expect(existsSync(join(claudeDir, 'settings.json'))).toBe(false);
+    }
+  });
+
+  test('rechecks settings right before submit during real sendSeatLaunchLine frame read (inode and byte swaps)', async () => {
+    for (const kind of ['control', 'inode', 'bytes'] as const) {
+      const s = scene('grok --model grok-4.7 --permission-mode dontAsk --allow "Read"');
+      const submitted: string[] = [];
+      let mutated = false;
+      s.host.seatLaunch = (_session, _pane, command, expected, beforeSend) => sendSeatLaunchLine({
+        expected,
+        processes: () => ({ shell: 4242, foreground: [4242], foregroundNames: ['zsh'] }),
+        born: () => 1700000000,
+        cwd: () => s.seatCwd,
+        frame: () => {
+          if (kind !== 'control' && !mutated) {
+            mutated = true;
+            const settingsPath = join(s.seatCwd, '.claude', 'settings.json');
+            const original = readFileSync(settingsPath, 'utf8');
+            if (kind === 'inode') {
+              unlinkSync(settingsPath);
+              writeFileSync(settingsPath, original, { mode: 0o600 });
+            } else {
+              writeFileSync(settingsPath, original.replace('dontAsk', 'default'), { mode: 0o600 });
+            }
+          }
+          return `${s.seatCwd}\n❯\n`;
+        },
+        beforeSend,
+        send: () => {
+          submitted.push(command);
+          return true;
+        },
+      });
+
+      await executePlan(s.plan(), 'acme', s.host);
+
+      if (kind === 'control') {
+        expect(submitted).toHaveLength(1);
+      } else {
+        expect(mutated).toBe(true);
+        expect(submitted).toEqual([]);
+      }
+    }
   });
 });

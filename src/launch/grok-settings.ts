@@ -160,7 +160,7 @@ export function writeGrokDontAskSettings(
     if (folder.fd < 0) throw new Error('the seat .claude directory is not a real owned directory');
     folderFd = folder.fd;
     const folderStat = fstatSync(folderFd);
-    if (!folderStat.isDirectory() || !ownedByCurrentUser(folderStat) || (folderStat.mode & 0o022) !== 0) {
+    if (!folderStat.isDirectory() || !ownedByCurrentUser(folderStat) || (folderStat.mode & 0o077) !== 0) {
       throw new Error('the seat .claude directory is not a private owned directory');
     }
 
@@ -170,7 +170,7 @@ export function writeGrokDontAskSettings(
       if (now.fd < 0) throw new Error('the seat .claude directory changed during settings placement');
       try {
         const st = fstatSync(now.fd);
-        if (!sameDirInode(folderStat, st) || !ownedByCurrentUser(st) || (st.mode & 0o022) !== 0) {
+        if (!sameDirInode(folderStat, st) || !ownedByCurrentUser(st) || (st.mode & 0o077) !== 0) {
           throw new Error('the seat .claude directory changed during settings placement');
         }
       } finally {
@@ -235,7 +235,7 @@ export function writeGrokDontAskSettings(
         if (f.fd < 0) return 'its deny-by-default .claude directory changed before launch';
         checkFolderFd = f.fd;
         const fStat = fstatSync(checkFolderFd);
-        if (!sameDirInode(folderStat, fStat) || !ownedByCurrentUser(fStat) || (fStat.mode & 0o022) !== 0) {
+        if (!sameDirInode(folderStat, fStat) || !ownedByCurrentUser(fStat) || (fStat.mode & 0o077) !== 0) {
           return 'its deny-by-default .claude directory changed before launch';
         }
         const current = readSettingsAt(ops, checkFolderFd);
