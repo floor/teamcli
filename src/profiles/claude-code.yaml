@@ -404,35 +404,49 @@ screen:
         - 'Enter to confirm · Esc to cancel'
   question:
     # The phrase is the dialog's last line, as a permission footer is. Prose
-    # above the box is not a question.
+    # above the box is not a question. Claude Code's /tasks background-tasks
+    # panel is an inspection view, not a question dialog: its footer names
+    # `x to stop · enter to view · esc to close` and is excluded from `↑/↓ to navigate`.
     - any:
         - 'Enter to select'
-        - '↑/↓ to navigate'
+        - match: '↑/↓ to navigate'
+          except:
+            - '^\s*↑/↓ to navigate · x to stop · enter to view · esc to close\s*$'
         - '[Ee]nter to confirm'
         - '[Ee]sc to cancel'
       on_footer: true
     - below_last_rule: 'Enter to select|↑/↓ to navigate|[Ee]nter to confirm|[Ee]sc to cancel'
       none_after:
-        anchor: 'Enter to select|↑/↓ to navigate|[Ee]nter to confirm|[Ee]sc to cancel'
+        anchor:
+          match: 'Enter to select|↑/↓ to navigate|[Ee]nter to confirm|[Ee]sc to cancel'
+          except:
+            - '^\s*↑/↓ to navigate · x to stop · enter to view · esc to close\s*$'
         patterns:
           - '\besc to interrupt\b'
           - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\(\s*\d'
           - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\([^)\n]*\brunning\s+\w+\s+hooks?\b'
+          - '^\s*↑/↓ to navigate · x to stop · enter to view · esc to close\s*$'
     # The footer has a status line under it and the rule is out of the window.
     # A phrase quoted above an empty prompt or an active turn is a transcript.
     - any:
         - 'Enter to select'
-        - '↑/↓ to navigate'
+        - match: '↑/↓ to navigate'
+          except:
+            - '^\s*↑/↓ to navigate · x to stop · enter to view · esc to close\s*$'
         - '[Ee]nter to confirm'
         - '[Ee]sc to cancel'
       without_rule: true
       none_after:
-        anchor: 'Enter to select|↑/↓ to navigate|[Ee]nter to confirm|[Ee]sc to cancel'
+        anchor:
+          match: 'Enter to select|↑/↓ to navigate|[Ee]nter to confirm|[Ee]sc to cancel'
+          except:
+            - '^\s*↑/↓ to navigate · x to stop · enter to view · esc to close\s*$'
         patterns:
           - '^\s*[❯›>]\s*$'
           - '\besc to interrupt\b'
           - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\(\s*\d'
           - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\([^)\n]*\brunning\s+\w+\s+hooks?\b'
+          - '^\s*↑/↓ to navigate · x to stop · enter to view · esc to close\s*$'
   # Claude Code with no sign-in draws its ordinary prompt, so a seat in this state looks idle.
   # The one row that says otherwise is this right-aligned notice directly above the box
   # (`claude-code/2.1.331/not-logged-in.txt`, a real launch with no credential). The banner's

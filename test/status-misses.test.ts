@@ -6,6 +6,7 @@ import { emptySession } from '../src/state.ts';
 import { compare } from '../src/status/compare.ts';
 import { conditionOfRow, readSeatState } from '../src/status/state-reading.ts';
 import { readScreen } from '../src/watch/screen.ts';
+import { classifyPromptKind, reconcileStatusWithScreen } from '../src/watch/status-events.ts';
 
 const FIXTURES = join(import.meta.dir, 'fixtures');
 const FIXTURE = join(FIXTURES, 'claude-code', '2.1.346', 'stop-hook.txt');
@@ -189,5 +190,102 @@ describe('status when screen cannot be read while herdr reports working', () => 
     expect(row?.model).toBe(`${seat.display} (declared)`);
     expect(row?.model).not.toContain('unread');
     expect(report.notes.join('\n')).not.toContain('screen reading is unread');
+  });
+});
+
+describe('Claude Code /tasks background-tasks panel is a view, not a question dialog', () => {
+  const TASKS_PANEL_CAPTURE = [
+    '⏺ Review checks pass in both browsers.',
+    '',
+    '✻ Baked for 15s · done 1:13 PM',
+    '',
+    '✻ Waiting for 1 background agent to finish',
+    '',
+    '────────────────────────────────────────────────────────────────────────────────',
+    '  Background',
+    '  6 background tasks',
+    '',
+    '    Shells',
+    '  ❯ ⏺ cd /tmp/acme/seat-tmp/sample-run…                    running',
+    '',
+    '    Background agents',
+    '    ⏺ Review PR #101 hotfix                                running · Opus 5.5',
+    '',
+    '    Scheduled',
+    '    ◯ Twice-daily issue check                              7 8,20 * * *',
+    '    ◯ Daily 18:00Z coverage line                           every day at 7:02 PM',
+    '    ◯ Hourly seat check                                    every hour at :43',
+    '    ◯ Library-drift check                                  13 8,20 * * *',
+    '',
+    '      System tasks                                         1 hidden',
+    '',
+    '      Earlier in this session (21)',
+    '',
+    '  ↑/↓ to navigate · x to stop · enter to view · esc to close',
+  ].join('\n');
+
+  const TASKS_PANEL_SHORT = [
+    '────────────────────────────────────────────────────────────────────────────────',
+    '  Background',
+    '  2 background tasks',
+    '',
+    '    Shells',
+    '  ❯ ⏺ sleep 60                                             running',
+    '',
+    '  ↑/↓ to navigate · x to stop · enter to view · esc to close',
+  ].join('\n');
+
+  test.each([
+    ['full capture (rule scrolled out of 20-line window)', TASKS_PANEL_CAPTURE],
+    ['short panel (rule inside 20-line window)', TASKS_PANEL_SHORT],
+  ])('%s is not classified as question or blocked', (_label, screenText) => {
+    const screen = readScreen('claude-code', screenText);
+    expect(screen.kind).not.toBe('question');
+    expect(screen.kind).not.toBe('idle');
+    expect(classifyPromptKind('claude-code', screenText)).toBe('unknown');
+
+    expect(reconcileStatusWithScreen('claude-code', 'working', screenText)).toBe('working');
+    const working = readSeatState({
+      cli: 'claude-code',
+      name: 'lead',
+      status: 'working',
+      screenText,
+      unsentSince: undefined,
+      now: new Date('2026-12-13T12:15:00Z'),
+    });
+    expect(working.state).toBe('working');
+
+    expect(reconcileStatusWithScreen('claude-code', 'idle', screenText)).toBe('idle');
+    const idle = readSeatState({
+      cli: 'claude-code',
+      name: 'lead',
+      status: 'idle',
+      screenText,
+      unsentSince: undefined,
+      now: new Date('2026-12-13T12:15:00Z'),
+    });
+    expect(idle.state.startsWith('blocked')).toBe(false);
+  });
+
+  test('a real question dialog with ↑/↓ to navigate still reads as question and blocked', () => {
+    const question = [
+      '────────────────────────────────────────────────────────────────────────────────',
+      '☐ Strategy',
+      'Which approach should we take?',
+      '  ❯ 1. Option A',
+      '    2. Option B',
+      '  ↑/↓ to navigate · Enter to select · Esc to cancel',
+    ].join('\n');
+    expect(readScreen('claude-code', question).kind).toBe('question');
+    expect(classifyPromptKind('claude-code', question)).toBe('question');
+    const reading = readSeatState({
+      cli: 'claude-code',
+      name: 'lead',
+      status: 'working',
+      screenText: question,
+      unsentSince: undefined,
+      now: new Date('2026-12-13T12:15:00Z'),
+    });
+    expect(reading.state).toBe('blocked: dialog (question)');
   });
 });
