@@ -92,6 +92,7 @@ import { recordSidebarReloads } from '../registry/sidebar-reloads.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { endpointCleanupHost } from '../launch/endpoint-cleanup.ts';
 import { reportedLiveAgent } from '../launch/agent.ts';
+import { leadBriefsDirForLaunch } from '../file/briefs.ts';
 import { dropClaudeRoutes, installCliHooks, plannedCliHooks, resetCliHookState, restorePresenceBinding } from '../launch/cli-hook.ts';
 import { executePlan, launchKind, restoreSummaryOf, type Report, type RestoreSweepSummary } from '../launch/execute.ts';
 import { launcherCoverRefusal } from '../launch/launcher-cover.ts';
@@ -4296,18 +4297,29 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   const inboundOf = (name: string) => team.seats.find((item) => item.name === name)?.inbound;
   // The seats handed the store's subscription token get the direct route in their file.
   const tokenSeats = sources.home === undefined ? new Set<string>() : claudeTokenSeats({ home: sources.home, root, team, ...(sources.launch?.secretStore === undefined ? {} : { store: sources.launch.secretStore }) });
-  const hookSeats = (fresh: readonly string[] = []) => seats.map(({ name, cli, launch, human, launcher, vendor, account, model }) => ({
-    name, cli, launch,
-    ...(launcher === undefined ? {} : { launcher }),
-    ...(vendor === undefined ? {} : { vendor }),
-    ...(account === undefined ? {} : { account }),
-    ...(model === undefined ? {} : { model }),
-    ...(tokenSeats.has(name) ? { claudeRoute: true as const } : {}),
-    desktopControl: seatDesktopControl({ team, seat: name, home: sources.home ?? null, root }),
-    ...(inboundOf(name) === undefined ? {} : { inbound: inboundOf(name) }),
-    ...(human ? { human: true as const } : {}),
-    ...(fresh.includes(name) ? { fresh: true as const } : {}),
-  }));
+  const briefsDirOf = (name: string): string | undefined => {
+    const res = leadBriefsDirForLaunch(team, sources.home, root, name);
+    return res.kind === 'ok' ? res.path : undefined;
+  };
+  const hookSeats = (fresh: readonly string[] = []) => seats.map(({ name, cli, launch, human, launcher, vendor, account, model, role, access, permissionMode }) => {
+    const briefsDir = briefsDirOf(name);
+    return {
+      name, cli, launch,
+      ...(launcher === undefined ? {} : { launcher }),
+      ...(vendor === undefined ? {} : { vendor }),
+      ...(account === undefined ? {} : { account }),
+      ...(model === undefined ? {} : { model }),
+      ...(role === undefined ? {} : { role }),
+      ...(access === undefined ? {} : { access }),
+      ...(permissionMode === undefined ? {} : { permissionMode }),
+      ...(briefsDir === undefined ? {} : { briefsDir }),
+      ...(tokenSeats.has(name) ? { claudeRoute: true as const } : {}),
+      desktopControl: seatDesktopControl({ team, seat: name, home: sources.home ?? null, root }),
+      ...(inboundOf(name) === undefined ? {} : { inbound: inboundOf(name) }),
+      ...(human ? { human: true as const } : {}),
+      ...(fresh.includes(name) ? { fresh: true as const } : {}),
+    };
+  });
   // An automatic restore pass never stops or relaunches a seat of a paused team, or a seat paused
   // on its own: a pause means take nothing new, and a relaunch is new work. Seen 2026-11-28: the
   // daemon's restore pass after a restart ended two idle Codex seats of the paused floor team for

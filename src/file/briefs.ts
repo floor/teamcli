@@ -4,6 +4,7 @@
 import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { entityFolders } from '../entities.ts';
+import type { TeamFile } from './types.ts';
 
 export type BriefsResolution =
   | { kind: 'none' }
@@ -156,4 +157,28 @@ export function resolveBriefsDir(input: {
     };
   }
   return { kind: 'ok', path: resolved.path };
+}
+
+/** Resolves the team's declared `briefs` folder at launch time for the team's lead seat only.
+ *  Non-lead seats and teams without a declared `briefs` folder always get `{ kind: 'none' }`. */
+export function leadBriefsDirForLaunch(
+  team: Pick<TeamFile, 'orchestrator' | 'entity' | 'briefs' | 'seats'> | undefined | null,
+  home: string | undefined,
+  root: string,
+  seatName: string,
+): BriefsResolution {
+  if (!team || !home || seatName !== team.orchestrator || team.briefs === undefined) {
+    return { kind: 'none' };
+  }
+  const seatCwds = team.seats
+    .map((seat) => seat.cwd)
+    .filter((cwd): cwd is string => typeof cwd === 'string' && cwd !== '' && cwd !== '.');
+  return resolveBriefsDir({
+    raw: team.briefs,
+    home,
+    entity: team.entity,
+    root,
+    seatCwds,
+    mode: 'launch',
+  });
 }

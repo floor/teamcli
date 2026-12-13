@@ -51,8 +51,13 @@ export type ConfinementRoots = {
   writableRoots: string[];
 };
 
-/** Resolves the seat's worktree and its git common directory (for linked-worktree git commits). */
-export function resolveConfinementRoots(cwd: string, gitCommonDirOverride?: string | null): ConfinementRoots {
+/** Resolves the seat's worktree, its git common directory (for linked-worktree git commits),
+ *  and any validated extra writable roots (such as a lead's declared briefs folder). */
+export function resolveConfinementRoots(
+  cwd: string,
+  gitCommonDirOverride?: string | null,
+  extraWritableRoots?: readonly string[],
+): ConfinementRoots {
   const worktree = resolve(cwd);
   let gitCommonDir: string | null = null;
   if (gitCommonDirOverride !== undefined) {
@@ -71,9 +76,13 @@ export function resolveConfinementRoots(cwd: string, gitCommonDirOverride?: stri
       gitCommonDir = null;
     }
   }
-  const writableRoots = gitCommonDir !== null && gitCommonDir !== worktree
-    ? [worktree, gitCommonDir]
-    : [worktree];
+  const writableRoots: string[] = [worktree];
+  const pushUnique = (dir: string): void => {
+    const abs = resolve(dir);
+    if (!writableRoots.includes(abs)) writableRoots.push(abs);
+  };
+  if (gitCommonDir !== null && gitCommonDir !== worktree) pushUnique(gitCommonDir);
+  for (const extra of extraWritableRoots ?? []) pushUnique(extra);
   return { worktree, gitCommonDir, writableRoots };
 }
 
@@ -132,9 +141,11 @@ export function buildClaudeConfinementSettings(roots: ConfinementRoots): Record<
     'Write(~/.grok/**)',
     'Write(~/.config/vibe/**)',
   ];
+  const additionalDirectories = roots.writableRoots.filter((dir) => dir !== roots.worktree);
   return {
     permissions: {
       defaultMode: 'dontAsk',
+      ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
       allow,
       deny,
     },
@@ -202,11 +213,13 @@ export function applyConfinementToLaunch(input: {
   seat: string;
   writeFiles?: boolean;
   gitCommonDir?: string | null;
+  extraWritableRoots?: readonly string[];
 }): ConfinementResult {
-  const roots = resolveConfinementRoots(input.cwd, input.gitCommonDir);
-  const addCommon = roots.gitCommonDir !== null && roots.gitCommonDir !== roots.worktree
-    ? ` --add-dir ${shellQuote(roots.gitCommonDir)}`
-    : '';
+  const roots = resolveConfinementRoots(input.cwd, input.gitCommonDir, input.extraWritableRoots);
+  const addDirs = roots.writableRoots
+    .filter((dir) => dir !== roots.worktree)
+    .map((dir) => ` --add-dir ${shellQuote(dir)}`)
+    .join('');
 
   if (input.cli === 'codex') {
     const base = stripCodexConfinementConflicts(input.command);
@@ -214,7 +227,7 @@ export function applyConfinementToLaunch(input: {
     const flags = [
       '-s workspace-write',
       '-a never',
-      ...(addCommon === '' ? [] : [addCommon.trim()]),
+      ...(addDirs === '' ? [] : [addDirs.trim()]),
       `-c ${shellQuote(`sandbox_workspace_write.writable_roots=${rootsJson}`)}`,
       `-c ${shellQuote('sandbox_workspace_write.network_access=true')}`,
       `-c ${shellQuote('sandbox_workspace_write.exclude_tmpdir_env_var=true')}`,
@@ -236,7 +249,7 @@ export function applyConfinementToLaunch(input: {
     }
     const settingsFlag = setsSettings(base) ? '' : ` --settings ${shellQuote(settingsPath)}`;
     return {
-      command: `${base} --permission-mode dontAsk${addCommon}${settingsFlag}`.trim(),
+      command: `${base} --permission-mode dontAsk${addDirs}${settingsFlag}`.trim(),
       applied: true,
       writableRoots: roots.writableRoots,
       settingsPath,
@@ -253,7 +266,7 @@ export function applyConfinementToLaunch(input: {
     const hasSandbox = /(?:^|\s)--sandbox(?:\s|=|$)/.test(base);
     const sandboxFlag = hasSandbox ? '' : ` --sandbox ${shellQuote(sandboxProfile)}`;
     return {
-      command: `${base} --permission-mode dontAsk${addCommon}${sandboxFlag}`.trim(),
+      command: `${base} --permission-mode dontAsk${addDirs}${sandboxFlag}`.trim(),
       applied: true,
       writableRoots: roots.writableRoots,
       sandboxProfile,
@@ -269,7 +282,7 @@ export function applyConfinementToLaunch(input: {
     const hasSandbox = /(?:^|\s)--sandbox(?:\s|=|$)/.test(base);
     const sandboxFlag = hasSandbox ? '' : ' --sandbox';
     return {
-      command: `${base}${sandboxFlag} --mode accept-edits${addCommon}`.trim(),
+      command: `${base}${sandboxFlag} --mode accept-edits${addDirs}`.trim(),
       applied: true,
       writableRoots: roots.writableRoots,
     };
@@ -282,7 +295,7 @@ export function applyConfinementToLaunch(input: {
     }
     base = stripFlagWithArg(base, '--sandbox');
     return {
-      command: `${base} --sandbox enabled${addCommon}`.trim(),
+      command: `${base} --sandbox enabled${addDirs}`.trim(),
       applied: true,
       writableRoots: roots.writableRoots,
     };
@@ -301,7 +314,7 @@ export function applyConfinementToLaunch(input: {
     }
     const envPrefix = /\bVIBE_OUTSIDE_WORKDIR=/.test(base) ? '' : 'VIBE_OUTSIDE_WORKDIR=deny ';
     return {
-      command: `${envPrefix}${base}${addCommon}`.trim(),
+      command: `${envPrefix}${base}${addDirs}`.trim(),
       applied: true,
       writableRoots: roots.writableRoots,
     };
