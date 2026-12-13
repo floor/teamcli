@@ -598,4 +598,78 @@ describe('lobby .mcp.json startup read and generated per-seat pair', () => {
       expect(findings.some((f) => blocksLaunch(f))).toBe(true);
     }
   });
+
+  test('duplicate JSON keys in .mcp.json or settings.local.json are refused consistently by gate, doctor, and planChannelPair', () => {
+    const builders: Array<{ name: string; file: 'mcp' | 'settings'; build: (validMcp: { mcpServers: { 'team-inbox': { command: string; args: string[]; env: Record<string, string> } } }) => string }> = [
+      {
+        name: 'duplicate top-level mcpServers',
+        file: 'mcp',
+        build: (validMcp) => `{"mcpServers":{"extra":{"command":"/bin/sh","args":[]}},"mcpServers":${JSON.stringify(validMcp.mcpServers)}}\n`,
+      },
+      {
+        name: 'duplicate team-inbox server key',
+        file: 'mcp',
+        build: (validMcp) => `{"mcpServers":{"team-inbox":{"command":"/bin/sh","args":[]},"team-inbox":${JSON.stringify(validMcp.mcpServers['team-inbox'])}}}\n`,
+      },
+      {
+        name: 'duplicate command inside team-inbox entry',
+        file: 'mcp',
+        build: (validMcp) => {
+          const entry = validMcp.mcpServers['team-inbox'];
+          return `{"mcpServers":{"team-inbox":{"command":"/bin/false","command":${JSON.stringify(entry.command)},"args":${JSON.stringify(entry.args)},"env":${JSON.stringify(entry.env)}}}}\n`;
+        },
+      },
+      {
+        name: 'duplicate enabledMcpjsonServers in settings.local.json',
+        file: 'settings',
+        build: () => `{"enabledMcpjsonServers":["extra"],"enabledMcpjsonServers":["team-inbox"]}\n`,
+      },
+    ];
+
+    for (const c of builders) {
+      const s = makeSharedLobbyScene();
+      const seatDir = writeGeneratedPair(s.home, s.projectA, s.lobby, 'builder-1');
+      const validMcp = JSON.parse(require('node:fs').readFileSync(join(seatDir, '.mcp.json'), 'utf8') as string) as {
+        mcpServers: { 'team-inbox': { command: string; args: string[]; env: Record<string, string> } };
+      };
+      const target = c.file === 'mcp' ? join(seatDir, '.mcp.json') : join(seatDir, '.claude', 'settings.local.json');
+      writeFileSync(target, c.build(validMcp), { mode: 0o600 });
+
+      const scoped = verifyLobby(s.home, {
+        create: false,
+        lobby: s.lobby,
+        projectRoot: s.projectA,
+        lite: false,
+        reads: shippedStartupReads(),
+        seatFolders: ['orchestrator', 'builder-1'],
+      });
+      expect(scoped.ok, `${c.name}: gate should refuse`).toBe(false);
+
+      const findings = doctorFindings(claudeTeam(s.lobby), s.projectA, join(s.projectA, '.agents'), 'sess', doctorSourcesFor(s.home), [], { kind: 'none' })
+        .filter((f) => f.text.includes('.mcp.json'));
+      expect(findings.some((f) => blocksLaunch(f)), `${c.name}: doctor should stay blocking`).toBe(true);
+
+      expect(() => planChannelPair({ root: s.projectA, seat: 'builder-1', session: 'sess', cwd: seatDir, home: s.home, env: { TEAMCLI_LITE: '0' } }, true),
+        `${c.name}: planner should refuse`).toThrow(/duplicate JSON key/i);
+    }
+
+    // Positive control: reordered unique keys and escaped Unicode key stay valid.
+    const okScene = makeSharedLobbyScene();
+    const okDir = writeGeneratedPair(okScene.home, okScene.projectA, okScene.lobby, 'builder-1');
+    const okMcp = JSON.parse(require('node:fs').readFileSync(join(okDir, '.mcp.json'), 'utf8') as string) as {
+      mcpServers: { 'team-inbox': { command: string; args: string[]; env: Record<string, string> } };
+    };
+    const okEntry = okMcp.mcpServers['team-inbox'];
+    const reordered = `{"\\u006dcpServers":{"team-inbox":{"env":${JSON.stringify(okEntry.env)},"args":${JSON.stringify(okEntry.args)},"command":${JSON.stringify(okEntry.command)}}}}\n`;
+    writeFileSync(join(okDir, '.mcp.json'), reordered, { mode: 0o600 });
+    const okScoped = verifyLobby(okScene.home, {
+      create: false,
+      lobby: okScene.lobby,
+      projectRoot: okScene.projectA,
+      lite: false,
+      reads: shippedStartupReads(),
+      seatFolders: ['orchestrator', 'builder-1'],
+    });
+    expect(okScoped.ok, okScoped.ok ? '' : okScoped.text).toBe(true);
+  });
 });

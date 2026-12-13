@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isBriefEpoch } from '../launch/brief-id.ts';
 import { seatRunner } from '../launch/seat-program.ts';
 import { isLite } from '../lite.ts';
+import { assertNoDuplicateJsonKeys } from '../mcp/json-text.ts';
 import { shippedStartupReads } from '../profiles/profile.ts';
 
 /** The machine-global lobby path for a given user home: `<home>/.config/team/lobby`. This is the
@@ -255,7 +256,9 @@ function readOwnedRegularJson(path: string, myUid: number, fs: FsReader): Record
     try {
       const fst = fstatSync(fd);
       if (!fst.isFile() || fst.uid !== myUid || fst.nlink !== 1 || fst.size > 64 * 1024) return null;
-      const parsed: unknown = JSON.parse(readFileSync(fd, 'utf8'));
+      const raw = readFileSync(fd, 'utf8');
+      assertNoDuplicateJsonKeys(raw);
+      const parsed: unknown = JSON.parse(raw);
       return isPlainObject(parsed) ? parsed : null;
     } finally {
       closeSync(fd);
@@ -324,7 +327,10 @@ function isOwnGeneratedChannelPair(
   if (!envAllowed) return false;
 
   let scope: unknown;
-  try { scope = JSON.parse(env.TEAMCLI_CHANNEL_SCOPE); } catch { return false; }
+  try {
+    assertNoDuplicateJsonKeys(env.TEAMCLI_CHANNEL_SCOPE);
+    scope = JSON.parse(env.TEAMCLI_CHANNEL_SCOPE);
+  } catch { return false; }
   if (!isPlainObject(scope) || scope.v !== 1 || scope.seat !== seat || scope.session !== args[6]
     || typeof scope.team !== 'string' || scope.team === '') {
     return false;
