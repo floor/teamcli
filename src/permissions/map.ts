@@ -117,6 +117,14 @@ function buildGates(): Record<string, Gate> {
       kind: 'any-caller',
       why: 'listing approval rules reads the owner\'s folder and changes nothing; revoking one is the owner\'s, or an owner-seat answer for that revoke',
     },
+    envelope: {
+      kind: 'admission',
+      why: 'any caller may inspect entity envelopes with --dry-run or record an owner approval card with --request; --approval requires the signed, single-use owner answer and unchanged targets. The command\'s owner-action gate decides, and this map admits no one to it',
+    },
+    'envelope:sign': {
+      kind: 'admission',
+      why: 'any caller may inspect entity envelopes with --dry-run or record an owner approval card with --request; --approval requires the signed, single-use owner answer and unchanged targets. The command\'s owner-action gate decides, and this map admits no one to it',
+    },
     archive: {
       kind: 'owner-or-leads',
       why: '`stop` first, as `down`, then a move of the team\'s own state; `--out` stays the owner\'s',
