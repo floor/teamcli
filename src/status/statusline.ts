@@ -6,7 +6,9 @@
 // row alone — the same line the composer reads, so the two cannot disagree — and a screen that
 // shows no such row names no model.
 import { stripSgr } from '../ansi.ts';
+import { decodedWordsOf } from '../launch/cli-scope.ts';
 import { launchProgram } from '../launch/line.ts';
+import { shellWords } from '../launch/shell-words.ts';
 import { profileFor, statusModelRules, statusOnLine } from '../profiles/profile.ts';
 import { screenData, statusRow } from '../watch/screen.ts';
 
@@ -110,7 +112,20 @@ function launcherNamesModel(program: string, model: string): boolean {
 function launchProof(seat: { cli: string; model: string; launch?: string; modelFrom?: 'launcher' }): 'cli' | 'wrapper' | 'unknown' {
   if (seat.modelFrom === 'launcher') return 'wrapper';
   if (seat.launch === undefined || seat.launch.trim() === '') return 'unknown';
-  const program = launchProgram(seat.launch);
+  let program = launchProgram(seat.launch);
+  if (program === 'as-account.sh') {
+    // The known account wrapper forwards its argv. Follow only its literal zsh/script
+    // prefix, not an arbitrary script's arguments or a command the shell computes.
+    // Keep launchProgram's general meaning (the outer program) unchanged for other callers.
+    const words = shellWords(seat.launch);
+    if (decodedWordsOf(seat.launch) === null || words === null
+      || words[0]?.text.split('/').pop() !== 'zsh'
+      || words[1]?.text.split('/').pop() !== 'as-account.sh'
+      || words[2] === undefined
+      || words[2].text.startsWith('-')
+      || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[2].text)) return 'unknown';
+    program = launchProgram(seat.launch.slice(words[2].start));
+  }
   if (program === null) return 'unknown';
   const binary = profileFor(seat.cli)?.binary;
   if (binary !== undefined && program === binary) return 'cli';
