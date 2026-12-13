@@ -263,6 +263,9 @@ export const USAGE = `Usage: team add <name> [--like <seat>] [--model <model>] [
        team add --temporary --like <seat> --until <result:path|merged:branch> --client <grant-file> --key <client-key> --team <team> [--dry-run] [--json]
        team add <name> [--like <seat>] --request [--reason <text>] [--json]
        team add <name> [--like <seat>] --approval <request-id> [--dry-run] [--json]
+       team add <name> --machine <node> --team <team> [--like <seat>] [--preset <preset>] [--recipe <recipe>] [--vendor <vendor>] [--model <model>] [--version <version>] [--role <role>] [--access <access>] [--effort <effort>] [--worktree <task>] [--temporary] [--until <condition>] [--dry-run] [--json]
+
+--machine <node>: add a seat to --team on another machine listed in the entity's alarm-sources; <name>@<team> is an alternative address.
 
 The owner-seat form needs no owner terminal: --request records this add (repository, team, HEAD, arguments; fifteen minutes; --reason <text> is the short reason the card shows) and sends it to the owner seat, where the owner answers on the owner page with a passkey or Touch ID; --approval <request-id> then runs the same add, once, as signed. A signed always rule for team-add covering this folder admits the run with no request.
 

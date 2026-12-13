@@ -245,6 +245,9 @@ export const USAGE = `Usage: team init [--restore] [--from-archive <folder>] [--
        team init --revoke-approval <rule-id> [--json]
        team init --approval-mode <none|always-rule|per-action> --scope <folder> [--signer <name>] [--assertion <file>] [--json]
        team init --approval-modes [--json]
+       team init --machine <node> --root <absolute-path> [--project <project>] [--json]
+
+--machine <node>: create a team at --root on another machine listed in the entity's alarm-sources.
 
 On a machine whose owner seat is pinned from another machine, --request records an owner-action
 request (oa_…) that travels as files: team approvals export here, team approvals sign on the

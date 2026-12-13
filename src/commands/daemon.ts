@@ -92,6 +92,8 @@ export const USAGE = `Usage: team daemon status [--json]
        team daemon fault-watch --root <folder> --route <routeId> [--dry-run] [--json]
        team daemon restore [--team <name>] [--dry-run] [--json]
 
+--machine <node>: refresh the daemon service on another machine listed in the entity's alarm-sources.
+
 One machine-wide daemon serves every team and clone on this machine. It answers its own
 protocol on the one machine socket, and for now it also hosts each checkout's existing send
 and bus endpoints in the same process, so no second or third daemon process runs. Repeat

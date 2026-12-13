@@ -79,6 +79,8 @@ export const USAGE = `Usage: team swap <seat> <preset> [--model <model>] [--vers
        team swap now <seat> [--file <path>] [--json]
        team swap cancel <seat> [--file <path>] [--json]
 
+--machine <node>: change the addressed seat's launcher or recipe on another machine listed in the entity's alarm-sources.
+
 <seat> <preset> installs that recipe and starts the seat fresh; --dry-run plans it and writes nothing.
 A <preset> may be a launcher TeamCLI ships: grok-build (Grok 4.7), codex (GPT Sol 6.1), antigravity
 (Gemini Neon 4, high), vibe (Mistral Large 4) or claude-code (the seat's own Claude model, or the one

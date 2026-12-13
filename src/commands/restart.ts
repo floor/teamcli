@@ -178,6 +178,8 @@ export const USAGE = `Usage: team restart <seat> [--abandon] [--fresh] [--resume
        team restart <seat> --client <grant-file> --key <client-key> [--team <team>] [--dry-run] [--json]
        team restart <own-seat> --self
 
+--machine <node>: restart the addressed seat on another machine listed in the entity's alarm-sources.
+
 --self is the seat's restart of itself, run from its own recorded pane: it queues the restart and returns at once, and the daemon restarts the seat with its recorded conversation once its turn has ended and its input line is empty. It takes no other option.
 
 A <seat> written as <seat>@<team> names another team's seat by its registry id, project or session: only that team's owner or leads, or the entity's main orchestrator, may restart it that way, and it takes no --file, --session or --client.
