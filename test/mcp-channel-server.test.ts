@@ -384,12 +384,17 @@ describe('the push', () => {
     }
   });
 
-  test('a serving seat holds git\'s root answer: later pushes start no git', async () => {
+  test.each(['cached', 'fresh'] as const)('a serving seat bounds git root reads for later pushes (%s)', async (discovery) => {
     const at = place();
+    const feed = queue();
+    let running: Promise<number> | undefined;
+    // A caller's Git overrides must not choose which performance contract this fixture tests.
+    const savedGit = Object.entries(process.env).filter(([name]) => name.startsWith('GIT_'));
     try {
+      for (const [name] of savedGit) delete process.env[name];
+      if (discovery === 'fresh') process.env.GIT_CONFIG_COUNT = '0';
       const io = testIo(at.root, seatCaller());
-      const feed = queue();
-      const running = runMcpServe({ seat: 'lead', session: SESSION }, io, feed, { home: at.home });
+      running = runMcpServe({ seat: 'lead', session: SESSION }, io, feed, { home: at.home });
       await until(() => existsSync(listenerPath(at.dropDir)));
       signed(at, PUSHED_ID, 'from a worker — admitted by: the owner\n\nfirst');
       await until(() => notice(feed.replies).length >= 1);
@@ -398,11 +403,22 @@ describe('the push', () => {
       signed(at, IDLE_ID, 'from a worker — admitted by: the owner\n\nthird');
       await until(() => notice(feed.replies).length >= 3);
       expect(notice(feed.replies)).toHaveLength(3);
-      expect(gitRootReadCount()).toBe(reads);
+      // 0a9fee9396 and 474f8aca56 require fresh declaration reads for sender admission and
+      // the locked commit: two per push, for the two later pushes above. 2abaf12a8 forbids
+      // holding "not a repository" under Git overrides, even the harmless GIT_CONFIG_COUNT=0.
+      // Ordinary discovery still holds the answer: it must start no further Git processes.
+      expect(gitRootReadCount()).toBe(reads + (discovery === 'fresh' ? 4 : 0));
       feed.end();
       expect(await running).toBe(0);
     } finally {
-      at.cleanup();
+      feed.end();
+      try { await running; } finally {
+        for (const name of Object.keys(process.env)) if (name.startsWith('GIT_')) delete process.env[name];
+        for (const [name, value] of savedGit) {
+          if (value !== undefined) process.env[name] = value;
+        }
+        at.cleanup();
+      }
     }
   });
 
