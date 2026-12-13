@@ -45,6 +45,11 @@ function googleClass(model: string, version: string): number | undefined {
   return undefined;
 }
 
+/** Returns the verified model cost class from existing catalogue tier data, or undefined when unverified. */
+export function verifiedModelClass(vendor: string, model: string, version: string): number | undefined {
+  return vendor === 'google' ? googleClass(model, version) : undefined;
+}
+
 export type ModelChange = { line: string; oldId: string; id: string; model: string; version: string; effort?: string };
 
 export function planSeatModel(seat: Seat, edit: ModelEdit, read: ModelCatalogue, owner: boolean): ModelChange | string {
@@ -78,8 +83,8 @@ export function planSeatModel(seat: Seat, edit: ModelEdit, read: ModelCatalogue,
   if (matches.length === 0) return `${seat.vendor} does not list ${edit.model} at version ${edit.version} for ${seat.cli}`;
   if (chosen === undefined) return 'the catalogue lists more than one matching ID; give the exact model ID';
   if (!owner && site.id !== chosen.id) {
-    const from = seat.vendor === 'google' ? googleClass(before.model, before.version) : undefined;
-    const to = seat.vendor === 'google' ? googleClass(chosen.model, chosen.version) : undefined;
+    const from = verifiedModelClass(seat.vendor, before.model, before.version);
+    const to = verifiedModelClass(seat.vendor, chosen.model, chosen.version);
     if (from === undefined || to === undefined) return 'an unverified model cost class needs the owner';
     if (to > from) return 'a higher model cost class needs the owner';
   }
