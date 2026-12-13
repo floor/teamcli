@@ -689,8 +689,13 @@ describe('the lead adds a declared seat within owner policy', () => {
     const made = world({ screen: IDLE.replaceAll('Opus', 'Sonnet') });
     const inputs = sources(made, { ownerSeatStore: store });
     const request = testIo(project, lead);
-    expect(await runAdd([...args, '--request', '--json'], request, inputs), request.out + request.err).toBe(0);
-    const reply = JSON.parse(request.out) as { request_id: string; run: string };
+    // Keep this request pending: an available native owner card can now sign it immediately.
+    // The explicit answer below still uses the available signing store.
+    expect(await runAdd([...args, '--request', '--json'], request, {
+      ...inputs, ownerSeatStore: { ...store, available: () => false },
+    }), request.out + request.err).toBe(0);
+    const reply = JSON.parse(request.out) as { request_id: string; run: string; notified: { approved: boolean } };
+    expect(reply.notified.approved).toBe(false);
     expect(reply.run).toContain("--model 'Claude Sonnet 5.5'");
     const before = readFileSync(teamPath(), 'utf8');
     const approval = ['--approval', reply.request_id];

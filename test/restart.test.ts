@@ -1932,11 +1932,13 @@ describe('team restart <seat>', () => {
 
   test('refuses a busy seat without --abandon, and refuses when preflight fails before stopping the seat', async () => {
     const fixture = makeFixture();
-    const busyRun = makeHarness(fixture, { workerScreen: 'permission', workerStatus: 'blocked' });
+    const busyRun = makeHarness(fixture, { workerScreen: 'working', workerStatus: 'working' });
     const ioBusy = testIo(fixture.root, { kind: 'owner' });
     expect(await runRestart(['worker'], ioBusy, busyRun.sources)).toBe(1);
-    expect(ioBusy.err).toBe('team restart: worker is blocked at a prompt, which team never answers; left as it is\n');
+    expect(ioBusy.err).toBe('team restart: worker is working; left as it is\n');
     expect(busyRun.did.closed).toEqual([]);
+    expect(busyRun.did.signals).toEqual([]);
+    expect(busyRun.did.created).toBe(0);
 
     // Preflight doctor failure leaves the running seat untouched
     const docRun = makeHarness(fixture, { doctorVersion: null });
@@ -2030,7 +2032,18 @@ describe('team restart <seat>', () => {
       expect(noBox.did.closed).toEqual([]);
     });
 
-    for (const kind of ['permission', 'login', 'trust'] as const) {
+    test('a permission dialog is cancelled by SIGTERM and restarted without answering it', async () => {
+      const runFixture = makeFixture();
+      const run = makeHarness(runFixture, { workerText: PERMISSION, workerStatus: 'blocked' });
+      const io = testIo(runFixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, run.sources), io.out + io.err).toBe(0);
+      expect(run.did.signals).toEqual(['11:SIGTERM']);
+      expect(run.did.typed).toEqual([]);
+      expect(run.did.closed).toEqual(['ws-old']);
+      expect(run.did.created).toBe(1);
+    });
+
+    for (const kind of ['login', 'trust'] as const) {
       test(`a ${kind} dialog is refused`, async () => {
         const runFixture = makeFixture();
         const run = makeHarness(runFixture, { workerStatus: 'idle' });
