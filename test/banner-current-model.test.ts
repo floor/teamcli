@@ -6,13 +6,79 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { bannerModel, modelDiffers, signedSeatModel } from '../src/status/statusline.ts';
+import { launchProgram } from '../src/launch/line.ts';
+import { bannerModel, modelDiffers, positiveModelObservation, recordSignedModel, seatModel, signedSeatModel, signedSeatModelObservation, wrapperSeat } from '../src/status/statusline.ts';
 
 const screen = (name: string) => readFileSync(join(import.meta.dir, 'fixtures/banner', name), 'utf8');
 const capture = (path: string) => readFileSync(join(import.meta.dir, 'fixtures', path), 'utf8');
 
 /** A wrapper seat: Claude Code behind a launcher named for the declared model. */
 const GLM = { cli: 'claude-code', model: 'GLM', version: '5.3', launch: '/synthetic/claude-glm' };
+
+const TOOLS = '~/.config/team/acme/tools';
+const DEEPSEEK = {
+  cli: 'claude-code', model: 'DeepSeek Flash', version: 'V4.1',
+  launch: `zsh ${TOOLS}/as-account.sh zsh ${TOOLS}/claude-deepseek.sh`,
+};
+const providerFrame = (id: string) => ` ▐▛███▛█   Claude Code v2.1.302
+▝▜██████▀  ${id} · API Usage Billing
+ ▝▝   ▝▝   /synthetic/project
+
+${'❯ '}
+────────────────────────────────────────
+  main · /synthetic/project
+`;
+
+describe('a provider launcher behind the account wrapper', () => {
+  test('the nested launch reads the visible DeepSeek alias without inventing a measured version', () => {
+    const frame = providerFrame('deepseek-flash');
+    // The outer program remains the account script. Only model provenance follows its argv.
+    expect(launchProgram(DEEPSEEK.launch)).toBe('as-account.sh');
+    expect(bannerModel(frame)).toBe('deepseek-flash');
+    expect(wrapperSeat(DEEPSEEK)).toBe(true);
+    const expected = { model: 'DeepSeek Flash', version: 'V4.1' };
+    expect(seatModel(DEEPSEEK, frame)).toEqual(expected);
+    expect(signedSeatModel(DEEPSEEK, frame)).toEqual(expected);
+    expect(recordSignedModel(DEEPSEEK, { cli: 'claude-code', launch: DEEPSEEK.launch }, frame)).toEqual(expected);
+    const reading = signedSeatModelObservation(DEEPSEEK, frame);
+    expect(reading).toEqual({ source: 'provider', model: expected, fields: { model: 'provider', version: 'declaration' } });
+    expect(positiveModelObservation(reading)).toBe(false);
+  });
+
+  test('a different provider family or version remains a mismatch behind the account wrapper', () => {
+    for (const id of ['deepseek-chat', 'deepseek-v4.2-flash', 'glm-5.3']) {
+      const observed = recordSignedModel(DEEPSEEK, { cli: 'claude-code', launch: DEEPSEEK.launch }, providerFrame(id));
+      expect(observed).not.toBeNull();
+      expect(modelDiffers(observed!, DEEPSEEK)).toBe(true);
+    }
+    const native = recordSignedModel(DEEPSEEK, { cli: 'claude-code', launch: `zsh ${TOOLS}/as-account.sh claude` },
+      providerFrame('deepseek-flash') + '  main · /synthetic/project · Opus 5.5\n');
+    expect(native).toEqual({ model: 'Claude Opus', version: '5.5' });
+    expect(modelDiffers(native!, DEEPSEEK)).toBe(true);
+    expect(recordSignedModel(DEEPSEEK, { cli: 'claude-code', launch: 'claude' }, providerFrame('deepseek-flash'))).toBeNull();
+  });
+
+  test('an unrelated wrapper, argument, or opaque shell line does not prove a provider launcher', () => {
+    const unknown = [
+      `zsh ${TOOLS}/unknown-wrapper.sh zsh ${TOOLS}/claude-deepseek.sh`,
+      `zsh ${TOOLS}/as-account.sh zsh ${TOOLS}/generic-wrapper.sh ${TOOLS}/claude-deepseek.sh`,
+      `zsh ${TOOLS}/as-account.sh echo ${TOOLS}/claude-deepseek.sh`,
+      `zsh ${TOOLS}/as-account.sh --provider=deepseek ${TOOLS}/claude-deepseek.sh`,
+      `zsh ${TOOLS}/as-account.sh ANTHROPIC_MODEL=deepseek-flash zsh ${TOOLS}/claude-deepseek.sh`,
+      `zsh ${TOOLS}/as-account.sh zsh ${TOOLS}/claude-kimi.sh`,
+      `zsh ${TOOLS}/as-account.sh zsh $PROVIDER_LAUNCHER`,
+      `${DEEPSEEK.launch}; echo other`,
+      `${DEEPSEEK.launch} && echo other`,
+      `${DEEPSEEK.launch} --model $(echo deepseek-flash)`,
+      `zsh -c 'echo ${TOOLS}/as-account.sh zsh ${TOOLS}/claude-deepseek.sh'`,
+    ];
+    for (const launch of unknown) {
+      const seat = { ...DEEPSEEK, launch };
+      expect(wrapperSeat(seat), launch).toBe(false);
+      expect(signedSeatModel(seat, providerFrame('deepseek-flash')), launch).toBeNull();
+    }
+  });
+});
 
 describe('the current header surface is the only banner reading', () => {
   test('a captured wrapper pane names its provider id on the model line', () => {
