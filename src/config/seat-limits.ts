@@ -61,6 +61,29 @@ export function entityInUseModelTuples(home: string, root: string, baselineTeam:
   return { tuples, modelIds };
 }
 
+export function seatInUseModelDefaultProblem(input: {
+  home: string;
+  root: string;
+  baselineTeam: TeamFile;
+  seat: Seat;
+  modelId: string | undefined;
+  chain: Extract<ReturnType<typeof loadAndResolvePolicyChain>, { ok: true }>;
+}): string | null {
+  if (input.chain.policies['allowed-models']?.level !== 'default') return null;
+  const inUse = entityInUseModelTuples(input.home, input.root, input.baselineTeam);
+  const tupleAllowed = inUse.tuples.has(seatModelTupleKey(input.seat));
+  const launchIdAllowed = input.modelId === undefined || inUse.modelIds.has(input.modelId.trim().toLowerCase());
+  if (tupleAllowed && launchIdAllowed) return null;
+  const scope = entityFlag(input.baselineTeam);
+  const version = (input.seat.version ?? '').trim();
+  const requested = !tupleAllowed
+    ? `${input.seat.model}${version ? ` ${version}` : ''} (${input.seat.cli}/${input.seat.vendor})`
+    : `${input.modelId} (${input.seat.cli}/${input.seat.vendor})`;
+  const inUseList = [...new Set(inUse.tuples.values())].sort().join(', ') || 'none';
+  const modelHint = input.modelId ?? input.seat.model;
+  return `${requested} is outside entity limit allowed-models (in use: ${inUseList}); owner widens: team policy set ${scope} allowed-models ${modelHint}`;
+}
+
 export function seatDeclarationPolicyProblem(input: {
   home: string; root: string; team: TeamFile; seat: Seat; projectId?: string | null; now: Date;
   accountModels?: readonly string[];
@@ -93,19 +116,16 @@ export function seatDeclarationPolicyProblem(input: {
   }
 
   const modelId = declarationModelId(seat, team, home);
-  if (input.enforceInUseModelDefault === true && chain.policies['allowed-models']?.level === 'default') {
-    const inUse = entityInUseModelTuples(home, root, input.baselineTeam ?? team);
-    const tupleAllowed = inUse.tuples.has(seatModelTupleKey(seat));
-    const launchIdAllowed = modelId === undefined || inUse.modelIds.size === 0 || inUse.modelIds.has(modelId.trim().toLowerCase());
-    if (!tupleAllowed || !launchIdAllowed) {
-      const version = (seat.version ?? '').trim();
-      const requested = !tupleAllowed
-        ? `${seat.model}${version ? ` ${version}` : ''} (${seat.cli}/${seat.vendor})`
-        : `${modelId} (${seat.cli}/${seat.vendor})`;
-      const inUseList = [...new Set(inUse.tuples.values())].sort().join(', ') || 'none';
-      const modelHint = modelId ?? seat.model;
-      return `${requested} is outside entity limit allowed-models (in use: ${inUseList}); owner widens: team policy set ${scope} allowed-models ${modelHint}`;
-    }
+  if (input.enforceInUseModelDefault === true) {
+    const inUseProblem = seatInUseModelDefaultProblem({
+      home,
+      root,
+      baselineTeam: baseline,
+      seat,
+      modelId,
+      chain,
+    });
+    if (inUseProblem !== null) return inUseProblem;
   }
   if (!modelId && chain.policies['allowed-models']?.value !== '*') {
     return `allowed-models in force requires a verifiable launch model ID; owner widens: team policy set ${scope} allowed-models "*"`;

@@ -258,4 +258,121 @@ describe('allowed-models default to entity in-use (cli, vendor, model, version) 
     expect(io.err).toContain('is outside entity limit allowed-models (in use:');
     expect(io.err).toContain('owner widens: team policy set --entity acme-ent allowed-models');
   });
+
+  test('model-migration path (seats.<seat>.model=... .version=...) refuses unused Google model and allows in-use Google model', async () => {
+    const { root, home } = makeScene();
+    const yamlPath = join(root, '.agents', 'team.yaml');
+    const baseYaml = `format: 1
+project: acme
+entity: acme-ent
+session: acme
+coordinator: lead
+operator: lead
+lobby: ${join(home, '.config', 'team', 'lobby')}
+trust:
+  - ${join(home, '.config', 'team', 'lobby')}
+  - ${root}
+workspace:
+  mode: shared
+seats:
+  - role: coordinator
+    name: lead
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Sonnet
+    version: "5.5"
+    launch: claude --model claude-sonnet-5-5
+    cwd: .
+  - role: builder
+    name: argon
+    cli: antigravity
+    vendor: google
+    model: Gemini Argon
+    version: "4"
+    launch: zsh ./account.sh agy --model=gemini-4-argon-medium
+    cwd: .
+`;
+    writeFileSync(yamlPath, baseYaml);
+    const opts = { home, now: () => NOW, modelCatalogue: () => ['gemini-4-neon-medium'] };
+
+    // Unused Google model (same cost class) is refused for lead and offers --request
+    const denied = testIo(root, LEAD);
+    const deniedCode = await runConfig(['set', 'seats.argon.model=Gemini 4 Neon', '.version=4'], denied, opts);
+    expect(deniedCode).toBe(1);
+    expect(denied.err).toContain('is outside entity limit allowed-models (in use:');
+    expect(denied.err).toContain('--request');
+
+    // Once another seat uses Gemini Neon 4 (gemini-4-neon-medium), migrating argon passes
+    writeFileSync(yamlPath, `${baseYaml}  - role: builder
+    name: neon-peer
+    cli: antigravity
+    vendor: google
+    model: Gemini Neon
+    version: "4"
+    launch: zsh ./account.sh agy --model=gemini-4-neon-medium
+    cwd: .
+`);
+    const allowed = testIo(root, LEAD);
+    const allowedCode = await runConfig(['set', 'seats.argon.model=Gemini 4 Neon', '.version=4'], allowed, opts);
+    expect(allowedCode, allowed.out + allowed.err).toBe(0);
+  });
+
+  test('explicit launch model ID is refused when no in-use seat has a verifiable launch model ID', () => {
+    const { root, home, team } = makeScene();
+    // All baseline seats use opaque wrapper launches with no verifiable launch model ID
+    const opaqueTeam = {
+      ...team,
+      seats: team.seats.map((s) => ({ ...s, launch: 'zsh ./opaque-wrapper.sh' })),
+    };
+    const worker = opaqueTeam.seats.find((s) => s.name === 'worker')!;
+    const refused = checkStaffingLimits({
+      home, root, team: opaqueTeam, baselineTeam: opaqueTeam, now: NOW,
+      seat: { ...worker, launch: 'claude --model claude-opus-5-5' },
+    });
+    expect(refused).not.toBeNull();
+    expect(refused!).toContain('is outside entity limit allowed-models (in use:');
+    expect(refused!).toContain('owner widens: team policy set --entity acme-ent allowed-models claude-opus-5-5');
+  });
+
+  test('unparseable pre-edit team record fails closed on lead config set (never falls back to edited team)', async () => {
+    const { root, home } = makeScene();
+    const yamlPath = join(root, '.agents', 'team.yaml');
+    // Pre-edit file has an invalid field on worker (validateTeamFile fails), which setting seats.worker would clear
+    const broken = `format: 1
+project: acme
+entity: acme-ent
+session: acme
+coordinator: lead
+operator: lead
+lobby: ${join(home, '.config', 'team', 'lobby')}
+trust:
+  - ${join(home, '.config', 'team', 'lobby')}
+  - ${root}
+workspace:
+  mode: shared
+seats:
+  - role: coordinator
+    name: lead
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Sonnet
+    version: "5.5"
+    launch: claude --model claude-sonnet-5-5
+    cwd: .
+  - role: builder
+    name: worker
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Sonnet
+    version: "5.5"
+    launch: claude --model claude-sonnet-5-5
+    cwd: .
+    bogus_field: true
+`;
+    writeFileSync(yamlPath, broken);
+    const io = testIo(root, LEAD);
+    const code = await runConfig(['unset', 'seats.worker.bogus_field'], io, { home, now: () => NOW, agents: () => [] });
+    expect(code).not.toBe(0);
+    expect(io.err).not.toContain('validated');
+  });
 });
