@@ -5291,7 +5291,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         ? {}
         : {
             managedCodexEndpoint: (input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string }) => launch.codexEndpoint!.managed(input),
-            stopManagedCodexEndpoint: (input: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.stop(input),
+            stopManagedCodexEndpoint: (input: { dir: string; session: string; seat: string; expectedUrl?: string }) => launch.codexEndpoint!.stop(input),
             ...(launch.codexEndpoint!.preflight === undefined ? {} : { codexEndpointProblem: (input: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.preflight!(input) }),
           }),
       ...(launch.registerInbox

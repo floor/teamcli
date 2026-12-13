@@ -492,3 +492,218 @@ describe('codex dead-connection restart — part 2 (stale recorded endpoint clea
     expect(readState(stateDir).sessions.acme?.seats.worker?.codex_endpoint?.pid).toBe(4242);
   });
 });
+
+describe('codex dead-connection restart — part 3 (shell exit reporting and app-server stop)', () => {
+  test('when relaunched Codex CLI drops back to the shell, restart reports "the CLI exited to the shell" and stops the app-server this launch started', async () => {
+    const w = makeCodexWorld();
+    const signals: string[] = [];
+    const typed: string[] = [];
+    const keys: string[] = [];
+    const stoppedEndpoints: Array<{ dir: string; session: string; seat: string; expectedUrl?: string }> = [];
+    const fakeUrl = 'unix:///tmp/fake-codex-ep.sock';
+    let clock = NOW.getTime();
+    let ended = false;
+    let launchedCmd = '';
+
+    const sources: RestartSources = {
+      now: () => new Date(clock),
+      home: w.home,
+      alive: () => false,
+      sessionRunning: () => true,
+      sessionState: () => 'running',
+      workspaces: () => [{ id: 'ws-worker', label: 'worker' }, { id: 'ws-lead', label: 'lead' }],
+      agents: () => (ended
+        ? []
+        : [{
+            name: 'worker',
+            agent: 'codex',
+            pane: 'pane-worker',
+            workspace: 'ws-worker',
+            status: 'idle',
+            cwd: w.workerCwd,
+            session: '11111111-2222-4333-8444-555555555555',
+          }]),
+      screen: (_s, _p, cli) => readScreen(cli, ended ? SHELL_PROMPT : RECONNECT_FAILED_FRAME, { cwd: w.workerCwd, home: w.home }),
+      screenText: () => (ended ? SHELL_PROMPT : RECONNECT_FAILED_FRAME),
+      status: () => 'idle',
+      foregroundCwd: () => w.workerCwd,
+      foreground: () => (ended ? ['zsh'] : ['codex']),
+      shellBack: () => ended,
+      processes: () => ({ shell: 100, foreground: ended ? [100] : [200] }),
+      standing: () => ({ kind: 'none' }),
+      doctor: {
+        home: w.home,
+        now: () => new Date(clock),
+        which: () => '/usr/bin/fake-codex',
+        version: () => 'codex-cli 0.167.0',
+        loggedIn: () => true,
+        herdrVersion: () => '0.9.5',
+        sessionRunning: () => true,
+        sessionState: () => 'running',
+        agents: () => [],
+      } as never,
+      launch: {
+        typeLine: (_s: string, _p: string, text: string) => { typed.push(text); return true; },
+        sendKey: (_s: string, _p: string, key: string) => { keys.push(key); return true; },
+        agentPanes: () => (ended ? [] : ['pane-worker']),
+        closeWorkspace: () => true,
+        stopSession: () => true,
+        deleteSession: () => true,
+        kill: () => true,
+        stopIo: stopIoFor(join(w.root, '.agents'), {
+          running: () => !ended,
+          end: () => { ended = true; },
+          signals,
+        }, 'codex'),
+        sleep: async () => { clock += 5000; },
+        now: () => new Date(clock),
+      } as DownLaunch,
+      upLaunch: {
+        sessionRunning: () => true,
+        agents: () => [],
+        agentList: () => [],
+        agentPanes: () => [],
+        workspaceList: () => [{ id: 'ws-worker', label: 'worker' }],
+        workspacePanes: () => ['pane-worker'],
+        paneText: () => (launchedCmd ? `~/worktrees/worker @main\n❯ ${launchedCmd}\n\n${SHELL_PROMPT}` : SHELL_PROMPT),
+        paneRun: (_s: string, _pane: string, cmd: string) => { launchedCmd = cmd; return true; },
+        createWorkspace: () => ({ workspace: 'ws-new', pane: 'pane-new' }),
+        closeWorkspace: () => true,
+        renameAgent: () => ({ ok: true }),
+        rename: () => ({ ok: true }),
+        processInfo: () => ({ shell: 100, foreground: [100] }),
+        paneCwd: () => w.workerCwd,
+        foregroundCwd: () => w.workerCwd,
+        registerInbox: () => ({ ok: true }),
+        screen: () => readScreen('codex', SHELL_PROMPT, { cwd: w.workerCwd, home: w.home }),
+        status: () => 'unknown',
+        foreground: () => ['zsh'],
+        shellBack: () => true,
+        codexEndpoint: {
+          managed: async () => ({ kind: 'up' as const, url: fakeUrl, started: true }),
+          stop: (ep: { dir: string; session: string; seat: string; expectedUrl?: string }) => {
+            stoppedEndpoints.push(ep);
+            return { stopped: true };
+          },
+          preflight: () => null,
+        },
+        sleep: async () => { clock += 5000; },
+        now: () => clock,
+      } as unknown as Launch,
+    };
+
+    const io = makeIo(w.root, { kind: 'owner' }, { HOME: w.home });
+    const code = await runRestart(['worker'], io, sources);
+
+    expect(code).not.toBe(0);
+    expect(launchedCmd).toContain('--remote');
+    expect(`${io.out}\n${io.err}`).toContain('the CLI exited to the shell');
+    expect(stoppedEndpoints).toEqual([
+      { dir: join(w.root, '.agents'), session: 'acme', seat: 'worker', expectedUrl: fakeUrl },
+    ]);
+  });
+
+  test('when relaunched Codex CLI drops back to the shell after reusing an endpoint, restart reports "the CLI exited to the shell" without stopping the reused endpoint', async () => {
+    const w = makeCodexWorld();
+    const signals: string[] = [];
+    const stoppedEndpoints: Array<{ dir: string; session: string; seat: string; expectedUrl?: string }> = [];
+    const fakeUrl = 'unix:///tmp/fake-reused-ep.sock';
+    let clock = NOW.getTime();
+    let ended = false;
+    let launchedCmd = '';
+
+    const sources: RestartSources = {
+      now: () => new Date(clock),
+      home: w.home,
+      alive: () => false,
+      sessionRunning: () => true,
+      sessionState: () => 'running',
+      workspaces: () => [{ id: 'ws-worker', label: 'worker' }, { id: 'ws-lead', label: 'lead' }],
+      agents: () => (ended
+        ? []
+        : [{
+            name: 'worker',
+            agent: 'codex',
+            pane: 'pane-worker',
+            workspace: 'ws-worker',
+            status: 'idle',
+            cwd: w.workerCwd,
+            session: '11111111-2222-4333-8444-555555555555',
+          }]),
+      screen: (_s, _p, cli) => readScreen(cli, ended ? SHELL_PROMPT : RECONNECT_FAILED_FRAME, { cwd: w.workerCwd, home: w.home }),
+      screenText: () => (ended ? SHELL_PROMPT : RECONNECT_FAILED_FRAME),
+      status: () => 'idle',
+      foregroundCwd: () => w.workerCwd,
+      foreground: () => (ended ? ['zsh'] : ['codex']),
+      shellBack: () => ended,
+      processes: () => ({ shell: 100, foreground: ended ? [100] : [200] }),
+      standing: () => ({ kind: 'none' }),
+      doctor: {
+        home: w.home,
+        now: () => new Date(clock),
+        which: () => '/usr/bin/fake-codex',
+        version: () => 'codex-cli 0.167.0',
+        loggedIn: () => true,
+        herdrVersion: () => '0.9.5',
+        sessionRunning: () => true,
+        sessionState: () => 'running',
+        agents: () => [],
+      } as never,
+      launch: {
+        typeLine: () => false,
+        sendKey: () => false,
+        agentPanes: () => (ended ? [] : ['pane-worker']),
+        closeWorkspace: () => true,
+        stopSession: () => true,
+        deleteSession: () => true,
+        kill: () => true,
+        stopIo: stopIoFor(join(w.root, '.agents'), {
+          running: () => !ended,
+          end: () => { ended = true; },
+          signals,
+        }, 'codex'),
+        sleep: async () => { clock += 5000; },
+        now: () => new Date(clock),
+      } as DownLaunch,
+      upLaunch: {
+        sessionRunning: () => true,
+        agents: () => [],
+        agentList: () => [],
+        agentPanes: () => [],
+        workspaceList: () => [{ id: 'ws-worker', label: 'worker' }],
+        workspacePanes: () => ['pane-worker'],
+        paneText: () => (launchedCmd ? `~/worktrees/worker @main\n❯ ${launchedCmd}\n\n${SHELL_PROMPT}` : SHELL_PROMPT),
+        paneRun: (_s: string, _pane: string, cmd: string) => { launchedCmd = cmd; return true; },
+        createWorkspace: () => ({ workspace: 'ws-new', pane: 'pane-new' }),
+        closeWorkspace: () => true,
+        renameAgent: () => ({ ok: true }),
+        rename: () => ({ ok: true }),
+        processInfo: () => ({ shell: 100, foreground: [100] }),
+        paneCwd: () => w.workerCwd,
+        foregroundCwd: () => w.workerCwd,
+        registerInbox: () => ({ ok: true }),
+        screen: () => readScreen('codex', SHELL_PROMPT, { cwd: w.workerCwd, home: w.home }),
+        status: () => 'unknown',
+        foreground: () => ['zsh'],
+        shellBack: () => true,
+        codexEndpoint: {
+          managed: async () => ({ kind: 'up' as const, url: fakeUrl, started: false }),
+          stop: (ep: { dir: string; session: string; seat: string; expectedUrl?: string }) => {
+            stoppedEndpoints.push(ep);
+            return { stopped: true };
+          },
+          preflight: () => null,
+        },
+        sleep: async () => { clock += 5000; },
+        now: () => clock,
+      } as unknown as Launch,
+    };
+
+    const io = makeIo(w.root, { kind: 'owner' }, { HOME: w.home });
+    const code = await runRestart(['worker'], io, sources);
+
+    expect(code).not.toBe(0);
+    expect(`${io.out}\n${io.err}`).toContain('the CLI exited to the shell');
+    expect(stoppedEndpoints).toEqual([]);
+  });
+});

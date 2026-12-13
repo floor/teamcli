@@ -2405,8 +2405,19 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const launchedOk = !bindings.unfinished(name) && !report.held && !report.dropped.includes(name) && afterwards?.stage === 'ready' && !report.serverFailed;
     if (!launchedOk || !afterwards?.pane) {
       const naming = report.namingFailures?.[name];
-      logLine(dir, input.command, who, `${name}: ${naming === undefined ? 'launch did not reach ready' : `herdr refused its name (${naming})`}${draftCopy === undefined ? '' : `; its unsent text is copied at ${draftCopy}`}`, sources.now());
-      const message = naming === undefined ? `${name} did not reach a ready prompt` : `${name}: herdr refused its name (${naming})`;
+      const exited = report.exitedToShell?.includes(name) === true;
+      logLine(
+        dir,
+        input.command,
+        who,
+        `${name}: ${naming !== undefined ? `herdr refused its name (${naming})` : exited ? 'the CLI exited to the shell' : 'launch did not reach ready'}${draftCopy === undefined ? '' : `; its unsent text is copied at ${draftCopy}`}`,
+        sources.now(),
+      );
+      const message = naming !== undefined
+        ? `${name}: herdr refused its name (${naming})`
+        : exited
+          ? `${name}: the CLI exited to the shell`
+          : `${name} did not reach a ready prompt`;
       return { kind: 'not-ready', message: `${message}${keptAt(draftCopy)}`, folder: planSeat.cwd };
     }
     // The launch reached a ready prompt: the sign-off this run lifted stays off from here on,
@@ -3517,7 +3528,7 @@ function hostOf(input: {
       ? {}
       : {
           managedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string }) => launch.codexEndpoint!.managed(endpoint),
-          stopManagedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.stop(endpoint),
+          stopManagedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string; expectedUrl?: string }) => launch.codexEndpoint!.stop(endpoint),
           ...(launch.codexEndpoint!.preflight === undefined ? {} : { codexEndpointProblem: (endpoint: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.preflight!(endpoint) }),
         }),
     ...(launch.registerInbox
