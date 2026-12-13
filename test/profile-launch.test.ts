@@ -132,8 +132,9 @@ const commands: [string, string, string, string][] = [
   // Codex launches omit the obsolete OAuth refresh override after the dialog fix, pin computer
   // and browser use off, and carry the TUI-only config (`CODEX_TUI_CONFIG`).
   ['codex', 'codex -m gpt-6-sol', 'Rules.', 'AGENT_UNATTENDED=1 codex -m gpt-6-sol -a never -s danger-full-access --no-alt-screen -c notice.hide_rate_limit_model_nudge=true'],
-  ['cursor', 'cursor-agent', 'Rules.', 'AGENT_UNATTENDED=1 cursor-agent --force --sandbox disabled'],
-  ['cursor', 'cursor-agent --model grok-4.7-high', 'Rules.', 'AGENT_UNATTENDED=1 cursor-agent --model grok-4.7-high --force --sandbox disabled'],
+  // Cursor needs explicit folder trust before an unattended launch can reach its prompt.
+  ['cursor', 'cursor-agent', 'Rules.', 'AGENT_UNATTENDED=1 cursor-agent --trust --force --sandbox disabled'],
+  ['cursor', 'cursor-agent --model grok-4.7-high', 'Rules.', 'AGENT_UNATTENDED=1 cursor-agent --model grok-4.7-high --trust --force --sandbox disabled'],
   ['antigravity', 'agy --model gemini-3.8-flash-high', 'Rules.', 'AGENT_UNATTENDED=1 agy --model gemini-3.8-flash-high --dangerously-skip-permissions'],
 ];
 

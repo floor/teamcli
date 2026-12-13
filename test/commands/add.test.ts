@@ -12,7 +12,7 @@ import type { Launch } from '../../src/commands/up.ts';
 import type { HerdrAgent } from '../../src/herdr.ts';
 import { emptySession, readState, updateState } from '../../src/state.ts';
 import { readAgents } from '../../src/registry/agents.ts';
-import { readLedger, storePath, writeApproval } from '../../src/store/store.ts';
+import { approvalStanding, readLedger, storePath, writeApproval } from '../../src/store/store.ts';
 import { approvalDifferences, approvalOf } from '../../src/approve/approval.ts';
 import { rulesFilePath } from '../../src/launch/rules-file.ts';
 import { seatLockPath } from '../../src/launch/seat-lock.ts';
@@ -460,10 +460,13 @@ describe('team add', () => {
     expect(record?.provenance.registered_by).toBe('lead');
   });
 
-  test('dev mode stands the live file in for the approval add asks for, and only dev mode does', async () => {
-    // The record is signed, but its key is gone: no verified approval stands for this folder.
-    rmSync(join(home, '.config', 'team-key', 'key.json'));
-    const said = 'the record is signed, but its key is missing';
+  test('dev mode stands the live file in for a legacy unsigned approval, and only dev mode does', async () => {
+    // Dev mode folds unsigned pre-signing records, never a signature that verification refused.
+    const path = join(storePath('acme', project, home), 'approval.json');
+    const { signature: _signature, generation: _generation, lead: _lead, actor: _actor, ...legacy } = JSON.parse(readFileSync(path, 'utf8'));
+    writeFileSync(path, JSON.stringify({ ...legacy, format: 1 }), { mode: 0o600 });
+    expect(approvalStanding(project, home).kind).toBe('legacy');
+    const said = 'approved before records were signed';
     const live = join(project, '.agents', 'team.yaml');
 
     // Unset: the standing refusal ends the run before anything is launched or edited.
@@ -939,7 +942,7 @@ describe('team add', () => {
     const lines = readFileSync(join(project, '.agents', 'team.log'), 'utf8').split('\n')
       .filter((line) => line.includes('refused: memory pressure is critical'));
     expect(lines).toEqual([
-      '2026-10-03T14:02:00.000Z add [owner] refused: memory pressure is critical — readings: load 1.0/core, memory 69%, disk 200000000000 B free, pressure critical, swap used 7000000000 B of 8200000000 B (free 1200000000 B)',
+      '2026-10-03T14:02:00.000Z add [owner] refused: memory pressure is critical — readings: load 1.0/core, memory 69%, disk 200000000000 B free, pressure critical, swap used 7000000000 B of 8200000000 B (free 1200000000 B), cpu unread',
     ]);
   });
 
@@ -977,7 +980,7 @@ describe('team add', () => {
     const lines = readFileSync(join(project, '.agents', 'team.log'), 'utf8').split('\n')
       .filter((line) => line.includes('refused: swap grew by '));
     expect(lines).toEqual([
-      '2026-10-03T14:02:00.000Z add [owner] refused: swap grew by 2.0 GB in 10 minutes, above 1.0 GB — readings: load 1.0/core, memory 50%, disk 200000000000 B free, pressure normal, swap used 3000000000 B of 9000000000 B (free 8000000000 B)',
+      '2026-10-03T14:02:00.000Z add [owner] refused: swap grew by 2.0 GB in 10 minutes, above 1.0 GB — readings: load 1.0/core, memory 50%, disk 200000000000 B free, pressure normal, swap used 3000000000 B of 9000000000 B (free 8000000000 B), cpu unread',
     ]);
   });
 

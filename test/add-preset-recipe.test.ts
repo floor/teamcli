@@ -37,6 +37,10 @@ function fixtureWorld(opts: { visibility?: 'public' | 'private'; donorVisibility
   mkdirSync(join(donorRoot, '.agents'), { recursive: true });
   keyOf(home);
 
+  // These cases exercise preset, recipe, model-rule and vendor gates. The owner explicitly
+  // permits catalog models; otherwise the in-use default refuses a new model before those gates.
+  expect(writePolicySet(home, { level: 'entity', target: 'demo', name: 'allowed-models', value: '*' }, { now: NOW }).ok).toBe(true);
+
   writeFileSync(
     join(home, '.config', 'team', 'entities', 'demo', 'accounts.yaml'),
     `format: 1\naccounts:\n  deepseek:\n    provider: deepseek\n    endpoint: https://api.deepseek.com/anthropic\n    keychain: deepseek-api-key\n    default_model: deepseek-flash\n    effort_default: high\n`,
