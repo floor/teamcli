@@ -7,7 +7,9 @@ import { join } from 'node:path';
 import type { Caller, CallerSources, Process } from '../src/caller.ts';
 import { approveOwnerAction } from '../src/client/owner-action.ts';
 import { runRemoteMain } from '../src/commands/remote-main.ts';
+import { runSend } from '../src/commands/send.ts';
 import { resolveLobby } from '../src/lobby/gate.ts';
+import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { admitSend, REPLY_RULE, RULE_SUMMARY, type AdmitTeams, type SendGrant } from '../src/send/admit.ts';
 import { emptySession, updateState } from '../src/state.ts';
@@ -299,5 +301,104 @@ describe('peer-side same-entity send via remote-main', () => {
         ),
       ),
     ).toBe(1);
+  });
+});
+
+describe('production overlay path: running agent record without declaration is refused', () => {
+  test('a ghost with a running agent record and no live or registered roster declaration is refused on both caller and target sides', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'teamcli-same-entity-overlay-'));
+    dirs.push(dir);
+    const home = join(dir, 'home');
+    mkdirSync(home, { recursive: true });
+    const lobby = resolveLobby(home, { entity: 'acme' });
+    mkdirSync(lobby, { recursive: true });
+
+    const makeTeam = (project: string, liveSeats: string[]) => {
+      const root = join(dir, project);
+      mkdirSync(join(root, '.agents'), { recursive: true });
+      execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' });
+      const seatYaml = liveSeats
+        .map(
+          (seat, idx) =>
+            `  - role: ${idx === 0 ? 'coordinator' : 'implementer'}\n    name: ${seat}\n    cli: claude-code\n    vendor: test\n    model: Test\n    version: "1"\n    launch: claude\n`,
+        )
+        .join('');
+      writeFileSync(
+        join(root, '.agents', 'team.yaml'),
+        `format: 1\nproject: ${project}\nentity: acme\ncoordinator: ${liveSeats[0]}\noperator: ${liveSeats[0]}\nsession: ${project}\nworkspace:\n  mode: shared\ntrust:\n  - ${lobby}\n  - ${root}\ndelivery_order: [drop]\nseats:\n${seatYaml}`,
+      );
+      const teamId = teamIdOf(root);
+      // Registered team roster intentionally empty: only live team.yaml declares seats.
+      upsertTeam(home, teamId, {
+        project,
+        entity: 'acme',
+        session: project,
+        root,
+        roster: [],
+        lifecycle: 'running',
+        at: NOW.toISOString(),
+      });
+      return { root, teamId };
+    };
+
+    const alpha = makeTeam('alpha', ['lead', 'writer']);
+    const beta = makeTeam('beta', ['lead', 'reader']);
+
+    // State records live seats plus a ghost seat on each team.
+    updateState(join(alpha.root, '.agents'), (state) => {
+      const s = (state.sessions['alpha'] ??= emptySession());
+      s.seats['lead'] = { stage: 'ready', pane: 'pane-a-lead' };
+      s.seats['writer'] = { stage: 'ready', pane: 'pane-a-writer' };
+      s.seats['ghost'] = { stage: 'ready', pane: 'pane-a-ghost' };
+    });
+    updateState(join(beta.root, '.agents'), (state) => {
+      const s = (state.sessions['beta'] ??= emptySession());
+      s.seats['lead'] = { stage: 'ready', pane: 'pane-b-lead' };
+      s.seats['reader'] = { stage: 'ready', pane: 'pane-b-reader' };
+      s.seats['ghost-target'] = { stage: 'ready', pane: 'pane-b-ghost' };
+    });
+
+    const addRunningAgent = (teamId: string, session: string, seat: string, pane: string) =>
+      registerAgent(home, {
+        name: `${seat}@${session}`,
+        signing: { model: 'Test', version: '1', role: 'implementer' },
+        lab: 'test',
+        cli: 'claude-code',
+        mcp: [],
+        skills: [],
+        lifecycle: 'running',
+        reach: { team: teamId, session, seat, pane, address: null },
+        by: 'owner',
+      });
+
+    addRunningAgent(alpha.teamId, 'alpha', 'writer', 'pane-a-writer');
+    addRunningAgent(alpha.teamId, 'alpha', 'ghost', 'pane-a-ghost');
+    addRunningAgent(beta.teamId, 'beta', 'reader', 'pane-b-reader');
+    addRunningAgent(beta.teamId, 'beta', 'ghost-target', 'pane-b-ghost');
+
+    const host = fake({
+      root: alpha.root,
+      dir: join(alpha.root, '.agents'),
+      sockets: join(home, 'sockets'),
+      home,
+      cleanup: () => {},
+    });
+
+    // 1. Declared writer@alpha -> declared reader@beta: admitted (dry-run exit 0).
+    const writerIo = testIo(alpha.root, { kind: 'seat', name: 'writer', session: 'alpha', pane: 'pane-a-writer' });
+    const writerCode = await withLiteEnv('0', () => runSend(['reader@beta', 'hello', '--dry-run'], writerIo, host));
+    expect(writerCode, `${writerIo.out}\n${writerIo.err}`).toBe(0);
+
+    // 2. Ghost caller (running agent record + ready pane, but undeclared in live file and registered roster): refused!
+    const ghostCallerIo = testIo(alpha.root, { kind: 'seat', name: 'ghost', session: 'alpha', pane: 'pane-a-ghost' });
+    const ghostCallerCode = await withLiteEnv('0', () => runSend(['reader@beta', 'hello', '--dry-run'], ghostCallerIo, host));
+    expect(ghostCallerCode).toBe(1);
+    expect(ghostCallerIo.err).toContain('no rule admits it');
+
+    // 3. Declared caller -> ghost target (running agent record, undeclared in beta): refused!
+    const ghostTargetIo = testIo(alpha.root, { kind: 'seat', name: 'writer', session: 'alpha', pane: 'pane-a-writer' });
+    const ghostTargetCode = await withLiteEnv('0', () => runSend(['ghost-target@beta', 'hello', '--dry-run'], ghostTargetIo, host));
+    expect(ghostTargetCode).toBe(1);
+    expect(ghostTargetIo.err).toContain('no rule admits it');
   });
 });

@@ -45,8 +45,10 @@ export type AdmitTeam = {
   previousNames?: { name: string; until: string }[];
   /** The roster lines, and, where the record holds them, the capabilities that make a seat's
    *  place in the chain what it is: `leads`, the only thing that makes a seat its team's lead to
-   *  admission, and `assistant`, which puts a seat at the entity's assistant position. */
-  roster: { agent: string; seat: string; role: string; leads?: boolean; assistant?: boolean }[];
+   *  admission, and `assistant`, which puts a seat at the entity's assistant position. `declared`
+   *  is false when an overlay carried a running agent record that neither the live team file nor
+   *  the registered team roster declares. */
+  roster: { agent: string; seat: string; role: string; leads?: boolean; assistant?: boolean; declared?: boolean }[];
 };
 
 /** Every registered team, by team id — `readTeams`' own shape. */
@@ -386,8 +388,8 @@ export function admitSend(
     callerTeam !== undefined && targetTeam !== undefined
     && callerTeam.entity != null && callerTeam.entity !== ''
     && targetTeam.entity === callerTeam.entity
-    && declaredInRoster(caller, callerTeam)
-    && declaredInRoster(target, targetTeam)
+    && authoritativelyDeclaredInRoster(caller, callerTeam)
+    && authoritativelyDeclaredInRoster(target, targetTeam)
     && sameEntityAcrossTeams(context?.crossTeams ?? {})
   ) {
     return { ok: true, rule: SAME_ENTITY_RULE };
@@ -403,6 +405,13 @@ export function admitSend(
 function declaredInRoster(side: SendSide, team: AdmitTeam): boolean {
   const seat = seatOf(side);
   return team.roster.some((entry) => entry.seat === seat);
+}
+
+/** Whether `side` sits in a seat authoritatively declared by the live team file or the registered
+ *  team roster (not merely overlaid from a still-running agent record). */
+function authoritativelyDeclaredInRoster(side: SendSide, team: AdmitTeam): boolean {
+  const seat = seatOf(side);
+  return team.roster.some((entry) => entry.seat === seat && entry.declared !== false);
 }
 
 /** The rules a refusal names, in the order they were asked: every rule above, and the one reply
