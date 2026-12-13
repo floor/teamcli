@@ -4,9 +4,11 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { approvalOf, envelopeApprovalOf, envelopeMatchesStanding } from '../src/approve/approval.ts';
+import { approvalDifferencesOf, approvalOf, envelopeApprovalOf, envelopeMatchesStanding } from '../src/approve/approval.ts';
 import { CANONICAL_ENVELOPE_VERSION, canonicalRecord, teamEnvelopeOf } from '../src/file/canonical-record.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
+import { teamCyclePhase } from '../src/policy/cycle.ts';
+import { readTeamPolicySource, writePolicySet } from '../src/policy/sources.ts';
 import { approvalStanding, ENVELOPE_DOMAIN, storePath, writeApproval } from '../src/store/store.ts';
 
 const dirs: string[] = [];
@@ -200,5 +202,109 @@ describe('Approval Format 3 signing, verification, tamper detection, and Format 
     expect(standing.kind).toBe('verified');
     if (standing.kind !== 'verified') return;
     expect(standing.signedOver).toBe('record');
+  });
+});
+
+describe('Signed policies live outside the team envelope', () => {
+  test('adding a validly signed policy does not invalidate Format 3 standing', () => {
+    const { home, root, lobby } = fixtureWorld();
+    const yaml = makeTeamYaml(root, lobby);
+    const teamPath = join(root, '.agents', 'team.yaml');
+    writeFileSync(teamPath, yaml);
+    const team = parseTeam(yaml, root, home);
+    const store = storePath(team.project, root, home);
+
+    writeApproval(store, { approval: envelopeApprovalOf(team, root, NOW), file: yaml }, [], home, NOW);
+    const standing = approvalStanding(root, home);
+    expect(standing.kind).toBe('verified');
+    if (standing.kind !== 'verified') return;
+
+    const written = writePolicySet(home, {
+      name: 'cycle',
+      value: 'build',
+      level: 'team',
+      target: root,
+      teamRoot: root,
+    }, { now: NOW });
+    expect(written.ok).toBe(true);
+
+    const updatedYaml = readFileSync(teamPath, 'utf8');
+    expect(updatedYaml).toContain('policies:');
+    const updatedTeam = parseTeam(updatedYaml, root, home);
+
+    expect(canonicalRecord(teamEnvelopeOf(updatedTeam as unknown as Record<string, unknown> & { seats: object[] })))
+      .toBe(canonicalRecord(teamEnvelopeOf(team as unknown as Record<string, unknown> & { seats: object[] })));
+    expect(envelopeMatchesStanding(standing, updatedTeam, home)).toBe(true);
+    expect(approvalDifferencesOf(standing, updatedTeam, home)).toEqual([]);
+
+    // Re-signing when policies are already present also excludes policies on the approved side.
+    writeApproval(store, { approval: envelopeApprovalOf(updatedTeam, root, NOW), file: updatedYaml }, [], home, NOW);
+    const resigned = approvalStanding(root, home);
+    expect(resigned.kind).toBe('verified');
+    if (resigned.kind !== 'verified') return;
+    expect(envelopeMatchesStanding(resigned, team, home)).toBe(true);
+    expect(readTeamPolicySource(home, root, updatedTeam).ok).toBe(true);
+  });
+
+  test('a tampered policy record still fails its own signature check', () => {
+    const { home, root, lobby } = fixtureWorld();
+    const yaml = makeTeamYaml(root, lobby);
+    const teamPath = join(root, '.agents', 'team.yaml');
+    writeFileSync(teamPath, yaml);
+    const team = parseTeam(yaml, root, home);
+    const store = storePath(team.project, root, home);
+    writeApproval(store, { approval: envelopeApprovalOf(team, root, NOW), file: yaml }, [], home, NOW);
+
+    const written = writePolicySet(home, {
+      name: 'cycle',
+      value: 'build',
+      level: 'team',
+      target: root,
+      teamRoot: root,
+    }, { now: NOW });
+    expect(written.ok).toBe(true);
+
+    const originalYaml = readFileSync(teamPath, 'utf8');
+    const tamperedYaml = originalYaml.replace(/value:\s*["']?build["']?/, 'value: milestone');
+    expect(tamperedYaml).not.toBe(originalYaml);
+    writeFileSync(teamPath, tamperedYaml);
+    const tamperedTeam = parseTeam(tamperedYaml, root, home);
+
+    const read = readTeamPolicySource(home, root, tamperedTeam);
+    expect(read.ok).toBe(false);
+    // Fail-closed: tampered cycle policy cannot open milestone.
+    expect(teamCyclePhase(home, root, NOW, tamperedTeam)).toBe('build');
+  });
+
+  test('a change to any other envelope field still invalidates Format 3 standing', () => {
+    const { home, root, lobby } = fixtureWorld();
+    const yaml = makeTeamYaml(root, lobby);
+    const teamPath = join(root, '.agents', 'team.yaml');
+    writeFileSync(teamPath, yaml);
+    const team = parseTeam(yaml, root, home);
+    const store = storePath(team.project, root, home);
+    writeApproval(store, { approval: envelopeApprovalOf(team, root, NOW), file: yaml }, [], home, NOW);
+
+    const written = writePolicySet(home, {
+      name: 'cycle',
+      value: 'build',
+      level: 'team',
+      target: root,
+      teamRoot: root,
+    }, { now: NOW });
+    expect(written.ok).toBe(true);
+
+    const standing = approvalStanding(root, home);
+    expect(standing.kind).toBe('verified');
+    if (standing.kind !== 'verified') return;
+
+    const withPolicy = readFileSync(teamPath, 'utf8');
+    const changedLimits = parseTeam(withPolicy.replace('seats: 6', 'seats: 12'), root, home);
+    expect(envelopeMatchesStanding(standing, changedLimits, home)).toBe(false);
+    expect(approvalDifferencesOf(standing, changedLimits, home).length).toBeGreaterThan(0);
+
+    const changedLead = parseTeam(withPolicy.replace('model: Claude Opus', 'model: Claude Sonnet'), root, home);
+    expect(envelopeMatchesStanding(standing, changedLead, home)).toBe(false);
+    expect(approvalDifferencesOf(standing, changedLead, home).length).toBeGreaterThan(0);
   });
 });
