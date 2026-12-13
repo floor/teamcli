@@ -45,7 +45,8 @@
         "stopped",
         "partial",
         "idle",
-        "dry-run"
+        "dry-run",
+        "queued"
       ]
     },
     "action_summary": {

@@ -1,3 +1,4 @@
+import { runDown, realSources as downRealSources } from '../commands/down.ts';
 // The daemon's restore sweep for one hosted route: after a host restart the
 // daemon runs the same guarded pass `team up` runs, once per accepted route, without ever
 // cold-starting a team that was never up or was deliberately `team down`'d.
@@ -316,6 +317,7 @@ export async function runSelfRestartsForRoute(input: { home: string; root: strin
     deps: {
       // The seat's own request rides into the restart, which enforces it under its run lock.
       restart,
+      stop: (argv, io, request) => runDown(argv, io, { ...downRealSources, home: input.home }, { selfRequest: request }),
       channelRelaunched: (session, seat, awaitingOwner) =>
         recordManagedRestoreReach(scope.dir, session, seat, sources.now?.() ?? new Date(), awaitingOwner),
       notifyChannelLoss: ({ session, seat, launched, requested_at }) =>

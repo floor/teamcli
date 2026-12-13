@@ -237,7 +237,7 @@ export const realSources: DownSources = {
 /** How long `--wait` gives a working seat, in seconds. */
 export const WAIT_SECONDS = 120;
 
-export const USAGE = 'Usage: team down [--dry-run] [--wait] [--abandon] [--stop-unlaunched] [--session <name>] [--file <path>] [--json]\n       team down --client <grant-file> --key <client-key> [--team <team>] [--dry-run] [--wait] [--abandon] [--json]\n       team down --request [--reason <text>] [--dry-run] [--wait] [--json]\n       team down --approval <request-id> [--dry-run] [--wait] [--abandon] [--json]\n\nThe owner-seat form needs no owner terminal: --request records this stop (repository, team, HEAD, arguments; fifteen minutes; --reason <text> is the short reason the card shows) and sends it to the owner seat, where the owner answers on the owner page with a passkey or Touch ID; --approval <request-id> then runs it, once, as signed. A signed always rule for team-down covering this folder admits the run with no request. A seat the team marks leads, on its own pane, may run it too.\n\nThe --client form is for a client with no terminal that the owner signed a down grant for (team grant --client <id> --entity <entity> --public-key <file> --team <team> --down --request): it stops that one team at that one folder, as signed, and nothing else. It never prompts. --abandon (seats holding unsent text, unrecognised screens, or not launched by team) takes --client only on a default bundle grant (--bundle default, formerly developer), still for that one team; --file and --session never take --client. --stop-unlaunched is an explicit non-owner opt-in for a declared test world (test_world: true) or an inactive test world inside the entity checkout: it closes live agents TeamCLI did not launch cleanly with SIGTERM (never typing) and names each one in --dry-run.\n\nExits 0 when the session is down or the dry-run plan is printed, 1 when the stop is refused, 2 when the invocation, team file, or herdr can\'t be read.\n';
+export const USAGE = 'Usage: team down [<seat>] [--dry-run] [--wait] [--abandon] [--stop-unlaunched] [--session <name>] [--file <path>] [--json]\n       team down --seat <seat> [--dry-run] [--wait] [--abandon] [--file <path>] [--json]\n       team down --team <team> [<seat> | --seat <seat>] [--dry-run] [--wait] [--json]\n       team down --machine <machine> --team <team> [<seat> | --seat <seat>] [--wait] [--dry-run] [--json]\n       team down <seat> --self [--json]\n       team down --client <grant-file> --key <client-key> [--team <team>] [--dry-run] [--wait] [--abandon] [--json]\n       team down --request [--reason <text>] [--dry-run] [--wait] [--json]\n       team down --approval <request-id> [--dry-run] [--wait] [--abandon] [--json]\n\nGiven one seat name (or --seat), team down stops only that seat and its managed endpoint, keeping the team file, session, other seats, watch and bus. Automatic restore leaves it stopped; an explicit team up of that seat starts it again. A seat uses --self from its recorded pane to queue its own stop until its turn ends and its input line is empty. The whole-team client, approval and --stop-unlaunched forms do not take a seat name.\n\nThe owner-seat form needs no owner terminal: --request records this stop (repository, team, HEAD, arguments; fifteen minutes; --reason <text> is the short reason the card shows) and sends it to the owner seat, where the owner answers on the owner page with a passkey or Touch ID; --approval <request-id> then runs it, once, as signed. A signed always rule for team-down covering this folder admits the run with no request. A seat the team marks leads, on its own pane, may run it too.\n\nThe --client form is for a client with no terminal that the owner signed a down grant for (team grant --client <id> --entity <entity> --public-key <file> --team <team> --down --request): it stops that one team at that one folder, as signed, and nothing else. It never prompts. --abandon (seats holding unsent text, unrecognised screens, or not launched by team) takes --client only on a default bundle grant (--bundle default, formerly developer), still for that one team; --file and --session never take --client. --stop-unlaunched is an explicit non-owner opt-in for a declared test world (test_world: true) or an inactive test world inside the entity checkout: it closes live agents TeamCLI did not launch cleanly with SIGTERM (never typing) and names each one in --dry-run.\n\nExits 0 when the requested seat or session is down, a self-stop is queued, or the dry-run plan is printed, 1 when the stop is refused, 2 when the invocation, team file, or herdr can\'t be read.\n';
 
 export const down: Command = (argv, io) => runDown(argv, io, realSources);
 export default down;
@@ -366,13 +366,13 @@ function isTeamLaunchedAgent(
   return seatProcessVerdict(seat.launched, sources.processes?.(session, agent.pane) ?? null) === 'same';
 }
 
-export async function runDown(argv: string[], io: Io, sources: DownSources): Promise<number> {
+export async function runDown(argv: string[], io: Io, sources: DownSources, internal: { selfRequest?: import('./restart.ts').SelfRequest } = {}): Promise<number> {
   // A bad option stops the parser before `--json` is read when it comes first, and the
   // structured refusal is still the one the caller asked for.
   const json = hasJsonFlag(argv);
   if (argv.includes('--machine') || argv.some((arg) => arg.startsWith('--machine='))) {
-    const rargs = readArgs(argv, ['machine', 'team'], ['dry-run', 'wait', 'json']);
-    if (rargs.error || rargs.rest.length > 0) {
+    const rargs = readArgs(argv, ['machine', 'team', 'seat'], ['dry-run', 'wait', 'json']);
+    if (rargs.error || rargs.rest.length > 1 || (rargs.values.seat !== undefined && rargs.rest.length > 0)) {
       refuse(io, json, 'down', { id: 'down.invocation', message: rargs.error ?? `unexpected "${rargs.rest[0]}"`, repair: null, usage: USAGE });
       return 2;
     }
@@ -406,6 +406,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
       '--from-machine', main.machine,
       ...(main.origin === undefined ? [] : ['--for', `${main.origin.seat}@${main.origin.team}`]),
       '--team', teamName,
+      ...((rargs.values.seat ?? rargs.rest[0]) === undefined ? [] : ['--seat', (rargs.values.seat ?? rargs.rest[0])!]),
       ...(rargs.flags.has('wait') ? ['--wait'] : []),
       ...(rargs.flags.has('dry-run') ? ['--dry-run'] : []),
       ...(json ? ['--json'] : []),
@@ -413,7 +414,19 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgs, '');
     return reportRemote(io, 'down', found.node, ran);
   }
-  const args = readArgs(argv, ['session', 'file', 'client', 'key', 'team', 'approval', 'reason'], ['dry-run', 'wait', 'abandon', 'stop-unlaunched', 'json', 'request']);
+  const args = readArgs(argv, ['session', 'file', 'client', 'key', 'team', 'approval', 'reason', 'seat'], ['dry-run', 'wait', 'abandon', 'stop-unlaunched', 'json', 'request', 'self']);
+  const oneSeat = args.values.seat ?? args.rest[0];
+  if (args.error === undefined && ((args.values.seat !== undefined && args.rest.length > 0) || args.rest.length > 1 || (args.flags.has('self') && oneSeat === undefined))) {
+    refuse(io, json, 'down', { id: 'down.invocation', message: 'name one seat, with a positional name or --seat; --self requires that seat', repair: null, usage: USAGE });
+    return 2;
+  }
+  if (oneSeat !== undefined && args.error === undefined) {
+    if (args.values.client !== undefined || args.values.key !== undefined || args.flags.has('request') || args.values.approval !== undefined || args.values.reason !== undefined || args.flags.has('stop-unlaunched')) {
+      refuse(io, json, 'down', { id: 'down.invocation', message: 'a one-seat stop takes no client grant, owner request, or --stop-unlaunched', repair: null, usage: USAGE });
+      return 2;
+    }
+    args.rest.splice(0);
+  }
   // The lines plain output writes while it works ride on the document as notes under `--json`.
   const jsonNotes: string[] = [];
   const collect = (text: string): void => {
@@ -503,6 +516,10 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     }
     namedTeamRoot = scoped[0]!.root;
     io = { ...io, cwd: namedTeamRoot };
+  }
+  if (oneSeat !== undefined) {
+    const { runDownSeat } = await import('./down-seat.ts');
+    return runDownSeat(oneSeat, args, io, sources, internal);
   }
   const dry = args.flags.has('dry-run');
   const ownerFlagRefused = (file: boolean, message: string): number => {

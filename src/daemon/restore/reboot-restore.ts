@@ -307,6 +307,10 @@ export function planTeamRebootRestore(
   const actions: SeatRestoreAction[] = [];
   for (const { seat, role } of ordered) {
     if (seat.human === true) continue;
+    if (state.sessions[session]?.stopped_seats?.[seat.name] !== undefined) {
+      actions.push({ seat: seat.name, role, kind: 'skipped', reason: 'explicitly stopped with team down' });
+      continue;
+    }
     if (seat.stopped === true) {
       actions.push({ seat: seat.name, role, kind: 'skipped', reason: 'marked stopped in team config' });
       continue;

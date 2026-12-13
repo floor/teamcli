@@ -66,7 +66,7 @@ export const USAGE = `Usage: team remote-main allow --entity <entity> --seat <ad
        team remote-main team-init --entity <entity> --as <address> --from-machine <name> --root <path> [--project <project>] [--json]
        team remote-main team-add --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--preset <p>] [--recipe <r>] [--vendor <v>] [--model <m>] [--version <v>] [--role <r>] [--access <a>] [--effort <e>] [--like <l>] [--worktree <w>] [--until <u>] [--temporary] [--dry-run] [--json]
        team remote-main team-up --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--dry-run] [--json]
-       team remote-main team-down --entity <entity> --as <address> --from-machine <name> --team <team> [--wait] [--dry-run] [--json]
+       team remote-main team-down --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--wait] [--dry-run] [--json]
        team remote-main team-pause --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--reason <text>] [--json]
        team remote-main team-resume --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--json]
        team remote-main seat-remove --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
@@ -327,7 +327,7 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
   if ((args.values.key !== undefined || args.values.value !== undefined) && verb !== 'entity-config-set' && !(verb === 'policy-set' && args.values.key === undefined)) {
     return invocation(io, json, '--key and --value are accepted only by entity-config-set');
   }
-  if (args.values.seat !== undefined && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-pause' && verb !== 'team-resume') {
+  if (args.values.seat !== undefined && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'team-pause' && verb !== 'team-resume') {
     return invocation(io, json, `--seat is not accepted by ${verb}`);
   }
   if ((args.values.preset !== undefined || args.values.vendor !== undefined || args.values.model !== undefined || args.values.version !== undefined || args.values.effort !== undefined) && verb !== 'seat-swap' && verb !== 'team-add') {
@@ -678,6 +678,7 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
       return refused(io, json, `team "${bound.loaded.team.project}" is not in project ${forOrigin.team}; nothing was stopped`);
     }
     return runRemoteTeamDown(rawIo, sources, home, bound, {
+      ...(args.values.seat === undefined ? {} : { seat: args.values.seat }),
       wait: args.flags.has('wait'),
       dryRun: args.flags.has('dry-run'),
       json,
@@ -1213,9 +1214,10 @@ async function runRemoteTeamDown(
   sources: RemoteMainSources,
   home: string,
   bound: BoundRemoteTarget,
-  options: { wait: boolean; dryRun: boolean; json: boolean },
+  options: { seat?: string; wait: boolean; dryRun: boolean; json: boolean },
 ): Promise<number> {
   const argv = [
+    ...(options.seat === undefined ? [] : ['--seat', options.seat]),
     ...(options.wait ? ['--wait'] : []),
     ...(options.dryRun ? ['--dry-run'] : []),
     ...(options.json ? ['--json'] : []),

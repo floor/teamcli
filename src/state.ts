@@ -472,6 +472,8 @@ export type SessionState = {
    * progress and not a crash. `team add <lead>` (or `up`) clears it once the seat runs again.
    */
   swapping?: Record<string, SwapRecord>;
+  /** Explicit one-seat stops. Automatic restoration leaves these seats down; a successful explicit start clears its own marker. */
+  stopped_seats?: Record<string, { at: string; by: string }>;
   worktrees: Record<string, WorktreeState>;
   /**
    * The watch: the pane and workspace it runs in, the process once a pass has recorded one, and
@@ -1063,6 +1065,11 @@ function stateOf(path: string, dir: string, parsed: unknown): State {
     } else if (session.retained_seats !== undefined) {
       delete session.retained_seats;
     }
+    if (session.stopped_seats && typeof session.stopped_seats === 'object') {
+      for (const [name, stop] of Object.entries(session.stopped_seats)) {
+        if (!stop || typeof stop !== 'object' || typeof stop.by !== 'string' || typeof stop.at !== 'string') delete session.stopped_seats[name];
+      }
+    } else if (session.stopped_seats !== undefined) delete session.stopped_seats;
     if (session.swapping && typeof session.swapping === 'object') {
       for (const [name, swap] of Object.entries(session.swapping)) {
         if (!swap || typeof swap !== 'object' || typeof swap.by !== 'string' || typeof swap.at !== 'string') {

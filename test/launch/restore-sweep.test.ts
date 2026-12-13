@@ -213,6 +213,22 @@ async function approve(): Promise<void> {
 }
 
 describe('the daemon restore sweep for one route', () => {
+  test('an explicit one-seat stop is not repaired by an automatic restore pass', async () => {
+    recordSeat();
+    updateState(stateDir, (state) => {
+      state.sessions.sweep!.stopped_seats = { worker: { at: NOW.toISOString(), by: 'owner' } };
+    });
+    await approve();
+    const made = world();
+    made.launch.agents = () => [];
+    made.launch.agentPanes = () => [];
+    const result = await runRestoreSweepForRoute({ home, root, teamFile, sources: sources(made) });
+    expect(result.kind).toBe('ran');
+    expect(made.runs).toEqual([]);
+    expect(made.creates).toEqual([]);
+    expect(readState(stateDir).sessions.sweep?.stopped_seats?.worker?.at).toBe(NOW.toISOString());
+  });
+
   test('a route with no recorded session is left alone without even reading the session', async () => {
     const made = world();
     const result = await runRestoreSweepForRoute({ home, root, teamFile, sources: sources(made) });

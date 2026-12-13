@@ -169,6 +169,20 @@ async function setupServer(entity = 'acme', seatAddr = 'chief@acme') {
 }
 
 describe('remote team-up and team-down entity and project binding', () => {
+  test('peer team-down forwards a scoped seat after binding the admitted team', async () => {
+    const srv = await setupServer('acme');
+    const root = makeTeam(srv.dir, srv.home, 'scoped-stop');
+    const calls: string[][] = [];
+    const io = sshIo(srv.home);
+    const code = await runRemoteMain([
+      'team-down', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC,
+      '--team', 'scoped-stop', '--seat', 'worker', '--wait', '--dry-run', '--json',
+    ], io, { home: srv.home, now: () => NOW, ownerSeatStore: srv.store,
+      downRunner: async (argv, runIo) => { expect(runIo.cwd).toBe(root); calls.push(argv); return 0; } });
+    expect(code, io.err).toBe(0);
+    expect(calls).toEqual([['--seat', 'worker', '--wait', '--dry-run', '--json']]);
+  });
+
   test('peer refuses team-up and team-down when loaded config entity disagrees with admitted entity, never calling runners', async () => {
     const srv = await setupServer('acme');
     makeTeam(srv.dir, srv.home, 'widgets-opt', { entity: 'acme', yamlEntity: 'beta', projectId: 'widgets' });

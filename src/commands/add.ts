@@ -3185,6 +3185,7 @@ function hostOf(input: {
       // The plan ran this seat's launch line: the settings file it names is in a process now,
       // so the binding its hooks carry is the seat's incarnation from here on.
       input.outcome.launched = true;
+      updateState(dir, (file) => { const current = file.sessions[session]; if (current?.stopped_seats) delete current.stopped_seats[name]; });
       // A started CLI is running even when readiness later stops at a dialog or times out.
       // Preparation never demotes lifecycle, so a refused add cannot undo a concurrent start.
       const note = ensureTeam({
