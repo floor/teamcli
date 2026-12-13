@@ -77,6 +77,14 @@ function buildGates(): Record<string, Gate> {
       why: 'marking a message read is the record\'s addressee on its own pane, or the owner: the signed receipt is the same gate team messages writes, and it never reaches another seat\'s folder',
       terminal: { who: 'the owner or a seat of this team', where: 'a terminal outside herdr or its own pane' },
     },
+    done: {
+      kind: 'owner-or-own-team',
+      why: 'a placed seat of this team records completion for itself, and a lead or the owner may pass --seat for any declared seat of this team',
+      terminal: {
+        who: 'the owner or a placed seat of this team',
+        where: 'a terminal outside the pane host or its own pane',
+      },
+    },
     wait: {
       kind: 'owner-or-own-team',
       why: 'a seat of this team asks to be told once when CI ends on one pull request: one record in the machine folder and one detached watcher that reads the checks with the seat\'s own GitHub identity; it writes nothing else and types nothing',
