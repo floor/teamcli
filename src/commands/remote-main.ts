@@ -22,6 +22,9 @@
 import { lstatSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { readArgs } from '../args.ts';
+import { REMOTE_SEAT_NAME, remoteSeatArgv, remoteSeatValues } from '../config/remote-seat.ts';
+import type { ConfigSources } from './config.ts';
+import { isOwnerReservedConfigPath } from '../config/edit.ts';
 import { callerOf, describeCaller } from '../caller.ts';
 import { alarmPublicKeyPem } from '../alarms/outbox.ts';
 import { ownerRequestDoor } from '../client/owner-action-step.ts';
@@ -63,6 +66,7 @@ export const USAGE = `Usage: team remote-main allow --entity <entity> --seat <ad
        team remote-main project-join --entity <entity> --as <address> --from-machine <name> --team <team> --project <project> [--dry-run] [--json]
        team remote-main seat-restart --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
        team remote-main seat-swap --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --preset <preset> [--vendor <v>] [--model <m>] [--version <v>] [--effort <e>] [--plain-launch] [--dry-run] [--json]
+       team remote-main seat-config-set --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --value <settings-json> [--dry-run] [--json]
        team remote-main channel-setup --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
        team remote-main team-init --entity <entity> --as <address> --from-machine <name> --root <path> [--project <project>] [--json]
        team remote-main team-add --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--preset <p>] [--recipe <r>] [--vendor <v>] [--model <m>] [--version <v>] [--role <r>] [--access <a>] [--effort <e>] [--like <l>] [--worktree <w>] [--until <u>] [--temporary] [--dry-run] [--json]
@@ -108,6 +112,8 @@ export type RemoteMainSources = {
   restartRunner?: (argv: string[], io: Io) => Promise<number>;
   /** Injected for tests: runs `team swap` on the target team root for `seat-swap`. */
   swapRunner?: (argv: string[], io: Io) => Promise<number>;
+  /** Runs the validated seat-config edit with its checked snapshot capability. */
+  configRunner?: (argv: string[], io: Io, sources: ConfigSources) => Promise<number>;
   /** Injected for tests: runs `team init` on the target root for `team-init`. */
   initRunner?: (argv: string[], io: Io, opts: { entity: string }) => Promise<number>;
   /** Injected for tests: runs `team add` on the target team root for `team-add`. */
@@ -309,27 +315,27 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     return 0;
   }
 
-  const isAdminVerb = verb === 'daemon-refresh' || verb === 'project-join' || verb === 'seat-restart' || verb === 'seat-swap' || verb === 'seat-remove' || verb === 'channel-setup' || verb === 'team-init' || verb === 'team-add' || verb === 'team-up' || verb === 'team-down' || verb === 'team-pause' || verb === 'team-resume' || verb === 'entity-config-set' || verb === 'policy-set' || verb === 'legacy-trust';
+  const isAdminVerb = verb === 'daemon-refresh' || verb === 'project-join' || verb === 'seat-restart' || verb === 'seat-swap' || verb === 'seat-config-set' || verb === 'seat-remove' || verb === 'channel-setup' || verb === 'team-init' || verb === 'team-add' || verb === 'team-up' || verb === 'team-down' || verb === 'team-pause' || verb === 'team-resume' || verb === 'entity-config-set' || verb === 'policy-set' || verb === 'legacy-trust';
   if (verb !== 'send' && verb !== 'reply' && verb !== 'export' && verb !== 'ack' && !isAdminVerb) return invocation(io, json, `unknown verb "${plainLine(verb)}"`);
   if (isAdminVerb && (args.flags.has('request') || args.values.approval !== undefined || (args.values.reason !== undefined && verb !== 'team-pause'))) {
     return invocation(io, json, `--request, --approval and --reason are owner-only and not accepted by ${verb}`);
   }
-  if (args.flags.has('dry-run') && verb !== 'send' && verb !== 'daemon-refresh' && verb !== 'project-join' && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'entity-config-set' && verb !== 'policy-set') {
+  if (args.flags.has('dry-run') && verb !== 'send' && verb !== 'daemon-refresh' && verb !== 'project-join' && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-config-set' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'entity-config-set' && verb !== 'policy-set') {
     return invocation(io, json, `--dry-run is not accepted by ${verb}`);
   }
   if (args.flags.has('plain-launch') && verb !== 'seat-swap') return invocation(io, json, '--plain-launch is accepted only by seat-swap');
   if (args.flags.has('wait') && verb !== 'team-down') {
     return invocation(io, json, `--wait is accepted only by team-down`);
   }
-  if (args.values.team !== undefined && verb !== 'project-join' && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'team-pause' && verb !== 'team-resume' && verb !== 'policy-set') {
+  if (args.values.team !== undefined && verb !== 'project-join' && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-config-set' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'team-pause' && verb !== 'team-resume' && verb !== 'policy-set') {
     return invocation(io, json, `--team is not accepted by ${verb}`);
   }
   if (args.values.project !== undefined && verb !== 'project-join' && verb !== 'team-init') return invocation(io, json, '--project is accepted only by project-join or team-init');
   if (args.values.root !== undefined && verb !== 'team-init') return invocation(io, json, '--root is accepted only by team-init');
-  if ((args.values.key !== undefined || args.values.value !== undefined) && verb !== 'entity-config-set' && !(verb === 'policy-set' && args.values.key === undefined)) {
+  if ((args.values.key !== undefined || args.values.value !== undefined) && verb !== 'entity-config-set' && !(verb === 'seat-config-set' && args.values.key === undefined) && !(verb === 'policy-set' && args.values.key === undefined)) {
     return invocation(io, json, '--key and --value are accepted only by entity-config-set');
   }
-  if (args.values.seat !== undefined && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'team-pause' && verb !== 'team-resume') {
+  if (args.values.seat !== undefined && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-config-set' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'team-pause' && verb !== 'team-resume') {
     return invocation(io, json, `--seat is not accepted by ${verb}`);
   }
   if ((args.values.preset !== undefined || args.values.vendor !== undefined || args.values.model !== undefined || args.values.version !== undefined || args.values.effort !== undefined) && verb !== 'seat-swap' && verb !== 'team-add') {
@@ -508,6 +514,42 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
       dryRun: args.flags.has('dry-run'),
       json,
     });
+  }
+
+  if (verb === 'seat-config-set') {
+    const accepted = new Set(['entity', 'as', 'from-machine', 'team', 'seat', 'value']);
+    if (words.length > 0 || Object.keys(args.values).some(key => !accepted.has(key))
+      || [...args.flags].some(flag => flag !== 'dry-run' && flag !== 'json')) {
+      return invocation(io, json, 'seat-config-set takes only the admitted caller, team, seat, settings JSON, dry-run and json');
+    }
+    const teamName = args.values.team, seatName = args.values.seat, value = args.values.value;
+    if (teamName === undefined || seatName === undefined || value === undefined
+      || !PROJECT_NAME.test(teamName) || !REMOTE_SEAT_NAME.test(seatName)) {
+      return invocation(io, json, 'seat-config-set needs --team <team>, --seat <seat> and --value <settings-json>');
+    }
+    if (Buffer.byteLength(value, 'utf8') > MAX_LEAD_INPUT) return invocation(io, json, 'seat settings exceed the remote input limit');
+    let decoded: unknown;
+    try { decoded = JSON.parse(value); } catch { return invocation(io, json, 'seat settings must be a JSON object'); }
+    const values = remoteSeatValues(decoded);
+    if (values === null) return refused(io, json, 'remote seat config allows only launch, model, version, display, effort, nickname and label string values');
+    const admitted = admitRemoteMain(rawIo, home, ask, store, now());
+    if (!admitted.ok) return refused(io, json, admitted.why);
+    const bound = bindRemoteTargetConfig(home, teamName, admitted.claim.entity);
+    if (!bound.ok) return refused(io, json, bound.why);
+    if (!bound.loaded.team.seats.some(seat => seat.name === seatName)) return refused(io, json, `team "${teamName}" has no seat "${seatName}"`);
+    if (Object.keys(values).some(key => isOwnerReservedConfigPath(['seats', seatName, key], bound.loaded.team))) {
+      return refused(io, json, 'this seat is owner-reserved in the local config editor');
+    }
+    const configArgv = [...remoteSeatArgv(seatName, values), ...(args.flags.has('dry-run') ? ['--dry-run'] : []), ...(json ? ['--json'] : [])];
+    const editIo: Io = { ...rawIo, cwd: bound.root, caller: { kind: 'owner' } };
+    const configSources: ConfigSources = {
+      home, now, ownerSeatStore: store,
+      ...(args.flags.has('dry-run') ? { planOnly: true } : {}),
+      remoteSeatConfig: { root: bound.root, path: bound.loaded.path, text: bound.loaded.text,
+        source: bound.loaded.source === 'registry' ? 'registry' : 'file', entity: admitted.claim.entity },
+    };
+    if (sources.configRunner !== undefined) return sources.configRunner(configArgv, editIo, configSources);
+    return import('./config.ts').then(({ runConfig }) => runConfig(configArgv, editIo, configSources));
   }
 
   if (verb === 'seat-swap') {

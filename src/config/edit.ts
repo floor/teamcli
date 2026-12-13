@@ -125,7 +125,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     return usageRefused(io, json, `seat ${seatEdit.kind} takes a direct set by an admitted caller`, usage);
   }
   if (identity !== null && idle) return usageRefused(io, json, '--when-idle takes seat model or effort settings, not a version/display correction', usage);
-  if (seatEdit === null && identity === null && dry) return usageRefused(io, json, '--dry-run takes seat model and version assignments, a version/display pair, or seat effort settings', usage);
+  if (seatEdit === null && identity === null && dry && sources.remoteSeatConfig === undefined) return usageRefused(io, json, '--dry-run takes seat model and version assignments, a version/display pair, or seat effort settings', usage);
   const wants = verb === 'edit' ? 0 : verb === 'set' ? 2 : 1;
   const given = args.rest.length - 1;
   let why: string | null = args.error ?? null;
@@ -171,6 +171,15 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     text = readTeamText(file, { home, env });
   } catch (error) {
     return unreadable(io, json, error instanceof Error ? error.message : String(error));
+  }
+  const expected = sources.remoteSeatConfig;
+  if (expected !== undefined) {
+    const current = validateTeamFile(text, { home, root });
+    if (root !== expected.root || file !== expected.path || target.kind !== expected.source || text !== expected.text
+      || !current.ok || current.team.entity?.normalize('NFC') !== expected.entity.normalize('NFC')) {
+      refuse(io, json, 'config', { id: 'config.remote-target', message: 'the remote target configuration changed or no longer belongs to the admitted entity; nothing was written', repair: null });
+      return 1;
+    }
   }
   if (seatEdit !== null) {
     const caller = callerOf(rawIo);
@@ -522,7 +531,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     }
   }
   if (next === text) {
-    if (json) writeJson(io, 'team.config-edit', { format: 1, verb, path: rawPath ?? null, changed: false, source: target.kind, comments_kept: true, ...(identity === null ? {} : { dry_run: dry }) });
+    if (json) writeJson(io, 'team.config-edit', { format: 1, verb, path: rawPath ?? null, changed: false, source: target.kind, comments_kept: true, ...(identity === null && expected === undefined ? {} : { dry_run: dry }) });
     else io.stdout(`nothing changed in ${where}\n`);
     // exit: config.unchanged
     return 0;
@@ -598,7 +607,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       refuse(io, json, 'config', { id: 'config.invalid', message: `the change does not validate, and nothing was written: ${namesAfter.errors.map((p) => (p.line ? `line ${p.line}: ` : '') + p.message).join('; ')}`, repair: null });
       return 1; // exit: config.plan-invalid
     }
-    if (identity !== null && dry) {
+    if (dry && (identity !== null || expected !== undefined)) {
       if (json) writeJson(io, 'team.config-edit', { format: 1, verb, path: `seats.${path[1]}`, changed: true, source: target.kind, comments_kept: commentsKept, dry_run: true });
       else io.stdout(`would set ${reportPath} in ${where}; validated\ndry run: nothing was written\n`);
     }

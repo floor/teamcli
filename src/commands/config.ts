@@ -8,6 +8,8 @@
 // (src/config/entity-edit.ts).
 
 import { homedir } from 'node:os';
+import { remoteSeatInput } from '../config/remote-seat.ts';
+import { PROJECT_NAME } from '../file/sections/in_project.ts';
 import { readArgs } from '../args.ts';
 import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
@@ -43,6 +45,7 @@ export const USAGE = `Usage: team config keys [<level>] [--json]
        team config set <path> <value> --general <grant.json> --key <client.key> [--json]
        team config unset <path> --general <grant.json> --key <client.key> [--json]
        team config edit
+       team config set seats.<seat>.<key> <value> --machine <node> --team <team> [--dry-run] [--json]
 
 keys prints the settings registry: each key's levels, allowed values, release default,
 governing policy and how a change applies. <level> is entity, project, team or seat;
@@ -67,6 +70,8 @@ leaves.
 
 A seat effort path is seats.<seat>.effort. An effort assignment is that path followed by = and its level. --from reads the same paths and levels from a small YAML map.
 --live saves the effort first, then applies it if the running seat and profile can prove the change. It reports saved, not applied when it cannot read back the effort. It sends no keys to human panes and cannot be combined with --when-idle.
+
+With --machine <node> --team <team>, the placed entity main orchestrator can set launch, model, version, display, effort, nickname or label on one named seat. Use the same dotted paths and paired model/version or version/display assignments as locally. The target must belong to the same entity and the machine must be listed in alarm-sources.
 
 To correct a seat's recorded version and display together, pass seats.<seat>.version=<version> and seats.<seat>.display=<text> in one set. --from also accepts that pair as dotted YAML keys or a nested seats/<seat> map. Both fields are validated together before one write; the model and launch stay as written. --dry-run validates without writing. This pair takes a direct set by an admitted caller, with no --request, --approval, --when-idle or --live. Version identifiers such as 4.10 keep every digit and are stored as quoted text.
 
@@ -122,10 +127,12 @@ export type ConfigSources = {
   agents?: (session: string) => HerdrAgent[] | null;
   /** Injected for tests: remove sources used when a lead runs `config unset seats.<seat>`. */
   remove?: RemoveSources;
-  /** Injected for tests: the ssh runner for `team config set <entity>.worktrees <folder> --machine <node>`. */
+  /** Injected SSH runner for remote entity-folder and allowlisted seat edits. */
   remoteRun?: RemoteMainRun;
   /** Internal: server-side `remote-main entity-config-set` enforces entity-main folder-only bounds. */
   entityMainFolderOnly?: boolean;
+  /** Internal remote-main capability: the checked target snapshot, never a command-line lift. */
+  remoteSeatConfig?: { root: string; path: string; text: string; source: 'registry' | 'file'; entity: string };
 };
 
 /**
@@ -149,12 +156,38 @@ export async function runConfig(argv: string[], rawIo: Io, sources: ConfigSource
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
   if (argv.includes('--machine') || argv.some((arg) => arg.startsWith('--machine='))) {
-    const rargs = readArgs(argv, ['machine'], ['dry-run', 'json']);
+    const rargs = readArgs(argv, ['machine', 'team'], ['dry-run', 'json']);
     if (rargs.error) {
       refuse(io, json, 'config', { id: 'config.invocation', message: rargs.error, repair: null, usage: USAGE });
       return 2;
     }
     const machine = rargs.values.machine;
+    if (rargs.values.team !== undefined) {
+      const team = rargs.values.team;
+      const input = remoteSeatInput(rargs.rest.slice(1));
+      if (rargs.rest[0] !== 'set' || machine === undefined || !PROJECT_NAME.test(team) || 'error' in input) {
+        refuse(io, json, 'config', { id: 'config.invocation', message: 'error' in input ? input.error : 'use config set seats.<seat>.<key> <value> --machine <node> --team <team>', repair: null, usage: USAGE });
+        return 2;
+      }
+      const home = sources.home ?? homedir();
+      const main = placedEntityMain(home, rawIo);
+      if (main === null) {
+        refuse(io, json, 'config', { id: 'config.refused', message: 'only the placed entity main orchestrator can configure a seat on another machine', repair: null });
+        return 1;
+      }
+      const resolved = resolveAlarmSources(home, main.entity, sources.now?.() ?? new Date());
+      if (!resolved.ok) { refuse(io, json, 'config', { id: 'config.refused', message: resolved.why, repair: null }); return 1; }
+      const node = resolved.nodes.find(one => one.node === machine);
+      if (node === undefined) {
+        refuse(io, json, 'config', { id: 'config.refused', message: `machine "${machine}" is not listed in alarm-sources for entity ${main.entity}`, repair: null });
+        return 1;
+      }
+      return reportRemote(io, 'config', node.node, (sources.remoteRun ?? realRemoteMainRun)(node.target, [
+        'seat-config-set', '--entity', main.entity, '--as', `${main.seat}@${main.team}`, '--from-machine', main.machine,
+        '--team', team, '--seat', input.seat, '--value', JSON.stringify(input.values),
+        ...(rargs.flags.has('dry-run') ? ['--dry-run'] : []), ...(json ? ['--json'] : []),
+      ], ''));
+    }
     const [rverb, rpath, rvalue] = rargs.rest;
     if (machine === undefined || rverb !== 'set' || rargs.rest.length !== 3 || rpath === undefined || rvalue === undefined) {
       refuse(io, json, 'config', {
@@ -168,7 +201,7 @@ export async function runConfig(argv: string[], rawIo: Io, sources: ConfigSource
     if (!(await isEntityRootPath(rpath))) {
       refuse(io, json, 'config', {
         id: 'config.refused',
-        message: `only <entity>.worktrees and <entity>.root may be set via --machine; "${rpath}" stays owner-only`,
+        message: rpath.startsWith('seats.') ? 'remote seat config requires --team <team>' : `only <entity>.worktrees and <entity>.root may be set via --machine; "${rpath}" stays owner-only`,
         repair: null,
       });
       return 1;

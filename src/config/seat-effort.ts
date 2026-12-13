@@ -239,7 +239,8 @@ export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io,
   const gate = charterGate(home, { operation: 'config', cwd: root, path: file }, sources.ownerSeatStore);
   if (gate.kind === 'block' && !isOwner(actor.caller) && !lite) return refused(gate.message);
   const chain = () => loadAndResolvePolicyChain({ home, team, teamRoot: root, projectId: target.binding?.projectId ?? null }, { now: sources.now?.() ?? new Date(), upToLevel: 'team' });
-  const isOwnerActor = isOwner(actor.caller) || lite;
+  // Remote-main supplies the editor's admission, not an owner override of model/effort policy.
+  const isOwnerActor = (isOwner(actor.caller) && sources.remoteSeatConfig === undefined) || lite;
   const effortProblem = (policy: ReturnType<typeof chain>, seat: Seat, level: string) =>
     lite ? (effortRank(level) < 0 ? 'the value must be a known effort level' : null) : seatEffortPolicyProblem(policy, seat, level, isOwnerActor);
   const modelProblem = (policy: ReturnType<typeof chain>, seat: Seat, model: ModelChange): string | null => {
