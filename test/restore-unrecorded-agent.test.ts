@@ -244,7 +244,6 @@ describe('boot restore with an unrecorded running agent', () => {
     const outcome = await runRestoreSweepForRoute({
       home,
       root,
-      session: 'market',
       sources: makeSources(world),
       channelDeps: {
         ensure: async () => ({ ok: true as const, status: 'unchanged' as const }),
@@ -276,7 +275,6 @@ describe('boot restore with an unrecorded running agent', () => {
     const outcome = await runRestoreSweepForRoute({
       home,
       root,
-      session: 'market',
       sources: makeSources(world),
       channelDeps: {
         ensure: async () => ({ ok: true as const, status: 'unchanged' as const }),
@@ -308,7 +306,6 @@ describe('boot restore with an unrecorded running agent', () => {
     const outcome = await runRestoreSweepForRoute({
       home,
       root,
-      session: 'market',
       sources: makeSources(world),
       channelDeps: {
         ensure: async () => ({ ok: true as const, status: 'unchanged' as const }),

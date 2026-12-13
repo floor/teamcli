@@ -220,7 +220,7 @@ export function classifyUnrecordedRestoreAgents(input: {
         processes: procs,
         foreground: fg,
       });
-      if (placed.kind !== 'absent' && placed.seat !== seat.name) continue;
+      if (placed.kind === 'refused' || (placed.kind === 'seat' && placed.name !== seat.name)) continue;
     }
     const list = candidateBySeat.get(seat.name) ?? [];
     list.push({
