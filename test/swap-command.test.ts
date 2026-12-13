@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { type Caller } from '../src/caller.ts';
+import { runConfig } from '../src/commands/config.ts';
+import { rulesFilePath } from '../src/launch/rules-file.ts';
 import type { DoctorSources } from '../src/commands/doctor.ts';
 import type { DownLaunch } from '../src/commands/down.ts';
 import { queuedRowProblem, runSwap, type SwapCommandOptions } from '../src/commands/swap.ts';
@@ -1082,6 +1084,23 @@ describe('team swap now and --run', () => {
     expect(log).toContain('lead: swapped anthropic Claude Opus 5.5 -> deepseek DeepSeek Flash 4.0 (resumed session ses_0123456789ab)');
     // No handover was asked: a resumed conversation already holds its own context.
     expect(world.did.typed.join('\n')).not.toContain('write a handover');
+  });
+
+  test('an effort change followed by a swap renders the new model and effort in the delivery file', async () => {
+    place();
+    setRule('*=!anthropic');
+    const configIo = testIo(root, OWNER);
+    expect(await runConfig(['set', 'seats.helper.effort=medium', 'seats.luna.effort=low'], configIo, { home, now: () => NOW }), configIo.err).toBe(0);
+    plantSession('helper', 'ses_codex');
+    await swap(['queue', 'helper', '--to', 'codex:gpt luna']);
+    const world = fakeHerdr({ seat: 'helper', argv0: 'codex', oldScreen: CODEX_IDLE, newScreen: CODEX_LUNA_IDLE, doctorVersion: '0.161.0' });
+    const ran = await swap(['--run'], OWNER, { sources: world.sources });
+    expect(ran.code, `${ran.err}${ran.out}`).toBe(0);
+    const rules = readFileSync(rulesFilePath('acme', root, home, 'helper')!, 'utf8');
+    expect(rules).toContain('Agent: GPT Luna 6 · low · reviewer');
+    expect(rules).toContain('**Agent:** GPT Luna 6 · low · reviewer');
+    expect(rules).toContain('Co-authored-by: Codex <noreply@openai.com>');
+    expect(rules).not.toContain('Agent: GPT Sol 5.0 · medium · reviewer');
   });
 
   test('a recorded Codex session on an unchanged CLI resumes with the resume subcommand', async () => {

@@ -55,15 +55,16 @@ export function readPolicyFile(cwd: string, file: string): PolicyResult | null {
   } else {
     for (const item of entries.items) {
       if (item.kind !== 'map') check.fail(item.line, 'each signer must be a map of fields');
-      const fields = check.fields(item, 'signer', ['display', 'role', 'model', 'version']);
+      const fields = check.fields(item, 'signer', ['display', 'role', 'model', 'version', 'effort']);
       const display = check.required(fields.get('display'), 'signer.display', item.line);
       const role = check.required(fields.get('role'), 'signer.role', item.line);
       const model = check.required(fields.get('model'), 'signer.model', item.line);
       const version = check.required(fields.get('version'), 'signer.version', item.line);
+      const effort = check.text(fields.get('effort'), 'signer.effort');
       if (display && version && !hasVersionToken(display, version)) {
         check.fail(fields.get('display')!.line, 'signer.display must contain its version as a token');
       }
-      if (display && role && model && version) signers.push({ display, role, model, version });
+      if (display && role && model && version) signers.push({ display, role, model, version, ...(effort === undefined ? {} : { effort }) });
     }
   }
   if (check.problems.length || project === undefined) return { ok: false, path, errors: check.problems };

@@ -39,6 +39,7 @@ export const commands: Record<string, () => Promise<{ default: Command; USAGE: s
   start: () => import('./commands/start.ts'),
   seats: () => import('./commands/seats.ts'),
   seat: () => import('./commands/seat.ts'),
+  signature: () => import('./commands/signature.ts'),
   list: () => import('./commands/list.ts'),
   launchers: () => import('./commands/launchers.ts'),
   up: () => import('./commands/up.ts'),

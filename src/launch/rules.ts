@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { isLeadSeat } from '../file/sections/lead.ts';
-import { renderSignature } from '../file/signature.ts';
+import { seatSignatures } from '../file/signature.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
 import { profileFor } from '../profiles/index.ts';
 import { readPolicyChain } from '../policy/sources.ts';
@@ -66,7 +66,7 @@ export interface RulesInput {
    *  and the line writes `<seat>` in the name's place. */
   seatName?: string;
   /** The seat's signature lines, already rendered. */
-  signature: { commit: string; pullRequest: string; commitPosition: 'last-line' | 'trailer' | 'anywhere' };
+  signature: { commit: string; pullRequest: string; coAuthor?: string | null; commitPosition: 'last-line' | 'trailer' | 'anywhere' };
   workspace: {
     mode: 'worktree' | 'shared';
     protected: readonly string[];
@@ -121,6 +121,7 @@ function ruleSections(input: RulesInput): {
   const signing = [
     `Your signature in a commit message, ${COMMIT_PLACE[signature.commitPosition]}: ${signature.commit}`,
     `Your signature in a pull request body, as its last line: ${signature.pullRequest}`,
+    ...(signature.coAuthor ? [`Your co-author trailer in a commit message, in the same final trailer paragraph as your Agent signature: ${signature.coAuthor}`] : []),
   ];
   const working: string[] = [];
   if (workspace.protected.length > 0) {
@@ -225,7 +226,7 @@ function rulesInputOf(
   origin: RulesOrigin,
   home: string,
 ): { input: RulesInput; delivery: RulesDelivery } {
-  const { commits, pullRequests } = team.identity.signature;
+  const { commits } = team.identity.signature;
   const profile = profileFor(seat.cli);
   // Rules held as standing instructions stay in force on every turn, so they close as an option's
   // do: a "reply ready" there would answer the seat's first real message with "ready".
@@ -244,8 +245,7 @@ function rulesInputOf(
     inbox: profile?.mcpInbox != null,
     seatName: seat.name,
     signature: {
-      commit: renderSignature(commits.template, seat),
-      pullRequest: renderSignature(pullRequests.template, seat),
+      ...seatSignatures(team.identity.signature, seat),
       commitPosition: commits.position,
     },
     workspace: {

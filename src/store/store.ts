@@ -66,6 +66,7 @@ export interface LedgerEntry {
   role: string;
   model: string;
   version: string;
+  effort?: string;
 }
 
 const APPROVAL = 'approval.json';
@@ -603,14 +604,15 @@ export function readLedger(store: string): LedgerEntry[] {
 }
 
 function sameEntry(a: LedgerEntry, b: LedgerEntry): boolean {
-  return a.display === b.display && a.role === b.role && a.model === b.model && a.version === b.version;
+  return a.display === b.display && a.role === b.role && a.model === b.model && a.version === b.version && a.effort === b.effort;
 }
 
 /** The ledger with these seats added; entries are never removed. */
 export function mergeLedger(ledger: readonly LedgerEntry[], seats: readonly LedgerEntry[]): LedgerEntry[] {
   const merged = [...ledger];
   for (const seat of seats) {
-    const entry = { display: seat.display, role: seat.role, model: seat.model, version: seat.version };
+    const entry = { display: seat.display, role: seat.role, model: seat.model, version: seat.version,
+      ...(seat.effort === undefined ? {} : { effort: seat.effort }) };
     if (!merged.some((known) => sameEntry(known, entry))) merged.push(entry);
   }
   return merged;

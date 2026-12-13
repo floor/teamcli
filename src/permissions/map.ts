@@ -499,6 +499,10 @@ function buildGates(): Record<string, Gate> {
       kind: 'team-read',
       why: 'the owner, a seat the state places on its recorded pane, or an approved delegate pane reads the seats; --session and --file are the owner\'s alone',
     },
+    signature: {
+      kind: 'team-read',
+      why: 'the owner, a placed seat of this team or an admitted delegate reads the current seat signatures; changes nothing',
+    },
     sessions: {
       kind: 'any-caller',
       why: 'it lists the machine-wide session registry the state records and changes nothing: no team file, no seat and no terminal is read',
