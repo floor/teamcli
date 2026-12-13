@@ -189,7 +189,7 @@ export function policyRuleLines(work: WorkSettings | null, audience: RulesAudien
     );
   }
   if (audience.lead && (work?.paneActions.value ?? 'on') === 'on') {
-    lines.push("A lead may type or choose in a seat's pane when `team send` cannot reach it or a dialog blocks it, reading the pane before and after; a permission, login or trust prompt is never answered in another pane. A lead may type a short pointer into the owner's pane only when `team send` and TeamCLI's fallback have failed, only when its box is empty and idle with no dialog, never over text, reading the pane before and after.");
+    lines.push("A lead may type or choose in a seat's pane when `team send` cannot reach it or a dialog blocks it, reading the pane before and after. A lead may answer a seat's tool or file permission prompt when the action is inside the entity's own work. Login, account and credential prompts stay the owner's. Trust prompts follow their own rule. A lead may type a short pointer into the owner's pane only when `team send` and TeamCLI's fallback have failed, only when its box is empty and idle with no dialog, never over text, reading the pane before and after.");
   }
   if (audience.lead && (work?.leadSelfService.value ?? 'on') === 'on') {
     lines.push('A lead in dev mode may bring back a stopped seat, and build when no watcher runs.');
