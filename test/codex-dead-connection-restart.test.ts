@@ -18,7 +18,7 @@ import type { CodexEndpointRecord } from '../src/daemon/presence/endpoint-record
 import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { emptySession, readState, updateState } from '../src/state.ts';
-import { readScreen } from '../src/watch/screen.ts';
+import { boxUnderDeadConnection, readScreen } from '../src/watch/screen.ts';
 import { testIo } from './helpers.ts';
 import { stopIoFor } from './helpers/stop-io.ts';
 
@@ -704,5 +704,63 @@ describe('codex dead-connection restart — part 3 (shell exit reporting and app
     expect(code).not.toBe(0);
     expect(`${io.out}\n${io.err}`).toContain('the CLI exited to the shell');
     expect(stoppedEndpoints).toEqual([]);
+  });
+});
+
+describe('dead-connection draft safety: styling and quit footer', () => {
+  const seat = { seat: 'worker', cli: 'codex', pane: 'pane-worker', workspace: 'ws-worker' };
+  const agent = { pane: 'pane-worker', workspace: 'ws-worker', name: 'worker', agent: 'codex', status: 'idle', cwd: '/work' };
+  const readsFor = (frame: string, savedDraft?: string) => ({
+    agents: () => [agent],
+    status: () => 'idle',
+    screen: () => frame,
+    foregroundCwd: () => '/work',
+    allowDeadConnection: true,
+    ...(savedDraft === undefined ? {} : {
+      savedDraft: (f: string) => {
+        const b = boxUnderDeadConnection('codex', f);
+        return b.kind === 'unsent' && b.text === savedDraft;
+      },
+    }),
+  });
+
+  test('non-dim placeholder-text draft is treated as unsent and refused without savedDraft, while dim placeholder and plain real capture stay idle', () => {
+    const nonDimDraftFrame = RECONNECT_FAILED_FRAME.replace(
+      '› Ask Codex to do anything',
+      '\x1b[0m› Ask Codex to do anything\x1b[0m',
+    );
+    expect(boxUnderDeadConnection('codex', nonDimDraftFrame)).toEqual({
+      kind: 'unsent',
+      text: 'Ask Codex to do anything',
+    });
+
+    expect(signalProblem('SIGTERM', seat, readsFor(nonDimDraftFrame))).not.toBeNull();
+    expect(signalProblem('SIGKILL', seat, readsFor(nonDimDraftFrame))).not.toBeNull();
+
+    // Genuinely dim placeholder is idle and admitted.
+    const dimPlaceholderFrame = RECONNECT_FAILED_FRAME.replace(
+      '› Ask Codex to do anything',
+      '\x1b[0m› \x1b[2mAsk Codex to do anything\x1b[0m',
+    );
+    expect(boxUnderDeadConnection('codex', dimPlaceholderFrame)).toEqual({ kind: 'idle' });
+    expect(signalProblem('SIGTERM', seat, readsFor(dimPlaceholderFrame))).toBeNull();
+
+    // Real unstyled capture remains idle and admitted.
+    expect(boxUnderDeadConnection('codex', RECONNECT_FAILED_FRAME)).toEqual({ kind: 'idle' });
+    expect(signalProblem('SIGTERM', seat, readsFor(RECONNECT_FAILED_FRAME))).toBeNull();
+  });
+
+  test('missing or unrecognised quit footer with two-row draft is refused and never truncates the draft', () => {
+    const missingFooterTwoRow =
+      '■ Automatic reconnect timed out while connecting to the server.\n\n› first draft row\n  SECOND DRAFT ROW\n';
+    expect(boxUnderDeadConnection('codex', missingFooterTwoRow)).toEqual({ kind: 'unknown' });
+    expect(signalProblem('SIGTERM', seat, readsFor(missingFooterTwoRow, 'first draft row'))).not.toBeNull();
+
+    const replacedFooterFrame = RECONNECT_FAILED_FRAME.replace(
+      '› Ask Codex to do anything\n\n  ^c quit',
+      '› first draft row\n  SECOND DRAFT ROW',
+    );
+    expect(boxUnderDeadConnection('codex', replacedFooterFrame)).toEqual({ kind: 'unknown' });
+    expect(signalProblem('SIGTERM', seat, readsFor(replacedFooterFrame, 'first draft row'))).not.toBeNull();
   });
 });

@@ -407,7 +407,8 @@ export function boxUnderDeadConnection(
     return { kind: 'unsent', text: stripped };
   }
   const deadPatterns = data.deadConnection?.patterns;
-  if (!deadPatterns || deadPatterns.length === 0) return { kind: 'unknown' };
+  const deadFooter = data.deadConnection?.footer;
+  if (!deadPatterns || deadPatterns.length === 0 || deadFooter === undefined) return { kind: 'unknown' };
   const rawLines = text.split('\n');
   const plainLines = rawLines.map((line) => stripSgr(line).trimEnd());
   let deadIdx = -1;
@@ -422,6 +423,7 @@ export function boxUnderDeadConnection(
   let footerIdx = plainLines.length - 1;
   while (footerIdx > deadIdx && plainLines[footerIdx]!.trim() === '') footerIdx -= 1;
   if (footerIdx <= deadIdx) return { kind: 'unknown' };
+  if (!deadFooter.test(plainLines[footerIdx]!)) return { kind: 'unknown' };
   let promptIdx = -1;
   for (let i = footerIdx - 1; i > deadIdx; i -= 1) {
     if (data.composer.prompt.test(plainLines[i]!)) {

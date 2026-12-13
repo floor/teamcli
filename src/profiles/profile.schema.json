@@ -514,6 +514,11 @@
           "minItems": 1,
           "items": { "type": "string", "minLength": 1 },
           "description": "Patterns matching a dead-connection banner line on an otherwise idle or unknown screen."
+        },
+        "footer": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Measured quit-hint footer pattern required at the bottom of a dead-connection frame before reading the composer box."
         }
       }
     },
