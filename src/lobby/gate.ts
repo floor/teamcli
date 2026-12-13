@@ -326,7 +326,8 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
       // A directory is walked first, so a file under a read directory is named itself.
       // An empty directory that is itself a read is named after the walk finds nothing.
       const ownCheckout = checkReads && stat.isDirectory() && checkout?.(full, stat) === true;
-      const inScope = rel !== '' || scopedSeats === null || scopedSeats.has(name) || readBy(childRel, reads).length > 0;
+      const isReadPrefix = reads.some((r) => r.path === name || r.path.startsWith(`${name}/`));
+      const inScope = rel !== '' || scopedSeats === null || scopedSeats.has(name) || isReadPrefix || readBy(childRel, reads).length > 0;
       if (stat.isDirectory() && inScope) {
         const down = walk(childRel, checkReads && !ownCheckout);
         if (down !== null) return down;
