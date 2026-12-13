@@ -70,7 +70,7 @@ import { dropMessage, readTriggerLine, triggerLine } from '../send/native.ts';
 import { listUnacked } from './messages.ts';
 import { wakeTrigger, wakeWordsFor, type WakeWords } from '../send/wake.ts';
 import { clearLeftoverWake, deliverTypedWake, herdrTypedWakeHost, type LeftoverClear, type TypedWakeOptions, type TypedWakeResult } from '../send/typed-wake.ts';
-import { runSeatNotices, SEAT_NOTICE_DEFAULT_SECONDS, SEAT_NOTICE_POLICY, seatNoticeTold } from '../watch/seat-notice.ts';
+import { directUnreadSummary, runSeatNotices, SEAT_NOTICE_DEFAULT_SECONDS, SEAT_NOTICE_POLICY, seatNoticeTold } from '../watch/seat-notice.ts';
 import { applyBlockingNotices, blockingSeatOf, walledSeat } from '../watch/blocking-notice.ts';
 import { lastFinishedTurn, probedTurn } from '../watch/seat-notice-wake.ts';
 import { labelSweep } from '../watch/label-tick.ts';
@@ -3318,22 +3318,11 @@ async function sendSeatNotices(
       main: () => readEntityOrchestrator(home, teamIdOf(root)),
       keepRemote: (seat, body, id) => keepSeatNoticeRemote({ home, root, project: team.project, seat, id, text: body, at: now().toISOString() }),
       walled: (seat) => walledSeat(dir, session, seat),
-      unreadOf: (seat) => {
-        try {
-          const listed = stampedListing(seatMailDirIn(dir, session, seat));
-          if (listed === null || listed === 'unreadable' || listed.names.length === 0) return null;
-          let oldestMs = Number.POSITIVE_INFINITY;
-          for (const name of listed.names) {
-            try {
-              const mtime = statSync(join(listed.folder, name)).mtimeMs;
-              if (mtime < oldestMs) oldestMs = mtime;
-            } catch { /* ignore vanished drop */ }
-          }
-          return Number.isFinite(oldestMs) ? { count: listed.names.length, oldestMs } : null;
-        } catch {
-          return null;
-        }
-      },
+      entity: team.entity,
+      skipIdleUnread: readState(dir).pause !== undefined,
+      seatRole: (seat) => team.seats.find((one) => one.name === seat)?.role,
+      isHuman: (seat) => team.seats.find((one) => one.name === seat)?.human === true || readState(dir).seat_pauses?.[seat] !== undefined,
+      unreadOf: (seat) => directUnreadSummary({ dir, root, home, session, seat, lead: team.orchestrator }),
       toldElsewhere: (seat, cause) => {
         const held = cause === 'dialog' || cause === 'login' ? prompted?.[seat] : blocked?.[seat];
         return held?.sent === true ? true : held?.kept === true ? 'kept' : false;

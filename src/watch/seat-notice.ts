@@ -20,8 +20,13 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { renameSync, writeFileSync } from '../host/guarded-fs.ts';
+import { listUnread } from '../mcp/inbox.ts';
 import { EVENT_THRESHOLDS } from '../policy/events.ts';
+import { seatListingDirs, seatMailDirIn } from '../queue/mail-tree.ts';
 import { resetInstant, resetKey } from '../quota/limit-reset.ts';
+import { readRecord, verifyRecord } from '../send/record.ts';
+import { isSystemNotice } from '../send/system-notice.ts';
+import { messageKeyState } from '../store/keys.ts';
 import type { Reset } from './screen.ts';
 import type { DeadConnectionAction } from './screen-data.ts';
 import type { HistoryEntry } from '../send/history.ts';
@@ -43,6 +48,80 @@ export const NOTICE_TRIES = 3;
 /** Bound after which a seat sitting idle with unread mail is reported as possibly stuck:
  *  sourced from `EVENT_THRESHOLDS.held_threshold_seconds` (600 s, `src/policy/events.ts:161`). */
 export const IDLE_UNREAD_STUCK_MS = EVENT_THRESHOLDS.held_threshold_seconds * 1000;
+
+/** Roles whose seats sit idle on demand between assignments (same read-only / on-demand set
+ *  named in `src/file/types.ts`: reviewer, tester, assistant). They receive one daily digest
+ *  per lead instead of per-seat stuck alerts. */
+const IDLE_BY_DESIGN_ROLES: ReadonlySet<string> = new Set(['tester', 'reviewer', 'assistant']);
+
+export function isIdleByDesignRole(role: string | undefined): boolean {
+  return role !== undefined && IDLE_BY_DESIGN_ROLES.has(role.trim().toLowerCase());
+}
+
+export function isStandbyRole(role: string | undefined): boolean {
+  return role !== undefined && role.trim().toLowerCase() === 'standby';
+}
+
+/** Whether a project, entity, or session name marks a test team (e.g. `teamtest`, `demo-test`). */
+export function isTestTeamName(name: string | null | undefined): boolean {
+  if (name === null || name === undefined || name === '') return false;
+  return /(?:^|[-_.])test(?:$|[-_.])|^teamtest/i.test(name.trim());
+}
+
+/** Verified direct-mail unread count and oldest signed timestamp (ms) for a seat.
+ *  Uses `listUnread` (excluding receipt/marker files, read/replied/acked/cleared drops, and
+ *  superseded/carried briefs), then excludes daemon/runtime system notices (`isSystemNotice`),
+ *  broadcasts, self-drops, and unverified/legacy drops. */
+export function directUnreadSummary(input: {
+  dir: string;
+  root: string;
+  home: string;
+  session: string;
+  seat: string;
+  lead?: string;
+}): { count: number; oldestMs: number } | null {
+  try {
+    const dropDir = seatMailDirIn(input.dir, input.session, input.seat);
+    const unread = listUnread(
+      dropDir,
+      { root: input.root, session: input.session, to: input.seat, ...(input.lead === undefined ? {} : { lead: input.lead }) },
+      input.home,
+      undefined,
+      undefined,
+      { queue: 'skip' },
+    );
+    if (unread.length === 0) return null;
+    const key = messageKeyState(input.home);
+    if (key.kind !== 'key') return null;
+    const folders = seatListingDirs(dropDir);
+    let count = 0;
+    let oldestMs = Number.POSITIVE_INFINITY;
+    for (const msg of unread) {
+      if (msg.legacy === true) continue;
+      let verified = null;
+      for (const folder of folders) {
+        const read = readRecord(join(folder, msg.id), msg.id);
+        if (read.ok && read.record !== null && verifyRecord(read.record, key.key)) {
+          verified = read.record.payload;
+          break;
+        }
+      }
+      if (verified === null) continue;
+      if (verified.to !== input.seat) continue;
+      if (verified.from === input.seat) continue;
+      if (isSystemNotice(verified)) continue;
+      if (/\bbroadcast\b/i.test(verified.rule)) continue;
+      count += 1;
+      const ts = Date.parse(verified.at);
+      const fallback = Date.parse(msg.ts);
+      const at = Number.isFinite(ts) ? ts : fallback;
+      if (Number.isFinite(at) && at < oldestMs) oldestMs = at;
+    }
+    return count > 0 && Number.isFinite(oldestMs) ? { count, oldestMs } : null;
+  } catch {
+    return null;
+  }
+}
 
 export type StuckCause = 'unsent' | 'dialog' | 'login' | 'limit' | 'api-error' | 'exited' | 'machine-restart' | 'idle-unread' | 'dead-connection';
 
@@ -160,7 +239,12 @@ export type SeatEntry = {
 /** Non-quota limit screens and repeated API errors can persist across reported turns. */
 const LASTING: ReadonlySet<StuckCause> = new Set(['limit', 'api-error']);
 
-export type NoticeLedger = { v: 1; sessions: Record<string, Record<string, SeatEntry>> };
+export type NoticeLedger = {
+  v: 1;
+  sessions: Record<string, Record<string, SeatEntry>>;
+  /** Last UTC calendar day (`YYYY-MM-DD`) an idle-by-design unread digest was sent per session. */
+  digestDay?: Record<string, string>;
+};
 
 /** One seat's next ledger entry. Undefined forgets the seat. `launch` is the start of the CLI now
  *  in its pane, when the state records one: a new process begins a new life, whose first turn may
@@ -368,6 +452,14 @@ export type SeatNoticeInput = {
   recordedPaneRunsCli?(seat: string): boolean;
   /** Unread drop count and oldest unread timestamp (ms) for a seat, for the idle-with-unread bound. */
   unreadOf?(seat: string): { count: number; oldestMs: number } | null;
+  /** Entity name for test-team suppression on idle-with-unread alerts. */
+  entity?: string | null;
+  /** Skip idle-with-unread alerts altogether (e.g. paused team or test team). */
+  skipIdleUnread?: boolean;
+  /** Declared seat role, used to skip standby seats and group idle-by-design seats into a daily digest. */
+  seatRole?(seat: string): string | undefined;
+  /** Whether a seat is a human pane (skipped by idle-with-unread alerts). */
+  isHuman?(seat: string): boolean;
   /** Plain restart (never --fresh or --abandon) for a seat whose profile declares
    *  `dead_connection.action: restart`. Absent or returning `{ ok: false }` falls back to alerting. */
   restartPlain?(seat: string): Promise<{ ok: boolean; text?: string }>;
@@ -421,6 +513,7 @@ type Due = { seat: string; key: string; line: string; mark(entry: SeatEntry): vo
 export async function runSeatNotices(input: SeatNoticeInput): Promise<number | null> {
   const ledger = readLedger(input.dir);
   const before = JSON.stringify(ledger.sessions[input.session] ?? {});
+  const beforeDigestDay = ledger.digestDay?.[input.session];
   const seats: Record<string, SeatEntry> = {};
   const held = ledger.sessions[input.session] ?? {};
   const readings = new Map<string, SeatReading>();
@@ -474,12 +567,23 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
   const toMain: Due[] = [];
   const keptForLead: Due[] = [];
 
-  // Generic idle-with-unread-mail bound: a seat sitting idle with unread mail past
+  // Generic idle-with-unread-mail bound: a seat sitting idle with unread direct mail past
   // `IDLE_UNREAD_STUCK_MS` (EVENT_THRESHOLDS.held_threshold_seconds) is reported once per episode
   // to its lead (or directly to the entity coordinator when the seat is the lead, and escalated
   // to the entity coordinator when the lead is unreachable).
+  // Skips paused/test teams, parked/stopped/human/standby seats, and groups idle-by-design seats
+  // (tester, reviewer, assistant) into at most one daily digest per lead.
+  const suppressIdleUnread = input.skipIdleUnread === true
+    || isTestTeamName(input.project)
+    || isTestTeamName(input.entity)
+    || isTestTeamName(input.session);
   if (input.unreadOf !== undefined) {
+    const digestOverdue: Array<{ name: string; count: number; elapsed: number }> = [];
     for (const [name, entry] of Object.entries(seats)) {
+      if (suppressIdleUnread || input.isHuman?.(name) === true || isStandbyRole(input.seatRole?.(name))) {
+        delete entry.idleUnread;
+        continue;
+      }
       const reading = readings.get(name);
       if (reading?.kind === 'idle' && delayOf(name) !== null) {
         const unread = input.unreadOf(name);
@@ -489,8 +593,14 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
             ? prior.since
             : Math.min(input.now, Math.max(entry.idleSince ?? unread.oldestMs, unread.oldestMs));
           entry.idleUnread = prior !== undefined ? prior : { since };
-          if (entry.idleUnread.told !== true) {
-            const elapsed = input.now - entry.idleUnread.since;
+          const elapsed = input.now - entry.idleUnread.since;
+          if (isIdleByDesignRole(input.seatRole?.(name))) {
+            if (elapsed >= IDLE_UNREAD_STUCK_MS) {
+              digestOverdue.push({ name, count: unread.count, elapsed });
+            } else {
+              dueAt(entry.idleUnread.since + IDLE_UNREAD_STUCK_MS);
+            }
+          } else if (entry.idleUnread.told !== true) {
             if (elapsed >= IDLE_UNREAD_STUCK_MS) {
               const countWords = `${String(unread.count)} unread message${unread.count === 1 ? '' : 's'}`;
               const due: Due = {
@@ -512,6 +622,23 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
         delete entry.idleUnread;
       } else if (held[name]?.idleUnread !== undefined) {
         entry.idleUnread = held[name]!.idleUnread;
+      }
+    }
+    if (digestOverdue.length > 0) {
+      const todayUtc = new Date(input.now).toISOString().slice(0, 10);
+      if (ledger.digestDay?.[input.session] !== todayUtc) {
+        const summary = digestOverdue
+          .map((item) => `${item.name} (${String(item.count)} unread, ${formatElapsed(item.elapsed)})`)
+          .join('; ');
+        lines.push({
+          seat: digestOverdue[0]!.name,
+          key: `idle-unread-digest:${todayUtc}`,
+          line: `Daily idle-by-design unread digest (${todayUtc}): ${summary}`,
+          mark: () => {
+            ledger.digestDay ??= {};
+            ledger.digestDay[input.session] = todayUtc;
+          },
+        });
       }
     }
   }
@@ -712,7 +839,8 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
   }
 
   ledger.sessions[input.session] = seats;
-  if (JSON.stringify(seats) !== before && !writeLedger(input.dir, ledger)) {
+  const digestChanged = beforeDigestDay !== ledger.digestDay?.[input.session];
+  if ((JSON.stringify(seats) !== before || digestChanged) && !writeLedger(input.dir, ledger)) {
     input.log('the seat-notice ledger could not be written');
   }
   return nextDue;
