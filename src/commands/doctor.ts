@@ -1001,7 +1001,7 @@ export function doctorFindings(
   // The same walk `up` and `add` use before a launch into the lobby: a path a shipped CLI
   // reads at start is a miss. A file a CLI only writes is named afterwards, so an owner
   // still sees whose lock is sitting in the folder.
-  const gate = verifyLobby(sources.home, { create: false, getuid: sources.getuid, reads: shippedStartupReads(), lobby, projectRoot: root, lite: isLite({ home: sources.home, root, team, env: sources.env }), env: sources.env, seatFolders: team.seats.map((s) => s.name) });
+  const gate = verifyLobby(sources.home, { create: false, getuid: sources.getuid, reads: shippedStartupReads(), lobby, projectRoot: root, lite: isLite({ home: sources.home, root, team, env: sources.env }), env: sources.env });
   if (!gate.ok) {
     findings.push({ level: 'miss', text: gate.text });
   } else if ('missing' in gate) {
