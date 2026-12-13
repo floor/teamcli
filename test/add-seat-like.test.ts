@@ -29,7 +29,8 @@ import { readTeamText, writeTeamText } from '../src/file/team-text.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import { verifyLaunchLobby } from '../src/lobby/launch-gate.ts';
 import { shippedStartupReads } from '../src/profiles/index.ts';
-import { teamIdOf } from '../src/registry/teams.ts';
+import { getTeam, teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { hasRunningLocalTeam } from '../src/remote-main/route.ts';
 import { emptySession, readState, updateState } from '../src/state.ts';
 import { approvalStanding, storePath, writeApproval } from '../src/store/store.ts';
 import { CLAUDE_IDLE, gitEnv, testIo, recordRenames } from './helpers.ts';
@@ -262,6 +263,72 @@ beforeEach(() => {
 });
 
 afterEach(() => rmSync(base, { recursive: true, force: true }));
+
+describe('channel add lifecycle follows a confirmed start', () => {
+  function refuseChannel(made: Made, concurrentStart?: () => void): void {
+    const start = made.launch.startServer!;
+    made.launch.startServer = (session) => {
+      // The command has registered its root, but no workspace or CLI exists yet. A foreign
+      // config arriving here must refuse channel preparation rather than launch a dialog.
+      concurrentStart?.();
+      const folder = join(home, '.config', 'team', 'lobby', 'apprentice');
+      mkdirSync(folder, { mode: 0o700 });
+      writeFileSync(join(folder, '.mcp.json'), JSON.stringify({ mcpServers: { foreign: { command: 'false' } } }));
+      return start(session);
+    };
+  }
+
+  test('a refused new channel team stays defined and does not reserve the local peer route', async () => {
+    const made = world(); refuseChannel(made);
+    const io = testIo(project, owner);
+    expect(await runAdd(['apprentice', '--like', 'builder'], io, sources(made))).toBe(1);
+    expect(made.creates).toEqual([]);
+    expect(made.commands).toEqual([]);
+    expect(io.out + io.err).toContain('channel');
+    expect({ lifecycle: getTeam(home, teamIdOf(project))?.lifecycle,
+      local: hasRunningLocalTeam(home, 'acme', NOW) }).toEqual({ lifecycle: 'defined', local: false });
+  });
+
+  test.each(['defined', 'stopped', 'running'] as const)('a refused channel add preserves %s', async (lifecycle) => {
+    upsertTeam(home, teamIdOf(project), { root: project, project: 'acme', session: 'acme', lifecycle });
+    const made = world(); refuseChannel(made);
+    expect(await runAdd(['apprentice', '--like', 'builder'], testIo(project, owner), sources(made))).toBe(1);
+    expect(made.commands).toEqual([]);
+    expect(getTeam(home, teamIdOf(project))?.lifecycle).toBe(lifecycle);
+  });
+
+  test('a concurrent confirmed start and its metadata survive a refused add', async () => {
+    const id = teamIdOf(project);
+    upsertTeam(home, id, { root: project, project: 'acme', session: 'acme', lifecycle: 'defined' });
+    const made = world();
+    const roster = [{ agent: 'agt_000000000001', seat: 'lead', role: 'coordinator' }];
+    refuseChannel(made, () => { upsertTeam(home, id, { lifecycle: 'running', roster }); });
+    expect(await runAdd(['apprentice', '--like', 'builder'], testIo(project, owner), sources(made))).toBe(1);
+    expect(made.commands).toEqual([]);
+    expect(getTeam(home, id)?.lifecycle).toBe('running');
+    expect(getTeam(home, id)?.roster).toEqual(roster);
+  });
+
+  test('a provisional pane whose launch line refuses does not promote the team', async () => {
+    const made = world();
+    made.launch.paneRun = () => false;
+    expect(await runAdd(['apprentice', '--like', 'builder'], testIo(project, owner), sources(made))).toBe(1);
+    expect(made.creates.length).toBeGreaterThan(0);
+    expect(getTeam(home, teamIdOf(project))?.lifecycle).toBe('defined');
+  });
+
+  test.each([
+    ['ready', IDLE],
+    ['dialog blocked', readFileSync(new URL('./fixtures/claude-code/2.1.346/permission-bash.txt', import.meta.url), 'utf8')],
+    ['partial', 'The CLI is still starting.'],
+  ])('a confirmed %s launch stays running', async (label, screen) => {
+    const made = world({ screen });
+    const code = await runAdd(['apprentice', '--like', 'builder'], testIo(project, owner), sources(made));
+    expect(code).toBe(label === 'ready' ? 0 : 1);
+    expect(made.commands.length).toBeGreaterThan(0);
+    expect(getTeam(home, teamIdOf(project))?.lifecycle).toBe('running');
+  });
+});
 
 describe('a declared copy writes one entry and leaves the rest', () => {
   function worktreeBuilder(setup = '', workspace = ''): { text: string; source: string; target: string } {

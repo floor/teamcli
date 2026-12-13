@@ -1968,7 +1968,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     });
     // Channel preparation checks the admitted root's registry and lobby before any workspace
     // is made. A file-backed first add has not reached registerLaunch yet: record its team
-    // through the existing registry path now, without inventing a live seat or pane.
+    // through the existing registry path now, preserving lifecycle until a start is confirmed.
     if (plan.some((step) => step.do?.do === 'create' && step.do.seat !== undefined && step.do.channel !== undefined)) {
       const note = ensureTeam({ home: sources.home, team: prepared.team, root, by: who, session });
       if (note !== null) logLine(dir, 'add', who, note, sources.now());
@@ -3145,6 +3145,7 @@ function hostOf(input: {
           const made = registerLaunch(
             {
               home: input.home, team: input.team, root: input.root, by: input.caller, session, devMode: input.devMode, owner: input.owner,
+              started: input.outcome.launched,
               ...(input.delegated === undefined ? {} : { delegated: input.delegated }),
             },
             seat,
@@ -3168,6 +3169,14 @@ function hostOf(input: {
       // The plan ran this seat's launch line: the settings file it names is in a process now,
       // so the binding its hooks carry is the seat's incarnation from here on.
       input.outcome.launched = true;
+      // A started CLI is running even when readiness later stops at a dialog or times out.
+      // Preparation never demotes lifecycle, so a refused add cannot undo a concurrent start.
+      const note = ensureTeam({
+        home: input.home, team: input.team, root: input.root, by: input.caller, session,
+        devMode: input.devMode, owner: input.owner,
+        ...(input.delegated === undefined ? {} : { delegated: input.delegated }),
+      }, 'running');
+      if (note !== null) logLine(dir, 'add', input.caller, note, input.now());
       const began = beginSession({
         home: input.home,
         root: input.root,
