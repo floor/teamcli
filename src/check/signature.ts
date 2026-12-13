@@ -1,7 +1,7 @@
 import { renderSignature } from '../file/signature.ts';
 import type { SeatIdentity } from './config.ts';
 
-const PLACEHOLDER = /\{(display|role|model|version)\}/g;
+const PLACEHOLDER = /\{(display|role|model|version|effort)\}/g;
 
 /** The signature line a seat writes, from the project's template. */
 export function render(template: string, seat: SeatIdentity): string {

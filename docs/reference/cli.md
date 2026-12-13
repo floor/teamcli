@@ -4885,6 +4885,34 @@ A run with no terminal is refused: only the owner or a seat of this team runs th
 | --- | --- | --- |
 | `id` | no | no |
 
+## `signature`
+
+Hidden: no
+
+Usage:
+
+    team signature <seat> [--json]
+
+### Who may run it
+
+`team-read` — the owner, a placed seat of this team or an admitted delegate reads the current seat signatures; changes nothing
+
+### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `-h` | no | no | yes |
+
+### Positionals
+
+| Name | Optional | Repeatable |
+| --- | --- | --- |
+| `seat` | no | no |
+
 ## `start`
 
 Hidden: no

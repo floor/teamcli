@@ -12,6 +12,9 @@ import { performRestart, realSources } from '../commands/restart.ts';
 import { hasSeat, rewriteSeatPreset, type SeatModelFields } from '../file/lines.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { readTeamText, writeTeamText } from '../file/team-text.ts';
+import { recordLedger, storePath } from '../store/store.ts';
+import { refreshSeatRules } from '../launch/refresh-seat-rules.ts';
+import { rulesOriginOf } from '../launch/rules.ts';
 import { validateWithWorkspaceMode } from '../file/load.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
 import type { Io } from '../io.ts';
@@ -470,6 +473,9 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
     if (live !== before || !hasSeat(live, name)) return fail('swap.run-failed', 'the team changed while swap was preparing; run it again');
     const written = writeTeamText(path, text, { home, command: 'swap', keepWords: true });
     if (!written.ok) return fail('swap.run-failed', written.errors.map(p => p.message).join('; '));
+    recordLedger(storePath(team.project, root, home), [declared, next]);
+    const rulesProblem = refreshSeatRules(team, next, root, home, rulesOriginOf(current.source));
+    if (rulesProblem !== null) return fail('swap.run-failed', `preset saved; ${rulesProblem}`);
     const notes = ['session is not running; the next team up will launch this preset'];
     logLine(dir, 'swap', describeCaller(judged.caller), `${name}: preset ${preset}; recorded (session not running)`, now);
     if (!owner) recordLeadChurn(dir, 'swap', describeCaller(judged.caller), name, now);
@@ -495,6 +501,7 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   let launch: SwapLaunch;
   try {
     launch = await performSwapLaunch({ out: io, json, notes, dir, root, home, path, team,
+    rulesOrigin: rulesOriginOf(current.source),
     session: team.session, name, declared, next, recorded: readState(dir).sessions[team.session]?.seats[name], agents,
     abandon: false, broken, owner, callerText: describeCaller(judged.caller), standing: approvalStanding(root, home), ceilings: ceilingsOf(team),
     dev: NO_DEV, devFolded: false, command: 'swap', endReason: 'swap', dry: false, now: () => now, sources,

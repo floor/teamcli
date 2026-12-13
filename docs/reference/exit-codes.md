@@ -17,5 +17,10 @@ For `team send`, an accepted queue is done work, so it exits 0 even though deliv
 
 | Outcome marker | Code | Meaning |
 |---|---|---|
+| `signature.shown` | 0 | The current seat signatures were printed. |
+| `signature.refused` | 1 | The caller may not read this team. |
+| `signature.seat` | 1 | The seat is not declared. |
+| `signature.usage` | 2 | The invocation is invalid. |
+| `signature.configuration` | 2 | The team record cannot be read. |
 | `send.queued` | 0 | The record was accepted for later delivery: a busy receiver, or a durable stamped Claude message owned by the active root’s re-send scheduler. The scheduler case prints the next delivery number and “do not resend”; JSON carries `status: "queued"` and `next_delivery`. |
 | `send.not-delivered` | 1 | No live route took the message and no queued acceptance applies. Dark roots and records outside the scheduler retain this outcome. |

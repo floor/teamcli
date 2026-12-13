@@ -11,6 +11,9 @@ import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { emptySession, LOG_FILE, updateState } from '../src/state.ts';
 import { testIo } from './helpers.ts';
 import { intoRegistry, storedTeam } from './helpers/registry-team.ts';
+import { rulesOf } from '../src/launch/rules.ts';
+import { rulesFileHash, rulesFilePath, writeRulesFile } from '../src/launch/rules-file.ts';
+import { readLedger, storePath } from '../src/store/store.ts';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -114,6 +117,11 @@ test('named Antigravity effort adds a suffix to the existing model ID through as
 
 test('a live effort with a different recorded CLI still saves the registry edit', async () => {
   const w = fixture();
+  const before = readTeamConfig(w.root, { home: w.home, env });
+  if (!before.ok) throw new Error('fixture record cannot be read');
+  const worker = before.team.seats.find(s => s.name === 'worker')!;
+  const rules = rulesOf(before.team, worker, w.root, null, 'registry', w.home);
+  expect(writeRulesFile({ kind: 'none' }, worker.name, w.root, w.home, rules, rulesFileHash(rules), undefined, before.team.project).ok).toBe(true);
   updateState(w.dir, (state) => { state.sessions.acme!.seats.worker = { stage: 'ready', pane: 'pane-worker', cli: 'claude-code',
     launched: { shell: 10, cli: [11], cli_start: [12] } }; });
   const io = testIo(w.root, lead);
@@ -122,6 +130,14 @@ test('a live effort with a different recorded CLI still saves the registry edit'
   expect(doc.changed).toBe(true);
   expect(doc.live).toEqual([{ seat: 'worker', state: 'saved-not-applied', reason: expect.stringContaining('CLI identity is unproved') }]);
   expect(w.text()).toContain('effort: medium');
+  const path = rulesFilePath(before.team.project, w.root, w.home, worker.name)!;
+  const refreshed = readFileSync(path, 'utf8');
+  expect(refreshed).toContain('Agent: GPT Sol 6.1 · medium · builder');
+  expect(refreshed).not.toContain('Agent: GPT Sol 6.1 · high · builder');
+  expect(readLedger(storePath(before.team.project, w.root, w.home))).toEqual(expect.arrayContaining([
+    expect.objectContaining({ display: 'GPT Sol 6.1', effort: 'high' }),
+    expect.objectContaining({ display: 'GPT Sol 6.1', effort: 'medium' }),
+  ]));
 });
 
 test('a wrong pane or another team cannot set effort, and a role cap refuses the whole batch', async () => {

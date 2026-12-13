@@ -13,6 +13,7 @@ export interface SeatIdentity {
   role: string;
   model: string;
   version: string;
+  effort?: string;
 }
 
 export interface SignatureRule {
