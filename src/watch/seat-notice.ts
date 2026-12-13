@@ -41,8 +41,8 @@ export const BOOT_WINDOW_MS = 120_000;
 /** How many passes try one undelivered notice before it is logged and dropped. */
 export const NOTICE_TRIES = 3;
 /** Bound after which a seat sitting idle with unread mail is reported as possibly stuck:
- *  sourced from `EVENT_THRESHOLDS.idle_threshold_seconds` (300 s, `src/policy/events.ts`). */
-export const IDLE_UNREAD_STUCK_MS = EVENT_THRESHOLDS.idle_threshold_seconds * 1000;
+ *  sourced from `EVENT_THRESHOLDS.held_threshold_seconds` (600 s, `src/policy/events.ts:161`). */
+export const IDLE_UNREAD_STUCK_MS = EVENT_THRESHOLDS.held_threshold_seconds * 1000;
 
 export type StuckCause = 'unsent' | 'dialog' | 'login' | 'limit' | 'api-error' | 'exited' | 'machine-restart' | 'idle-unread' | 'dead-connection';
 
@@ -475,7 +475,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
   const keptForLead: Due[] = [];
 
   // Generic idle-with-unread-mail bound: a seat sitting idle with unread mail past
-  // `IDLE_UNREAD_STUCK_MS` (EVENT_THRESHOLDS.idle_threshold_seconds) is reported once per episode
+  // `IDLE_UNREAD_STUCK_MS` (EVENT_THRESHOLDS.held_threshold_seconds) is reported once per episode
   // to its lead (or directly to the entity coordinator when the seat is the lead, and escalated
   // to the entity coordinator when the lead is unreachable).
   if (input.unreadOf !== undefined) {

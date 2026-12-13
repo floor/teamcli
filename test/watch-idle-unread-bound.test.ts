@@ -58,7 +58,7 @@ function idleSeat(name: string, patch: Partial<SeatObservation> & { kind?: Scree
   } as SeatObservation;
 }
 
-const BOUND_MS = EVENT_THRESHOLDS.idle_threshold_seconds * 1000;
+const BOUND_MS = EVENT_THRESHOLDS.held_threshold_seconds * 1000;
 
 describe('generic idle-with-unread-mail bound', () => {
   test('reports a seat idle with unread mail past the bound once per episode, naming seat, duration, and unread count', async () => {
@@ -104,7 +104,7 @@ describe('generic idle-with-unread-mail bound', () => {
     expect(alerts[0]!.target.seat).toBe('lead');
     expect(alerts[0]!.body).toContain('writer-1');
     expect(alerts[0]!.body).toContain('3 unread');
-    expect(alerts[0]!.body).toContain('5 min');
+    expect(alerts[0]!.body).toContain('10 min');
 
     // Subsequent passes for the same episode do NOT repeat the alert.
     await runAt(t0 + BOUND_MS + 60_000);
@@ -196,7 +196,7 @@ describe('generic idle-with-unread-mail bound', () => {
 
     const coordAlerts = sent.filter((s) => s.target.seat === 'coord' && s.body.includes('lead') && s.body.includes('4 unread'));
     expect(coordAlerts).toHaveLength(1);
-    expect(coordAlerts[0]!.body).toContain('5 min');
+    expect(coordAlerts[0]!.body).toContain('10 min');
     // Never sends a lead's own stuck alert only to the lead itself.
     expect(sent.filter((s) => s.target.seat === 'lead')).toHaveLength(0);
   });
