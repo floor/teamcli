@@ -43,6 +43,7 @@ import { identityFor } from '../commands/git.ts';
 import { seatTempOf, withSeatTemp, type SeatTemp } from './seat-temp.ts';
 import { gitIdentityFor, withGitIdentity, type GitIdentityLaunch } from './git-identity.ts';
 import { grokCommandDenyLine, grokCommandDenyPolicy } from './grok-command-deny.ts';
+import { grokLaunchUsesDontAsk } from './grok-settings.ts';
 import { getRelativeDirOps } from '../send/drop-retention.ts';
 import type { GrokCommandDeny } from '../settings/grok-command-deny.ts';
 import { launchedCliBinary } from './line.ts';
@@ -160,6 +161,9 @@ export type Op =
        * refuses the seat; the line is not launched without the profile.
        */
       grokSandbox?: GrokSandbox;
+      /** When set, write and verify `<seat-cwd>/.claude/settings.json` with
+       *  `permissions.defaultMode: "dontAsk"` before submitting the Grok launch line. */
+      grokDenyByDefault?: true;
       /** Verified team policy, regenerated and checked before each Cursor/Grok launch. */
       cursorCommandDeny?: Exclude<GrokCommandDeny, 'off'>;
       /** When set, materialize per-seat worktree confinement files before launching. */
@@ -2398,11 +2402,12 @@ export function upPlan(input: UpInput): Step[] {
       const localLine = seatTemp === undefined ? effectiveCommand : withSeatTemp(effectiveCommand, seatTemp.path);
       const previewLine = seatTemp === undefined ? effectiveSubmitted ?? effectiveCommand
         : gitIdentity === undefined ? localLine : withGitIdentity(localLine, gitIdentity) ?? localLine;
+      const grokDenyByDefault = profile.cli === 'grok' && grokLaunchUsesDontAsk(effectiveCommand);
       steps.push({
         kind: 'run',
         argv: herdr(session, 'pane', 'run', pane, previewLine),
         note: fullLaunchNote,
-        do: { do: 'launch', seat: seat.name, label: seat.label, command: effectiveCommand, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(noticeWithBriefs ? { notice: noticeWithBriefs } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(seatTemp === undefined ? {} : { seatTemp }), ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(confinementMeta === undefined ? {} : { confinement: confinementMeta }), ...(claudeSettingsLink === undefined ? {} : { claudeSettingsLink }), ...(desktopControl ? {} : { desktopControl: false as const }) },
+        do: { do: 'launch', seat: seat.name, label: seat.label, command: effectiveCommand, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(noticeWithBriefs ? { notice: noticeWithBriefs } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(seatTemp === undefined ? {} : { seatTemp }), ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(grokDenyByDefault ? { grokDenyByDefault: true as const } : {}), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(confinementMeta === undefined ? {} : { confinement: confinementMeta }), ...(claudeSettingsLink === undefined ? {} : { claudeSettingsLink }), ...(desktopControl ? {} : { desktopControl: false as const }) },
       });
     }
     const rules = profile.rulesMode;

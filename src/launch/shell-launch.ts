@@ -10,7 +10,7 @@ export type SeatLaunchLine = (
   pane: string,
   command: string,
   expected: LaunchShell | undefined,
-  beforeSend: (shell: number, born: number) => void,
+  beforeSend: (shell: number, born: number) => string | null | void,
 ) => { sent: true } | { sent: false; why: string; retry: boolean };
 
 /** Prove the empty prompt between two fresh readings of the same sole shell. Sending is one
@@ -21,7 +21,7 @@ export function sendSeatLaunchLine(input: {
   born(pid: number): number | null;
   frame(): string | null;
   cwd(): string | null;
-  beforeSend(shell: number, born: number): void;
+  beforeSend(shell: number, born: number): string | null | void;
   send(): boolean;
 }): ReturnType<SeatLaunchLine> {
   const no = (why: string, retry = true) => ({ sent: false as const, why, retry });
@@ -40,7 +40,8 @@ export function sendSeatLaunchLine(input: {
     const marker = matchedAgentMarker(frame);
     return no(marker !== null ? `shows an agent screen (matched ${marker}), not a shell prompt` : 'is not at a proven empty prompt');
   }
-  input.beforeSend(before.shell, born);
+  const refused = input.beforeSend(before.shell, born);
+  if (typeof refused === 'string') return no(refused, false);
   const after = input.processes();
   if (after === null || after.shell !== before.shell || !paneHoldsOnlyShell(after) || input.born(after.shell) !== born) {
     return no('changed while the prompt was read');
