@@ -1817,9 +1817,8 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // is not idle or done must never keep it from being said: a seat behind an unrecognised
     // prompt whose host word was `unknown` was never reported, and its messages were lost in
     // silence. A recognised screen still meets the status rule below.
-    // Use the typed wake's view of the composer for a recorded Linux Grok launch. A
-    // compaction spinner can survive in the transcript beyond the live composer cluster.
-    const reading = readScreen(seat.cli, screen, linuxGrok ? { working: 'cluster' } : undefined);
+    // The wake shares status/watch's busy reading, including a working row above queued input.
+    const reading = readScreen(seat.cli, screen);
     const kind = reading.kind;
     // A wall or a provider error holds the wake (the gate below types into an idle box only); the
     // hold is logged once while it lasts, and an idle or unsent box ends it.
@@ -1932,14 +1931,14 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         && requested.has(one.message.id) === requested.has(oldestVerified!.message.id)) ?? oldestVerified;
       if (audited === undefined || audited.payload === null) continue;
       const newMail = wakeable.some(isNew);
-      // A re-send's wake (E7b) is the pointer only: one line for every message waiting at the
+      // A re-send or a backlog's wake is the pointer only: one line for every message waiting at the
       // seat, with the count and the read that serves them all (`pointerLine`), never a line per
       // message and never a word a sender wrote. Every request the pass holds for a message still
       // waiting is carried by it.
       const pointerIds = requested.has(audited.message.id)
         ? wakeable.filter((one) => requested.has(one.id)).map((one) => one.id)
         : [];
-      const batch = pointerIds.length > 0;
+      const batch = pointerIds.length > 0 || wakeable.length > 1;
       // The Claude adapter's pointer (§2.4) is that same line, typed under its own guards below.
       const adapterPointer = adapterSeat && batch;
       // The wake's header names the sender the signed record carries, resolved through this
