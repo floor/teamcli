@@ -165,7 +165,7 @@ function setEntityPolicy(home: string, name: string, value: string): void {
 }
 
 describe('entity lifecycle policy defaults and narrow overrides', () => {
-  test('default (unset): coordinator removes and swaps a sub-team lead seat, and preset-swaps orchestrator/operator', async () => {
+  test('default (unset): coordinator swaps a sub-team lead seat (remove --keep + plain add), and preset-swaps orchestrator/operator', async () => {
     const w = makeWorld();
     const removeSources = {
       ...realRemoveSources,
@@ -189,6 +189,20 @@ describe('entity lifecycle policy defaults and narrow overrides', () => {
     const presetIo = testIo(w.subRoot, w.coordCaller);
     const presetCode = await runPresetSwap(['lead', 'claude-code', '--dry-run'], presetIo, { home: w.home, now: () => NOW });
     expect(presetCode, `${presetIo.out}\n${presetIo.err}`).toBe(0);
+
+    // Second half of the swap: coordinator starts the declared lead/operator seat again with plain `add`.
+    const addSources = { ...realAddSources, home: w.home, now: () => NOW };
+    const addLeadIo = testIo(w.subRoot, w.coordCaller);
+    const addLeadCode = await runAdd(['lead', '--dry-run'], addLeadIo, addSources);
+    expect(addLeadCode, `${addLeadIo.out}\n${addLeadIo.err}`).toBe(0);
+
+    const addOpIo = testIo(w.subRoot, w.coordCaller);
+    const addOpCode = await runAdd(['op', '--dry-run'], addOpIo, addSources);
+    expect(addOpCode, `${addOpIo.out}\n${addOpIo.err}`).toBe(0);
+
+    // A lead still cannot start/change its own orchestrator seat.
+    const selfAddIo = testIo(w.subRoot, w.leadCaller);
+    expect(await runAdd(['lead', '--dry-run'], selfAddIo, addSources)).toBe(1);
   });
 
   test('narrowed coordinator-lead-management=off refuses coordinator remove/swap/preset-swap of lead seats', async () => {
@@ -213,6 +227,9 @@ describe('entity lifecycle policy defaults and narrow overrides', () => {
 
     const presetIo = testIo(w.subRoot, w.coordCaller);
     expect(await runPresetSwap(['op', 'claude-code', '--dry-run'], presetIo, { home: w.home, now: () => NOW })).toBe(1);
+
+    const addIo = testIo(w.subRoot, w.coordCaller);
+    expect(await runAdd(['lead', '--dry-run'], addIo, { ...realAddSources, home: w.home, now: () => NOW })).toBe(1);
   });
 
   test('default (unset): seat-self-restart=on admits --self; narrowed off refuses --self', async () => {

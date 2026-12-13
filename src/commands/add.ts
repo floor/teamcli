@@ -716,7 +716,10 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const coordinatorLeadAllowed = leadSeat
     && lifecyclePolicy.coordinatorLeadManagement === 'on'
     && (!orchestratorSeatStaysOwner(team, args.rest[0] ?? '') || lifecyclePolicy.leadOrchestratorEdit === 'owner-or-coordinator');
-  const coordinatorGranted = mayChange.kind !== 'ok' && (!leadSeat || coordinatorLeadAllowed) && !temporary && (presetOrRecipeAdd || declaredCopy)
+  const coordinatorLeadExisting = coordinatorLeadAllowed && !presetOrRecipeAdd && !declaredCopy
+    && team.seats.some((seat) => seat.name === (args.rest[0] ?? ''));
+  const coordinatorGranted = mayChange.kind !== 'ok' && !temporary
+    && (((!leadSeat || coordinatorLeadAllowed) && (presetOrRecipeAdd || declaredCopy)) || coordinatorLeadExisting)
     && args.values.file === undefined && args.values.session === undefined
     && leadsAuthorityOf(sources.home, root, sources.now(), team) === 'own-team'
     && entityCoordinatorForTeam(io, { home: sources.home, root, entity: team.entity }) !== null;
