@@ -43,7 +43,7 @@ import { seatNumberingInForce } from '../settings/seat-numbering.ts';
 import { sidebarPolicy } from '../settings/sidebar-policy.ts';
 import { branchPresent, readMerge } from '../end/condition.ts';
 import { branchProblem, resultPathProblem } from '../end/until.ts';
-import { copySeat, hasSeat, rewriteSeatModel, seatIsStopped } from '../file/lines.ts';
+import { copySeat, hasSeat, rewriteSeatModel, seatBlocks, seatIsStopped } from '../file/lines.ts';
 import { setSeatStopped } from '../file/stopped-mark.ts';
 import { findRoot, launchTeamFile, placedProblems } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
@@ -113,9 +113,10 @@ import { planCopyWorktree, prepareCopyWorktree } from '../worktree/copy.ts';
 import { registerInbox } from '../mcp/register.ts';
 import { channelLaunchFallback, channelLobbyFolder } from '../mcp/launch-config.ts';
 import { withoutChannel } from '../mcp/channel.ts';
-import { readLaunchedTeam, readTeamText, teamPlace, writeTeamText } from '../file/team-text.ts';
+import { readLaunchedTeam, readTeamText, readTeamTextTarget, teamPlace, writeTeamText } from '../file/team-text.ts';
 import { autoNamedText, claimNames, namesAutoOf, nicknameChangeGate, withNamingLock } from '../registry/names.ts';
-import { parseYaml, toValue } from '../yaml.ts';
+import { parseYaml, stripComment, toValue, YamlError } from '../yaml.ts';
+import { teamConfigRecordPath } from '../registry/team-config-store.ts';
 import type { SendHost } from './send.ts';
 
 export type AddSources = {
@@ -246,7 +247,15 @@ type Until = { kind: 'result'; path: string } | { kind: 'merged'; branch: string
  *  `copiedFrom` names the source of a declared copy; `temporary` the end a temporary seat runs to. */
 type PresetWorktree = { task: string; path: string; branch: string; base: string };
 type Built = { name: string; seat: Seat; edited: string; temporary?: SeatState['temporary']; copiedFrom?: string; presetWorktree?: PresetWorktree };
-type BuildRefusal = { error: string; id: string; repair?: string };
+type BuildRefusal = { error: string; id: string; repair?: string; problems?: Problem[] };
+
+/** A registry envelope contains YAML text: its line is a YAML line, not a JSON line. */
+function teamYamlProblems(path: string, problems: readonly Problem[], home: string, proposed = false, namedFile = false): string {
+  const read = namedFile ? { ok: true as const, target: { kind: 'file' as const, path } } : readTeamTextTarget(path, { home });
+  const source = read.ok && read.target.kind === 'registry'
+    ? `${teamConfigRecordPath(read.target.home, read.target.id)} (team YAML)` : path;
+  return problems.map(problem => `${proposed ? 'proposed edit of ' : ''}${source}${problem.line > 0 ? `:${problem.line}` : ''}: ${plainLine(problem.message)}`).join('; ');
+}
 
 export const add: Command = (argv, io) => runAdd(argv, io, realSources);
 export default add;
@@ -639,10 +648,11 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
         : loaded.errors.some((problem) => problem.line > 0) ? 'add.file-invalid' : 'add.file';
       refuse(io, json, 'add', {
         id,
-        message: loaded.errors.map((problem) => `${where(problem)}${problem.message}`).join('; '),
+        message: 'path' in loaded && loaded.path !== undefined ? teamYamlProblems(loaded.path, loaded.errors, sources.home, false, args.values.file !== undefined) : loaded.errors.map((problem) => `${where(problem)}${problem.message}`).join('; '),
         repair: null,
       });
-    } else for (const problem of loaded.errors) out.stderr(`team add: ${where(problem)}${plainText(problem.message)}\n`);
+    } else if ('path' in loaded && loaded.path !== undefined) out.stderr(`team add: ${teamYamlProblems(loaded.path, loaded.errors, sources.home, false, args.values.file !== undefined)}\n`);
+    else for (const problem of loaded.errors) out.stderr(`team add: ${where(problem)}${plainText(problem.message)}\n`);
     // exit: add.not-a-repo
     // exit: add.file
     // exit: add.file-invalid
@@ -927,7 +937,9 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   // a registry team need not have.
   const place = teamPlace(path, { home: sources.home ?? homedir() }, 'the file');
   const asked = args.rest[0] ?? '';
-  const built = temporary
+  let built: Built | BuildRefusal;
+  try {
+    built = temporary
     ? temporarySeat(args.values, original, team, recorded, agents, root, team.workspace.base, sources.home, sources.now(), place)
     : args.values.preset !== undefined
       ? presetAddedSeat(asked, args.values, original, team, sources.home, sources.fs, place, root)
@@ -938,11 +950,16 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
           : args.values.like !== undefined
             ? copiedSeat(asked, args.values.like, original, team, sources.home, sources.fs, place, root, args.values.role)
             : declaredSeat(asked, original, team, sources.home, sources.fs, place, root);
+  } catch (error) {
+    if (!(error instanceof YamlError)) throw error;
+    refuse(io, json, 'add', { id: 'add.file-invalid', message: teamYamlProblems(path, [{ line: error.line, message: error.message }], sources.home, true, args.values.file !== undefined), repair: null });
+    return 1; // exit: add.file-invalid
+  }
   if ('error' in built) {
     // The builder names the row its refusal is (`add.no-seat`, `add.until`, `add.branch-missing`,
     // …); the plain line is the sentence it always printed, and the repair, when the builder has
     // one, is the form that declares the seat the refusal is about.
-    refuse(io, json, 'add', { id: built.id, message: built.error, repair: built.repair ?? null });
+    refuse(io, json, 'add', { id: built.id, message: built.problems === undefined ? built.error : teamYamlProblems(path, built.problems, sources.home, true, args.values.file !== undefined), repair: built.repair ?? null });
     // exit: add.no-seat
     // exit: add.human
     // exit: add.not-restored
@@ -1235,7 +1252,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     if (json) {
       refuse(io, json, 'add', {
         id: 'add.prepared',
-        message: prepared.errors.map((problem) => `${where(problem)}${plainText(problem.message)}`).join('; '),
+        message: teamYamlProblems(path, prepared.errors, sources.home, true, args.values.file !== undefined),
         repair: null,
       });
     } else for (const problem of prepared.errors) out.stderr(`team add: ${where(problem)}${plainText(problem.message)}\n`);
@@ -1799,7 +1816,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
         if (json) {
           refuse(io, json, 'add', {
             id: 'add.locked',
-            message: written.errors.map((problem) => `${where(problem)}${plainText(problem.message)}`).join('; '),
+            message: teamYamlProblems(path, written.errors, sources.home, false, args.values.file !== undefined),
             repair: null,
           });
         } else for (const problem of written.errors) out.stderr(`team add: ${where(problem)}${plainText(problem.message)}\n`);
@@ -2345,9 +2362,33 @@ function appendSeatStanza(
     `    cwd: ${yamlScalar(fields.cwd ?? '.')}`,
     `    launch: ${yamlScalar(fields.launch)}`,
   ];
-  const block = `${lines.join('\n')}\n`;
-  const trimmed = current.endsWith('\n') ? current : `${current}\n`;
-  return `${trimmed}${block}`;
+  const source = current.split('\n');
+  const last = seatBlocks(current).at(-1);
+  if (last !== undefined) {
+    // Seats need not be the last root field. Keep later owner sections and their comments
+    // in place, and use the existing list's dash column (including indentless lists).
+    let at = last.end;
+    while (at > last.start && (source[at - 1]!.trim() === '' || /^\s*#/.test(source[at - 1]!))) at--;
+    const pad = /^ */.exec(source[last.start]!)![0].length;
+    const inserted = lines.map(line => ' '.repeat(pad) + line.slice(2));
+    source.splice(at, 0, ...inserted);
+    return source.join('\n');
+  }
+  // A root flow sequence has no block stanzas; append one flow map inside its brackets.
+  const tree = parseYaml(current);
+  const seats = tree.kind === 'map' ? tree.entries.find(entry => entry.key === 'seats') : undefined;
+  if (seats?.value.kind === 'seq') {
+    const row = seats.line - 1;
+    const close = stripComment(source[row]!, seats.line).lastIndexOf(']');
+    if (/^seats:\s*\[/.test(source[row]!) && close >= 0) {
+      const { modelFrom, ...entry } = fields;
+      const item = JSON.stringify({ ...entry, cwd: fields.cwd ?? '.', ...(modelFrom ? { model_from: modelFrom } : {}) });
+      source[row] = source[row]!.slice(0, close) + `${seats.value.items.length > 0 ? ', ' : ''}${item}` + source[row]!.slice(close);
+      return source.join('\n');
+    }
+  }
+  // Never invent an EOF insertion beneath an unrelated field.
+  throw new YamlError(seats?.line ?? tree.line, 'cannot insert a seat into this seats layout');
 }
 
 function planPresetSeatFolder(
@@ -2512,7 +2553,7 @@ function presetAddedSeat(
   });
   const again = validateTeamFile(edited, { home, fs, root });
   if (!again.ok) {
-    return { id: 'add.preset', error: again.errors.map((e) => e.message).join('; ') };
+    return { id: 'add.preset', error: again.errors.map((e) => e.message).join('; '), problems: again.errors };
   }
   const added = again.team.seats.find((item) => item.name === name);
   if (!added) return { id: 'add.not-restored', error: `couldn't add ${name} into ${place}` };
@@ -2589,7 +2630,7 @@ function cliAddedSeat(
   });
   const again = validateTeamFile(edited, { home, fs, root });
   if (!again.ok) {
-    return { id: 'add.cli', error: again.errors.map((e) => e.message).join('; ') };
+    return { id: 'add.cli', error: again.errors.map((e) => e.message).join('; '), problems: again.errors };
   }
   const added = again.team.seats.find((item) => item.name === name);
   if (!added) return { id: 'add.not-restored', error: `couldn't add ${name} into ${place}` };
@@ -2655,7 +2696,7 @@ function recipeAddedSeat(
   });
   const again = validateTeamFile(edited, { home, fs, root });
   if (!again.ok) {
-    return { id: 'add.recipe', error: again.errors.map((e) => e.message).join('; ') };
+    return { id: 'add.recipe', error: again.errors.map((e) => e.message).join('; '), problems: again.errors };
   }
   const added = again.team.seats.find((item) => item.name === name);
   if (!added) return { id: 'add.not-restored', error: `couldn't add ${name} into ${place}` };

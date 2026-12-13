@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process';
+import { intoRegistry, underRegistry } from './helpers/registry-team.ts';
+import { teamConfigRecordPath } from '../src/registry/team-config-store.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -205,6 +208,50 @@ describe('team add --like --model across profile vendors and native Claude model
 });
 
 describe('team add --cli builds from profile default launch when no seat of that CLI exists to copy', () => {
+  test.each([2, 4])('--cli inserts inside seats before later owner sections (indent=%s)', async indent => {
+    const { root, sources } = fixtureWorld(ORCHESTRATOR_ONLY_SEATS);
+    const path = join(root, '.agents', 'team.yaml');
+    const before = readFileSync(path, 'utf8').replace(ORCHESTRATOR_ONLY_SEATS,
+      ORCHESTRATOR_ONLY_SEATS.split('\n').map(line => ' '.repeat(indent - 2) + line).join('\n'))
+      + `# owner sections stay after seats\ngrant:\n  session: ${SESSION}\n  seat: orchestrator\n  scope: [up, down]\npolicies:\n  synthetic-word: {value: on, setter: owner, date: \"2026-12-13T10:00:00Z\", kind: advised, generation: 1, signature: fixture}\n`;
+    writeFileSync(path, before);
+    const io = testIo(root, { kind: 'owner' });
+    expect(await runAdd(['architect', '--cli', 'codex', '--model', 'gpt-6.3-astra', '--dry-run'], io, sources), io.out + io.err).toBe(0);
+    expect(io.out).toContain('gpt-6.3-astra');
+    expect(readFileSync(path, 'utf8')).toBe(before);
+  });
+
+  test.each([{ registry: false, named: false }, { registry: true, named: false }, { registry: true, named: true }].flatMap(scene => [false, true].map(json => ({ ...scene, json }))))('--cli validation names the source path and YAML line (json=$json, registry=$registry, named=$named)', async ({ json, registry, named }) => {
+    const { home, root, sources } = fixtureWorld(ORCHESTRATOR_ONLY_SEATS);
+    if (registry) { execFileSync('git', ['init', '-q'], { cwd: root }); intoRegistry(root, home); }
+    const io = testIo(root, { kind: 'owner' });
+    const run = () => runAdd(['bad name', '--cli', 'codex', '--model', 'gpt-6.3-astra', '--dry-run', ...(json ? ['--json'] : []), ...(named ? ['--file', join(root, '.agents', 'team.yaml')] : [])], io, sources);
+    expect(await (registry ? underRegistry(run) : run())).toBe(1);
+    const message = json ? JSON.parse(io.out).error.message : io.err;
+    expect(message).toContain(registry && !named ? teamConfigRecordPath(home, teamIdOf(root)) : join(root, '.agents', 'team.yaml'));
+    if (registry && !named) expect(message).toContain('(team YAML)');
+    expect(message).toMatch(/(?:line |:)\d+/);
+  });
+
+  test('--cli appends a map inside a flow seats sequence without swallowing its trailing section', async () => {
+    const { root, sources } = fixtureWorld(ORCHESTRATOR_ONLY_SEATS);
+    const path = join(root, '.agents', 'team.yaml');
+    const flow = JSON.stringify([{ name: 'orchestrator', role: 'lead', cli: 'claude-code', vendor: 'anthropic', model: 'Claude Opus', version: '5.5', launch: 'claude --model claude-opus-5-5' }]);
+    writeFileSync(path, readFileSync(path, 'utf8').replace('seats:\n' + ORCHESTRATOR_ONLY_SEATS, 'seats: ' + flow) + '\nmachine:\n  swap_free_min: 500MB\n');
+    const io = testIo(root, { kind: 'owner' });
+    expect(await runAdd(['architect', '--cli', 'codex', '--model', 'gpt-6.3-astra', '--dry-run'], io, sources), io.out + io.err).toBe(0);
+  });
+
+  test('--cli names an unreadable input YAML source and line before building a seat', async () => {
+    const { root, sources } = fixtureWorld(ORCHESTRATOR_ONLY_SEATS);
+    const path = join(root, '.agents', 'team.yaml');
+    writeFileSync(path, readFileSync(path, 'utf8') + '\nlimits:\n  - bad\n  seats: 2\n');
+    const io = testIo(root, { kind: 'owner' });
+    expect(await runAdd(['architect', '--cli', 'codex', '--model', 'gpt-6.3-astra', '--dry-run'], io, sources)).toBe(2);
+    expect(io.err).toContain(path);
+    expect(io.err).toMatch(/(?:line |:)\d+/);
+  });
+
   test('--cli claude-code --model deepseek-flash --role reviewer works on an orchestrator-only team', async () => {
     const { root, sources } = fixtureWorld(ORCHESTRATOR_ONLY_SEATS);
     const io = testIo(root, { kind: 'owner' });
