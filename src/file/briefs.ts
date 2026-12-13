@@ -111,7 +111,7 @@ function sessionsOfState(root: string): { ok: true; sessions: Pick<SessionState,
 
 /** Lightly reads a sibling team's `team.yaml` (without recursive `validateTeamFile`) to extract
  *  its `workspace` and `seats` so its effective worktrees are excluded across the whole entity.
- *  Fails closed when a registered same-entity sibling's `team.yaml` is missing, unreadable, or invalid. */
+ *  Missing/unreadable files are skippable; malformed files still fail closed. */
 function readSiblingTeamSpec(root: string, home: string): {
   ok: true;
   spec: {
@@ -120,13 +120,16 @@ function readSiblingTeamSpec(root: string, home: string): {
     workspacePath?: string | null;
     seats: EffectiveWorktreeSeat[];
   };
-} | { ok: false; why: string } {
+} | { ok: false; why: string; skip?: true } {
   const path = join(root, '.agents', 'team.yaml');
-  if (!existsSync(path)) {
-    return { ok: false, why: `sibling team.yaml is missing at ${path}` };
+  let text: string;
+  try { text = readFileSync(path, 'utf8'); }
+  catch (error) {
+    const why = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable';
+    return { ok: false, skip: true, why: `briefs: skipped sibling team.yaml at ${path} (${why}); its registered root remains protected` };
   }
   try {
-    const tree = parseYaml(readFileSync(path, 'utf8'));
+    const tree = parseYaml(text);
     fillRootWords(tree, home, { unfilled: 'keep' });
     const val = toValue(tree);
     if (val === null || typeof val !== 'object' || Array.isArray(val)) {
@@ -167,6 +170,7 @@ function collectEntityExclusions(input: {
   workspaceMode?: 'worktree' | 'shared';
   workspacePath?: string | null;
   seats?: readonly EffectiveWorktreeSeat[];
+  note?: (message: string) => void;
 }): { ok: true; seatWorktrees: string[]; workspaceParents: string[]; otherTeamRoots: string[] } | { ok: false; why: string } {
   const seatWorktrees = new Set<string>();
   const workspaceParents = new Set<string>();
@@ -198,9 +202,14 @@ function collectEntityExclusions(input: {
     if (record.entity !== input.entity || typeof record.root !== 'string' || record.root === '') continue;
     const recRootReal = realLanding(record.root, '.').real;
     if (currentRootReal !== null && recRootReal === currentRootReal) continue;
+    if (otherTeamRoots.has(recRootReal)) continue;
     otherTeamRoots.add(recRootReal);
     const siblingRead = readSiblingTeamSpec(record.root, input.home);
-    if (!siblingRead.ok) return siblingRead;
+    if (!siblingRead.ok) {
+      if (!siblingRead.skip) return siblingRead;
+      input.note?.(siblingRead.why);
+      continue;
+    }
     const siblingStates = sessionsOfState(record.root);
     if (!siblingStates.ok) return siblingStates;
     const spec = siblingRead.spec;
@@ -234,6 +243,7 @@ export function resolveBriefsDir(input: {
   workspacePath?: string | null;
   seats?: readonly EffectiveWorktreeSeat[];
   mode: 'config' | 'launch';
+  note?: (message: string) => void;
 }): BriefsResolution {
   if (input.raw === undefined || input.raw === null) return { kind: 'none' };
   const trimmed = input.raw.trim();
@@ -295,6 +305,7 @@ export function resolveBriefsDir(input: {
   if (gitProblem !== null) return { kind: 'refused', why: `briefs: ${gitProblem}` };
 
   const exclusions = collectEntityExclusions({
+    note: input.note,
     home: input.home,
     entity: input.entity,
     ...(input.root === undefined ? {} : { root: input.root }),
@@ -344,6 +355,7 @@ export function leadBriefsDirForLaunch(
   home: string | undefined,
   root: string,
   seatName: string,
+  note?: (message: string) => void,
 ): BriefsResolution {
   if (!team || !home || seatName !== team.orchestrator || team.briefs === undefined) {
     return { kind: 'none' };
@@ -363,5 +375,6 @@ export function leadBriefsDirForLaunch(
       ...(seat.mode === undefined ? {} : { mode: seat.mode }),
     })),
     mode: 'launch',
+    note,
   });
 }

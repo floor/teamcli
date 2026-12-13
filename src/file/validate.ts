@@ -129,6 +129,7 @@ function readTeam(root: YamlNode, check: Check, home?: string, fs?: FsReader, ro
           ...(seat.mode === undefined ? {} : { mode: seat.mode }),
         })),
         mode: 'config',
+        note: message => check.warnings.push({ line: briefsEntry?.value.line ?? root.line, message }),
       });
       if (checked.kind === 'refused') {
         check.fail(briefsEntry?.value.line ?? root.line, checked.why);

@@ -190,6 +190,52 @@ describe('team.yaml briefs key validation and config authority', () => {
     expect(await runConfig(['set', 'briefs', '{root}/briefs'], owner.io, { home: f.home, env: {} }), owner.err()).toBe(0);
   });
 
+  test('missing sibling team files are skipped with one note on config and launch', async () => {
+    const f = makeFixture(); const briefs = join(f.entityRoot, 'briefs'); mkdirSync(briefs);
+    const sibling = join(f.entityRoot, 'synthetic-retired'); mkdirSync(sibling);
+    upsertTeam(f.home, teamIdOf(sibling), { project: 'synthetic-retired', entity: 'acme', root: sibling, session: 'synthetic-retired' });
+    const checked = validateTeamFile(f.teamYaml('briefs: "{root}/briefs"'), { home: f.home, root: f.projRoot });
+    expect(checked.ok, JSON.stringify(checked)).toBe(true);
+    if (!checked.ok) return;
+    const warnings = checked.warnings.filter(warning => warning.message.startsWith('briefs: skipped sibling '));
+    expect(warnings).toHaveLength(1); expect(warnings[0]!.message).toContain(join(sibling, '.agents', 'team.yaml'));
+    const notes: string[] = [];
+    expect(leadBriefsDirForLaunch(checked.team, f.home, f.projRoot, 'lead', note => notes.push(note))).toEqual({ kind: 'ok', path: briefs });
+    expect(notes).toEqual(warnings.map(warning => warning.message));
+    const owner = makeIo(f.projRoot, { kind: 'owner' });
+    expect(await runConfig(['set', 'briefs', '{root}/briefs'], owner.io, { home: f.home, env: {} }), owner.err()).toBe(0);
+    expect(owner.err().match(/briefs: skipped sibling /g)).toHaveLength(1);
+  });
+
+  test('unreadable sibling team files are skipped with one note', () => {
+    const f = makeFixture();
+    const sibling = join(f.entityRoot, 'synthetic-unreadable');
+    // A directory cannot be read as a UTF-8 team file, even when tests run with elevated rights.
+    mkdirSync(join(sibling, '.agents', 'team.yaml'), { recursive: true });
+    upsertTeam(f.home, teamIdOf(sibling), { project: 'synthetic-unreadable', entity: 'acme', root: sibling, session: 'synthetic-unreadable' });
+    const checked = validateTeamFile(f.teamYaml(`briefs: "${f.briefsDir}"`), { home: f.home, root: f.projRoot });
+    expect(checked.ok, JSON.stringify(checked)).toBe(true);
+    if (checked.ok) {
+      const warnings = checked.warnings.filter(warning => warning.message.startsWith('briefs: skipped sibling '));
+      expect(warnings).toHaveLength(1); expect(warnings[0]!.message).toContain('unreadable');
+    }
+  });
+
+  test('resolved sibling roots and recorded worktrees remain protected beside a missing sibling', () => {
+    const f = makeFixture(); const missing = join(f.entityRoot, 'synthetic-missing'); mkdirSync(missing);
+    upsertTeam(f.home, teamIdOf(missing), { project: 'synthetic-missing', entity: 'acme', root: missing, session: 'synthetic-missing' });
+    const recorded = join(f.entityRoot, 'synthetic-sibling-worktree'); mkdirSync(recorded);
+    writeFileSync(join(f.coordRoot, '.agents', 'team.state.json'), JSON.stringify({ format: 1, sessions: {
+      'acme-sess': { seats: {}, worktrees: { synthetic: { seat: 'coord', branch: 'feat/synthetic', path: recorded, setup: 'ok' } } },
+    } }));
+    for (const raw of [f.coordRoot, join(f.coordRoot, 'notes'), recorded, join(recorded, 'notes'), missing, join(missing, 'notes')]) {
+      const checked = validateTeamFile(f.teamYaml(`briefs: "${raw}"`), { home: f.home, root: f.projRoot });
+      expect(checked.ok).toBe(false);
+      if (!checked.ok) expect(checked.errors.some(error => /overlaps/.test(error.message)), JSON.stringify(checked)).toBe(true);
+      expect(resolveBriefsDir({ raw, home: f.home, entity: 'acme', root: f.projRoot, mode: 'launch' }).kind).toBe('refused');
+    }
+  });
+
   test('a missing folder under the entity root is valid config but not a launch grant', () => {
     const f = makeFixture(); const missing = join(f.entityRoot, 'not-created');
     const input = { raw: missing, home: f.home, entity: 'acme', root: f.projRoot };

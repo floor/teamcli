@@ -756,6 +756,10 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   if (liftAudit !== null) liftAudit();
   if (kept !== null) rmSync(resolve(kept, '..'), { recursive: true, force: true });
   const checked = validateTeamFile(next, { home, root });
+  if (checked.ok) {
+    const notes = new Set(checked.warnings.map(warning => warning.message).filter(message => message.startsWith('briefs: skipped sibling ')));
+    for (const note of notes) io.stderr(`${note}\n`);
+  }
   // Audit every launch change (ordinary seats or whole-seat edits) with both old and new values.
   if (checked.ok) {
     auditLaunchChanges(join(root, '.agents'), text, checked.team.seats, {
