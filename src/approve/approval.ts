@@ -6,7 +6,6 @@ import { isLite, noteLiteOnce } from '../lite.ts';
 import { defaultBudgets, defaultWatch, validateTeamFile } from '../file/validate.ts';
 import {
   approvalStanding,
-  approvedEnvelopeOf,
   LEGACY_LINE,
   storePath,
   withApprovalLock,
@@ -16,7 +15,7 @@ import {
   type Ceilings,
   type Standing,
 } from '../store/store.ts';
-import { canonicalRecord, isProtectedEnvelopeSeat, teamEnvelopeOf } from '../file/canonical-record.ts';
+import { canonicalRecord, isProtectedEnvelopeSeat, teamEnvelopeForDriftOf } from '../file/canonical-record.ts';
 import { applyTempo, type Tempo } from '../file/sections/tempo.ts';
 import { parseYaml } from '../yaml.ts';
 import { compare, describe, fingerprints, legacyLabelDigests, legacySeatDigests, legacyWatchDigests, OWNER_SECTIONS, type Fingerprints } from './fingerprint.ts';
@@ -65,22 +64,23 @@ export function envelopeApprovalOf(
   };
 }
 
-/** Whether `liveTeam`'s owner-reserved envelope matches a verified Format 3 approval byte-for-byte. */
+/** Whether owner-reserved fields drifted from a verified Format 3 approval. Policies are
+ * independently verified, and omitted on both comparison sides, never from signature bytes. */
 export function envelopeMatchesStanding(
   standing: Standing,
   liveTeam: TeamFile,
   home: string = homedir(),
 ): boolean {
   if (standing.kind !== 'verified' || standing.record.approval.format !== 3) return false;
-  const approved = approvedEnvelopeOf(standing.record.file, {
-    home,
-    root: standing.record.approval.root,
-    ...(standing.record.approval.lead !== undefined ? { lead: standing.record.approval.lead } : {}),
-  });
-  if (approved === null) return false;
   try {
-    const live = canonicalRecord(teamEnvelopeOf(liveTeam as unknown as Record<string, unknown> & { seats: object[] }));
-    return live === approved;
+    const approved = validateTeamFile(standing.record.file, {
+      home,
+      root: standing.record.approval.root,
+      ...(standing.record.approval.lead !== undefined ? { lead: standing.record.approval.lead } : {}),
+    });
+    if (!approved.ok) return false;
+    const live = canonicalRecord(teamEnvelopeForDriftOf(liveTeam as unknown as Record<string, unknown> & { seats: object[] }));
+    return live === canonicalRecord(teamEnvelopeForDriftOf(approved.team as unknown as Record<string, unknown> & { seats: object[] }));
   } catch {
     return false;
   }

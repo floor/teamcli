@@ -5,11 +5,13 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { approvalDifferencesOf, approvalOf, envelopeApprovalOf, envelopeMatchesStanding } from '../src/approve/approval.ts';
-import { CANONICAL_ENVELOPE_VERSION, canonicalRecord, teamEnvelopeOf } from '../src/file/canonical-record.ts';
+import { CANONICAL_ENVELOPE_VERSION, canonicalRecord, isProtectedEnvelopeSeat, teamRecordOf, teamEnvelopeOf, teamEnvelopeForDriftOf } from '../src/file/canonical-record.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { teamCyclePhase } from '../src/policy/cycle.ts';
 import { readTeamPolicySource, writePolicySet } from '../src/policy/sources.ts';
-import { approvalStanding, ENVELOPE_DOMAIN, storePath, writeApproval } from '../src/store/store.ts';
+import { approvalStanding, approvedEnvelopeOf, ENVELOPE_DOMAIN, recordPayloadOf, storePath, writeApproval } from '../src/store/store.ts';
+
+import { keyOf, signDomain, verifyDomain } from '../src/store/keys.ts';
 
 const dirs: string[] = [];
 const NOW = new Date('2026-12-10T18:30:00Z');
@@ -205,7 +207,7 @@ describe('Approval Format 3 signing, verification, tamper detection, and Format 
   });
 });
 
-describe('Signed policies live outside the team envelope', () => {
+describe('Signed policies live outside envelope drift comparison', () => {
   test('adding a validly signed policy does not invalidate Format 3 standing', () => {
     const { home, root, lobby } = fixtureWorld();
     const yaml = makeTeamYaml(root, lobby);
@@ -232,12 +234,12 @@ describe('Signed policies live outside the team envelope', () => {
     expect(updatedYaml).toContain('policies:');
     const updatedTeam = parseTeam(updatedYaml, root, home);
 
-    expect(canonicalRecord(teamEnvelopeOf(updatedTeam as unknown as Record<string, unknown> & { seats: object[] })))
-      .toBe(canonicalRecord(teamEnvelopeOf(team as unknown as Record<string, unknown> & { seats: object[] })));
+    expect(canonicalRecord(teamEnvelopeForDriftOf(updatedTeam as unknown as Record<string, unknown> & { seats: object[] })))
+      .toBe(canonicalRecord(teamEnvelopeForDriftOf(team as unknown as Record<string, unknown> & { seats: object[] })));
     expect(envelopeMatchesStanding(standing, updatedTeam, home)).toBe(true);
     expect(approvalDifferencesOf(standing, updatedTeam, home)).toEqual([]);
 
-    // Re-signing when policies are already present also excludes policies on the approved side.
+    // Re-signing includes policies in the signature, but drift comparison excludes them on both sides.
     writeApproval(store, { approval: envelopeApprovalOf(updatedTeam, root, NOW), file: updatedYaml }, [], home, NOW);
     const resigned = approvalStanding(root, home);
     expect(resigned.kind).toBe('verified');
@@ -306,5 +308,59 @@ describe('Signed policies live outside the team envelope', () => {
     const changedLead = parseTeam(withPolicy.replace('model: Claude Opus', 'model: Claude Sonnet'), root, home);
     expect(envelopeMatchesStanding(standing, changedLead, home)).toBe(false);
     expect(approvalDifferencesOf(standing, changedLead, home).length).toBeGreaterThan(0);
+  });
+});
+
+
+// Frozen pre-change projection: operator omitted, policies retained, protected seats only.
+// This deliberately does not call the signing projection being tested.
+function oldSignedProjection(team: ReturnType<typeof parseTeam>): string {
+  const { operator: _operator, ...record } = teamRecordOf(team as unknown as Record<string, unknown> & { seats: object[] });
+  return canonicalRecord({ ...record, seats: (record.seats as Record<string, unknown>[])
+    .filter(seat => isProtectedEnvelopeSeat(seat, record.orchestrator)) });
+}
+function oldSignedFixture(withPolicy: boolean) {
+  const world = fixtureWorld(); const { home, root, lobby } = world;
+  const teamPath = join(root, '.agents', 'team.yaml'); writeFileSync(teamPath, makeTeamYaml(root, lobby));
+  if (withPolicy) {
+    const written = writePolicySet(home, { name: 'cycle', value: 'build', level: 'team', target: root, teamRoot: root }, { now: NOW });
+    if (!written.ok) throw new Error(written.why);
+  }
+  const yaml = readFileSync(teamPath, 'utf8'); const team = parseTeam(yaml, root, home);
+  const store = storePath(team.project, root, home); const approval = envelopeApprovalOf(team, root, NOW);
+  // Use the writer only to allocate the synthetic generation and files, then replace its
+  // signature with one made over the frozen old projection and the synthetic key.
+  const generation = writeApproval(store, { approval, file: yaml }, [], home, NOW);
+  const path = join(store, 'approval.json'); const flat = JSON.parse(readFileSync(path, 'utf8'));
+  const bytes = oldSignedProjection(team);
+  flat.signature = signDomain(ENVELOPE_DOMAIN, recordPayloadOf(approval, bytes, generation), keyOf(home));
+  writeFileSync(path, JSON.stringify(flat) + '\n');
+  return { ...world, yaml, team, store, approval, generation, path, bytes };
+}
+
+describe('Format 3 signed projection compatibility', () => {
+  test.each([true, false])('an old projection signature verifies with policies present=%s', withPolicy => {
+    const w = oldSignedFixture(withPolicy);
+    expect(approvedEnvelopeOf(w.yaml, { home: w.home, root: w.root })).toBe(w.bytes);
+    const standing = approvalStanding(w.root, w.home);
+    expect(standing.kind).toBe('verified');
+    if (standing.kind === 'verified') expect(envelopeMatchesStanding(standing, w.team, w.home)).toBe(true);
+  });
+
+  test('new signatures use exactly the old projection, including the policy records', () => {
+    const w = oldSignedFixture(true);
+    const generation = writeApproval(w.store, { approval: w.approval, file: w.yaml }, [], w.home, NOW);
+    const record = JSON.parse(readFileSync(w.path, 'utf8'));
+    expect(verifyDomain(ENVELOPE_DOMAIN, recordPayloadOf(w.approval, w.bytes, generation), record.signature, keyOf(w.home))).toBe(true);
+    expect(approvalStanding(w.root, w.home).kind).toBe('verified');
+  });
+
+  test('policies remain protected in the stored signed copy even though live policy changes do not drift', () => {
+    const w = oldSignedFixture(true);
+    const flat = JSON.parse(readFileSync(w.path, 'utf8'));
+    flat.file = flat.file.replace(/value:\s*["']?build["']?/, 'value: milestone');
+    expect(flat.file).not.toBe(w.yaml);
+    writeFileSync(w.path, JSON.stringify(flat) + '\n');
+    expect(approvalStanding(w.root, w.home).kind).toBe('refused');
   });
 });
