@@ -77,3 +77,14 @@ signers:
     display: "Gemini 4 Argon"
     model: "Gemini Argon"
     version: "4"
+  - { display: "Gemini Neon 4", role: "architect", model: "Gemini Neon", version: "4" }
+  - { display: "Gemini Neon 4", role: "architect", model: "Gemini Neon", version: "4", effort: "high" }
+  - { display: "Gemini Neon 4", role: "builder", model: "Gemini Neon", version: "4" }
+  - { display: "Gemini Neon 4", role: "builder", model: "Gemini Neon", version: "4", effort: "high" }
+  - { display: "Gemini Neon 4", role: "reviewer", model: "Gemini Neon", version: "4" }
+  - { display: "Gemini Neon 4", role: "reviewer", model: "Gemini Neon", version: "4", effort: "high" }
+  - { display: "Gemini Neon 4", role: "tester", model: "Gemini Neon", version: "4" }
+  - { display: "Gemini Neon 4", role: "tester", model: "Gemini Neon", version: "4", effort: "high" }
+  - { display: "Gemini Neon 4", role: "operator", model: "Gemini Neon", version: "4" }
+  - { display: "Gemini Neon 4", role: "operator", model: "Gemini Neon", version: "4", effort: "high" }
+  - { display: "Kimi K3", role: "reviewer", model: "Kimi", version: "K3" }
