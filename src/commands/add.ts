@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { syncChildTimeout } from '../child.ts';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import { leadsAuthorityOf } from '../leads-authority.ts';
+import { entityLifecyclePolicyOf } from '../policy/lifecycle.ts';
 import { reportAgentPresent, reportRestoreHandoff } from '../herdr.ts';
 import { linuxGrokProcesses } from '../launch/linux-grok.ts';
 import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
@@ -711,7 +712,11 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const placedGrant = () => !leadSeat && !temporary && args.values.file === undefined && args.values.session === undefined
     && placedSeatGrantAdmits({ home: sources.home, io, entity: team.entity, root, cwd: io.cwd, op: 'add', now: sources.now() });
   const placedGranted = mayChange.kind !== 'ok' && placedGrant();
-  const coordinatorGranted = mayChange.kind !== 'ok' && !leadSeat && !temporary && (presetOrRecipeAdd || declaredCopy)
+  const lifecyclePolicy = entityLifecyclePolicyOf(sources.home, root, sources.now(), team);
+  const coordinatorLeadAllowed = leadSeat
+    && lifecyclePolicy.coordinatorLeadManagement === 'on'
+    && (!orchestratorSeatStaysOwner(team, args.rest[0] ?? '') || lifecyclePolicy.leadOrchestratorEdit === 'owner-or-coordinator');
+  const coordinatorGranted = mayChange.kind !== 'ok' && (!leadSeat || coordinatorLeadAllowed) && !temporary && (presetOrRecipeAdd || declaredCopy)
     && args.values.file === undefined && args.values.session === undefined
     && leadsAuthorityOf(sources.home, root, sources.now(), team) === 'own-team'
     && entityCoordinatorForTeam(io, { home: sources.home, root, entity: team.entity }) !== null;

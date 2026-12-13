@@ -176,6 +176,10 @@ export const ENFORCED_POLICY_NAMES = [
   'first-run-admission',
   'seat-notice',
   'wake-limit',
+  'coordinator-lead-management',
+  'seat-self-restart',
+  'lead-orchestrator-edit',
+  'down-grant-required',
 ] as const;
 
 export type EnforcedPolicyName = (typeof ENFORCED_POLICY_NAMES)[number];
@@ -465,6 +469,24 @@ export type LeadsAuthorityValue = 'own-team' | 'owner-asks';
 /** `leads.authority` accepts exactly its two words; anything else is a load refusal. */
 function parseLeadsAuthority(raw: unknown): LeadsAuthorityValue | null {
   return raw === 'own-team' || raw === 'owner-asks' ? raw : null;
+}
+
+export type OnOffPolicyValue = 'on' | 'off';
+
+function parseOnOffPolicy(raw: unknown): OnOffPolicyValue | null {
+  return raw === 'on' || raw === 'off' ? raw : null;
+}
+
+export type LeadOrchestratorEditValue = 'owner-or-coordinator' | 'owner-only';
+
+function parseLeadOrchestratorEdit(raw: unknown): LeadOrchestratorEditValue | null {
+  return raw === 'owner-or-coordinator' || raw === 'owner-only' ? raw : null;
+}
+
+export type DownGrantRequiredValue = 'when-declared' | 'off';
+
+function parseDownGrantRequired(raw: unknown): DownGrantRequiredValue | null {
+  return raw === 'when-declared' || raw === 'off' ? raw : null;
 }
 
 /** The Actions commands a caller may leave in the guard's allowlist. The release default is all
@@ -1534,6 +1556,46 @@ export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<a
     // `owner-asks` is tighter: it restores the owner gates. A nearer level cannot widen them
     // back to `own-team` past a farther level that asked the owner.
     isWithin: (lower: LeadsAuthorityValue, higher: LeadsAuthorityValue) => lower === 'owner-asks' || lower === higher,
+  },
+  'coordinator-lead-management': {
+    name: 'coordinator-lead-management',
+    kind: 'enforced',
+    levels: ['entity'],
+    defaultValue: 'on',
+    gateLifting: false,
+    needsOwner: true,
+    parseValue: parseOnOffPolicy,
+    isWithin: (lower: OnOffPolicyValue, higher: OnOffPolicyValue) => lower === 'off' || lower === higher,
+  },
+  'seat-self-restart': {
+    name: 'seat-self-restart',
+    kind: 'enforced',
+    levels: ['entity'],
+    defaultValue: 'on',
+    gateLifting: false,
+    needsOwner: true,
+    parseValue: parseOnOffPolicy,
+    isWithin: (lower: OnOffPolicyValue, higher: OnOffPolicyValue) => lower === 'off' || lower === higher,
+  },
+  'lead-orchestrator-edit': {
+    name: 'lead-orchestrator-edit',
+    kind: 'enforced',
+    levels: ['entity'],
+    defaultValue: 'owner-or-coordinator',
+    gateLifting: false,
+    needsOwner: true,
+    parseValue: parseLeadOrchestratorEdit,
+    isWithin: (lower: LeadOrchestratorEditValue, higher: LeadOrchestratorEditValue) => lower === 'owner-only' || lower === higher,
+  },
+  'down-grant-required': {
+    name: 'down-grant-required',
+    kind: 'enforced',
+    levels: ['entity'],
+    defaultValue: 'when-declared',
+    gateLifting: false,
+    needsOwner: true,
+    parseValue: parseDownGrantRequired,
+    isWithin: (lower: DownGrantRequiredValue, higher: DownGrantRequiredValue) => lower === 'when-declared' || lower === higher,
   },
   'seat-effort-max': {
     name: 'seat-effort-max',

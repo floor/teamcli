@@ -5,6 +5,7 @@ import { freshFolderTrustChoice } from '../launch/fresh-folder-trust.ts';
 import { pretrustModeOf } from '../policy/first-minute.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
 import { leadsAuthorityOf } from '../leads-authority.ts';
+import { entityLifecyclePolicyOf } from '../policy/lifecycle.ts';
 import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
 import { evictHerdrAgentList, evictHerdrPaneProcessInfo, type PaneProcesses } from '../herdr.ts';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
@@ -3999,6 +4000,16 @@ function queueSelfRestart(out: Io, json: boolean, input: {
   home: string; dir: string; team: TeamFile; name: string; session: string; caller: Caller; shown: Caller; now: Date;
 }): number {
   const { name, session, caller } = input;
+  const lifecyclePolicy = entityLifecyclePolicyOf(input.home, dirname(input.dir), input.now, input.team);
+  if (lifecyclePolicy.seatSelfRestart !== 'on') {
+    refuse(out, json, 'restart', {
+      id: 'restart.self-policy',
+      message: `entity policy seat-self-restart is off; ${plainLine(name)} cannot restart its own pane`,
+      repair: null,
+    });
+    // exit: restart.self-policy
+    return 1;
+  }
   const own = caller.kind === 'seat' && callerVerdict(caller, name, standingOf(input.dir, session, caller)).kind === 'ok';
   if (!own) {
     refuse(out, json, 'restart', {

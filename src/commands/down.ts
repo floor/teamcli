@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { readArgs, type Args } from '../args.ts';
 import { charterTargetOf, ownerSeatRuleAdmits, ownerSeatRuleCovers, ownerSeatStep } from '../client/owner-action-step.ts';
 import { abandonGateOf, leadsAuthorityOf, leadsOwnTeamAdmits } from '../leads-authority.ts';
+import { entityLifecyclePolicyOf } from '../policy/lifecycle.ts';
 import { entityCoordinatorForTeam, projectGrandOrchestratorForTeam } from '../entity-coordinator.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { KEY_ISOLATION_LINE, activeClientUpGrant, withClientGrantLock, type ClientUpGrantRecord } from '../client/records.ts';
@@ -849,7 +850,8 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   let grantRefusal: DownRefusal | undefined;
   // The approval line a dev-mode grant fold owed: printed and logged with the placement fold.
   let grantApproval: string | null = null;
-  if (!branching() && rule.kind === 'ok' && caller.kind === 'seat' && caller.name === team.orchestrator && team.grant) {
+  if (!branching() && rule.kind === 'ok' && caller.kind === 'seat' && caller.name === team.orchestrator && team.grant
+    && entityLifecyclePolicyOf(downHome, root, downNow, team).downGrantRequired === 'when-declared') {
     const said = (sources.grantGate ?? grantGate)({ act: 'down', io: { ...io, cwd: root }, home: sources.home, dev });
     if (said.kind === 'passed') {
       grantSeat = said.grant.seat;
