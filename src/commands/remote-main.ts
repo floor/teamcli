@@ -19,7 +19,7 @@
 //   reply   one answer to a message the main orchestrator outbox carried from a seat here;
 //   export  the main orchestrator outbox of the entity, signed, and the entity's teams here;
 //   ack     marks outbox messages the other machine wrote into the orchestrator's mailbox.
-import { readFileSync, readSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { readArgs } from '../args.ts';
 import { callerOf, describeCaller } from '../caller.ts';
@@ -622,18 +622,12 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     if (seatName !== undefined && !PROJECT_NAME.test(seatName)) return invocation(io, json, `"${plainLine(seatName)}" is not a valid seat name`);
     const admitted = admitRemoteMain(rawIo, home, ask, store, now());
     if (!admitted.ok) return refused(io, json, admitted.why);
-    const found = (() => { try { return findTeams(home, teamName); } catch { return []; } })();
-    const mine = found.filter((team) => team.entity === entity);
-    if (mine.length !== 1) {
-      return refused(io, json, mine.length === 0
-        ? `no team "${teamName}" of entity ${entity} is registered on this machine`
-        : `"${teamName}" names more than one team of entity ${entity} here`);
+    const bound = bindRemoteTargetConfig(home, teamName, admitted.claim.entity);
+    if (!bound.ok) return refused(io, json, bound.why);
+    if (forOrigin !== null && !boundTeamInProject(bound.loaded.team, forOrigin.team)) {
+      return refused(io, json, `team "${bound.loaded.team.project}" is not in project ${forOrigin.team}; nothing was started`);
     }
-    const targetTeam = mine[0]!;
-    if (forOrigin !== null && !teamInProject(targetTeam, forOrigin.team)) {
-      return refused(io, json, `team "${targetTeam.project}" is not in project ${forOrigin.team}; nothing was started`);
-    }
-    return runRemoteTeamUp(rawIo, sources, home, targetTeam.root, {
+    return runRemoteTeamUp(rawIo, sources, home, bound, {
       ...(seatName === undefined ? {} : { seat: seatName }),
       dryRun: args.flags.has('dry-run'),
       json,
@@ -647,18 +641,12 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     if (!PROJECT_NAME.test(teamName)) return invocation(io, json, `"${plainLine(teamName)}" is not a valid team name`);
     const admitted = admitRemoteMain(rawIo, home, ask, store, now());
     if (!admitted.ok) return refused(io, json, admitted.why);
-    const found = (() => { try { return findTeams(home, teamName); } catch { return []; } })();
-    const mine = found.filter((team) => team.entity === entity);
-    if (mine.length !== 1) {
-      return refused(io, json, mine.length === 0
-        ? `no team "${teamName}" of entity ${entity} is registered on this machine`
-        : `"${teamName}" names more than one team of entity ${entity} here`);
+    const bound = bindRemoteTargetConfig(home, teamName, admitted.claim.entity, { unfilled: 'keep' });
+    if (!bound.ok) return refused(io, json, bound.why);
+    if (forOrigin !== null && !boundTeamInProject(bound.loaded.team, forOrigin.team)) {
+      return refused(io, json, `team "${bound.loaded.team.project}" is not in project ${forOrigin.team}; nothing was stopped`);
     }
-    const targetTeam = mine[0]!;
-    if (forOrigin !== null && !teamInProject(targetTeam, forOrigin.team)) {
-      return refused(io, json, `team "${targetTeam.project}" is not in project ${forOrigin.team}; nothing was stopped`);
-    }
-    return runRemoteTeamDown(rawIo, sources, home, targetTeam.root, {
+    return runRemoteTeamDown(rawIo, sources, home, bound, {
       wait: args.flags.has('wait'),
       dryRun: args.flags.has('dry-run'),
       json,
@@ -915,6 +903,7 @@ type BoundRemoteTarget = {
   ok: true;
   root: string;
   dir: string;
+  record: TeamRecord;
   loaded: LoadedTeamConfig;
 };
 
@@ -924,6 +913,7 @@ function bindRemoteTargetConfig(
   home: string,
   teamName: string,
   admittedEntity: string,
+  readOptions?: { unfilled?: 'keep' },
 ): BoundRemoteTarget | { ok: false; why: string } {
   const found = (() => { try { return findTeams(home, teamName); } catch { return []; } })();
   const expectedEntity = admittedEntity.normalize('NFC');
@@ -939,13 +929,22 @@ function bindRemoteTargetConfig(
   const targetTeam = mine[0]!;
   let resolvedRoot: string;
   try {
+    if (lstatSync(targetTeam.root).isSymbolicLink()) {
+      return { ok: false, why: `team "${teamName}" root must not be a symbolic link` };
+    }
     resolvedRoot = realpathSync(targetTeam.root);
   } catch {
     return { ok: false, why: `team "${teamName}" root could not be resolved` };
   }
-  const loaded = readTeamConfig(resolvedRoot, { home });
+  if (targetTeam.id !== undefined && teamIdOf(resolvedRoot) !== targetTeam.id) {
+    return { ok: false, why: `team "${teamName}" root resolves to a different team root` };
+  }
+  const loaded = readTeamConfig(resolvedRoot, { home, ...(readOptions ?? {}) });
   if (!loaded.ok) {
     return { ok: false, why: `team "${teamName}" configuration could not be read` };
+  }
+  if (loaded.root !== resolvedRoot) {
+    return { ok: false, why: `team "${teamName}" configuration root does not match the registered root` };
   }
   const configEntity = loaded.team.entity?.normalize('NFC') ?? null;
   if (configEntity === null || configEntity !== expectedEntity) {
@@ -958,6 +957,7 @@ function bindRemoteTargetConfig(
     ok: true,
     root: loaded.root,
     dir: dirname(loaded.path),
+    record: targetTeam,
     loaded,
   };
 }
@@ -1148,7 +1148,7 @@ async function runRemoteTeamUp(
   rawIo: Io,
   sources: RemoteMainSources,
   home: string,
-  root: string,
+  bound: BoundRemoteTarget,
   options: { seat?: string; dryRun: boolean; json: boolean },
 ): Promise<number> {
   const argv = [
@@ -1156,19 +1156,24 @@ async function runRemoteTeamUp(
     ...(options.dryRun ? ['--dry-run'] : []),
     ...(options.json ? ['--json'] : []),
   ];
-  const upIo: Io = { ...rawIo, cwd: root, caller: { kind: 'owner' } };
+  const upIo: Io = { ...rawIo, cwd: bound.root, caller: { kind: 'owner' } };
   if (sources.upRunner !== undefined) {
     return sources.upRunner(argv, upIo);
   }
   const { realSources, runUp } = await import('./up.ts');
-  return runUp(argv, upIo, { ...realSources, home, ...(sources.now === undefined ? {} : { now: sources.now }) });
+  return runUp(argv, upIo, {
+    ...realSources,
+    home,
+    boundConfig: bound.loaded,
+    ...(sources.now === undefined ? {} : { now: sources.now }),
+  });
 }
 
 async function runRemoteTeamDown(
   rawIo: Io,
   sources: RemoteMainSources,
   home: string,
-  root: string,
+  bound: BoundRemoteTarget,
   options: { wait: boolean; dryRun: boolean; json: boolean },
 ): Promise<number> {
   const argv = [
@@ -1176,12 +1181,17 @@ async function runRemoteTeamDown(
     ...(options.dryRun ? ['--dry-run'] : []),
     ...(options.json ? ['--json'] : []),
   ];
-  const downIo: Io = { ...rawIo, cwd: root, caller: { kind: 'owner' } };
+  const downIo: Io = { ...rawIo, cwd: bound.root, caller: { kind: 'owner' } };
   if (sources.downRunner !== undefined) {
     return sources.downRunner(argv, downIo);
   }
   const { realSources, runDown } = await import('./down.ts');
-  return runDown(argv, downIo, { ...realSources, home, ...(sources.now === undefined ? {} : { now: sources.now }) });
+  return runDown(argv, downIo, {
+    ...realSources,
+    home,
+    boundConfig: bound.loaded,
+    ...(sources.now === undefined ? {} : { now: sources.now }),
+  });
 }
 
 async function runRemoteEntityConfigSet(
@@ -1228,6 +1238,23 @@ function entityTeams(home: string, entity: string): string[] {
     return [...new Set(Object.values(readTeams(home)).filter((team) => team.entity === entity).map((team) => team.project))].sort();
   } catch {
     return [];
+  }
+}
+
+/** Whether the bound team configuration belongs to `projectName`: uses only the checked
+ *  document's own `in_project` (when declared) or `project`, never a stale registry row. */
+function boundTeamInProject(team: LoadedTeamConfig['team'], projectName: string): boolean {
+  let id: string;
+  try {
+    id = projectIdOf(projectName);
+  } catch {
+    return false;
+  }
+  const declared = team.inProject ?? team.project;
+  try {
+    return projectIdOf(declared) === id;
+  } catch {
+    return false;
   }
 }
 

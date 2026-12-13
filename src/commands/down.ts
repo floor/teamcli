@@ -113,6 +113,8 @@ export type DownSources = {
   sleep?(ms: number): Promise<void>;
   /** Approval store home. The real command uses the owner's home. */
   home?: string;
+  /** Pre-verified team configuration bound by remote-main before execution. */
+  boundConfig?: Extract<ReturnType<typeof readTeamConfig>, { ok: true }>;
   /** The credential store an owner-seat answer is confirmed against. Absent: the system store. */
   ownerSeatStore?: OwnerSeatKeyStore;
   /** The approval standing. Tests hand in a record; the shipped command reads the store. */
@@ -518,7 +520,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   if (clientDown === null && (args.values.file !== undefined || args.values.session !== undefined)) {
     const walked = walkCaller(io);
     if (!isOwner(walked) && detachedRefusal(walked) === undefined) {
-      const live = liveTeam(io, sources.home);
+      const live = liveTeam(io, sources.home, sources.boundConfig);
       if (live === undefined || live.team.delegates === null) {
         return ownerFlagRefused(args.values.file !== undefined,
           args.values.file !== undefined ? fileOwnerRefusal(io, args.values.file) ?? '' : sessionOwnerRefusal(walked));
@@ -607,7 +609,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   const liveFile = (): LiveFile | undefined => {
     if (!liveRead) {
       liveRead = true;
-      live = liveTeam(io, sources.home);
+      live = liveTeam(io, sources.home, sources.boundConfig);
     }
     return live;
   };
@@ -708,10 +710,20 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     liveNow !== undefined && liveNow.team.delegates !== null
       ? { ok: true, team: liveNow.team, root: liveNow.root, dir: liveNow.dir, path: liveNow.path, warnings: [] }
       : undefined;
+  const boundCurrent: Current | undefined = sources.boundConfig === undefined
+    ? undefined
+    : {
+        ok: true,
+        team: sources.boundConfig.team,
+        root: sources.boundConfig.root,
+        dir: dirname(sources.boundConfig.path),
+        path: sources.boundConfig.path,
+        warnings: sources.boundConfig.warnings,
+      };
   // One clock reading serves the run's own file and the policy chain read beside it; the
   // remembering below keeps its own, later reading.
-  const loadedAt = liveCurrent === undefined ? sources.now() : undefined;
-  const current: Current = liveCurrent ?? (binding.kind === 'unreadable' || binding.kind === 'ambiguous'
+  const loadedAt = boundCurrent === undefined && liveCurrent === undefined ? sources.now() : undefined;
+  const current: Current = boundCurrent ?? liveCurrent ?? (binding.kind === 'unreadable' || binding.kind === 'ambiguous'
     ? { ok: false, errors: [{ line: 0, message: binding.message }] }
     : binding.kind === 'bound'
       ? currentTeam(binding.team.root, undefined, loadedAt!, sources.home, false, undefined, 'keep')
@@ -1762,7 +1774,14 @@ type LiveFile = { team: TeamFile; root: string; dir: string; path: string };
  * run acts on. Never `currentTeam`'s remembered copy, never `last_valid` — a file that does not
  * load carries no delegate, and the ordinary path keeps its own fallback and its own words.
  */
-function liveTeam(io: Io, home?: string): LiveFile | undefined {
+function liveTeam(
+  io: Io,
+  home?: string,
+  boundConfig?: Extract<ReturnType<typeof readTeamConfig>, { ok: true }>,
+): LiveFile | undefined {
+  if (boundConfig !== undefined) {
+    return { team: boundConfig.team, root: boundConfig.root, dir: dirname(boundConfig.path), path: boundConfig.path };
+  }
   // A team whose `{root}` this machine can no longer fill can still be stopped: down never launches.
   const loaded = readTeamConfig(io.cwd, { ...(home ? { home } : {}), unfilled: 'keep' });
   if (!loaded.ok) return undefined;
