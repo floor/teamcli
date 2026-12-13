@@ -32,7 +32,7 @@ export type RpcSession = { ok: true; replies: RpcReply[] } | { ok: false; why: s
 /** One JSON-RPC session (see above). `absent`: nothing listens at the socket (no file, or
  *  ECONNREFUSED / ENOENT on connect), which is the only failure that proves the app-server holds
  *  nothing. */
-export function codexRpcSession(socketPath: string, calls: RpcCall[], timeoutMs = 3000): Promise<RpcSession> {
+export function codexRpcSession(socketPath: string, calls: RpcCall[], timeoutMs = 3000, maxFrameBytes?: number): Promise<RpcSession> {
   const replies: RpcReply[] = [];
   if (!existsSync(socketPath)) return Promise.resolve({ ok: false, why: 'the app-server socket is not there', replies, absent: true });
   return new Promise((resolve) => {
@@ -80,7 +80,7 @@ export function codexRpcSession(socketPath: string, calls: RpcCall[], timeoutMs 
         upgraded = true;
         send({ id: 'initialize', method: 'initialize', params: { clientInfo: { name: 'teamcli', title: null, version: '0.1.0' }, capabilities: { experimentalApi: true, requestAttestation: false, optOutNotificationMethods: null } } });
       }
-      const decoded = decodeServerWsFrames(buffer);
+      const decoded = decodeServerWsFrames(buffer, maxFrameBytes);
       buffer = decoded.rest;
       if (decoded.error !== undefined) { done({ ok: false, why: decoded.error, replies }); return; }
       for (const raw of decoded.frames) {
