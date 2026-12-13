@@ -27,6 +27,7 @@ test('the generated owner sections equal the hand-kept list, in order', () => {
     'budgets',
     'watch',
     'watch.checks',
+    'briefs',
     // The digests of the sections before `tasks`, and the order a difference report prints them
     // in, are the ones records were written with. `grant` sits immediately before `delegates`,
     // so `delegates` stays last.
