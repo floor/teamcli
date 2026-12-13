@@ -49,6 +49,30 @@ describe('Claude Code Stop hook screen classification', () => {
     ].join('\n');
     expect(readScreen('claude-code', dialog)).toEqual({ kind: 'permission' });
   });
+
+  test('stale permission or question dialog above a hook spinner, working spinner, or esc-to-interrupt reads working, not question', () => {
+    const raw = readFileSync(FIXTURE, 'utf8');
+    const hookSpinner = raw.split('\n').find((l) => l.includes('running Stop hook'))!;
+    const interruptFooter = raw.split('\n').find((l) => l.includes('esc to interrupt'))!;
+    const workingSpinner = readFileSync(join(FIXTURES, 'claude-code', '2.1.302', 'working.txt'), 'utf8')
+      .split('\n')
+      .find((l) => l.includes('Channeling'))!;
+    const permDialog = readFileSync(join(FIXTURES, 'claude-code', '2.1.302', 'permission.txt'), 'utf8')
+      .split('\n')
+      .slice(-9)
+      .join('\n');
+    for (const activeLine of [hookSpinner, workingSpinner, interruptFooter]) {
+      expect(readScreen('claude-code', `${permDialog}\n${activeLine}`)).toEqual({ kind: 'working' });
+      expect(readScreen('claude-code', `${activeLine}\n${permDialog}`)).toEqual({ kind: 'permission' });
+    }
+    const staleQuestion = [
+      '────────────────────────────────────────────────────────────────────────────────',
+      'Choose an option:',
+      'Enter to confirm · Esc to cancel',
+      hookSpinner,
+    ].join('\n');
+    expect(readScreen('claude-code', staleQuestion)).toEqual({ kind: 'working' });
+  });
 });
 
 describe('status reconciles herdr status with screen the way watch does', () => {
