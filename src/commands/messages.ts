@@ -1,3 +1,4 @@
+import { directoryEntriesSteps } from '../file/directory-snapshot.ts';
 import { finishReadSteps } from '../file/read-steps.ts';
 import { copyFor } from '../queue/handover.ts';
 import { isStampedPayload } from '../send/record.ts';
@@ -19,7 +20,7 @@ import { isStampedPayload } from '../send/record.ts';
 // is integrity: every seat runs as the owner-user, so it is not proof of who sent it.
 import { claimRead } from '../send/read-claim.ts';
 import { type KeyObject } from 'node:crypto';
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -240,18 +241,22 @@ export function legacyReceiptMatches(path: string, seat: string, id: string, roo
   return verifyDomain(RECEIPT_DOMAIN, payload as Json, parsed.signature, key);
 }
 
-function mailCandidateFields(path: string, names: ReadonlySet<string> | null, id: string): Pick<Candidate, 'receiptHint' | 'mtimeMs'> | null {
-  if (names === null) return isFile(path) ? {} : null;
+function mailCandidateFields(
+  path: string,
+  names: ReadonlySet<string>,
+  id: string,
+  priority: boolean,
+): Pick<Candidate, 'receiptHint' | 'mtimeMs'> | null {
   try {
     const stat = lstatSync(path);
     if (!stat.isFile()) return null;
     return {
+      // Names only skip absent receipts. Any present receipt still reaches the signed reader,
+      // including a receipt whose bytes changed without changing its directory's names.
       receiptHint: ['read', 'replied', 'ack', 'cleared'].some((status) => names.has(`${id}.${status}.json`)),
-      mtimeMs: stat.mtimeMs,
+      ...(priority ? { mtimeMs: stat.mtimeMs } : {}),
     };
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 function legacyCandidates(root: string): Candidate[] {
@@ -264,20 +269,20 @@ function* legacyCandidatesSteps(root: string, priority = false): Generator<void,
   const out: Candidate[] = [];
   // Seat directories in the seats' own order, not the filesystem's string order: builder-9
   // before builder-10 before builder-100. Message ids inside a seat keep their code-unit sort.
-  for (const seat of readdirSync(dir).sort(compareSeatNames)) {
+  for (const seat of [...(yield* directoryEntriesSteps(dir))].map((entry) => entry.name).sort(compareSeatNames)) {
     yield;
     if (!NAME.test(seat)) continue;
     const seatDir = join(dir, seat);
     if (!isDir(seatDir)) continue;
-    const names = readdirSync(seatDir).sort();
-    const hints = priority ? new Set(names) : null;
+    const names = [...(yield* directoryEntriesSteps(seatDir))].map((entry) => entry.name).sort();
+    const hints = new Set(names);
     for (const name of names) {
       yield;
       if (!name.endsWith('.json') || name.endsWith('.read.json')) continue;
       const id = name.slice(0, -'.json'.length);
       if (!NAME.test(id)) continue;
       const path = join(seatDir, name);
-      const fields = mailCandidateFields(path, hints, id);
+      const fields = mailCandidateFields(path, hints, id, priority);
       if (fields === null) continue;
       out.push({ store: 'legacy', seat, id, path, ...fields });
     }
@@ -299,23 +304,29 @@ function recordNames(root: string, session: string): Candidate[] {
 
 function* recordNamesSteps(root: string, session: string, priority = false): Generator<void, Candidate[], void> {
   const out: Candidate[] = [];
+  const legacyHints = new Map<string, boolean>();
   // E7b revision 3: both trees (src/queue/mail-tree.ts), legacy first.
   for (const tree of ['legacy', 'stamped'] as const) {
     const dir = sessionMailDir(root, session, tree);
     if (!isDir(dir)) continue;
-    for (const seat of readdirSync(dir).sort(compareSeatNames)) {
+    for (const seat of [...(yield* directoryEntriesSteps(dir))].map((entry) => entry.name).sort(compareSeatNames)) {
       yield;
       if (!NAME.test(seat)) continue;
       const seatDir = join(dir, seat);
       if (!isDir(seatDir)) continue;
-      const names = readdirSync(seatDir).sort();
-      const hints = priority ? new Set(names) : null;
+      const names = [...(yield* directoryEntriesSteps(seatDir))].map((entry) => entry.name).sort();
+      const hints = new Set(names);
       for (const name of names) {
         yield;
         if (!NAME.test(name) || isRecordSidecarName(name) || name.startsWith(WORK_PREFIX)) continue;
         const path = join(seatDir, name);
-        const fields = mailCandidateFields(path, hints, name);
+        const fields = mailCandidateFields(path, hints, name, priority);
         if (fields === null) continue;
+        // folderOfDrop resolves duplicate ids legacy-first, including the receipt paths. Keep
+        // that rule even when the candidate itself came from the other tree's listing.
+        const key = `${seat}\0${name}`;
+        if (tree === 'legacy') legacyHints.set(key, fields.receiptHint === true);
+        else if (legacyHints.has(key)) fields.receiptHint = legacyHints.get(key);
         out.push({ store: 'record', seat, id: name, path, session, ...fields, ...(tree === 'stamped' ? { tree } : {}) });
       }
     }
@@ -420,7 +431,7 @@ export function* listUnackedMessageSteps(
     const started = performance.now();
     try {
     if (candidate.store === 'legacy') {
-      if (legacyReceiptMatches(receiptFile(root, candidate.seat, candidate.id), candidate.seat, candidate.id, root, session, state.key)) continue;
+      if (candidate.receiptHint !== false && legacyReceiptMatches(receiptFile(root, candidate.seat, candidate.id), candidate.seat, candidate.id, root, session, state.key)) continue;
       const stamp = fileStatStamp(candidate.path);
       const scope = `legacy\0${keyPrint}\0${candidate.id}\0${candidate.seat}\0${session}\0${realRoot}`;
       if (stamp !== null && keyPrint !== '') {
@@ -453,7 +464,7 @@ export function* listUnackedMessageSteps(
       if (entry !== null) out.push(entry);
       continue;
     }
-    if (recordReadHeld(candidate, root, session, state.key, lead)) continue;
+    if (candidate.receiptHint !== false && recordReadHeld(candidate, root, session, state.key, lead)) continue;
     const targetSession = candidate.session ?? session;
     const stamp = fileStatStamp(candidate.path);
     // The clearance depends on the team's lead, so the lead is part of the cached scope: a

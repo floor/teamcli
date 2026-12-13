@@ -102,12 +102,12 @@ export function seatListingDirs(dropDir: string): string[] {
  * never has one), `'unreadable'` when it exists but cannot be listed (the caller fails as it does
  * for an unreadable legacy folder: an unreadable inbox is never an empty one).
  */
-export function stampedListing(dropDir: string): { folder: string; names: string[] } | null | 'unreadable' {
+export function stampedListing(dropDir: string, list: (folder: string) => string[] = readdirSync): { folder: string; names: string[] } | null | 'unreadable' {
   const at = mailDirOf(dropDir);
   if (at === null || at.tree !== 'legacy') return null;
   const folder = seatMailDirIn(at.agents, at.session, at.seat, 'stamped');
   try {
-    return { folder, names: readdirSync(folder) };
+    return { folder, names: list(folder) };
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : 'unreadable';
   }

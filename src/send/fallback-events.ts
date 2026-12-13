@@ -1,3 +1,4 @@
+import { directoryEntriesSteps } from '../file/directory-snapshot.ts';
 // The fallback episode: what TeamCLI records when the delivery order is exhausted.
 //
 // A send walks its delivery legs in order and appends one transport fact per attempt. This
@@ -72,7 +73,7 @@
 // receives neither.
 import { createHash } from 'node:crypto';
 import { writeStateFile } from '../file-write.ts';
-import { type Dir, existsSync, lstatSync, opendirSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { mkdirSync, renameSync, rmdirSync, unlinkSync } from '../host/guarded-fs.ts';
 import { basename, dirname, join, sep } from 'node:path';
 import { logTag, type Caller } from '../caller.ts';
@@ -1943,65 +1944,17 @@ function* markersUnderSteps(
 }
 
 function* folderNamesSteps(dir: string, predicate?: (name: string) => boolean): Generator<void, string[]> {
-  const names: string[] = [];
-  let opened: Dir | null = null;
   try {
-    opened = opendirSync(dir);
-  } catch {
-    return [];
-  }
-  try {
-    let scanned = 0;
-    for (;;) {
-      const entry = opened.readSync();
-      if (entry === null) break;
-      scanned += 1;
-      if (scanned % DIR_SCAN_CHUNK === 0) yield;
-      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
-      if (predicate !== undefined && !predicate(entry.name)) continue;
-      names.push(entry.name);
-    }
-  } catch {
-    return [];
-  } finally {
-    try {
-      opened.closeSync();
-    } catch {}
-  }
-  if (names.length >= DIR_SCAN_CHUNK) yield;
-  names.sort();
-  return names;
+    const entries = yield* directoryEntriesSteps(dir);
+    return entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && (predicate === undefined || predicate(entry.name))).map((entry) => entry.name).sort();
+  } catch { return []; }
 }
 
 function* fileNamesSteps(dir: string, predicate?: (name: string) => boolean): Generator<void, string[]> {
-  const names: string[] = [];
-  let opened: Dir | null = null;
   try {
-    opened = opendirSync(dir);
-  } catch {
-    return [];
-  }
-  try {
-    let scanned = 0;
-    for (;;) {
-      const entry = opened.readSync();
-      if (entry === null) break;
-      scanned += 1;
-      if (scanned % DIR_SCAN_CHUNK === 0) yield;
-      if (!entry.isFile()) continue;
-      if (predicate !== undefined && !predicate(entry.name)) continue;
-      names.push(entry.name);
-    }
-  } catch {
-    return [];
-  } finally {
-    try {
-      opened.closeSync();
-    } catch {}
-  }
-  if (names.length >= DIR_SCAN_CHUNK) yield;
-  names.sort();
-  return names;
+    const entries = yield* directoryEntriesSteps(dir);
+    return entries.filter((entry) => entry.isFile() && (predicate === undefined || predicate(entry.name))).map((entry) => entry.name).sort();
+  } catch { return []; }
 }
 
 function folderNames(dir: string): string[] {
