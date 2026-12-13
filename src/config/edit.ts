@@ -62,6 +62,7 @@ import { versionDisplayInput } from './seat-version-display.ts';
 import { modelCatalogueFor, readModelCatalogue } from './model-catalogue.ts';
 import { loadAndResolvePolicyChain } from '../policy/sources.ts';
 import { checkBootstrapRecord, teamBootstrapOf } from './team-bootstrap.ts';
+import { syncLiveLabels } from './live-label.ts';
 import { configEnvelopeDriftNotice } from './envelope-drift-notice.ts';
 
 function realRoot(cwd: string): string {
@@ -799,6 +800,13 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   // The roster line the next message header reads is re-marked from the record just written, so a
   // renamed seat sends under its new name at once, with no relaunch (src/registry/sync.ts).
   const renamed = checked.ok ? refreshRoster(home, root, checked.team) : [];
+  if (checked.ok && nameFieldOf(path) !== null) {
+    const before = validateTeamFile(text, { home, root });
+    if (before.ok) for (const note of await syncLiveLabels({
+      home, root, file, text: next, env, before: before.team, after: checked.team,
+      ...(sources.labelHost === undefined ? {} : { host: sources.labelHost }),
+    })) io.stderr(note);
+  }
   if (!json) {
     for (const seat of renamed) {
       const found = checked.ok ? checked.team.seats.find((item) => item.name === seat) : undefined;

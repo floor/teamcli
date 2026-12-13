@@ -14,6 +14,7 @@ import { readArgs } from '../args.ts';
 import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import type { ModelCatalogue } from '../config/model-catalogue.ts';
+import type { ConfigLabelHost } from '../config/live-label.ts';
 import {
   CONFIG_KEYS,
   CONFIG_LEVELS,
@@ -120,6 +121,8 @@ export default config;
 /** What a test hands in: the home whose registry holds the team, the editor, the clock. */
 export type ConfigSources = {
   home?: string;
+  /** Fresh live metadata and workspace rename for config label/nickname synchronization. */
+  labelHost?: ConfigLabelHost;
   restart?: RestartSources;
   /** Internal orchestration preflight: keep every admission/validation, publish nothing. */
   planOnly?: boolean;

@@ -262,7 +262,7 @@ export function waitingProblem(reads: WaitingReads, proof: WaitingProof): Waitin
   if (space.label !== proof.label) {
     return {
       reason: `its workspace is labelled ${space.label}, not ${proof.label}; nothing renamed, nothing closed, the state as it was`,
-      detail: '',
+      detail: `  verify its recorded pane and process, then run team restart ${proof.seat}\n`,
     };
   }
   const verdict = seatProcessVerdict(proof.launched, reads.process());
