@@ -36,6 +36,10 @@ import { readCiWaits, realProbe, seatCiWait } from '../ci/wait-record.ts';
 import { heldSendNotes } from '../send/held-reports.ts';
 import { busStatusNotes } from '../bus/notes.ts';
 import { currentTeam } from '../file/current.ts';
+import { PROJECT_NAME } from '../file/sections/in_project.ts';
+import { sshAncestry } from '../remote-main/ancestry.ts';
+import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
+import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import { leftoverDifferences, leftoverNote } from '../file/team-config.ts';
 import { isParseError } from '../file/load.ts';
 import type { Problem, Seat, TeamFile } from '../file/types.ts';
@@ -118,6 +122,10 @@ export type StatusSources = {
   now(): Date;
   /** The home whose store holds the override file and the key. Absent in a test that does not set one. */
   home?: string;
+  /** Optional remote-main runner for `--machine <node> --team <team>` (tests override). */
+  remoteRun?: RemoteMainRun;
+  /** Set by `remote-main team-status` after verifying SSH ancestry, signed main record, and entity binding. */
+  remoteMainRead?: true;
   /** The project registry, for `--project`. The real one when absent; a test stands in for it. */
   projects?: ProjectSources;
   /** The machine-wide live seat reading, for `--project`: the sessions `team list --seats` reads
@@ -474,6 +482,7 @@ export interface StatusJson {
 
 export const USAGE = `Usage: team status [--session <name>] [--file <path>] [--project <name>] [--all] [--json]
        team status --project <name> --watch
+       team status --machine <node> --team <team> [--json]
        team status --client <grant-file> --key <client-key> [--team <team>] [--json]
 
 The --client form is for a client with no terminal that the owner signed a bundle grant carrying status for (team grant --client <id> --entity <entity> --public-key <file> --team <team> --bundle observer --request): it reads that one team, as signed, and nothing else. It changes nothing and never prompts.
@@ -485,9 +494,20 @@ Exits 0 when the session agrees with the file (or the project is listed), 1 when
  *  it reads the one team its grant names, so nothing that aims elsewhere rides with it. */
 function clientInvocationProblem(args: ReturnType<typeof readArgs>): string | null {
   const client = args.values.client !== undefined;
+  const machine = args.values.machine !== undefined;
+  if (client && machine) return '--client and --machine cannot be used together';
+  if (machine) {
+    if (args.values.team === undefined || !PROJECT_NAME.test(args.values.team)) {
+      return '--machine needs --team <team>: team status --machine <node> --team <team> [--json]';
+    }
+    if (args.values.key !== undefined || args.values.file !== undefined || args.values.session !== undefined || args.values.project !== undefined || args.flags.has('all') || args.flags.has('watch')) {
+      return '--machine reads one remote team: only --team and --json are accepted beside --machine';
+    }
+    return null;
+  }
   if (client && args.values.key === undefined) return '--client needs --key <client-key-file>';
   if (!client && args.values.key !== undefined) return '--key belongs to the --client form: team status --client <grant-file> --key <client-key-file>';
-  if (!client && args.values.team !== undefined) return '--team belongs to the --client form: team status --client <grant-file> --key <client-key-file> --team <team>';
+  if (!client && args.values.team !== undefined) return '--team belongs to the --machine or --client form: team status --machine <node> --team <team>';
   if (client && (args.values.file !== undefined || args.values.session !== undefined || args.values.project !== undefined || args.flags.has('all') || args.flags.has('watch'))) {
     return '--client reads the one team its grant names: --file, --session, --project, --all and --watch are the owner\'s and take no --client';
   }
@@ -500,7 +520,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
   // name one, else the caller's home. Resolved once, so the reach column and the other readings
   // cannot read different stores — an omitted home is the default store, never an empty one.
   const home = sources.home ?? homedir();
-  const args = readArgs(argv, ['session', 'file', 'project', 'client', 'key', 'team'], ['all', 'json', 'watch']);
+  const args = readArgs(argv, ['session', 'file', 'project', 'client', 'key', 'team', 'machine'], ['all', 'json', 'watch']);
   const json = hasJsonFlag(argv);
   const watching = args.flags.has('watch');
   // `--project` reads the project level instead of one team: the project's teams, from the
@@ -526,6 +546,34 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
     }
     // exit: status.invocation
     return 2;
+  }
+  if (args.values.machine !== undefined) {
+    const machine = args.values.machine;
+    const teamName = args.values.team!;
+    const main = placedEntityMain(home, io);
+    if (main === null) {
+      const msg = 'only the placed entity main orchestrator can read team status on another machine';
+      if (json) writeJsonError(io, 'status.refused', msg, null);
+      else out.stderr(`team status: ${msg}\n`);
+      return 1;
+    }
+    const resolved = resolveAlarmSources(home, main.entity, sources.now());
+    if (!resolved.ok) {
+      if (json) writeJsonError(io, 'status.refused', resolved.why, null);
+      else out.stderr(`team status: ${plainText(resolved.why)}\n`);
+      return 1;
+    }
+    const node = resolved.nodes.find((one) => one.node === machine);
+    if (node === undefined) {
+      const msg = `machine "${machine}" is not listed in alarm-sources for entity ${main.entity}`;
+      if (json) writeJsonError(io, 'status.refused', msg, null);
+      else out.stderr(`team status: ${msg}\n`);
+      return 1;
+    }
+    return reportRemote(io, 'status', node.node, (sources.remoteRun ?? realRemoteMainRun)(node.target, [
+      'team-status', '--entity', main.entity, '--as', `${main.seat}@${main.team}`, '--from-machine', main.machine,
+      '--team', teamName, ...(json ? ['--json'] : []),
+    ], ''));
   }
   // The client form: a bundle grant the owner signed for ONE team at ONE folder, proven by the
   // client's own key. It is verified whole, before any file is read, and then the run reads that
@@ -567,8 +615,8 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
   // `currentTeam` finds `.agents/team.yaml` in their folder. The one write on this path is the
   // `last_valid` copy, and only the owner's run keeps it.
   const walked = walkCaller(io);
-  // A client run is never the owner's, whatever terminal it stands in.
-  const owner = !clientRead && isOwner(walked);
+  // A client or remote-main read is never the local owner, so `last_valid` is never written.
+  const owner = !clientRead && !sources.remoteMainRead && isOwner(walked);
   if (args.values.file !== undefined) {
     const refusal = fileOwnerRefusal(io, args.values.file);
     if (refusal !== undefined) {
@@ -595,7 +643,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
   // A team whose `{root}` this machine can no longer fill is still shown: status reads, never launches.
   const current = currentTeam(io.cwd, owner ? args.values.file : undefined, sources.now(), sources.home, owner, undefined, 'keep');
   if (!owner) {
-    const read = current.ok && (clientRead || mayReadTeam(current, io, sources));
+    const read = current.ok && (clientRead || sources.remoteMainRead === true || mayReadTeam(current, io, sources));
     // A create-grant admits the seat whose own registry record it names to the read, for a team
     // whose root is under the granted paths: the same record `init` and `up` consult. It buys the
     // read alone — `--file` and `--session` above stay the owner's, and this run keeps no
@@ -605,7 +653,16 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
       && readEntityCreateGrants(home).length > 0
       && entityGrantAdmits(current.root, io, { home: sources.home, now: sources.now(), cwd: io.cwd });
     if (!current.ok || (!read && !granted)) {
-      out.stderr('team status: this team is not yours to read\n');
+      const ancestors = io.callerSources ? io.callerSources(undefined).ancestors() : null;
+      const directRemote = (ancestors !== null && sshAncestry(ancestors).ok)
+        || Boolean(io.env.SSH_CONNECTION || io.env.SSH_CLIENT || io.env.SSH_TTY);
+      if (directRemote) {
+        const msg = 'this team is not yours to read directly over SSH; only the owner on this machine, a declared seat of this team, or the placed entity main orchestrator via `team status --machine <node> --team <team>` may read it';
+        if (json) writeJsonError(io, 'status.not-yours', msg, 'team status --machine <node> --team <team>', 2);
+        else out.stderr(`team status: ${msg}\n`);
+      } else {
+        out.stderr('team status: this team is not yours to read\n');
+      }
       // exit: status.not-yours
       return 2;
     }

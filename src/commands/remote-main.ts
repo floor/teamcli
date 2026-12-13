@@ -24,6 +24,7 @@ import { homedir, hostname } from 'node:os';
 import { readArgs } from '../args.ts';
 import { REMOTE_SEAT_NAME, remoteSeatArgv, remoteSeatValues } from '../config/remote-seat.ts';
 import type { ConfigSources } from './config.ts';
+import type { StatusSources } from './status.ts';
 import { isOwnerReservedConfigPath } from '../config/edit.ts';
 import { callerOf, describeCaller } from '../caller.ts';
 import { alarmPublicKeyPem } from '../alarms/outbox.ts';
@@ -67,6 +68,7 @@ export const USAGE = `Usage: team remote-main allow --entity <entity> --seat <ad
        team remote-main seat-restart --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
        team remote-main seat-swap --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --preset <preset> [--vendor <v>] [--model <m>] [--version <v>] [--effort <e>] [--plain-launch] [--dry-run] [--json]
        team remote-main seat-config-set --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --value <settings-json> [--dry-run] [--json]
+       team remote-main team-status --entity <entity> --as <address> --from-machine <name> --team <team> [--json]
        team remote-main channel-setup --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
        team remote-main team-init --entity <entity> --as <address> --from-machine <name> --root <path> [--project <project>] [--json]
        team remote-main team-add --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--preset <p>] [--recipe <r>] [--vendor <v>] [--model <m>] [--version <v>] [--role <r>] [--access <a>] [--effort <e>] [--like <l>] [--worktree <w>] [--until <u>] [--temporary] [--dry-run] [--json]
@@ -114,6 +116,7 @@ export type RemoteMainSources = {
   swapRunner?: (argv: string[], io: Io) => Promise<number>;
   /** Runs the validated seat-config edit with its checked snapshot capability. */
   configRunner?: (argv: string[], io: Io, sources: ConfigSources) => Promise<number>;
+  statusRunner?: (argv: string[], io: Io, overrides?: Partial<StatusSources>) => Promise<number>;
   /** Injected for tests: runs `team init` on the target root for `team-init`. */
   initRunner?: (argv: string[], io: Io, opts: { entity: string }) => Promise<number>;
   /** Injected for tests: runs `team add` on the target team root for `team-add`. */
@@ -315,7 +318,7 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     return 0;
   }
 
-  const isAdminVerb = verb === 'daemon-refresh' || verb === 'project-join' || verb === 'seat-restart' || verb === 'seat-swap' || verb === 'seat-config-set' || verb === 'seat-remove' || verb === 'channel-setup' || verb === 'team-init' || verb === 'team-add' || verb === 'team-up' || verb === 'team-down' || verb === 'team-pause' || verb === 'team-resume' || verb === 'entity-config-set' || verb === 'policy-set' || verb === 'legacy-trust';
+  const isAdminVerb = verb === 'daemon-refresh' || verb === 'project-join' || verb === 'seat-restart' || verb === 'seat-swap' || verb === 'seat-config-set' || verb === 'seat-remove' || verb === 'channel-setup' || verb === 'team-init' || verb === 'team-add' || verb === 'team-up' || verb === 'team-down' || verb === 'team-pause' || verb === 'team-resume' || verb === 'team-status' || verb === 'entity-config-set' || verb === 'policy-set' || verb === 'legacy-trust';
   if (verb !== 'send' && verb !== 'reply' && verb !== 'export' && verb !== 'ack' && !isAdminVerb) return invocation(io, json, `unknown verb "${plainLine(verb)}"`);
   if (isAdminVerb && (args.flags.has('request') || args.values.approval !== undefined || (args.values.reason !== undefined && verb !== 'team-pause'))) {
     return invocation(io, json, `--request, --approval and --reason are owner-only and not accepted by ${verb}`);
@@ -327,7 +330,7 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
   if (args.flags.has('wait') && verb !== 'team-down') {
     return invocation(io, json, `--wait is accepted only by team-down`);
   }
-  if (args.values.team !== undefined && verb !== 'project-join' && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-config-set' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'team-pause' && verb !== 'team-resume' && verb !== 'policy-set') {
+  if (args.values.team !== undefined && verb !== 'project-join' && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-config-set' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'team-pause' && verb !== 'team-resume' && verb !== 'team-status' && verb !== 'policy-set') {
     return invocation(io, json, `--team is not accepted by ${verb}`);
   }
   if (args.values.project !== undefined && verb !== 'project-join' && verb !== 'team-init') return invocation(io, json, '--project is accepted only by project-join or team-init');
@@ -546,8 +549,10 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     const bound = bindRemoteTargetConfig(home, teamName, admitted.claim.entity);
     if (!bound.ok) return refused(io, json, bound.why);
     if (!bound.loaded.team.seats.some(seat => seat.name === seatName)) return refused(io, json, `team "${teamName}" has no seat "${seatName}"`);
-    if (Object.keys(values).some(key => isOwnerReservedConfigPath(['seats', seatName, key], bound.loaded.team))) {
-      return refused(io, json, 'this seat is owner-reserved in the local config editor');
+    const reservedKeys = Object.keys(values).filter(key => isOwnerReservedConfigPath(['seats', seatName, key], bound.loaded.team));
+    if (reservedKeys.length > 0) {
+      const fields = reservedKeys.map(key => `seats.${seatName}.${key}`).join(', ');
+      return refused(io, json, `seat "${seatName}" (${fields}) is owner-reserved; only the owner may set it (use --request where applicable)`);
     }
     const configArgv = [...remoteSeatArgv(seatName, values), ...(args.flags.has('dry-run') ? ['--dry-run'] : []), ...(json ? ['--json'] : [])];
     const editIo: Io = { ...rawIo, cwd: bound.root, caller: { kind: 'owner' } };
@@ -559,6 +564,28 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     };
     if (sources.configRunner !== undefined) return sources.configRunner(configArgv, editIo, configSources);
     return import('./config.ts').then(({ runConfig }) => runConfig(configArgv, editIo, configSources));
+  }
+
+  if (verb === 'team-status') {
+    const accepted = new Set(['entity', 'as', 'from-machine', 'team']);
+    if (words.length > 0 || Object.keys(args.values).some(key => !accepted.has(key))
+      || [...args.flags].some(flag => flag !== 'json')) {
+      return invocation(io, json, 'team-status takes only the admitted caller, --team <team> and --json');
+    }
+    const teamName = args.values.team;
+    if (teamName === undefined || !PROJECT_NAME.test(teamName)) {
+      return invocation(io, json, 'team-status needs --team <team>');
+    }
+    const admitted = admitRemoteMain(rawIo, home, ask, store, now());
+    if (!admitted.ok) return refused(io, json, admitted.why);
+    const bound = bindRemoteTargetConfig(home, teamName, admitted.claim.entity);
+    if (!bound.ok) return refused(io, json, bound.why);
+    const statusArgv = json ? ['--json'] : [];
+    const statusIo: Io = { ...rawIo, cwd: bound.root };
+    const statusOverrides: Partial<StatusSources> = { home, now, remoteMainRead: true };
+    if (sources.statusRunner !== undefined) return sources.statusRunner(statusArgv, statusIo, statusOverrides);
+    return import('./status.ts').then(({ realSources, runStatus }) =>
+      runStatus(statusArgv, statusIo, { ...realSources, ...statusOverrides }));
   }
 
   if (verb === 'seat-swap') {
