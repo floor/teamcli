@@ -1004,7 +1004,10 @@ export function prepareChannelConfig(
     const record = getTeam(home, teamIdOf(root));
     if (record === null || realpathSync(record.root) !== root) throw new ConfigRefusal('the channel seat has no unique registered team root');
     const loaded = readTeamConfig(root, { home });
-    if (!loaded.ok || loaded.team.session !== input.session || record === null) throw new ConfigRefusal('the registered channel team cannot be read for this session');
+    // The session admitted with the launch is either the file's own or one this team's record
+    // was noted under (`up --session alt`, `restart --session alt`): the record's root was just
+    // bound above, and the lobby check below binds the session to its registered lobby.
+    if (!loaded.ok || (loaded.team.session !== input.session && record.session !== input.session)) throw new ConfigRefusal('the registered channel team cannot be read for this session');
     const declared = loaded.team.seats.find((seat) => seat.name === input.seat);
     if (declared === undefined || declared.stopped || declared.human || !claudeChannelSeat(declared)) throw new ConfigRefusal('the registered seat does not declare a Claude channel launch');
     const liteProject = isLite({ home, root: loaded.root, team: loaded.team, ...(input.env === undefined ? {} : { env: input.env }) });

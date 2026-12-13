@@ -153,7 +153,7 @@ import { recordedPaneRead, type RecordedPane } from '../launch/restore-pane.ts';
 import { conversationOnDisk, namedResumeTarget, resumeCarry, shellQuote, statusOnLine } from '../profiles/profile.ts';
 import { profileFor, shippedStartupReads } from '../profiles/index.ts';
 import { reachProjectionNote, writeReachProjection } from '../reach/projection.ts';
-import { ensureSeatLine, registerRun } from '../registry/sync.ts';
+import { ensureSeatLine, ensureTeam, registerRun } from '../registry/sync.ts';
 import { beginSession } from '../sessions/registry.ts';
 import { findAgent, recordProvenAgentAddress, recordProvenSeatConversation } from '../registry/agents.ts';
 import type { ProcessParent } from '../process-parent-adapter.ts';
@@ -5792,6 +5792,14 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         // The launch does not depend on the bus. A start that cannot be spawned is the daemon's
         // heartbeat to retry.
       }
+    }
+    // Channel preparation checks the admitted root's registry record before any workspace is
+    // made. A first up of a file-backed team has not reached registerLaunch yet: record its
+    // team through the existing registry path now, preserving lifecycle until a start is
+    // confirmed. A registry that cannot take the record is a log note, never a refusal.
+    if (plan.some((step) => (step.do?.do === 'create' && step.do.seat !== undefined && step.do.channel !== undefined) || (step.do?.do === 'launch' && step.do.channel !== undefined))) {
+      const note = ensureTeam({ home: sources.home, team, root, by: callerLabel(caller), session });
+      if (note !== null) logLine(dir, 'up', callerLabel(caller), note, sources.now?.() ?? new Date());
     }
     // Before any launch line runs, the roster holds every seat this plan starts from the
     // registry's record: the launch's inbox registration and the server it starts both resolve
