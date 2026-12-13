@@ -324,9 +324,11 @@ through (`src/send/admit.ts`; proof: the admit tests at the tag):
     that re-issues it signed;
 11. a seat to a declared seat of its own team — any two roster-declared seats of one team, asked
     after every rule above, the grant, and the open-thread reply rule;
-12. a seat to any seat of its own entity — any two roster-declared seats of one entity (cross-team
-    included), asked after the same-team rule; cross-entity, entity-less, and off-roster pairs still
-    need a grant or an earlier rule.
+12. a seat to any seat of its own entity — any two authoritatively declared seats of one entity
+    (cross-team included), asked after the same-team rule, open by default; the asker's
+    `seats_cross_teams` chain may still close this reach at entity, project, team or seat level
+    (only the project level may reopen an entity closure). Cross-entity, entity-less, and
+    off-roster pairs still need a grant or an earlier rule.
 
 The project rules are asked first and are decided by the project record and the `leads`
 capability, never by a role's word; a pair whose teams share no project keeps the team rules.
