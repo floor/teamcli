@@ -27,6 +27,8 @@ import { copySeat, seatIsStopped, takeOut } from '../src/file/lines.ts';
 import { readTeamConfig } from '../src/file/team-config.ts';
 import { readTeamText, writeTeamText } from '../src/file/team-text.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
+import { verifyLaunchLobby } from '../src/lobby/launch-gate.ts';
+import { shippedStartupReads } from '../src/profiles/index.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
 import { emptySession, readState, updateState } from '../src/state.ts';
 import { approvalStanding, storePath, writeApproval } from '../src/store/store.ts';
@@ -1085,5 +1087,53 @@ describe('a seat of an entity team is named at its add', () => {
     expect(io.err).not.toContain('is named');
     expect(readFileSync(teamPath(), 'utf8')).not.toContain('nickname: Ada');
     expect(made.creates).toEqual(['apprentice']);
+  });
+});
+
+describe('add checks only the new seat startup scope', () => {
+  function lobbyPath() {
+    const lobby = join(home, '.config/team/lobby');
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
+    return lobby;
+  }
+  test.each([true, false])('an unrelated live seat pair does not block a new seat (dry %s)', async (dry) => {
+    approve(teamText().replace('name: skipper\n', 'name: reviewer-deepseek\n'));
+    const foreign = join(lobbyPath(), 'reviewer-deepseek');
+    mkdirSync(foreign, { mode: 0o700 });
+    writeFileSync(join(foreign, '.mcp.json'), '{"mcpServers":{"foreign":{"command":"foreign"}}}');
+    const made = world(); made.session = 'running';
+    const io = testIo(project, owner);
+    expect(await runAdd(['architect', '--like', 'builder', ...(dry ? ['--dry-run'] : [])], io, sources(made)), io.err + io.out).toBe(0);
+    expect(io.err + io.out).not.toContain('would refuse');
+  });
+  test('a Codex add ignores Grok root startup data with a note', async () => {
+    approve(teamText().replace('human: true', 'human: false'));
+    const grok = join(lobbyPath(), '.grok');
+    mkdirSync(grok, { mode: 0o700 });
+    writeFileSync(join(grok, 'config.toml'), '# another CLI\n');
+    const made = world(); made.session = 'running';
+    const io = testIo(project, owner);
+    const src = sources(made);
+    src.doctor = { ...src.doctor, version: (binary) => binary === 'codex' ? '0.161.0' : '2.1.302' };
+    expect(await runAdd(['architect', '--like', 'scribe', '--dry-run'], io, src), io.err + io.out).toBe(0);
+    expect(io.err + io.out).toContain('note');
+    expect(io.err + io.out).toContain('.grok');
+  });
+  test('foreign startup instructions in the new seat own folder still refuse', async () => {
+    const own = join(lobbyPath(), 'architect');
+    mkdirSync(own, { mode: 0o700 });
+    writeFileSync(join(own, 'CLAUDE.md'), 'foreign instructions');
+    const made = world(); made.session = 'running';
+    const io = testIo(project, owner);
+    expect(await runAdd(['architect', '--like', 'builder', '--dry-run'], io, sources(made))).not.toBe(0);
+    expect(io.err + io.out).toContain('architect/CLAUDE.md');
+  });
+  test('launch retains the full startup refusal', () => {
+    const lobby = lobbyPath();
+    mkdirSync(join(lobby, '.grok'), { mode: 0o700 });
+    writeFileSync(join(lobby, '.grok/config.toml'), '# startup');
+    const result = verifyLaunchLobby(home, { lobby, reads: shippedStartupReads(), seatFolders: ['architect'], projectRoot: project });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.text).toContain('.grok/config.toml');
   });
 });

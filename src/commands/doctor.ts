@@ -40,6 +40,7 @@ import type { BudgetAccount, Deprecation, Seat, TeamFile } from '../file/types.t
 import { HERDR_TESTED, herdrVersion, paneProcesses, paneRead, sessionRunning, agentList, workspaceList, workspacePanes, type HerdrAgent, type PaneProcesses } from '../herdr.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { isLite } from '../lite.ts';
+import { verifyAddLobby } from '../lobby/add-gate.ts';
 import { verifyLaunchLobby as verifyLobby } from '../lobby/launch-gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { launchBinary, launchLineFindings } from '../launch/line.ts';
@@ -934,6 +935,8 @@ export function doctorFindings(
   /** The daemon health `runDoctor` already probed. Absent for a caller that did not probe:
    *  a missing pane record is then still a miss. */
   health: DaemonHealth | null = null,
+  /** Add checks the one new seat; standalone doctor, launch and restart keep the full walk. */
+  context?: { adding: { seat: string; cli: string } },
 ): Finding[] {
   const findings: Finding[] = warnings.map((warning) => ({
     level: 'warn',
@@ -1013,17 +1016,22 @@ export function doctorFindings(
     lite: isLite({ home: sources.home, root, team, env: sources.env }),
     env: sources.env,
   };
-  const gate = verifyLobby(sources.home, gateOpts);
+  const gate = context?.adding === undefined
+    ? verifyLobby(sources.home, gateOpts)
+    : verifyAddLobby(sources.home, { ...gateOpts, ...context.adding });
   if (!gate.ok) {
-    const scoped = verifyLobby(sources.home, {
-      ...gateOpts,
-      seatFolders: team.seats.map((seat) => seat.name),
-    });
-    if (scoped.ok) {
-      findings.push({ level: 'miss', text: gate.text, nonBlocking: true });
-    } else {
-      findings.push({ level: 'miss', text: gate.text });
-      if (scoped.text !== gate.text) findings.push({ level: 'miss', text: scoped.text });
+    if (context?.adding !== undefined) findings.push({ level: 'miss', text: gate.text });
+    else {
+      const scoped = verifyLobby(sources.home, {
+        ...gateOpts,
+        seatFolders: team.seats.map((seat) => seat.name),
+      });
+      if (scoped.ok) {
+        findings.push({ level: 'miss', text: gate.text, nonBlocking: true });
+      } else {
+        findings.push({ level: 'miss', text: gate.text });
+        if (scoped.text !== gate.text) findings.push({ level: 'miss', text: scoped.text });
+      }
     }
   } else if ('missing' in gate) {
     findings.push({ level: 'ok', text: `the lobby ${lobby}: will be created at the first launch` });

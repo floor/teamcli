@@ -56,7 +56,7 @@ import { DAEMON_NAME, displayAgent, LEAD_NAME, workspaceLabel } from '../file/se
 import type { Problem, Seat, TeamFile } from '../file/types.ts';
 import { defaultLabel, validateTeamFile } from '../file/validate.ts';
 import { type FsReader, type LobbyRefusal, type LobbySeen } from '../lobby/gate.ts';
-import { verifyLaunchLobby as verifyLobby, recheckLaunchLobby as recheckLobby } from '../lobby/launch-gate.ts';
+import { verifyAddLobby as verifyLobby, recheckAddLobby as recheckLobby, type AddLobbyResult } from '../lobby/add-gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import {
   agentList, agentRename, agentStatus, paneCwd, paneForeground, paneProcesses, paneRead, paneRun, paneShellBack, pressEnter, reportDisplayAgent, sendKey, sessionRunning,
@@ -1268,6 +1268,15 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   // Paths a shipped CLI reads at start. The lobby is checked only when this seat is about
   // to launch there, after `wouldLaunch` is known, so a dry run refuses in the same words.
   const startupReads = shippedStartupReads();
+  const lobbyNotes = new Set<string>();
+  const reportLobbyNotes = (gate: AddLobbyResult) => {
+    for (const note of gate.notes ?? []) {
+      if (lobbyNotes.has(note)) continue;
+      lobbyNotes.add(note);
+      if (json) jsonNotes.push(`note: ${note}`);
+      else out.stderr(`team add: note: ${plainLine(note)}\n`);
+    }
+  };
   // Missing or project-relative trust is not a refusal: this run trusts the lobby and the project
   // root, both absolute, and says so once (src/file/migrate.ts derivedTrust). The file is not edited for it.
   const derived = derivedTrust(runTeam, root, sources.home);
@@ -1422,7 +1431,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   // one out of the plan for a resumed seat.
   const targetSeat = built.temporary ? built.temporary.like : built.name;
   for (const finding of [
-    ...doctorFindings(doctorTeam, root, dir, session, sources.doctor, prepared.warnings, standing, team, [], [], rulesOriginOf(loaded.source)),
+    ...doctorFindings(doctorTeam, root, dir, session, sources.doctor, prepared.warnings, standing, team, [], [], rulesOriginOf(loaded.source), null, { adding: { seat: built.name, cli: built.seat.cli } }),
     ...(launchProblem && !stray
       ? [{ level: 'miss' as const, text: `${built.name}: ${launchProblemDetail ?? launchProblem}` }]
       : []),
@@ -1567,9 +1576,10 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       create: false, getuid: sources.getuid, fs: sources.fs,
       reads: intoLobby ? startupReads : [], lobby,
       projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team: prepared.team }), env: io.env,
-      seatFolders: [...new Set([...prepared.team.seats.map((s) => s.name), built.name])],
+      seat: built.name, cli: built.seat.cli,
     });
     if (!gate.ok) return refuseLobby(io, json, built.name, gate.text, dry);
+    reportLobbyNotes(gate);
     if ('path' in gate) {
       verifiedLobby = gate.path;
       lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
@@ -1708,8 +1718,9 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       if (line?.level === 'note') records.detail(`  note ${built.name}: ${line.why}`);
     }
     if (intoLobby) {
-      const gate = verifyLobby(sources.home, { create: true, getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby, projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team: prepared.team }), env: io.env, seatFolders: [...new Set([...prepared.team.seats.map((s) => s.name), built.name])] });
+      const gate = verifyLobby(sources.home, { create: true, getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby, projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team: prepared.team }), env: io.env, seat: built.name, cli: built.seat.cli });
       if (!gate.ok) return refuseLobby(io, json, built.name, gate.text, false);
+      reportLobbyNotes(gate);
       if ('path' in gate) {
         verifiedLobby = gate.path;
         lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
@@ -1935,7 +1946,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       // it allowed still the file it read. The declared files travel with it, so the recheck
       // walks the same closed tree the gate did.
       confirmLobby() {
-        return lobbySeen ? recheckLobby(sources.home, lobbySeen, { getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby, projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team: prepared.team }), env: io.env, seatFolders: [...new Set([...prepared.team.seats.map((s) => s.name), built.name])] }) : null;
+        return lobbySeen ? recheckLobby(sources.home, lobbySeen, { getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby, projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team: prepared.team }), env: io.env, seat: built.name, cli: built.seat.cli }) : null;
       },
     });
     // The roster line this launch needs before its CLI starts when it starts from the registry's
