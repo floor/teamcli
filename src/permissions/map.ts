@@ -268,6 +268,10 @@ function buildGates(): Record<string, Gate> {
       kind: 'owner-only',
       why: 'the diagnostic asks the running daemon to end one hosted run under the install/uninstall admission: the owner, or the owner\'s dev-mode admission for a placed lead; it starts, stops and kills no process',
     },
+    'daemon:restore': {
+      kind: 'owner-only',
+      why: 'running a reboot-restore pass is the owner\'s act under the daemon gate (the owner, or the owner\'s dev-mode admission for a placed lead); --dry-run inspects the plan and changes nothing for any caller',
+    },
     'daemon:uninstall': {
       kind: 'owner-only',
       why: 'removing the user service unit is the owner\'s act; the owner\'s dev-mode admission for a placed lead, or the owner\'s signed answer to that exact removal (`--request`, `--approval`), are the other ways',
