@@ -2953,7 +2953,7 @@ test('a stopped session keeps the original mail without generating unread route-
   }
 });
 
-test.each(['current', 'old', 'wrong digest', 'wrong session'] as const)('unread route reports during an install (%s listener)', async (listener) => {
+test.each(['current', 'different head', 'different digest', 'different version', 'wrong session'] as const)('unread route reports during an install (%s listener)', async (listener) => {
   const made = world();
   const { dir, root, home } = made;
   const file = join(dir, 'team.yaml');
@@ -2974,9 +2974,10 @@ test.each(['current', 'old', 'wrong digest', 'wrong session'] as const)('unread 
   expect(recordInstalledProgram(home, { root: installedRoot, entry })).toBe(true);
   writeListener(drop, {
     v: 1, seat: 'lead', root, session: listener === 'wrong session' ? 'another' : 'acme',
-    cli: 'claude-code', pid: process.pid, ts: now.toISOString(), channel: true, version: '0.5.24',
-    head: listener === 'old' ? 'a'.repeat(40) : installed,
-    build: createHash('sha256').update(listener === 'wrong digest' ? 'another executable' : program).digest('hex').slice(0, 16),
+    cli: 'claude-code', pid: process.pid, ts: now.toISOString(), channel: true,
+    version: listener === 'different version' ? '0.5.23' : '0.5.24',
+    head: listener === 'different head' ? 'a'.repeat(40) : installed,
+    build: createHash('sha256').update(listener === 'different digest' ? 'another executable' : program).digest('hex').slice(0, 16),
   });
   const notices: string[] = [];
   const typed: string[] = [];
@@ -2989,11 +2990,11 @@ test.each(['current', 'old', 'wrong digest', 'wrong session'] as const)('unread 
   expect(await runWatch(['--file', file, '--no-nudge'], io, sources), io.err).toBe(0);
   expect(typed).toEqual([]);
   expect(existsSync(join(drop, UNREAD_A))).toBe(true);
-  if (listener === 'current') expect(notices).toEqual([]);
+  // The protocol version decides compatibility, irrespective of packaged head or digest.
+  if (listener === 'current' || listener === 'different head' || listener === 'different digest') expect(notices).toEqual([]);
   else {
     expect(notices).toHaveLength(1);
-    if (listener === 'old') expect(notices[0]).toContain(`this build is ${installed.slice(0, 12)}`);
-    if (listener === 'wrong digest') expect(notices[0]).toContain('different build');
+    if (listener === 'different version') expect(notices[0]).toContain('the inbox listener runs 0.5.23, this build is 0.5.24');
     if (listener === 'wrong session') expect(notices[0]).toContain('no live inbox listener');
   }
 });
