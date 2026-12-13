@@ -71,11 +71,11 @@ function makeScene(opts: { registerTempAgent: boolean }) {
       sessions: {
         demo: {
           seats: {
-            lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1' },
-            'tester-1': { stage: 'ready', pane: 'w2:p1', workspace: 'w2' },
+            lead: { stage: 'ready', pane: 'pane-1', workspace: 'w1' },
+            'tester-1': { stage: 'ready', pane: 'pane-2', workspace: 'w2' },
             'tester-1-tmp-01': {
               stage: 'ready',
-              pane: 'w3:p1',
+              pane: 'pane-3',
               workspace: 'w3',
               temporary: { like: 'tester-1', until: 'result:out.md' },
             },
@@ -93,7 +93,7 @@ function makeScene(opts: { registerTempAgent: boolean }) {
     cli: 'claude-code',
     launcher: null,
     launch: 'claude',
-    reach: { team: teamId, seat: 'lead', session: 'demo', pane: 'w1:p1', address: null },
+    reach: { team: teamId, seat: 'lead', session: 'demo', pane: 'pane-1', address: null },
     mcp: [],
     skills: [],
     lifecycle: 'running',
@@ -113,7 +113,7 @@ function makeScene(opts: { registerTempAgent: boolean }) {
       cli: 'codex',
       launcher: null,
       launch: 'codex',
-      reach: { team: teamId, seat: 'tester-1-tmp-01', session: 'demo', pane: 'w3:p1', address: null },
+      reach: { team: teamId, seat: 'tester-1-tmp-01', session: 'demo', pane: 'pane-3', address: null },
       mcp: [],
       skills: [],
       lifecycle: 'running',
@@ -136,9 +136,9 @@ function makeScene(opts: { registerTempAgent: boolean }) {
     home,
     now: () => NOW,
     agents: () => [
-      { name: 'lead', pane: 'w1:p1' },
-      { name: 'tester-1', pane: 'w2:p1' },
-      { name: 'tester-1-tmp-01', pane: 'w3:p1' },
+      { name: 'lead', pane: 'pane-1' },
+      { name: 'tester-1', pane: 'pane-2' },
+      { name: 'tester-1-tmp-01', pane: 'pane-3' },
     ],
     processInfo: () => ({ shell: 100, foreground: [200] }),
     socketsDir: join(base, 'sockets'),
@@ -158,7 +158,7 @@ function makeScene(opts: { registerTempAgent: boolean }) {
 describe('temporary seat send and reply', () => {
   test('team send to an unregistered temporary seat recorded in state is admitted (dry-run and real)', async () => {
     const { root, sendHost } = makeScene({ registerTempAgent: false });
-    const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'w1:p1', name: 'lead' };
+    const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'pane-1', name: 'lead' };
 
     const dryIo = testIo(root, leadCaller);
     const dryCode = await runSend(['--dry-run', 'tester-1-tmp-01', 'hello temp'], dryIo, sendHost);
@@ -174,7 +174,7 @@ describe('temporary seat send and reply', () => {
     const { home, root, tempAgentId, sendHost } = makeScene({ registerTempAgent: true });
     const leadDropDir = recordDir(root, 'demo', 'lead');
     mkdirSync(leadDropDir, { recursive: true, mode: 0o700 });
-    const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'w1:p1', name: 'lead' };
+    const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'pane-1', name: 'lead' };
 
     for (const [msgId, fromId] of [
       ['22222222-2222-4222-8222-222222222222', tempAgentId],
@@ -215,9 +215,9 @@ describe('temporary seat send and reply', () => {
       home,
       now: () => NOW,
       agents: () => [
-        { name: 'lead', pane: 'w1:p1' },
-        { name: 'tester-1', pane: 'w2:p1' },
-        { name: 'tester-1-tmp-01', pane: 'w3:p1' },
+        { name: 'lead', pane: 'pane-1' },
+        { name: 'tester-1', pane: 'pane-2' },
+        { name: 'tester-1-tmp-01', pane: 'pane-3' },
       ],
       processInfo: () => ({ shell: 100, foreground: [200] }),
       socketsDir: join(home, 'sockets'),
@@ -263,7 +263,7 @@ describe('temporary seat send and reply', () => {
 
   test('unknown seat that is neither declared nor temporary is still refused', async () => {
     const { root, sendHost } = makeScene({ registerTempAgent: false });
-    const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'w1:p1', name: 'lead' };
+    const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'pane-1', name: 'lead' };
     const io = testIo(root, leadCaller);
     const code = await runSend(['--dry-run', 'ghost-seat', 'hello'], io, sendHost);
     expect(code).toBe(1);
