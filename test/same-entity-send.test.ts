@@ -364,6 +364,8 @@ describe('production overlay path: running agent record without declaration is r
         signing: { model: 'Test', version: '1', role: 'implementer' },
         lab: 'test',
         cli: 'claude-code',
+        launch: 'claude',
+        launcher: 'herdr',
         mcp: [],
         skills: [],
         lifecycle: 'running',
