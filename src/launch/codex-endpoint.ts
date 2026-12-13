@@ -314,6 +314,15 @@ function isPlainDir(path: string): boolean {
   }
 }
 
+function missingDir(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+}
+
 /** The endpoint's socket is there: a socket at the path, or (measured on codex-cli 0.161.0, whose
  *  `app-server --listen unix://PATH` hands the listen to its app-server daemon) a link this user
  *  owns at the path, resolving to a socket this user owns in a folder only this user can enter. */
@@ -724,6 +733,11 @@ export function stopRecordedCodexEndpoint(
   }
   const path = owned.path;
   if (!plainDir(dirname(path))) {
+    if (deps.isPlainDir === undefined && missingDir(dirname(path)) && !alive(input.record.pid)) {
+      // The endpoint directory itself is absent (ENOENT, not a symlink) and the recorded pid is
+      // dead, so the socket is already gone and nothing needs to be signalled or removed.
+      return { stopped: true };
+    }
     return { stopped: false, why: 'the endpoint folder is not a plain directory; nothing was removed' };
   }
   const pid = input.record.pid;
@@ -767,6 +781,26 @@ export function stopSeatCodexEndpoint(
         stopped: false,
         why: 'the seat’s endpoint record cannot be read; the process it names cannot be proved, so it was not stopped',
       };
+    }
+    const stale = readCodexEndpointRecord(value);
+    if (stale !== null && (input.expectedUrl === undefined || stale.url === input.expectedUrl)) {
+      const owned = ownedSocketPath(input.dir, input.session, input.seat, stale, deps.runtimeRoot);
+      const alive = deps.alive ?? pidAlive;
+      const plainDir = deps.isPlainDir ?? isPlainDir;
+      const socket = deps.isSocket ?? isSocketFile;
+      if (owned !== null) {
+        const dirGone = deps.isPlainDir === undefined && missingDir(dirname(owned.path));
+        if ((plainDir(dirname(owned.path)) || dirGone) && !socket(owned.path) && !alive(stale.pid)) {
+          updateState(input.dir, (file) => {
+            const current = file.sessions[input.session]?.seats[input.seat];
+            const same = readCodexEndpointRecord(current?.codex_endpoint);
+            if (current !== undefined && same !== null && same.pid === stale.pid && same.url === stale.url) {
+              delete current.codex_endpoint;
+            }
+          });
+          return { stopped: true };
+        }
+      }
     }
     return { stopped: false, why: 'the seat records no endpoint for its current binding' };
   }

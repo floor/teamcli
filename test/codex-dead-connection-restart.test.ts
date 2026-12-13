@@ -8,9 +8,16 @@ import { stateOf, type DownLaunch } from '../src/commands/down.ts';
 import { runRestart, type RestartSources } from '../src/commands/restart.ts';
 import type { Launch } from '../src/commands/up.ts';
 import { signalProblem } from '../src/launch/stop-guard.ts';
+import {
+  endpointSocketOf,
+  ensureCodexEndpoint,
+  stopRecordedCodexEndpoint,
+  stopSeatCodexEndpoint,
+  type CodexEndpointRecord,
+} from '../src/launch/codex-endpoint.ts';
 import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
-import { emptySession, updateState } from '../src/state.ts';
+import { emptySession, readState, updateState } from '../src/state.ts';
 import { readScreen } from '../src/watch/screen.ts';
 import { testIo } from './helpers.ts';
 import { stopIoFor } from './helpers/stop-io.ts';
@@ -339,5 +346,149 @@ describe('codex dead-connection restart — part 1 (stop guard and stateOf)', ()
     expect(pasted.length).toBe(1);
     expect(pasted[0]).toContain('keep this unsent note for later');
     expect(launchedCmd).toContain('codex');
+  });
+});
+
+describe('codex dead-connection restart — part 2 (stale recorded endpoint cleanup)', () => {
+  const BINDING = 'prs_deadbeef0001';
+  const OLD_BINDING = 'prs_deadbeef0000';
+  const STARTED_AT = '2026-12-13T04:00:00.000Z';
+
+  function makeEndpointDir(createRuntimeRoot = false) {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'codex-ep-stale-')));
+    dirs.push(base);
+    const stateDir = join(base, '.agents');
+    mkdirSync(stateDir, { recursive: true });
+    const rtParent = mkdtempSync('/tmp/tc-ep-');
+    dirs.push(rtParent);
+    const runtimeRoot = join(rtParent, 'r');
+    if (createRuntimeRoot) mkdirSync(runtimeRoot, { recursive: true, mode: 0o700 });
+    return { base, stateDir, runtimeRoot };
+  }
+
+  test('stopSeatCodexEndpoint clears a recorded endpoint when the runtime socket directory and process are gone', () => {
+    const { stateDir, runtimeRoot } = makeEndpointDir();
+    // runtimeRoot intentionally does NOT exist on disk (e.g. /tmp cleared after reboot).
+    const sock = endpointSocketOf(stateDir, 'acme', 'worker', BINDING, runtimeRoot);
+    expect(sock.kind).toBe('ok');
+    if (sock.kind !== 'ok') return;
+    const record: CodexEndpointRecord = { url: sock.url, binding: BINDING, pid: 999991, started_at: STARTED_AT };
+    updateState(stateDir, (s) => {
+      const sess = (s.sessions.acme ??= emptySession());
+      sess.seats.worker = { stage: 'ready', presence_binding: BINDING, codex_endpoint: record };
+    });
+
+    const signalled: number[] = [];
+    const stopped = stopSeatCodexEndpoint(
+      { dir: stateDir, session: 'acme', seat: 'worker' },
+      {
+        runtimeRoot,
+        alive: () => false,
+        terminate: (pid) => { signalled.push(pid); },
+      },
+    );
+    expect(stopped).toEqual({ stopped: true });
+    expect(signalled).toEqual([]);
+    expect(readState(stateDir).sessions.acme?.seats.worker?.codex_endpoint).toBeUndefined();
+  });
+
+  test('stopSeatCodexEndpoint clears a stale-binding endpoint record whose socket and process are already gone', () => {
+    const { stateDir, runtimeRoot } = makeEndpointDir();
+    mkdirSync(runtimeRoot, { recursive: true, mode: 0o700 });
+    const oldSock = endpointSocketOf(stateDir, 'acme', 'worker', OLD_BINDING, runtimeRoot);
+    expect(oldSock.kind).toBe('ok');
+    if (oldSock.kind !== 'ok') return;
+    const staleRecord: CodexEndpointRecord = { url: oldSock.url, binding: OLD_BINDING, pid: 999992, started_at: STARTED_AT };
+    updateState(stateDir, (s) => {
+      const sess = (s.sessions.acme ??= emptySession());
+      sess.seats.worker = { stage: 'ready', presence_binding: BINDING, codex_endpoint: staleRecord };
+    });
+
+    const signalled: number[] = [];
+    const stopped = stopSeatCodexEndpoint(
+      { dir: stateDir, session: 'acme', seat: 'worker' },
+      {
+        runtimeRoot,
+        alive: () => false,
+        isSocket: () => false,
+        terminate: (pid) => { signalled.push(pid); },
+      },
+    );
+    expect(stopped).toEqual({ stopped: true });
+    expect(signalled).toEqual([]);
+    expect(readState(stateDir).sessions.acme?.seats.worker?.codex_endpoint).toBeUndefined();
+  });
+
+  test('stopRecordedCodexEndpoint never signals an unproven live pid even when the socket is gone', () => {
+    const { stateDir, runtimeRoot } = makeEndpointDir();
+    mkdirSync(runtimeRoot, { recursive: true, mode: 0o700 });
+    const sock = endpointSocketOf(stateDir, 'acme', 'worker', BINDING, runtimeRoot);
+    expect(sock.kind).toBe('ok');
+    if (sock.kind !== 'ok') return;
+    const record: CodexEndpointRecord = { url: sock.url, binding: BINDING, pid: 999993, started_at: STARTED_AT };
+
+    const signalled: number[] = [];
+    const res = stopRecordedCodexEndpoint(
+      { dir: stateDir, session: 'acme', seat: 'worker', record },
+      {
+        runtimeRoot,
+        alive: () => true,
+        commandOf: () => 'zsh',
+        startOf: () => Date.parse(STARTED_AT),
+        isSocket: () => false,
+        terminate: (pid) => { signalled.push(pid); },
+      },
+    );
+    expect(res.stopped).toBe(false);
+    expect(signalled).toEqual([]);
+  });
+
+  test('after clearing a dead recorded endpoint, ensureCodexEndpoint starts a fresh app-server', async () => {
+    const { stateDir, runtimeRoot } = makeEndpointDir();
+    // runtimeRoot does not exist yet; old endpoint pid is dead.
+    const sock = endpointSocketOf(stateDir, 'acme', 'worker', BINDING, runtimeRoot);
+    expect(sock.kind).toBe('ok');
+    if (sock.kind !== 'ok') return;
+    const stale: CodexEndpointRecord = { url: sock.url, binding: BINDING, pid: 999994, started_at: STARTED_AT };
+    updateState(stateDir, (s) => {
+      const sess = (s.sessions.acme ??= emptySession());
+      sess.seats.worker = { stage: 'ready', presence_binding: BINDING, codex_endpoint: stale };
+    });
+
+    const cleared = stopSeatCodexEndpoint(
+      { dir: stateDir, session: 'acme', seat: 'worker' },
+      { runtimeRoot, alive: () => false },
+    );
+    expect(cleared).toEqual({ stopped: true });
+    expect(readState(stateDir).sessions.acme?.seats.worker?.codex_endpoint).toBeUndefined();
+
+    let spawnedUrl = '';
+    const liveSockets = new Set<string>();
+    const started = await ensureCodexEndpoint({
+      dir: stateDir,
+      session: 'acme',
+      seat: 'worker',
+      deps: {
+        runtimeRoot,
+        alive: (pid) => pid === 4242,
+        commandOf: (pid) => (pid === 4242 ? `codex app-server --listen ${sock.url}` : null),
+        startOf: () => Date.parse(STARTED_AT),
+        isSocket: (p) => liveSockets.has(p),
+        spawn: ({ url }) => {
+          spawnedUrl = url;
+          writeFileSync(sock.path, '');
+          liveSockets.add(sock.path);
+          return { pid: 4242, startedAt: STARTED_AT };
+        },
+        sleep: async () => {},
+      },
+    });
+    expect(started.kind).toBe('up');
+    if (started.kind === 'up') {
+      expect(started.started).toBe(true);
+      expect(started.url).toBe(sock.url);
+    }
+    expect(spawnedUrl).toBe(sock.url);
+    expect(readState(stateDir).sessions.acme?.seats.worker?.codex_endpoint?.pid).toBe(4242);
   });
 });
