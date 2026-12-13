@@ -32,6 +32,18 @@ const OWNER_LEAVES = [
   'client-grant-audit', 'owner-seat/inbox', 'owner-page.json', 'rules-text',
 ];
 
+/** Boundaries a new directory grant must not include. Reuse the native sandbox's
+ * credential inventory names; this reads no credential contents. */
+export function credentialGrantBoundaries(home: string): string[] {
+  return [
+    ...HOME_PATHS.map((path) => join(home, path)), join(home, '.grok'),
+    ...CONFIG_PATHS.map((path) => join(home, '.config', path)),
+    ...DATA_PATHS.map((path) => join(home, '.local', 'share', path)),
+    ...OWNER_LEAVES.map((path) => join(home, '.config', 'team', path)),
+    keyFolder(home), messageKeyPath(home),
+  ];
+}
+
 export type GrokDenyScope = {
   home: string;
   root: string;

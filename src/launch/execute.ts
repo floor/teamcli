@@ -1,3 +1,5 @@
+import { existingLaunchDirectories } from './allowed-dirs.ts';
+import { grantCliHookDirectories } from './cli-hook.ts';
 import { namedLaunchDialog, signInStop, type NamedDialog } from './named-dialog.ts';
 import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
@@ -2345,6 +2347,20 @@ export async function executePlan(
             leftOut(op.seat, `its channel could not be prepared: ${error instanceof Error ? error.message : String(error)}; nothing was launched`);
             break;
           }
+        }
+        if (op.directoryAccess !== undefined) {
+          const grants = existingLaunchDirectories(op.directoryAccess.home, op.directoryAccess, tempDir);
+          if (!grants.ok) { leftOut(op.seat, `${grants.why}; nothing was launched`); break; }
+          if (op.cli === 'claude-code' && (grants.directories.readOnly.length > 0 || grants.directories.readWrite.length > 0)) {
+            const path = op.directoryAccess.settingsPath;
+            if (path === undefined || !grantCliHookDirectories(path, grants.directories)) {
+              leftOut(op.seat, 'its allowed directories could not be added to its private generated Claude settings; nothing was launched');
+              break;
+            }
+          }
+          // Codex workspace sandboxes and Grok's workspace profile already permit outside
+          // reads. A vault is deliberately never added to their native writable-root lists.
+          if (!guardStart(op)) break;
         }
         let startedEndpoint = false;
         let attachedEndpoint = false;

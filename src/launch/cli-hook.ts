@@ -21,6 +21,7 @@
 // is one this run names on the seat's launch line, and the hooks take nothing from the CLI's
 // stdin — no session id, no transcript path, no environment.
 import { guardHookProblem, guardProblemWords } from './guard-check.ts';
+import { claudeDirectorySettings, type LaunchDirectories } from './allowed-dirs.ts';
 import { logLine } from '../log.ts';
 import { ANTHROPIC_ENDPOINT, PROVIDER_SWITCHES, claudeRouteEnv, routedSettingsText } from '../settings/claude-auth.ts';
 import { claudeProviderEnv, shippedClaudeSettings } from '../launchers/shipped.ts';
@@ -899,6 +900,21 @@ function withAdditionalDirectories(settings: Record<string, unknown> | undefined
   const permissions = (settings?.permissions ?? {}) as Record<string, unknown>;
   const held = Array.isArray(permissions.additionalDirectories) ? (permissions.additionalDirectories as string[]) : [];
   return { ...(settings ?? {}), permissions: { ...permissions, additionalDirectories: [...new Set([...held, ...dirs])] } };
+}
+
+/** Extend only the launcher's private generated file. A custom/linked/shared settings file
+ * is never rewritten to make a directory reachable. Called after actual folder preparation. */
+export function grantCliHookDirectories(path: string, directories: LaunchDirectories): boolean {
+  const stat = lstatOrNull(path);
+  if (stat === null || !stat.isFile() || !mine(stat) || stat.nlink !== 1 || (stat.mode & 0o077) !== 0) return false;
+  const before = settingsBefore(path);
+  if (before === null) return false;
+  let settings: unknown;
+  try { settings = JSON.parse(before.text); } catch { return false; }
+  if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) return false;
+  const fresh = lstatOrNull(path);
+  if (fresh === null || fresh.dev !== stat.dev || fresh.ino !== stat.ino || fresh.nlink !== 1) return false;
+  return writeSettings(path, `${JSON.stringify(claudeDirectorySettings(settings as Record<string, unknown>, directories), null, 2)}\n`);
 }
 
 /** Whether a Claude Code seat launches in `default` or `dontAsk` permission mode (as opposed to
