@@ -19,6 +19,7 @@ export const STANDING_THREAD_MARK = 'Session opened by the team launch. Your sta
 
 const START_TIMEOUT_MS = 5000;
 const INJECT_TIMEOUT_MS = 3000;
+const RESUME_MAX_FRAME_BYTES = 16 * 1024 * 1024;
 const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type StandingThread = { ok: true; threadId: string } | { ok: false; why: string };
@@ -52,16 +53,22 @@ export async function resumeCodexEffort({ url, threadId, effort, model, cwd, rpc
     params: {
       threadId,
       config: { model_reasoning_effort: effort },
+      excludeTurns: true,
       ...(model === undefined ? {} : { model }),
       ...(cwd === undefined ? {} : { cwd }),
     },
-  }], START_TIMEOUT_MS);
-  if (!resumed.ok) return 'its app-server could not load and confirm the conversation with the saved effort';
+  }], START_TIMEOUT_MS, RESUME_MAX_FRAME_BYTES);
+  if (!resumed.ok) return `its app-server could not load and confirm the conversation with the saved effort (${resumed.why})`;
   const reply = resumed.replies[0];
   if (reply?.ok !== true) return 'its app-server could not confirm the saved effort';
-  const reading = reply.result as { thread?: { id?: unknown }; reasoningEffort?: unknown } | null;
+  const reading = reply.result as {
+    thread?: { id?: unknown; reasoningEffort?: unknown };
+    reasoningEffort?: unknown;
+    collaborationMode?: { settings?: { reasoning_effort?: unknown } } | null;
+  } | null;
   if (reading?.thread?.id !== threadId) return 'its app-server did not name the selected conversation';
-  return reading.reasoningEffort === effort ? null : 'its app-server did not read back the saved effort';
+  const observed = reading.reasoningEffort ?? reading.thread?.reasoningEffort ?? reading.collaborationMode?.settings?.reasoning_effort;
+  return observed === effort ? null : 'its app-server did not read back the saved effort';
 }
 
 /** The model a Codex line names. A thread started here is the seat's, so it must start on the
