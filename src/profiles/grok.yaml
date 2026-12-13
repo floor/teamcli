@@ -34,8 +34,10 @@ tested:
 # Deny-by-default (`--permission-mode dontAsk`): in Grok 2.0.15, the CLI flag alone clears client
 # yolo/auto without changing the permission manager's prompt policy from Ask. TeamCLI therefore
 # also writes a seat-owned `<seat start folder>/.claude/settings.json` containing
-# `{"permissions":{"defaultMode":"dontAsk"}}` (verified by inode and content before launch) while
-# keeping `--permission-mode dontAsk` on the launch line so `auto` is not injected. Known limits:
+# dontAsk plus git allow/push-deny rules (verified by inode and content before launch) while
+# keeping `--permission-mode dontAsk` on the launch line so `auto` is not injected. Git allows
+# stay in the guarded seat start folder; the existing sandbox grants only its worktree, start
+# folder and necessary git metadata. Push is denied and no global allow is installed. Known limits:
 # - Built-in Read, Grep, and WebSearch, plus remembered grants from earlier sessions, are
 #   pre-approved before the Deny fallback.
 # - An untrusted folder drops project rules and `defaultMode` (loading only global `~/.claude`).

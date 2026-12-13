@@ -30,7 +30,7 @@ afterAll(() => {
   else process.env.GROK_HOME = ambientGrokHome;
 });
 
-function scene(launchLine: string) {
+function scene(launchLine: string, launcher?: 'grok-build') {
   const base = dir();
   const home = join(base, 'home');
   const root = join(base, 'project');
@@ -76,7 +76,7 @@ seats:
     version: "4.7"
     cwd: seat
     launch: ${launchLine}
-`;
+${launcher === undefined ? '' : `    launcher: ${launcher}\n`}`;
   const validated = validateTeamFile(yaml);
   if (!validated.ok) throw new Error(validated.errors.map((e) => e.message).join('; '));
   const team = validated.team;
@@ -124,6 +124,7 @@ seats:
       cli: seat.cli,
       cwd: seatCwd,
       launch: seat.launch,
+      ...(seat.launcher === undefined ? {} : { launcher: seat.launcher }),
       rules: 'Stay within your allow list.',
       role: seat.role,
       vendor: seat.vendor,
@@ -138,6 +139,61 @@ seats:
 }
 
 describe('Grok deny-by-default project settings', () => {
+  test('the shipped tester launch permits local git in private seat settings and keeps push and other denials', async () => {
+    const s = scene('grok', 'grok-build');
+    const ownerFile = join(s.home, '.claude', 'settings.json');
+    const peerFile = join(s.root, 'peer', '.claude', 'settings.json');
+    mkdirSync(join(s.home, '.claude'), { recursive: true, mode: 0o700 });
+    mkdirSync(join(s.root, 'peer', '.claude'), { recursive: true, mode: 0o700 });
+    writeFileSync(ownerFile, '{"synthetic_owner":"unchanged"}\n');
+    writeFileSync(peerFile, '{"synthetic_peer":"unchanged"}\n');
+    await executePlan(s.plan(), 'acme', s.host);
+    expect(s.runs).toHaveLength(1);
+    const expected = JSON.parse(readFileSync(new URL('./fixtures/grok/synthetic/settings-dont-ask-own-git.json', import.meta.url), 'utf8'));
+    expect(JSON.parse(readFileSync(join(s.seatCwd, '.claude', 'settings.json'), 'utf8'))).toEqual(expected);
+    expect(s.runs[0]).not.toMatch(/--deny ['"]?Bash\(git \*\)/);
+    expect(s.runs[0]).not.toMatch(/--allow ['"]?Bash\(git/);
+    for (const rule of ['Write', 'Edit', 'Bash(bun *)', ...expected.permissions.deny]) expect(s.runs[0]).toContain(rule);
+    expect(readFileSync(ownerFile, 'utf8')).toBe('{"synthetic_owner":"unchanged"}\n');
+    expect(readFileSync(peerFile, 'utf8')).toBe('{"synthetic_peer":"unchanged"}\n');
+    expect(existsSync(join(s.root, '.claude', 'settings.json'))).toBe(false);
+    expect(existsSync(join(s.grokHome, 'config.toml'))).toBe(false);
+    // The existing filesystem sandbox grants the own start, not the peer's folder.
+    const launch = s.plan().map(step => step.do).find(op => op?.do === 'launch');
+    if (launch?.do !== 'launch') throw new Error('missing launch fixture');
+    expect(launch.grokSandbox?.readWrite).toContain(s.seatCwd);
+    expect(launch.grokSandbox?.readWrite).not.toContain(join(s.root, 'peer'));
+    expect(launch.grokSandbox?.readWrite).not.toContain(s.root);
+  });
+
+  test('the exact earlier generated dontAsk settings upgrade once and then keep their inode', async () => {
+    const s = scene('grok --permission-mode dontAsk --allow Read');
+    const file = join(s.seatCwd, '.claude', 'settings.json'); mkdirSync(join(s.seatCwd, '.claude'), { mode: 0o700 });
+    const old = readFileSync(new URL('./fixtures/grok/synthetic/settings-dont-ask-legacy.json', import.meta.url), 'utf8');
+    writeFileSync(file, old, { mode: 0o600 });
+    await executePlan(s.plan(), 'acme', s.host); expect(s.runs).toHaveLength(1);
+    expect(JSON.parse(readFileSync(file, 'utf8')).permissions.allow).toEqual(['Bash(git *)']);
+    const inode = lstatSync(file).ino;
+    await executePlan(s.plan(), 'acme', s.host); expect(s.runs).toHaveLength(2); expect(lstatSync(file).ino).toBe(inode);
+  });
+
+  test('a custom launch without a verified seat sandbox gets no new git approval', async () => {
+    const s = scene('grok --permission-mode dontAsk --allow Read');
+    const plan = s.plan();
+    for (const step of plan) if (step.do?.do === 'launch') delete step.do.grokSandbox;
+    await executePlan(plan, 'acme', s.host); expect(s.runs).toHaveLength(1);
+    expect(JSON.parse(readFileSync(join(s.seatCwd, '.claude', 'settings.json'), 'utf8'))).toEqual({ permissions: { defaultMode: 'dontAsk' } });
+  });
+
+  test('an altered legacy file remains foreign and is never silently granted git', async () => {
+    const s = scene('grok --permission-mode dontAsk --allow Read');
+    const file = join(s.seatCwd, '.claude', 'settings.json'); mkdirSync(join(s.seatCwd, '.claude'), { mode: 0o700 });
+    const foreign = JSON.stringify({ permissions: { defaultMode: 'dontAsk', allow: ['Bash(*)'] } }) + '\n';
+    writeFileSync(file, foreign, { mode: 0o600 });
+    await executePlan(s.plan(), 'acme', s.host); expect(s.runs).toHaveLength(0);
+    expect(readFileSync(file, 'utf8')).toBe(foreign);
+  });
+
   test('writes seat-owned .claude/settings.json with permissions.defaultMode: dontAsk, keeps --permission-mode dontAsk and --allow rules, and never touches HOME/.claude', async () => {
     const s = scene('grok --model grok-4.7 --permission-mode dontAsk --allow "Read" --allow "Bash(team *)"');
     await executePlan(s.plan(), 'acme', s.host);
@@ -155,9 +211,7 @@ describe('Grok deny-by-default project settings', () => {
     expect(st.isFile()).toBe(true);
     expect(st.isSymbolicLink()).toBe(false);
     expect(st.mode & 0o777).toBe(0o600);
-    expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).toEqual({
-      permissions: { defaultMode: 'dontAsk' },
-    });
+    expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).toEqual(JSON.parse(readFileSync(new URL('./fixtures/grok/synthetic/settings-dont-ask-own-git.json', import.meta.url), 'utf8')));
 
     // Owner's home .claude is never created or modified.
     expect(existsSync(join(s.home, '.claude'))).toBe(false);

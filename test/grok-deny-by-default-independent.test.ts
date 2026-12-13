@@ -12,7 +12,7 @@ import { sendSeatLaunchLine } from '../src/launch/shell-launch.ts';
 const scratch: string[] = [];
 const ambientGrokHome = process.env.GROK_HOME;
 const SESSION = 'fixture';
-const DONT_ASK = `${JSON.stringify({ permissions: { defaultMode: 'dontAsk' } }, null, 2)}\n`;
+const DONT_ASK = `${JSON.stringify(JSON.parse(fs.readFileSync(new URL('./fixtures/grok/synthetic/settings-dont-ask-own-git.json', import.meta.url), 'utf8')), null, 2)}\n`;
 const ALLOW_DENY = `--allow Read --allow 'Bash(team *)' --deny Write --deny Edit --deny 'Bash(git *)' --deny 'Bash(bun *)'`;
 const GROK = `grok --model grok-4.7 --permission-mode dontAsk ${ALLOW_DENY}`;
 
@@ -161,13 +161,13 @@ describe('independent Grok settings: valid launch and HOME isolation', () => {
       expect(s.submitted).toHaveLength(1);
       expect(s.submitted[0]).toContain(ALLOW_DENY);
       // The base profile already pins echo/true for its launch probes. This change must neither
-      // remove the declared selectors nor add any further grants.
+      // remove declared selectors nor add command-line git grants; git belongs in seat settings.
       const allows = [...s.submitted[0]!.matchAll(/--allow(?:=|\s+)(?:'([^']*)'|"([^"]*)"|(\S+))/g)]
         .map((match) => match[1] ?? match[2] ?? match[3]);
       expect(allows).toEqual(['Read', 'Bash(team *)', 'Bash(echo *)', 'Bash(true)']);
       expect(s.submitted[0]).toContain(mode);
       expect(s.submitted[0]).not.toContain('--permission-mode auto');
-      expect(JSON.parse(fs.readFileSync(s.settings, 'utf8'))).toEqual({ permissions: { defaultMode: 'dontAsk' } });
+      expect(JSON.parse(fs.readFileSync(s.settings, 'utf8'))).toEqual(JSON.parse(fs.readFileSync(new URL('./fixtures/grok/synthetic/settings-dont-ask-own-git.json', import.meta.url), 'utf8')));
       const st = fs.lstatSync(s.settings);
       expect(st.isFile()).toBe(true);
       expect(st.mode & 0o777).toBe(0o600);
