@@ -752,7 +752,7 @@ export function channelDocument(path: string) {
     if (!now.isFile()) refused('is not a regular file; move it aside, restore an owned, single-link JSON file and retry');
     const uid = process.getuid?.();
     if (now.uid !== uid) refused(`owner uid ${now.uid} does not match this process uid ${uid ?? 'unavailable'}; have the owner correct the file ownership and retry`);
-    if (now.nlink !== 1) refused(`has ${now.nlink} hard links; replace it with a single-link copy (cp -p to a new file, then mv) and retry`);
+    if (now.nlink !== 1) refused(`has ${now.nlink} hard links; replace it with a single-link copy (cp -p to a new file, then mv) and retry\nhint: a local file: dependency installed by a package manager can hard-link this folder (look for node_modules/<name>/<file>)`);
     if (!same(now, expected)) refused('file identity changed since the snapshot (device or inode differs); let other writers finish and retry');
     const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {

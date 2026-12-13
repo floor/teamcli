@@ -82,6 +82,12 @@ for (const member of ['mcp', 'settings'] as const) {
         expect(error.message).toContain(detail);
         expect(error.message).toContain(repair);
         expect(error.message).toContain('retry');
+        if (fault === 'hardlink') {
+          expect(error.message.split('\n')).toHaveLength(2);
+          expect(error.message.split('\n')[1]).toBe('hint: a local file: dependency installed by a package manager can hard-link this folder (look for node_modules/<name>/<file>)');
+        } else {
+          expect(error.message).not.toContain('local file: dependency');
+        }
         expect(fs.readFileSync(partner, 'utf8')).toBe(partnerText);
         if (fault !== 'directory') expect(fs.readFileSync(target, 'utf8')).toBe(originalText);
       } finally { metadata?.mockRestore(); }
