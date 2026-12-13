@@ -225,13 +225,13 @@ export function ownerSeatStep(
     return { kind: 'refused' };
   }
   const gate = 'gate' in ask ? ask.gate : abandonGateOf(command, argv.includes('--abandon'));
-  const leads = ask.request || ask.ownerAnswerOnly || leadsCommandExcluded(command, gate) ? null
+  const leads = ask.request || ask.approval !== undefined || ask.ownerAnswerOnly || leadsCommandExcluded(command, gate) ? null
     : leadsAdmissionAt(io, home, command, sources, targets, now);
   if (leads !== null) {
     return { kind: 'admitted', admission: { ok: true, via: 'leads', signer: leads.role } };
   }
   // A caller who asked for the card gets the card. The charter may admit a run that did not.
-  if (charterSigner !== null && !ask.request && !ask.ownerAnswerOnly) {
+  if (charterSigner !== null && !ask.request && ask.approval === undefined && !ask.ownerAnswerOnly) {
     // A charter's admission is the owner's authority, never decided in the warm send host.
     hostedFallbackPoint('a charter admits this line');
     return { kind: 'admitted', admission: { ok: true, via: 'charter', signer: charterSigner } };
