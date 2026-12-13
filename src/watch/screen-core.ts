@@ -1706,7 +1706,7 @@ function stripTyped(line: string, composer: { prompt: RegExp; stripSuffix?: RegE
 // that: a faint sentence and a faint `/command …` hint are both the empty box. A line without
 // styling (a plain read) leaves the list to decide, as does a composer without the style. A
 // draft that starts with `/` stays text on that plain read.
-function placeholder(
+export function placeholder(
   typed: string,
   composer: { prompt: RegExp; placeholders: ScreenData['composer']['placeholders']; placeholderStyle?: ScreenData['composer']['placeholderStyle']; placeholderFg?: string[]; stripSuffix?: RegExp | null },
   plainLine: string,

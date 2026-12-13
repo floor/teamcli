@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { stripSgr } from '../ansi.ts';
 import { modelFaultTail, outOfTokensReset, outOfTokensTail, repeatedApiErrorTail } from '../quota/token-fallback.ts';
-import { classifyLines, composerBox, composeLines, foldMarked, foldOf, questionTextOf, statusRowOf, type Box, type Fold, type QuestionReading, type ReadClock, type ScreenOptions } from './screen-core.ts';
+import { classifyLines, composerBox, composeLines, foldMarked, foldOf, placeholder, questionTextOf, statusRowOf, type Box, type Fold, type QuestionReading, type ReadClock, type ScreenOptions } from './screen-core.ts';
 import type { DeadConnectionAction, ScreenData, VersionRange } from './screen-data.ts';
 import { quotaFor } from '../profiles/profile.ts';
 import { figuresOf } from '../profiles/quota.ts';
@@ -443,11 +443,8 @@ export function boxUnderDeadConnection(
     return { kind: 'uncapturable', why: 'behind a paste chip' };
   }
   const typed = promptLine.replace(data.composer.prompt, '').trim();
-  const isListedPlaceholder = data.composer.placeholders.some((entry) => (
-    'equals' in entry ? typed === entry.equals : 'prefix' in entry ? typed.startsWith(entry.prefix) : false
-  ));
-  if (isListedPlaceholder) return { kind: 'idle' };
   if (typed === '') return { kind: 'idle' };
+  if (placeholder(typed, data.composer, promptLine, rawLines[promptIdx])) return { kind: 'idle' };
   return { kind: 'unsent', text: typed };
 }
 
