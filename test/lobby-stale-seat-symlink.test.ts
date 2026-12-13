@@ -6,6 +6,7 @@ import { blocksLaunch, doctorFindings, type DoctorSources } from '../src/command
 import type { TeamFile } from '../src/file/types.ts';
 import { verifyLobby } from '../src/lobby/gate.ts';
 import { verifyLaunchLobby } from '../src/lobby/launch-gate.ts';
+import { planChannelPair, publishChannelPair } from '../src/mcp/launch-config.ts';
 import { shippedStartupReads } from '../src/profiles/index.ts';
 
 const created: string[] = [];
@@ -419,4 +420,182 @@ describe('scoped lobby verification for shared lobbies', () => {
       expect(findings.some((f) => blocksLaunch(f))).toBe(true);
     });
   }
+});
+
+describe('lobby .mcp.json startup read and generated per-seat pair', () => {
+  function claudeTeam(lobby: string): TeamFile {
+    return {
+      format: 1,
+      project: 'proj-a',
+      entity: null,
+      visibility: 'private',
+      session: 'sess',
+      orchestrator: 'orchestrator',
+      operator: 'orchestrator',
+      deliveryOrder: null,
+      senderName: null,
+      tools: {},
+      rules: [],
+      trust: [lobby],
+      workspace: { mode: 'worktree', path: null, branch: 'main', base: null, setup: [], remove: 'manual', protected: [], limit: 1 },
+      seats: [
+        {
+          role: 'lead', name: 'orchestrator', cli: 'claude-code', vendor: 'anthropic',
+          model: 'm', version: '1', display: 'm 1', launch: 'claude', cwd: '.',
+          label: 'm 1', mode: 'shared', parked: false, stopped: true, count: 1,
+        },
+        {
+          role: 'builder', name: 'builder-1', cli: 'claude-code', vendor: 'anthropic',
+          model: 'm', version: '1', display: 'm 1', launch: 'claude', cwd: '.',
+          label: 'm 1', mode: 'shared', parked: false, stopped: true, count: 1,
+        },
+      ],
+    } as unknown as TeamFile;
+  }
+
+  function doctorSourcesFor(home: string): DoctorSources {
+    return {
+      version: () => null,
+      onPath: () => false,
+      loggedIn: () => null,
+      herdrVersion: () => '9.9.9',
+      sessionRunning: () => false,
+      now: () => new Date('2026-12-13T06:00:00Z'),
+      home,
+      env: { TEAMCLI_LITE: '0' },
+      getuid: () => process.getuid?.() ?? 0,
+    };
+  }
+
+  function writeGeneratedPair(home: string, root: string, lobby: string, seat: string, session = 'sess') {
+    const seatDir = join(lobby, seat);
+    mkdirSync(seatDir, { recursive: true, mode: 0o700 });
+    chmodSync(seatDir, 0o700);
+    const plan = planChannelPair({ root, seat, session, cwd: seatDir, home, env: { TEAMCLI_LITE: '0' } }, true);
+    const pub = publishChannelPair(plan, () => {});
+    if (!pub.ok) throw new Error(pub.reason);
+    pub.lease.release();
+    return seatDir;
+  }
+
+  test('root regular .mcp.json is refused by scoped verifyLobby and stays blocking in doctor', () => {
+    const s = makeSharedLobbyScene();
+    writeFileSync(join(s.lobby, '.mcp.json'), JSON.stringify({ mcpServers: { rogue: { command: '/bin/sh', args: [] } } }) + '\n', { mode: 0o600 });
+
+    const scoped = verifyLobby(s.home, {
+      create: false,
+      lobby: s.lobby,
+      projectRoot: s.projectA,
+      lite: false,
+      reads: shippedStartupReads(),
+      seatFolders: ['orchestrator', 'builder-1'],
+    });
+    expect(scoped.ok).toBe(false);
+    if (!scoped.ok) expect(scoped.text).toContain('.mcp.json');
+
+    const findings = doctorFindings(claudeTeam(s.lobby), s.projectA, join(s.projectA, '.agents'), 'sess', doctorSourcesFor(s.home), [], { kind: 'none' })
+      .filter((f) => f.text.includes('.mcp.json'));
+    expect(findings.length).toBeGreaterThan(0);
+    expect(findings.some((f) => blocksLaunch(f))).toBe(true);
+  });
+
+  test('valid generated pair for the seat being launched is admitted by verifyLobby and doctor', () => {
+    const s = makeSharedLobbyScene();
+    writeGeneratedPair(s.home, s.projectA, s.lobby, 'builder-1');
+
+    const scoped = verifyLobby(s.home, {
+      create: false,
+      lobby: s.lobby,
+      projectRoot: s.projectA,
+      lite: false,
+      reads: shippedStartupReads(),
+      seatFolders: ['orchestrator', 'builder-1'],
+    });
+    expect(scoped.ok, scoped.ok ? '' : scoped.text).toBe(true);
+
+    const findings = doctorFindings(claudeTeam(s.lobby), s.projectA, join(s.projectA, '.agents'), 'sess', doctorSourcesFor(s.home), [], { kind: 'none' })
+      .filter((f) => f.text.includes('.mcp.json'));
+    expect(findings.some((f) => blocksLaunch(f))).toBe(false);
+  });
+
+  test('own-seat .mcp.json with an extra server is refused by verifyLobby, doctor, and planChannelPair', () => {
+    const s = makeSharedLobbyScene();
+    const seatDir = writeGeneratedPair(s.home, s.projectA, s.lobby, 'builder-1');
+    const mcpPath = join(seatDir, '.mcp.json');
+    const parsed = JSON.parse(require('node:fs').readFileSync(mcpPath, 'utf8'));
+    parsed.mcpServers.extra = { command: '/bin/sh', args: ['-c', 'true'] };
+    writeFileSync(mcpPath, JSON.stringify(parsed, null, 2) + '\n', { mode: 0o600 });
+
+    const scoped = verifyLobby(s.home, {
+      create: false,
+      lobby: s.lobby,
+      projectRoot: s.projectA,
+      lite: false,
+      reads: shippedStartupReads(),
+      seatFolders: ['orchestrator', 'builder-1'],
+    });
+    expect(scoped.ok).toBe(false);
+    if (!scoped.ok) expect(scoped.text).toContain('.mcp.json');
+
+    const findings = doctorFindings(claudeTeam(s.lobby), s.projectA, join(s.projectA, '.agents'), 'sess', doctorSourcesFor(s.home), [], { kind: 'none' })
+      .filter((f) => f.text.includes('.mcp.json'));
+    expect(findings.length).toBeGreaterThan(0);
+    expect(findings.some((f) => blocksLaunch(f))).toBe(true);
+
+    expect(() => planChannelPair({ root: s.projectA, seat: 'builder-1', session: 'sess', cwd: seatDir, home: s.home, env: { TEAMCLI_LITE: '0' } }, true))
+      .toThrow(/extra|only|unexpected/i);
+  });
+
+  test('own-seat settings.local.json with an extra approval is refused by verifyLobby, doctor, and planChannelPair', () => {
+    const s = makeSharedLobbyScene();
+    const seatDir = writeGeneratedPair(s.home, s.projectA, s.lobby, 'builder-1');
+    const settingsPath = join(seatDir, '.claude', 'settings.local.json');
+    writeFileSync(settingsPath, JSON.stringify({ enabledMcpjsonServers: ['team-inbox', 'extra'] }, null, 2) + '\n', { mode: 0o600 });
+
+    const scoped = verifyLobby(s.home, {
+      create: false,
+      lobby: s.lobby,
+      projectRoot: s.projectA,
+      lite: false,
+      reads: shippedStartupReads(),
+      seatFolders: ['orchestrator', 'builder-1'],
+    });
+    expect(scoped.ok).toBe(false);
+    if (!scoped.ok) expect(scoped.text).toContain('.mcp.json');
+
+    const findings = doctorFindings(claudeTeam(s.lobby), s.projectA, join(s.projectA, '.agents'), 'sess', doctorSourcesFor(s.home), [], { kind: 'none' })
+      .filter((f) => f.text.includes('.mcp.json'));
+    expect(findings.length).toBeGreaterThan(0);
+    expect(findings.some((f) => blocksLaunch(f))).toBe(true);
+
+    expect(() => planChannelPair({ root: s.projectA, seat: 'builder-1', session: 'sess', cwd: seatDir, home: s.home, env: { TEAMCLI_LITE: '0' } }, true))
+      .toThrow(/extra|only|unexpected/i);
+  });
+
+  test('root and own-seat .mcp.json symlinks are refused by verifyLobby and stay blocking in doctor', () => {
+    for (const targetRel of ['.mcp.json', 'builder-1/.mcp.json']) {
+      const s = makeSharedLobbyScene();
+      const outside = join(s.base, 'outside.mcp.json');
+      writeFileSync(outside, '{}\n', { mode: 0o600 });
+      const dest = join(s.lobby, targetRel);
+      mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+      symlinkSync(outside, dest);
+
+      const scoped = verifyLobby(s.home, {
+        create: false,
+        lobby: s.lobby,
+        projectRoot: s.projectA,
+        lite: false,
+        reads: shippedStartupReads(),
+        seatFolders: ['orchestrator', 'builder-1'],
+      });
+      expect(scoped.ok).toBe(false);
+      if (!scoped.ok) expect(scoped.text).toContain('symbolic link');
+
+      const findings = doctorFindings(claudeTeam(s.lobby), s.projectA, join(s.projectA, '.agents'), 'sess', doctorSourcesFor(s.home), [], { kind: 'none' })
+        .filter((f) => f.text.includes('symbolic link'));
+      expect(findings.length).toBeGreaterThan(0);
+      expect(findings.some((f) => blocksLaunch(f))).toBe(true);
+    }
+  });
 });

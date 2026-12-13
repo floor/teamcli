@@ -394,20 +394,36 @@ describe('launch-scoped channel config', () => {
     expect(existsSync(join(w.home, '.claude.json'))).toBe(false);
   });
 
-  test('relaunch replaces only the owned entry with its fresh epoch and preserves unrelated keys', () => {
+  test('relaunch replaces only the owned entry with its fresh epoch; private lobby refuses extra servers while project checkout preserves them', () => {
     const w = world();
+    // Private lobby seat folder refuses extra servers or top-level keys unchanged.
     mkdirSync(join(w.lobby, 'alpha'), { mode: 0o700 });
-    writeFileSync(w.config(), JSON.stringify({ unrelated: { keep: true }, mcpServers: { other: { command: 'synthetic' } } }));
+    const planted = JSON.stringify({ unrelated: { keep: true }, mcpServers: { other: { command: 'synthetic' } } });
+    writeFileSync(w.config(), planted);
+    expect(prepareChannelConfig(w.input()).ok).toBe(false);
+    expect(readFileSync(w.config(), 'utf8')).toBe(planted);
+    rmSync(w.config());
+    // Clean private lobby folder replaces the owned entry with its fresh epoch.
     prepare(w).release();
     w.claim(NEXT);
     prepare(w, 'alpha', NEXT).release();
     const config = JSON.parse(readFileSync(w.config(), 'utf8'));
-    expect(config.unrelated).toEqual({ keep: true });
-    expect(config.mcpServers.other).toEqual({ command: 'synthetic' });
+    expect(Object.keys(config)).toEqual(['mcpServers']);
+    expect(Object.keys(config.mcpServers)).toEqual(['team-inbox']);
     expect(config.mcpServers['team-inbox'].args.at(-1)).toBe(NEXT);
     const saved = readFileSync(w.config(), 'utf8');
     expect(prepareChannelConfig(w.input()).ok).toBe(false);
     expect(readFileSync(w.config(), 'utf8')).toBe(saved);
+    // Project checkout (privateFolder = false) preserves unrelated keys and servers.
+    const rootMcp = join(w.root, '.mcp.json');
+    writeFileSync(rootMcp, planted);
+    const pub = publishChannelPair(planChannelPair({ ...w.input(), cwd: w.root }, false), () => {});
+    expect(pub.ok).toBe(true);
+    if (pub.ok) pub.lease.release();
+    const rootConfig = JSON.parse(readFileSync(rootMcp, 'utf8'));
+    expect(rootConfig.unrelated).toEqual({ keep: true });
+    expect(rootConfig.mcpServers.other).toEqual({ command: 'synthetic' });
+    expect(rootConfig.mcpServers['team-inbox']).toBeDefined();
   });
 
   test('no claim, omitted epoch and stale epoch fail before folder/config creation', () => {
@@ -592,32 +608,51 @@ describe('named project channel approval', () => {
   });
 
   for (const broad of [undefined, false, true]) {
-    test(`preserves existing settings and names without changing an existing ${String(broad)} approval switch`, () => {
+    test(`preserves existing project settings and names without changing an existing ${String(broad)} approval switch, and refuses them in a private lobby folder`, () => {
       const w = world();
       const original = { enabledMcpjsonServers: ['other', 'another'], disabledMcpjsonServers: ['rejected'],
         disabledMcpServers: ['unavailable'], nested: { keep: ['value'] }, enableAllProjectMcpServers: broad };
-      settings(w, JSON.stringify(original));
-      const mode = statSync(join(w.lobby, 'alpha/.claude')).mode;
-      prepare(w).release();
-      expect(JSON.parse(readFileSync(w.approval(), 'utf8'))).toEqual({ ...JSON.parse(JSON.stringify(original)),
+      const raw = JSON.stringify(original);
+      // Private lobby folder refuses extra approvals/settings unchanged.
+      settings(w, raw);
+      expect(prepareChannelConfig(w.input()).ok).toBe(false);
+      expect(readFileSync(w.approval(), 'utf8')).toBe(raw);
+      // Project checkout (privateFolder = false) preserves existing settings and names.
+      const rootClaude = join(w.root, '.claude');
+      mkdirSync(rootClaude, { recursive: true, mode: 0o755 });
+      const rootApproval = join(rootClaude, 'settings.local.json');
+      writeFileSync(rootApproval, raw);
+      const mode = statSync(rootClaude).mode;
+      const pub1 = publishChannelPair(planChannelPair({ ...w.input(), cwd: w.root }, false), () => {});
+      expect(pub1.ok).toBe(true);
+      if (pub1.ok) pub1.lease.release();
+      expect(JSON.parse(readFileSync(rootApproval, 'utf8'))).toEqual({ ...JSON.parse(JSON.stringify(original)),
         enabledMcpjsonServers: ['other', 'another', 'team-inbox'] });
-      expect(statSync(join(w.lobby, 'alpha/.claude')).mode).toBe(mode);
-      const saved = readFileSync(w.approval(), 'utf8');
-      const inode = statSync(w.approval()).ino;
-      w.claim(NEXT);
-      prepare(w, 'alpha', NEXT).release();
-      expect(readFileSync(w.approval(), 'utf8')).toBe(saved);
-      expect(statSync(w.approval()).ino).toBe(inode);
-      expect(entry(w).args.at(-1)).toBe(NEXT);
+      expect(statSync(rootClaude).mode).toBe(mode);
+      const saved = readFileSync(rootApproval, 'utf8');
+      const inode = statSync(rootApproval).ino;
+      const pub2 = publishChannelPair(planChannelPair({ ...w.input(), cwd: w.root }, false), () => {});
+      expect(pub2.ok).toBe(true);
+      if (pub2.ok) pub2.lease.release();
+      expect(readFileSync(rootApproval, 'utf8')).toBe(saved);
+      expect(statSync(rootApproval).ino).toBe(inode);
     });
   }
 
-  test('already-approved settings retain their exact bytes and existing duplicate names', () => {
+  test('already-approved project settings retain their exact bytes and existing duplicate names, while private lobby refuses extra names', () => {
     const w = world();
     const saved = '{ "enabledMcpjsonServers": ["team-inbox", "other", "team-inbox"], "keep": true }\n';
     settings(w, saved);
-    prepare(w).release();
+    expect(prepareChannelConfig(w.input()).ok).toBe(false);
     expect(readFileSync(w.approval(), 'utf8')).toBe(saved);
+    const rootClaude = join(w.root, '.claude');
+    mkdirSync(rootClaude, { recursive: true, mode: 0o755 });
+    const rootApproval = join(rootClaude, 'settings.local.json');
+    writeFileSync(rootApproval, saved);
+    const pub = publishChannelPair(planChannelPair({ ...w.input(), cwd: w.root }, false), () => {});
+    expect(pub.ok).toBe(true);
+    if (pub.ok) pub.lease.release();
+    expect(readFileSync(rootApproval, 'utf8')).toBe(saved);
   });
 
   for (const text of ['{', '[]', 'null', '{"enabledMcpjsonServers":true}', '{"enabledMcpjsonServers":[3]}',
@@ -809,17 +844,16 @@ describe('claim, config, create and spawn ordering', () => {
     expect(h.out.join('')).toContain('channel: off');
   });
 
-  test('failed spawn releases only its claim and preserves unrelated files/config', async () => {
+  test('failed spawn releases only its claim and preserves unrelated files', async () => {
     const w = world();
     mkdirSync(join(w.lobby, 'alpha'), { mode: 0o700 });
     const keep = join(w.lobby, 'alpha/keep.txt');
     writeFileSync(keep, 'keep');
-    writeFileSync(w.config(), '{"unrelated":true}');
     const h = host(w, () => false);
     const report = await executePlan(plan(w).filter((step) => step.do?.do === 'create' || step.do?.do === 'launch'), SESSION, h.fake);
     expect(report.dropped).toEqual(['alpha']);
     expect(readFileSync(keep, 'utf8')).toBe('keep');
-    expect(JSON.parse(readFileSync(w.config(), 'utf8')).unrelated).toBe(true);
+    expect(Object.keys(JSON.parse(readFileSync(w.config(), 'utf8')).mcpServers)).toEqual(['team-inbox']);
     expect(JSON.parse(readFileSync(w.approval(), 'utf8'))).toEqual({ enabledMcpjsonServers: ['team-inbox'] });
     expect(existsSync(join(w.lobby, 'alpha/.team-channel.lock'))).toBe(false);
   });

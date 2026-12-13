@@ -378,6 +378,7 @@ describe('the startup_reads a profile may name', () => {
       { path: '.claude/rules', directory: true, clis: ['claude-code', 'grok'] },
       { path: '.claude/skills', directory: true, clis: ['claude-code'] },
       { path: '.claude/settings.json', directory: false, clis: ['claude-code'] },
+      { path: '.mcp.json', directory: false, clis: ['claude-code'] },
       { path: 'AGENTS.md', directory: false, clis: ['codex', 'cursor', 'antigravity', 'grok', 'vibe'] },
       { path: '.agents/skills', directory: true, clis: ['codex', 'cursor', 'gemini'] },
       { path: '.codex/config.toml', directory: false, clis: ['codex'] },
