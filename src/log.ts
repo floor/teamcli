@@ -1,5 +1,5 @@
 import { hostedCommit } from './host/request-scope.ts';
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { mkdirSync, renameSync, unlinkSync } from './host/guarded-fs.ts';
 import { appendStateFile, stateFileStat } from './file-write.ts';
 import { dirname, join } from 'node:path';
@@ -41,7 +41,12 @@ export function logLine(dir: string, command: string, caller: string, what: stri
     const path = join(dir, LOG_FILE);
     if (!reported.has(path)) {
       reported.add(path);
-      process.stderr.write('team log: write refused; check the state folder and log file\n');
+      let links = '';
+      try {
+        const leaf = lstatSync(path);
+        if (leaf.isFile() && leaf.nlink > 1) links = ` (${leaf.nlink} hard links)`;
+      } catch { /* The path may be absent or have an unreadable parent. */ }
+      process.stderr.write(`team log: write refused: ${plainLine(path)}${links}; check the state folder and log file\n`);
     }
   }
 }
