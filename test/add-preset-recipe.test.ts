@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { envelopeApprovalOf } from '../src/approve/approval.ts';
 import { runAdd, type AddSources } from '../src/commands/add.ts';
 import { runPresetSwap } from '../src/swap/preset.ts';
-import { realSources as doctorDefaults } from '../src/commands/doctor.ts';
+import type { DoctorSources } from '../src/commands/doctor.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
@@ -178,18 +178,15 @@ function makeAddSources(home: string): AddSources {
       },
     },
     doctor: {
-      ...doctorDefaults,
       home,
+      now: () => NOW,
       herdrVersion: () => '0.5.0',
       sessionRunning: () => true,
-      agents: () => [],
-      which: () => '/usr/bin/fake',
+      agentList: () => [],
       version: () => '3.1.4',
-      cliVersion: () => '3.1.4',
-      readable: () => true,
-      exists: () => true,
-      inPath: () => true,
-    },
+      onPath: () => true,
+      loggedIn: () => true,
+    } satisfies DoctorSources,
   } as unknown as AddSources;
 }
 

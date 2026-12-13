@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runAdd, type AddSources } from '../src/commands/add.ts';
-import { realSources as doctorDefaults } from '../src/commands/doctor.ts';
+import type { DoctorSources } from '../src/commands/doctor.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { envelopeApprovalOf } from '../src/approve/approval.ts';
 import { storePath, writeApproval } from '../src/store/store.ts';
@@ -104,18 +104,15 @@ function fixtureWorld(seatsYaml: string) {
       },
     },
     doctor: {
-      ...doctorDefaults,
       home,
+      now: () => NOW,
       herdrVersion: () => '0.5.0',
       sessionRunning: () => true,
-      agents: () => [],
-      which: () => '/usr/bin/fake',
+      agentList: () => [],
       version: () => '2.1.322',
-      cliVersion: () => '2.1.322',
-      readable: () => true,
-      exists: () => true,
-      inPath: () => true,
-    },
+      onPath: () => true,
+      loggedIn: () => true,
+    } satisfies DoctorSources,
   } as unknown as AddSources;
 
   return { home, root, sources };
@@ -245,5 +242,53 @@ describe('team add --cli builds from profile default launch when no seat of that
     const code = await runAdd(['reviewer-unplaced', '--cli', 'claude-code', '--model', 'deepseek-flash', '--role', 'reviewer', '--dry-run'], io, sources);
     expect(code).toBe(1);
     expect(io.out + io.err).toContain('unplaced');
+  });
+});
+
+describe('explicit vendor constraints on --cli', () => {
+  test.each([
+    ['deepseek-flash', 'not-a-vendor', false],
+    ['deepseek-flash', 'anthropic', false],
+    ['claude-opus-5-5', 'not-a-vendor', false],
+    ['claude-opus-5-5', 'deepseek', false],
+    ['deepseek-flash', 'moonshot', false],
+    ['deepseek-flash', 'not-a-vendor', true],
+    ['deepseek-flash', 'anthropic', true],
+  ] as const)('refuses model %s with vendor %s (json=%s) without edits or launch preflight', async (model, vendor, json) => {
+    const { root, sources } = fixtureWorld(ORCHESTRATOR_ONLY_SEATS);
+    const file = join(root, '.agents', 'team.yaml');
+    const before = readFileSync(file, 'utf8');
+    let preflights = 0;
+    sources.doctor = {
+      ...sources.doctor,
+      loggedIn() { preflights++; return true; },
+    };
+    const io = testIo(root, { kind: 'owner' });
+    const code = await runAdd([
+      'review-seat', '--cli', 'claude-code', '--model', model, '--vendor', vendor,
+      '--role', 'reviewer', '--dry-run', ...(json ? ['--json'] : []),
+    ], io, sources);
+    expect(code).toBe(1);
+    if (json) expect(JSON.parse(io.out).error.message).toContain('--vendor');
+    else expect(io.err).toContain('--vendor');
+    expect(preflights).toBe(0);
+    expect(readFileSync(file, 'utf8')).toBe(before);
+  });
+
+  test.each([
+    ['claude-opus-5-5', 'anthropic', 'Claude Opus 5.5'],
+    ['deepseek-flash', 'deepseek', 'DeepSeek Flash 4.0'],
+    ['deepseek-flash', 'DEEPSEEK', 'DeepSeek Flash 4.0'],
+  ])('accepts model %s with compatible vendor %s', async (model, vendor, display) => {
+    const { root, sources } = fixtureWorld(ORCHESTRATOR_ONLY_SEATS);
+    const io = testIo(root, { kind: 'owner' });
+    const code = await runAdd([
+      'review-seat', '--cli', 'claude-code', '--model', model, '--vendor', vendor,
+      '--role', 'reviewer', '--dry-run',
+    ], io, sources);
+    expect(code, io.out + io.err).toBe(0);
+    expect(io.out).toContain(display);
+    if (vendor === 'anthropic') expect(io.out).not.toContain('ANTHROPIC_AUTH_TOKEN=');
+    else expect(io.out).toContain('deepseek-api-key');
   });
 });

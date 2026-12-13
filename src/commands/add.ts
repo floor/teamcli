@@ -2533,11 +2533,18 @@ function cliAddedSeat(
   const rawModel = values.model!.trim();
   const profile = profileFor(cli);
   if (profile === null) return { id: 'add.cli', error: `no CLI profile named ${JSON.stringify(cli)}` };
-  const resolved = resolveModelOverride(profile, rawModel, undefined, values.vendor);
+  const requestedVendor = values.vendor?.trim().toLowerCase();
+  const resolved = resolveModelOverride(profile, rawModel, undefined, requestedVendor);
   if (resolved === null) {
-    return { id: 'add.model', error: `${plainLine(name)}: unknown model ${JSON.stringify(rawModel)} for ${plainLine(cli)}` };
+    const constraint = requestedVendor === undefined ? '' : ` with --vendor ${JSON.stringify(requestedVendor)}`;
+    return { id: 'add.model', error: `${plainLine(name)}: unknown model ${JSON.stringify(rawModel)} for ${plainLine(cli)}${constraint}` };
   }
   const vendor = vendorForProfileModel(cli, resolved.model, resolved.vendor, profile.vendors);
+  // Resolution is pure. Honor an explicit constraint before constructing provider env or
+  // credential words, including when the resolver did not recognize the selector.
+  if (requestedVendor !== undefined && requestedVendor !== vendor.toLowerCase()) {
+    return { id: 'add.vendor', error: `${plainLine(name)}: --vendor ${JSON.stringify(requestedVendor)} does not match model ${JSON.stringify(rawModel)} (vendor ${JSON.stringify(vendor)})` };
+  }
   const vendorBlock = profile.vendors.find((entry) => entry.name === vendor) ?? null;
   const vendorModel = vendorBlock?.models.find((entry) => entry.id === resolved.id);
   const display = vendorModel?.display ?? `${resolved.model} ${resolved.version}`;
