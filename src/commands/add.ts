@@ -213,6 +213,50 @@ export const realSources: AddSources = {
   launch: realLaunch,
 };
 
+/**
+ * Refuses reserved leadership/non-worker `--role` values on `team add`. A valid TeamCLI team has
+ * exactly one lead seat (`leads: true` / `coordinator:`, created by `team init`), so adding a
+ * second orchestrator/coordinator/lead seat is intentionally refused; the refusal names the
+ * team's existing lead seat and the supported `team swap` path to re-staff it.
+ */
+function reservedAddRoleRefusal(
+  rawRole: string,
+  cwd: string,
+  home: string,
+): { message: string; repair: string | null } | null {
+  const normalized = rawRole.trim().toLowerCase();
+  if (normalized === 'orchestrator' || normalized === 'coordinator' || normalized === 'lead') {
+    const existing = (() => {
+      try {
+        const loaded = readTeamConfig(cwd, { home, checkOnly: true });
+        if (loaded.ok && loaded.team.orchestrator !== '') {
+          return { lead: loaded.team.orchestrator, project: loaded.team.project };
+        }
+      } catch {
+        // Fall through to generic guidance when cwd has no readable team config.
+      }
+      return null;
+    })();
+    if (existing !== null) {
+      return {
+        message: `invalid --role ${JSON.stringify(rawRole)}: team "${existing.project}" already has lead seat "${existing.lead}" (a team has one lead); re-staff it with \`team swap ${existing.lead} <preset>\` (or \`team swap ${existing.lead}@${existing.project} <preset> --machine <machine>\` remotely)`,
+        repair: `team swap ${existing.lead} <preset>`,
+      };
+    }
+    return {
+      message: `invalid --role ${JSON.stringify(rawRole)}: a team has one lead (created by \`team init\`); re-staff the existing lead seat with \`team swap <lead> <preset>\``,
+      repair: 'team swap <lead> <preset>',
+    };
+  }
+  if (normalized === 'operator' || normalized === 'owner' || normalized === 'human') {
+    return {
+      message: `invalid --role ${JSON.stringify(rawRole)}: lead staffing cannot add an operator, owner, or human role`,
+      repair: null,
+    };
+  }
+  return null;
+}
+
 export const USAGE = `Usage: team add <name> [--like <seat>] [--model <model>] [--effort <effort>] [--dry-run] [--session <name>] [--file <path>] [--json]
        team add --temporary --like <seat> --until <result:path|merged:branch> [--worktree <task>] [--model <model>] [--effort <effort>] [--dry-run] [--session <name>] [--file <path>] [--json]
        team add <name> [--like <seat>] --client <grant-file> --key <client-key> --team <team> [--dry-run] [--json]
@@ -431,9 +475,12 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     refuse(io, json, 'add', { id: 'add.invocation', message: '--model, --version, --vendor and --effort apply to --preset, not --recipe', repair: null });
     return 2;
   }
-  if (args.values.role !== undefined && ['orchestrator', 'coordinator', 'operator', 'owner', 'lead', 'human'].includes(args.values.role.trim().toLowerCase())) {
-    refuse(io, json, 'add', { id: 'add.invocation', message: `invalid --role ${JSON.stringify(args.values.role)}: lead staffing cannot add an orchestrator, operator, or human role`, repair: null });
-    return 2;
+  if (args.values.role !== undefined) {
+    const roleRefusal = reservedAddRoleRefusal(args.values.role, io.cwd, sources.home ?? homedir());
+    if (roleRefusal !== null) {
+      refuse(io, json, 'add', { id: 'add.invocation', message: roleRefusal.message, repair: roleRefusal.repair });
+      return 2;
+    }
   }
   if (args.values.access !== undefined && args.values.access !== 'read' && args.values.access !== 'write') {
     refuse(io, json, 'add', { id: 'add.invocation', message: `--access must be "read" or "write", not ${JSON.stringify(args.values.access)}`, repair: null });
