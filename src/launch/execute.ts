@@ -1,7 +1,7 @@
 import { namedLaunchDialog, signInStop } from './named-dialog.ts';
 import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
-import { basename, dirname, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { existsSync, lstatSync, readlinkSync, realpathSync, symlinkSync } from 'node:fs';
 import { isLite } from '../lite.ts';
 import { mintSeatToken, readSeatToken, seatTokenPath, talkySeatAddress } from '../send/talky-carrier.ts';
@@ -1913,7 +1913,7 @@ export async function executePlan(
           }
         }
         if (op.seat && op.channel !== undefined) {
-          try { channelApprovalCommand(launches.get(op.seat)!.command, op.channel.root, session, op.seat).check(); }
+          try { channelApprovalCommand(launches.get(op.seat)!.command, op.channel.root, session, op.seat, join(op.cwd, '.mcp.json')).check(); }
           catch (error) {
             const prepared = preparedChannels.get(op.seat);
             if (prepared?.ok) prepared.lease.release();
@@ -2304,7 +2304,7 @@ export async function executePlan(
         let approval: ReturnType<typeof channelApprovalCommand> | undefined;
         if (channel !== undefined && op.channel !== undefined) {
           try {
-            approval = channelApprovalCommand(command, op.channel.root, session, op.seat);
+            approval = channelApprovalCommand(command, op.channel.root, session, op.seat, op.cwd === undefined ? undefined : join(op.cwd, '.mcp.json'));
             command = approval.command;
           } catch (error) {
             leftOut(op.seat, `its channel could not be prepared: ${error instanceof Error ? error.message : String(error)}; nothing was launched`);
@@ -3861,7 +3861,7 @@ export async function executePlan(
             leftOut(op.seat, `its channel could not be prepared: ${prepared.reason}; left running, nothing typed`);
             break;
           }
-          try { channelApprovalCommand(launchAfter.command, launchAfter.channel.root, session, op.seat).check(); }
+          try { channelApprovalCommand(launchAfter.command, launchAfter.channel.root, session, op.seat, launchAfter.cwd === undefined ? undefined : join(launchAfter.cwd, '.mcp.json')).check(); }
           catch (error) {
             prepared.lease.release();
             leftOut(op.seat, `its channel could not be prepared: ${error instanceof Error ? error.message : String(error)}; left running, nothing typed`);

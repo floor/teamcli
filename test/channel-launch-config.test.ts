@@ -1012,3 +1012,14 @@ test.each(['vendor-wrapper', 'vendor-wrapper claude'])(
   'a wrapper without generated launch settings refuses instead of replacing its unseen settings: %s', (command) => {
     expect(() => channelApprovalCommand(command, '/synthetic', SESSION, 'alpha')).toThrow();
   });
+
+
+test('execute passes only the leased MCP path to the channel launch', async () => {
+  const w = world(); const h = host(w);
+  const steps = plan(w).filter((step) => step.do?.do === 'create' || step.do?.do === 'launch');
+  for (const step of steps) if (step.do?.do === 'launch') step.do.command += ` --mcp-config ${w.config()}`;
+  const report = await executePlan(steps, SESSION, h.fake);
+  expect(report.dropped).toEqual([]);
+  expect(h.calls).toContain('spawn');
+  expect(cliWordList('claude-code', h.command())).toContain(w.config());
+});

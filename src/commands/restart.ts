@@ -1678,8 +1678,8 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     try {
       // A caller-supplied settings source is checked without reading arbitrary files. Generated
       // hook settings are installed later; only a line already setting its own source enters here.
-      const customMcp = cliWordList('claude-code', planSeat.launch)?.some((word) => word === '--mcp-config' || word.startsWith('--mcp-config=')) === true;
-      if (setsSettings('claude-code', planSeat.launch) || customMcp) channelApprovalCommand(channelLaunch.command, root, session, name).check();
+      const customMcp = cliWordList('claude-code', planSeat.launch)?.some((word) => word === '--mcp-config' || word.startsWith('--mcp-config=') || word === '--strict-mcp-config') === true;
+      if (setsSettings('claude-code', planSeat.launch) || customMcp) channelApprovalCommand(channelLaunch.command, root, session, name, join(channelLaunch.cwd, '.mcp.json')).check();
       let present = true;
       try { lstatSync(channelLaunch.cwd); }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') present = false; else throw error; }

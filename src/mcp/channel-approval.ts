@@ -5,26 +5,40 @@
 import { dirname, join, resolve } from 'node:path';
 import { realpathSync } from 'node:fs';
 import { cliWordList, shellQuote } from '../profiles/profile.ts';
-import { placedOnLaunchLine } from '../launch/cli-scope.ts';
+import { cliArgumentBodyOf, placedOnLaunchLine } from '../launch/cli-scope.ts';
 import { cliHookLegacySettingsPath, cliHookSettingsPath } from '../launch/cli-hook.ts';
 import { channelDocument, ConfigRefusal } from './launch-config.ts';
 import { assertNoDuplicateJsonKeys } from './json-text.ts';
 
 const APPROVAL = JSON.stringify({ enabledMcpjsonServers: ['team-inbox'] });
 
-export function channelApprovalCommand(command: string, root: string, session: string, seat: string): { command: string; check(): void } {
+export function channelApprovalCommand(command: string, root: string, session: string, seat: string, expectedConfigPath?: string): { command: string; check(): void } {
   const words = cliWordList('claude-code', command);
   if (words === null) throw new ConfigRefusal('the channel launch arguments cannot be verified');
   const settings: string[] = [];
+  const configs: string[] = [];
+  let configFlags = 0;
+  let strict = false;
   for (let at = 0; at < words.length && words[at] !== '--'; at++) {
     const word = words[at]!;
     if (word === '--mcp-config' || word.startsWith('--mcp-config=')) {
-      throw new ConfigRefusal('a channel launch cannot also supply a separate --mcp-config');
+      configFlags++;
+      if (word.startsWith('--mcp-config=')) configs.push(word.slice('--mcp-config='.length));
+      // Claude accepts multiple sources after this flag, including after an attached value.
+      while (at + 1 < words.length && !words[at + 1]!.startsWith('-')) configs.push(words[++at]!);
+      continue;
     }
+    if (word === '--strict-mcp-config') strict = true;
     if (word === '--settings') settings.push(words[++at] ?? '');
     else if (word.startsWith('--settings=')) settings.push(word.slice('--settings='.length));
   }
+  if ((configFlags > 0 || strict) && (configFlags !== 1 || configs.length !== 1 || expectedConfigPath === undefined || configs[0] !== expectedConfigPath)) {
+    throw new ConfigRefusal('a channel launch may name only its leased --mcp-config source');
+  }
   if (settings.length === 0) {
+    if (cliArgumentBodyOf('claude', command, () => -1)?.direct !== true) {
+      throw new ConfigRefusal('a channel wrapper requires generated launch settings; its unseen settings cannot be replaced');
+    }
     const next = placedOnLaunchLine(command, `--settings ${shellQuote(APPROVAL)}`, 'claude');
     if (next === null || !cliWordList('claude-code', next)?.includes(APPROVAL)) {
       throw new ConfigRefusal('the named channel approval cannot be placed on the launch line');
