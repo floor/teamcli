@@ -92,7 +92,7 @@ import { parseSpec } from '../send/resolve.ts';
 import { gateVerdict } from '../permissions/who.ts';
 import { effortRank } from '../profiles/efforts.ts';
 import { profileFor, shippedStartupReads } from '../profiles/index.ts';
-import { cliWordList, explicitSeatModel, namedResumeTarget, resolveEffortOverride, resolveModelOverride, seatEffortLine, shellQuote, supportsEffortLaunch, withLaunchOverrides, type Profile } from '../profiles/profile.ts';
+import { assignmentWordName, cliWordList, explicitSeatModel, launchWithVendorWords, namedResumeTarget, resolveEffortOverride, resolveModelOverride, seatEffortLine, shellQuote, supportsEffortLaunch, withLaunchOverrides, type Profile, type VendorBlock } from '../profiles/profile.ts';
 import { presetRecipe, shippedRecipe, type ShippedChoice } from '../swap/preset.ts';
 import { presetFolder } from '../swap/folder.ts';
 import { findRecipe, listModelRuleBreaches } from '../swap/rule.ts';
@@ -321,7 +321,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   // reachable for the progress writer alone, which draws its own `\r\x1b[K` on a TTY.
   const out = cleanedIo(wantsJson ? { ...io, stdout: collectInto(finalRecords), stderr: collectInto(jsonNotes) } : io);
   if (argv.includes('--machine') || argv.some((arg) => arg.startsWith('--machine='))) {
-    const rargs = readArgs(argv, ['machine', 'team', 'like', 'preset', 'recipe', 'vendor', 'version', 'role', 'access', 'until', 'worktree', 'model', 'effort'], ['temporary', 'dry-run', 'json']);
+    const rargs = readArgs(argv, ['machine', 'team', 'like', 'preset', 'recipe', 'cli', 'vendor', 'version', 'role', 'access', 'until', 'worktree', 'model', 'effort'], ['temporary', 'dry-run', 'json']);
     if (rargs.error || rargs.rest.length !== 1) {
       refuse(out, wantsJson, 'add', { id: 'add.invocation', message: rargs.error ?? 'remote add needs <seat>@<team> --machine <node>', repair: null, usage: USAGE });
       return 2;
@@ -365,6 +365,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       '--seat', seatName,
       ...(rargs.values.preset === undefined ? [] : ['--preset', rargs.values.preset]),
       ...(rargs.values.recipe === undefined ? [] : ['--recipe', rargs.values.recipe]),
+      ...(rargs.values.cli === undefined ? [] : ['--cli', rargs.values.cli]),
       ...(rargs.values.vendor === undefined ? [] : ['--vendor', rargs.values.vendor]),
       ...(rargs.values.model === undefined ? [] : ['--model', rargs.values.model]),
       ...(rargs.values.version === undefined ? [] : ['--version', rargs.values.version]),
@@ -381,7 +382,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgs, '');
     return reportRemote(out, 'add', found.node, ran);
   }
-  const args = readArgs(argv, ['like', 'preset', 'recipe', 'vendor', 'version', 'role', 'access', 'until', 'worktree', 'model', 'effort', 'session', 'file', 'client', 'key', 'team', 'approval', 'reason'], ['temporary', 'dry-run', 'json', 'request']);
+  const args = readArgs(argv, ['like', 'preset', 'recipe', 'cli', 'vendor', 'version', 'role', 'access', 'until', 'worktree', 'model', 'effort', 'session', 'file', 'client', 'key', 'team', 'approval', 'reason'], ['temporary', 'dry-run', 'json', 'request']);
   const json = wantsJson;
   // The one refusal of the client form, at every site.
   const clientRefused = (message: string): number => {
@@ -393,8 +394,8 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     ? clientFormProblem(args.values, 'team add <name> --client <grant-file> --key <client-key-file>')
       ?? (args.values.client !== undefined && args.values.team === undefined
         ? '--client needs --team <team>: a roster change names the one team it is for'
-        : args.values.client !== undefined && ['file', 'session', 'model', 'effort', 'preset', 'recipe', 'vendor', 'version', 'role', 'access'].some((flag) => args.values[flag] !== undefined)
-          ? "--client adds a seat to the one team its grant names: --file, --session, --model, --effort, --preset and --recipe are not for --client"
+        : args.values.client !== undefined && ['file', 'session', 'model', 'effort', 'preset', 'recipe', 'cli', 'vendor', 'version', 'role', 'access'].some((flag) => args.values[flag] !== undefined)
+          ? "--client adds a seat to the one team its grant names: --file, --session, --model, --effort, --preset, --recipe and --cli are not for --client"
           : null)
     : null;
   if (args.error || clientProblem !== null) {
@@ -402,9 +403,13 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     // exit: add.invocation
     return 2;
   }
-  const sourceModes = Number(args.values.like !== undefined) + Number(args.values.preset !== undefined) + Number(args.values.recipe !== undefined);
+  const sourceModes = Number(args.values.like !== undefined) + Number(args.values.preset !== undefined) + Number(args.values.recipe !== undefined) + Number(args.values.cli !== undefined);
   if (sourceModes > 1) {
-    refuse(io, json, 'add', { id: 'add.invocation', message: 'choose at most one of --like, --preset, or --recipe', repair: null });
+    refuse(io, json, 'add', { id: 'add.invocation', message: 'choose at most one of --like, --preset, --recipe, or --cli', repair: null });
+    return 2;
+  }
+  if (args.values.cli !== undefined && (args.values.model === undefined || args.values.model.trim() === '')) {
+    refuse(io, json, 'add', { id: 'add.invocation', message: '--cli requires --model <model>', repair: null });
     return 2;
   }
   if (args.values.recipe !== undefined && ['model', 'version', 'vendor', 'effort'].some((flag) => args.values[flag] !== undefined)) {
@@ -440,7 +445,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const clientText = clientRun === null ? null : `client:${clientRun.grant.clientId}`;
   const temporary = args.flags.has('temporary');
   const declaredCopy = !temporary && args.values.like !== undefined;
-  const presetOrRecipeAdd = !temporary && (args.values.preset !== undefined || args.values.recipe !== undefined);
+  const presetOrRecipeAdd = !temporary && (args.values.preset !== undefined || args.values.recipe !== undefined || args.values.cli !== undefined);
   const dry = args.flags.has('dry-run');
   if (temporary ? args.rest.length > 0 : args.rest.length !== 1) {
     refuse(io, json, 'add', {
@@ -924,9 +929,11 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       ? presetAddedSeat(asked, args.values, original, team, sources.home, sources.fs, place, root)
       : args.values.recipe !== undefined
         ? recipeAddedSeat(asked, args.values, original, team, sources.home, sources.fs, place, root)
-        : args.values.like !== undefined
-          ? copiedSeat(asked, args.values.like, original, team, sources.home, sources.fs, place, root, args.values.role)
-          : declaredSeat(asked, original, team, sources.home, sources.fs, place, root);
+        : args.values.cli !== undefined
+          ? cliAddedSeat(asked, args.values, original, team, sources.home, sources.fs, place, root)
+          : args.values.like !== undefined
+            ? copiedSeat(asked, args.values.like, original, team, sources.home, sources.fs, place, root, args.values.role)
+            : declaredSeat(asked, original, team, sources.home, sources.fs, place, root);
   if ('error' in built) {
     // The builder names the row its refusal is (`add.no-seat`, `add.until`, `add.branch-missing`,
     // …); the plain line is the sentence it always printed, and the repair, when the builder has
@@ -1101,21 +1108,39 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     const nextModel = resolvedModel?.model ?? built.seat.model;
     const nextVersion = resolvedModel?.version ?? built.seat.version;
     const nextEffort = resolvedEffort && !('error' in resolvedEffort) ? resolvedEffort.effort : built.seat.effort;
-    const sameModel = resolvedModel && !modelDiffers(resolvedModel, built.seat);
-    const nextDisplay = resolvedModel && !sameModel ? defaultLabel(nextModel, nextVersion) : built.seat.display;
-    const shipped = declaredCopy && isShippedLauncher(built.seat.launcher);
-    let nextLaunch = withLaunchOverrides(profile, built.seat.launch, {
-      ...(resolvedModel && (!declaredCopy || (!shipped && !sameModel)) ? { modelId: resolvedModel.id } : {}),
-      ...(!declaredCopy && nextEffort && supportsEffortLaunch(built.seat.cli) ? { effort: nextEffort } : {}),
-    });
-    if (declaredCopy && !shipped && resolvedModel && !sameModel && explicitSeatModel(built.seat.cli, nextLaunch)?.id !== resolvedModel.id) {
+    const nextVendor = resolvedModel == null
+      ? built.seat.vendor
+      : resolvedModel.vendor !== undefined
+        ? resolvedModel.vendor
+        : profile.vendors.some((v) => v.name === built.seat.vendor)
+          ? vendorForProfileModel(built.seat.cli, resolvedModel.model, undefined, profile.vendors)
+          : built.seat.vendor;
+    const vendorChanged = nextVendor !== built.seat.vendor;
+    const vendorBlock = resolvedModel == null ? null : (profile.vendors.find((v) => v.name === nextVendor) ?? null);
+    const vendorModel = vendorBlock?.models.find((m) => m.id === resolvedModel?.id);
+    const sameModel = resolvedModel && !vendorChanged && !modelDiffers(resolvedModel, built.seat);
+    const nextDisplay = resolvedModel && !sameModel
+      ? (vendorModel !== undefined ? vendorModel.display : defaultLabel(nextModel, nextVersion))
+      : built.seat.display;
+    const useVendorEnv = resolvedModel != null && !sameModel && (vendorBlock !== null || vendorChanged);
+    const shipped = declaredCopy && !useVendorEnv && isShippedLauncher(built.seat.launcher);
+    let nextLaunch = useVendorEnv
+      ? vendorEnvLaunch(profile, built.seat.launch, vendorBlock, resolvedModel.id)
+      : withLaunchOverrides(profile, built.seat.launch, {
+        ...(resolvedModel && (!declaredCopy || (!shipped && !sameModel)) ? { modelId: resolvedModel.id } : {}),
+        ...(!declaredCopy && nextEffort && supportsEffortLaunch(built.seat.cli) ? { effort: nextEffort } : {}),
+      });
+    if (useVendorEnv && !declaredCopy && nextEffort && supportsEffortLaunch(built.seat.cli)) {
+      nextLaunch = withLaunchOverrides(profile, nextLaunch, { effort: nextEffort });
+    }
+    if (declaredCopy && !shipped && !useVendorEnv && resolvedModel && !sameModel && explicitSeatModel(built.seat.cli, nextLaunch)?.id !== resolvedModel.id) {
       refuse(io, json, 'add', { id: 'add.model', message: `${built.name}: its launcher does not prove that the selected model will run`, repair: null });
       return 2; // exit: add.model
     }
     if (declaredCopy && !shipped && nextEffort !== undefined) {
-      const read = seatEffortLine(built.seat.cli, nextLaunch, nextEffort, nextModel, nextVersion, built.seat.vendor);
+      const read = seatEffortLine(built.seat.cli, nextLaunch, nextEffort, nextModel, nextVersion, nextVendor);
       if (read !== null) nextLaunch = read.line;
-      else if (built.seat.cli === 'claude-code' && profile.vendors.some((vendor) => vendor.name === built.seat.vendor)
+      else if (built.seat.cli === 'claude-code' && profile.vendors.some((vendor) => vendor.name === nextVendor)
         && cliWordList(built.seat.cli, nextLaunch) !== null) {
         nextLaunch = withLaunchOverrides(profile, nextLaunch, { effort: nextEffort });
       } else {
@@ -1125,10 +1150,12 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     }
     built.seat = {
       ...built.seat,
+      vendor: nextVendor,
       model: nextModel,
       version: nextVersion,
       display: nextDisplay,
       ...(nextEffort ? { effort: nextEffort } : {}),
+      ...(useVendorEnv ? { account: undefined, modelFrom: undefined, launcher: undefined } : {}),
       launch: nextLaunch,
     };
     if (declaredCopy) {
@@ -2054,12 +2081,42 @@ function resolveCopyModel(raw: string, seat: Seat, profile: Profile, team: TeamF
   // Provider display names can put the version before the variant. A match for the template's
   // current model keeps its provider and its existing alias.
   if (modelId !== undefined && (raw === modelId || !modelDiffers({ model: raw, version: seat.version }, seat))) {
-    return { id: modelId, model: seat.model, version: seat.version };
+    const vendor = profile.vendors.some((entry) => entry.name === seat.vendor) ? seat.vendor : undefined;
+    return { id: modelId, model: seat.model, version: seat.version, ...(vendor === undefined ? {} : { vendor }) };
   }
   if (profile.vendors.some((vendor) => vendor.name === seat.vendor)) {
-    return resolveModelOverride(profile, raw, seat.version, seat.vendor);
+    const sameVendor = resolveModelOverride(profile, raw, seat.version, seat.vendor);
+    if (sameVendor !== null) return sameVendor;
   }
   return resolveModelOverride(profile, raw, seat.version);
+}
+
+function defaultProfileLaunch(profile: Profile): string {
+  const quoteArg = (arg: string) => (/^[A-Za-z0-9._/@:+=-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`);
+  return [profile.binary, ...profile.unattended].map(quoteArg).join(' ');
+}
+
+function vendorEnvLaunch(profile: Profile, baseLaunch: string, vendorBlock: VendorBlock | null, modelId: string): string {
+  const words = vendorBlock === null
+    ? []
+    : vendorBlock.env.map((word) => word.replaceAll('{credential}', vendorBlock.credential).replaceAll('{model}', modelId));
+  const replaced = new Set<string>();
+  for (const other of profile.vendors) {
+    for (const word of other.env) {
+      const name = assignmentWordName(word.replaceAll('{credential}', other.credential).replaceAll('{model}', modelId));
+      if (name !== null) replaced.add(name);
+    }
+  }
+  const move = {
+    words,
+    replaced: [...replaced],
+    option: profile.modelFlag('', '').option,
+    modelId,
+  };
+  const direct = launchWithVendorWords(profile, baseLaunch, move);
+  if (direct.ok) return direct.launch;
+  const fallback = launchWithVendorWords(profile, defaultProfileLaunch(profile), move);
+  return fallback.ok ? fallback.launch : defaultProfileLaunch(profile);
 }
 
 function copyTemplate(team: TeamFile, source: Seat): Seat | BuildRefusal {
@@ -2449,6 +2506,76 @@ function presetAddedSeat(
   const again = validateTeamFile(edited, { home, fs, root });
   if (!again.ok) {
     return { id: 'add.preset', error: again.errors.map((e) => e.message).join('; ') };
+  }
+  const added = again.team.seats.find((item) => item.name === name);
+  if (!added) return { id: 'add.not-restored', error: `couldn't add ${name} into ${place}` };
+  return { name, seat: { ...added, stopped: false }, edited, temporary: undefined, ...(folder.worktree ? { presetWorktree: folder.worktree } : {}) };
+}
+
+function cliAddedSeat(
+  name: string,
+  values: Record<string, string>,
+  current: string,
+  team: TeamFile,
+  home: string,
+  fs: FsReader | undefined,
+  place: string,
+  root: string,
+): Built | BuildRefusal {
+  if (team.seats.some((item) => item.name === name)) {
+    return { id: 'add.like-exists', error: `${place} already declares ${JSON.stringify(name)}; --cli adds a seat under a new name` };
+  }
+  const cli = values.cli!.trim();
+  const rawModel = values.model!.trim();
+  const profile = profileFor(cli);
+  if (profile === null) return { id: 'add.cli', error: `no CLI profile named ${JSON.stringify(cli)}` };
+  const resolved = resolveModelOverride(profile, rawModel, undefined, values.vendor);
+  if (resolved === null) {
+    return { id: 'add.model', error: `${plainLine(name)}: unknown model ${JSON.stringify(rawModel)} for ${plainLine(cli)}` };
+  }
+  const vendor = vendorForProfileModel(cli, resolved.model, resolved.vendor, profile.vendors);
+  const vendorBlock = profile.vendors.find((entry) => entry.name === vendor) ?? null;
+  const vendorModel = vendorBlock?.models.find((entry) => entry.id === resolved.id);
+  const display = vendorModel?.display ?? `${resolved.model} ${resolved.version}`;
+  const baseLaunch = defaultProfileLaunch(profile);
+  let launch = vendorBlock !== null
+    ? vendorEnvLaunch(profile, baseLaunch, vendorBlock, resolved.id)
+    : (() => {
+      const flagged = profile.modelFlag(resolved.model, resolved.version);
+      const modelId = flagged.id || resolved.id;
+      const quoteArg = (arg: string) => (/^[A-Za-z0-9._/@:+=-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`);
+      const argv = [profile.binary, ...profile.unattended, ...(flagged.option && modelId ? [flagged.option, modelId] : [])];
+      return argv.map(quoteArg).join(' ');
+    })();
+  let effort: string | undefined;
+  if (values.effort !== undefined) {
+    const resolvedEffort = resolveEffortOverride(cli, vendor, values.effort);
+    if ('error' in resolvedEffort) return { id: 'add.effort', error: `${plainLine(name)}: ${resolvedEffort.error}` };
+    if (effortRank(resolvedEffort.effort) < 0) return { id: 'add.effort', error: `${plainLine(name)}: unknown effort ${JSON.stringify(resolvedEffort.effort)}` };
+    effort = resolvedEffort.effort;
+    if (supportsEffortLaunch(cli)) launch = withLaunchOverrides(profile, launch, { effort });
+  }
+  const role = defaultRoleForName(name, values.role);
+  const access = values.access as 'read' | 'write' | undefined;
+  const dummySeat = { name, role, cli, vendor, model: resolved.model, version: resolved.version, display, cwd: '.', launch } as Seat;
+  const folder = planPresetSeatFolder(team, name, role, cli, root, home, dummySeat);
+  if ('why' in folder) return { id: 'add.cli', error: folder.why };
+  const edited = appendSeatStanza(current, {
+    name,
+    role,
+    cli,
+    vendor,
+    model: resolved.model,
+    version: resolved.version,
+    display,
+    launch,
+    cwd: folder.cwd,
+    ...(effort ? { effort } : {}),
+    ...(access ? { access } : {}),
+  });
+  const again = validateTeamFile(edited, { home, fs, root });
+  if (!again.ok) {
+    return { id: 'add.cli', error: again.errors.map((e) => e.message).join('; ') };
   }
   const added = again.team.seats.find((item) => item.name === name);
   if (!added) return { id: 'add.not-restored', error: `couldn't add ${name} into ${place}` };
