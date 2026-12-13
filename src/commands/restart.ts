@@ -10,7 +10,7 @@ import { entityLifecyclePolicyOf } from '../policy/lifecycle.ts';
 import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
 import { evictHerdrAgentList, evictHerdrPaneProcessInfo, type PaneProcesses } from '../herdr.ts';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { chmodSync, mkdirSync, unlinkSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -46,8 +46,9 @@ import { forgetLaunchedPane, launchedTeamFile, noteLaunchedPane } from '../file/
 import { launchTeamFile, placedProblems } from '../file/load.ts';
 import { teamTextTarget } from '../file/team-text.ts';
 import { readTeamConfig, type ReadTeamConfigOptions } from '../file/team-config.ts';
+import { channelApprovalCommand } from '../mcp/channel-approval.ts';
 import { channelLaunchEnabled } from '../mcp/channel.ts';
-import { channelLaunchFallback, channelLobbyFolder, claudeChannelSeat } from '../mcp/launch-config.ts';
+import { channelLaunchFallback, channelLobbyFolder, claudeChannelSeat, planChannelPair } from '../mcp/launch-config.ts';
 import { derivedTrust } from '../file/migrate.ts';
 import { insideTrust, isMigratedTrust } from '../file/paths.ts';
 import type { LobbyRefusal, LobbySeen } from '../lobby/gate.ts';
@@ -102,7 +103,7 @@ import { readLoadedCodexThreads, type CodexLoadedThreadsRead } from '../daemon/p
 import { inspectRecordedCodexEndpoint } from '../daemon/presence/endpoint-record.ts';
 import { GENERAL_BRIEF_SHA256, currentBriefEpochs, deliverBriefForAttribution, walkBriefDeliveries } from '../launch/general-brief.ts';
 import { leadBriefsDirForLaunch } from '../file/briefs.ts';
-import { installCliHooks, plannedCliHooks, resetCliHookState } from '../launch/cli-hook.ts';
+import { installCliHooks, plannedCliHooks, resetCliHookState, setsSettings } from '../launch/cli-hook.ts';
 import { bindPane, boxHoldsOwnExit, closeProblem, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
 import { cliExitedInRecordedShell, launchedIdentity, paneHoldsOnlyShell, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
 import { bareShellEmptyPrompt, screenShowsAgentMarker } from '../launch/bare-shell.ts';
@@ -579,13 +580,15 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   // `up` launched from. A `--file` names its file, and is read as that file. A pane that
   // records this caller, or a cwd inside a registered root, does not consult the pointer:
   // the seat is read only in that team.
-  const namedFile = args.values.file !== undefined
-    ? readTeamConfig(io.cwd, { ...readOptions, file: args.values.file })
-    : placed !== undefined
-      ? readTeamConfig(placed.team.root, readOptions)
-      : launched !== undefined
-        ? readLaunchedTeam(launched, readOptions)
-        : readTeamConfig(io.cwd, readOptions);
+  const namedFile = sources.boundConfig !== undefined
+    ? sources.boundConfig
+    : args.values.file !== undefined
+      ? readTeamConfig(io.cwd, { ...readOptions, file: args.values.file })
+      : placed !== undefined
+        ? readTeamConfig(placed.team.root, readOptions)
+        : launched !== undefined
+          ? readLaunchedTeam(launched, readOptions)
+          : readTeamConfig(io.cwd, readOptions);
   // The pointer names a place, not a frozen definition: a file retired when the team moved on
   // (or an older copy left behind) must not undeclare a seat the team's current record holds. A
   // declaration is proven by any of three authorities, in order — the team this run named, the
@@ -1673,6 +1676,24 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       ? { kind: 'continuity', message: `${name}: ${held.do.why}; its self-restart does not run, nothing was stopped` }
       : { kind: 'not-ready', message: `${name}: ${held.do.why}; left as it is` };
   }
+  // Check existing channel files while the old CLI still runs. This is read-only: the
+  // actual pair publication binds the new claim later and checks again immediately at spawn.
+  const channelLaunch = preview.find((step) => step.do?.do === 'launch' && step.do.seat === name)?.do;
+  if (!dry && channelLaunch?.do === 'launch' && channelLaunch.channel !== undefined && channelLaunch.cwd !== undefined) {
+    try {
+      // A caller-supplied settings source is checked without reading arbitrary files. Generated
+      // hook settings are installed later; only a line already setting its own source enters here.
+      const customMcp = cliWordList('claude-code', planSeat.launch)?.some((word) => word === '--mcp-config' || word.startsWith('--mcp-config=') || word === '--strict-mcp-config') === true;
+      if (setsSettings('claude-code', planSeat.launch) || customMcp) channelApprovalCommand(channelLaunch.command, root, session, name, join(channelLaunch.cwd, '.mcp.json')).check();
+      let present = true;
+      try { lstatSync(channelLaunch.cwd); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') present = false; else throw error; }
+      if (present) planChannelPair({ ...channelLaunch.channel, seat: name, session, cwd: channelLaunch.cwd,
+        ...(recordedSession.renamed_from === undefined ? {} : { previousSession: recordedSession.renamed_from }) }, planSeat.lobby === true);
+    } catch (error) {
+      return { kind: 'not-ready', message: `${name}: its channel could not be prepared: ${error instanceof Error ? error.message : String(error)}; nothing was stopped or launched` };
+    }
+  }
   // The final line, launcher resolution included, must target the requested conversation.
   if (!dry && input.selfRequest !== undefined) {
     const problem = selfResumeProblem(name, next.cli, preview, input.selfRequest.conversation);
@@ -2386,7 +2407,8 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     // registry's record: the inbox registration and the server it starts resolve the seat by it,
     // before the run's own registerLaunch writes one. A launch that names a team file reads the
     // seat from that file, and the completed launch's own record writes the line.
-    for (const name of registryLaunches(plan)) {
+    const channelSeats = plan.flatMap((step) => step.do?.do === 'launch' && step.do.channel !== undefined ? [step.do.seat] : []);
+    for (const name of new Set([...registryLaunches(plan), ...channelSeats])) {
       const declared = team.seats.find((candidate) => candidate.name === name);
       if (declared === undefined) continue;
       const lined = ensureSeatLine({ home, team, root, by: who, session }, declared);
@@ -2431,19 +2453,20 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const launchedOk = !bindings.unfinished(name) && !report.held && !report.dropped.includes(name) && afterwards?.stage === 'ready' && !report.serverFailed;
     if (!launchedOk || !afterwards?.pane) {
       const naming = report.namingFailures?.[name];
+      const failure = report.failureReasons?.[name];
       const exited = report.exitedToShell?.includes(name) === true;
       logLine(
         dir,
         input.command,
         who,
-        `${name}: ${naming !== undefined ? `herdr refused its name (${naming})` : exited ? 'the CLI exited to the shell' : 'launch did not reach ready'}${draftCopy === undefined ? '' : `; its unsent text is copied at ${draftCopy}`}`,
+        `${name}: ${naming !== undefined ? `herdr refused its name (${naming})` : exited ? 'the CLI exited to the shell' : failure ?? 'launch did not reach ready'}${draftCopy === undefined ? '' : `; its unsent text is copied at ${draftCopy}`}`,
         sources.now(),
       );
       const message = naming !== undefined
         ? `${name}: herdr refused its name (${naming})`
         : exited
           ? `${name}: the CLI exited to the shell`
-          : `${name} did not reach a ready prompt`;
+          : failure !== undefined ? `${name}: ${failure}` : `${name} did not reach a ready prompt`;
       return { kind: 'not-ready', message: `${message}${keptAt(draftCopy)}`, folder: planSeat.cwd };
     }
     // The launch reached a ready prompt: the sign-off this run lifted stays off from here on,

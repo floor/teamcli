@@ -40,6 +40,7 @@ import { cliWordList } from '../src/profiles/profile.ts';
 import { unverifiedRecordSentence } from '../src/approve/unverified-record.ts';
 import { recordedGeneration } from '../src/store/keys.ts';
 import { approvalStanding, storePath, writeApproval } from '../src/store/store.ts';
+import { isLeadSeat } from '../src/file/sections/lead.ts';
 import { gateVerdict } from '../src/permissions/who.ts';
 import { emptySession, LOG_FILE, readState, updateState } from '../src/state.ts';
 import { writePolicySet } from '../src/policy/index.ts';
@@ -267,7 +268,7 @@ describe('the real restart launch', () => {
   });
 });
 
-function makeFixture(rawYaml = TEAM_YAML): Fixture {
+function makeFixture(rawYaml = TEAM_YAML, options: { channelRegistry?: boolean } = {}): Fixture {
   // The state folder sits under the short socket base so the endpoint path a managed launch owns
   // for this seat (`<dir>/run/<session>/<seat>/<binding>.sock`) stays inside the socket path
   // limit; the scene below measures that path against the limit.
@@ -292,6 +293,17 @@ function makeFixture(rawYaml = TEAM_YAML): Fixture {
     : rawYaml.replace('workspace:\n', `trust:\n  - ~/.config/team/lobby\n${entityLobby}  - ${root}\nworkspace:\n`);
   const file = join(dir, 'team.yaml');
   writeFileSync(file, yaml);
+  // Default-channel scenes need a real synthetic registry and trusted lobby. A failed
+  // preparation now refuses the launch instead of silently turning off its channel.
+  const parsed = validateTeamFile(yaml);
+  if (parsed.ok && options.channelRegistry !== false) {
+    const lobby = join(home, '.config/team', entity ? `lobbies/${entity.toLowerCase()}` : 'lobby');
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
+    upsertTeam(home, teamIdOf(root), { project: parsed.team.project, session: parsed.team.session,
+      entity: parsed.team.entity, root, lobby, lobbies: { [parsed.team.session]: lobby },
+      roster: parsed.team.seats.map((seat, index) => ({ agent: `agt_${String(index + 1).padStart(12, '0')}`,
+        seat: seat.name, role: seat.role, leads: isLeadSeat(parsed.team, seat.name) })) });
+  }
   return { base, root, home, file, dir, yaml };
 }
 
@@ -1317,7 +1329,7 @@ describe('team restart <seat>', () => {
   });
 
   test('the lead can restart another seat from its recorded pane, including from the lobby', async () => {
-    const fixture = makeFixture();
+    const fixture = makeFixture(TEAM_YAML, { channelRegistry: false });
     const lobby = join(fixture.home, '.config', 'team', 'lobby');
     mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true, mode: 0o700 });
     mkdirSync(lobby, { mode: 0o700 });
@@ -1344,7 +1356,7 @@ describe('team restart <seat>', () => {
     // that no longer holds today's seats, while the registry's roster still places the seat on
     // this team. The pointer is a place, not a frozen definition: the seat is declared, so the
     // restart proceeds from the pane-proven team without a pointer fallback.
-    const fixture = makeFixture();
+    const fixture = makeFixture(TEAM_YAML, { channelRegistry: false });
     const lobby = join(fixture.home, '.config', 'team', 'lobby');
     mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true, mode: 0o700 });
     mkdirSync(lobby, { mode: 0o700 });
@@ -1383,7 +1395,7 @@ describe('team restart <seat>', () => {
     // terminal host the sessionless walk names no session, so the registry authority is asked
     // with none, and each candidate is then judged by placing the caller in that candidate's own
     // session — the session-aware walk, not the sessionless one that places nobody.
-    const fixture = makeFixture();
+    const fixture = makeFixture(TEAM_YAML, { channelRegistry: false });
     const lobby = join(fixture.home, '.config', 'team', 'lobby');
     mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true, mode: 0o700 });
     mkdirSync(lobby, { mode: 0o700 });
@@ -1421,7 +1433,7 @@ describe('team restart <seat>', () => {
     // Two registry records roster `worker`, on different sessions. The caller's own state places
     // it only on acme's team, so the other session's record is dropped by placement before the
     // one-candidate rule reads anything: a shared seat name never resolves a team by itself.
-    const fixture = makeFixture();
+    const fixture = makeFixture(TEAM_YAML, { channelRegistry: false });
     const lobby = join(fixture.home, '.config', 'team', 'lobby');
     mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true, mode: 0o700 });
     mkdirSync(lobby, { mode: 0o700 });
@@ -1470,7 +1482,7 @@ describe('team restart <seat>', () => {
     // Both records carry the session the run names, so neither is narrowed away: the seat is
     // refused before either file is read. A second record whose file cannot be read is still a
     // candidate — it can neither collapse the ambiguity nor be skipped in favour of the first.
-    const fixture = makeFixture();
+    const fixture = makeFixture(TEAM_YAML, { channelRegistry: false });
     const lobby = join(fixture.home, '.config', 'team', 'lobby');
     mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true, mode: 0o700 });
     mkdirSync(lobby, { mode: 0o700 });
@@ -1523,7 +1535,7 @@ describe('team restart <seat>', () => {
     // Exactly one record carries the session and its own team file does not load. The read is
     // not skipped back to the pointer: the run reports that configuration failure, the same
     // refusal the pointer's own file would get, and starts nothing.
-    const fixture = makeFixture();
+    const fixture = makeFixture(TEAM_YAML, { channelRegistry: false });
     const lobby = join(fixture.home, '.config', 'team', 'lobby');
     mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true, mode: 0o700 });
     mkdirSync(lobby, { mode: 0o700 });
@@ -1558,7 +1570,7 @@ describe('team restart <seat>', () => {
   test('a launched pointer to an older team file falls back to the team the folder holds', async () => {
     // The same stale pointer, run from the checkout: the folder's own team is the second
     // authority that declares the seat, and the restart proceeds there.
-    const fixture = makeFixture();
+    const fixture = makeFixture(withoutChannel('worker'), { channelRegistry: false });
     const olderFile = join(fixture.dir, 'team-old.yaml');
     writeFileSync(olderFile, olderTeamYaml(fixture.yaml));
     updateState(fixture.dir, (state) => {
@@ -4139,8 +4151,8 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     // then the profile's unattended, naming, rules and hook options — and no positional prompt.
     // The stub terminates each word with NUL, so the multi-line rules text stays one word.
     const argv = readFileSync(argvFile, 'utf8').split('\0').filter((word) => word !== '');
-    expect(argv).toHaveLength(11);
-    expect(argv.slice(0, 7)).toEqual([
+    expect(argv).toHaveLength(13);
+    expect(argv.filter((word) => word !== '--dangerously-load-development-channels' && word !== 'server:team-inbox').slice(0, 7)).toEqual([
       '--model',
       'kimi-k2',
       '--resume',
@@ -4149,10 +4161,11 @@ describe('team restart resumes the seat\'s own recorded session', () => {
       '--name',
       'worker',
     ]);
-    expect(argv[7]).toBe('--append-system-prompt');
-    expect(argv[8]).toContain('Rules for this session');
-    expect(argv[9]).toBe('--settings');
-    expect(argv[10]).toMatch(/worker\.json$/);
+    expect(argv.slice(4, 6)).toEqual(['--dangerously-load-development-channels', 'server:team-inbox']);
+    expect(argv[9]).toBe('--append-system-prompt');
+    expect(argv[10]).toContain('Rules for this session');
+    expect(argv[11]).toBe('--settings');
+    expect(argv[12]).toMatch(/worker\.json$/);
   });
 
   test("a shell's own -c is not read as Claude Code's continue, so the line resumes", async () => {
@@ -4236,8 +4249,8 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     // Every word the CLI receives, in order: the line's own model, the carried resume, then the
     // profile's unattended, naming, rules and hook options — none of them after the closing quote.
     const argv = readFileSync(argvFile, 'utf8').split('\0').filter((word) => word !== '');
-    expect(argv).toHaveLength(11);
-    expect(argv.slice(0, 7)).toEqual([
+    expect(argv).toHaveLength(13);
+    expect(argv.filter((word) => word !== '--dangerously-load-development-channels' && word !== 'server:team-inbox').slice(0, 7)).toEqual([
       '--model',
       'claude-opus-5-5',
       '--resume',
@@ -4246,10 +4259,11 @@ describe('team restart resumes the seat\'s own recorded session', () => {
       '--name',
       'worker',
     ]);
-    expect(argv[7]).toBe('--append-system-prompt');
-    expect(argv[8]).toContain('Rules for this session');
-    expect(argv[9]).toBe('--settings');
-    expect(argv[10]).toMatch(/worker\.json$/);
+    expect(argv.slice(4, 6)).toEqual(['--dangerously-load-development-channels', 'server:team-inbox']);
+    expect(argv[9]).toBe('--append-system-prompt');
+    expect(argv[10]).toContain('Rules for this session');
+    expect(argv[11]).toBe('--settings');
+    expect(argv[12]).toMatch(/worker\.json$/);
   });
 
   test.each(['plain', 'quoted script', 'shipped launcher', 'directory already set'] as const)('a Codex restart makes its resume directory explicit (%s)', async (form) => {
@@ -5903,4 +5917,59 @@ test('the relaunch login probe reads the launch words through the launch readers
   expect(probe("'grok; echo signed-in'")).toEqual([]);
   expect(probe('grok $GROK_FLAGS')).toEqual([]);
   expect(probe('grok --api-key=k')).toEqual([]);
+});
+
+test('a foreign private approval refuses restart before stopping the running seat, with its cause', async () => {
+  const fixture = makeFixture();
+  const cwd = join(fixture.home, '.config/team/lobby/worker');
+  mkdirSync(join(cwd, '.claude'), { recursive: true, mode: 0o700 });
+  writeFileSync(join(cwd, '.claude/settings.local.json'), '{"hooks":{"Stop":[]}}');
+  updateState(fixture.dir, (state) => {
+    (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old',
+      id: 'seat_0123456789ab', launched: { shell: 300, cli: [301] } };
+  });
+  const { sources, did } = makeHarness(fixture);
+  const io = testIo(fixture.root, { kind: 'owner' });
+  expect(await runRestart(['worker'], io, sources)).toBe(1);
+  expect(did.signals).toEqual([]);
+  expect(did.runs).toEqual([]);
+  expect(did.created).toBe(0);
+  expect(io.err).toContain('channel could not be prepared');
+  expect(io.err).not.toContain('did not reach a ready prompt');
+  expect(io.err.trim().split('\n')).toHaveLength(1);
+});
+
+test.each([
+  { file: 'mcp-project-approval.txt', name: 'MCP server approval (team-inbox)' },
+  { file: 'folder-trust-repository.txt', name: 'folder trust for /workspace/project/reviewer' },
+  { file: null, name: 'development channels' },
+])('restart preserves the named $name cause in its refusal', async ({ file, name }) => {
+  const fixture = makeFixture();
+  // The development frame is synthetic: the supplied live capture ends at folder trust.
+  const frame = file === null
+    ? 'WARNING: Loading development channels\nChannels: server:foreign\n❯ 1. I am using this for local development\n  2. Exit\nEnter to confirm · Esc to cancel\n'
+    : readFileSync(new URL(`./fixtures/claude-code/2.1.346/${file}`, import.meta.url), 'utf8');
+  updateState(fixture.dir, (state) => {
+    (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old',
+      id: 'seat_0123456789ab', launched: { shell: 300, cli: [301] } };
+  });
+  const { sources } = makeHarness(fixture, { newPaneScreen: frame });
+  const io = testIo(fixture.root, { kind: 'owner' });
+  expect(await runRestart(['worker'], io, sources)).toBe(1);
+  expect(io.err).toContain(name);
+  expect(io.err).not.toContain('did not reach a ready prompt');
+});
+
+test.each(['--settings', '--mcp-config'])('a foreign %s source refuses before restart stops the seat', async (flag) => {
+  const fixture = makeFixture(TEAM_YAML.replace(/(name: worker[\s\S]*?launch: )[^\n]*/, `$1claude --model claude-opus-5-5 ${flag} /unread/foreign.json`));
+  updateState(fixture.dir, (state) => {
+    (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old',
+      id: 'seat_0123456789ab', launched: { shell: 300, cli: [301] } };
+  });
+  const { sources, did } = makeHarness(fixture);
+  const io = testIo(fixture.root, { kind: 'owner' });
+  expect(await runRestart(['worker'], io, sources)).toBe(1);
+  expect(did.signals).toEqual([]);
+  expect(did.runs).toEqual([]);
+  expect(io.err).toContain('channel could not be prepared');
 });

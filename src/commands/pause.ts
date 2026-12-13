@@ -16,12 +16,15 @@ import {
 import { auditClientRefusal, authorizeClientRun, clientActor, clientBanner, clientFormProblem, enterClientForm, type ClientRun } from '../client/client-form.ts';
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
 import { entityCoordinatorForTeam, projectGrandOrchestratorForTeam } from '../entity-coordinator.ts';
+import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { leadsAuthorityOf } from '../leads-authority.ts';
 import { logLine } from '../log.ts';
 import { plainLine } from '../launch/plain.ts';
-import { hasJsonFlag, writeJson, writeJsonError } from '../output/index.ts';
+import { hasJsonFlag, refuse, writeJson, writeJsonError } from '../output/index.ts';
 import { pauseStops, resolveTargets, type PauseTarget, type TargetFailure } from '../pause/targets.ts';
+import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
+import { splitSeatAddress } from '../remote-main/record.ts';
 import { emptySession, pauseText, stopText, updateState, type PauseRecord } from '../state.ts';
 
 // `team pause` stops the team taking new work: `team next` claims nothing while the record
@@ -48,7 +51,7 @@ invocation or team file can't be read.
 `;
 
 /** What `runPause` reads from outside, so tests can stand in for the clock and the store. */
-export type PauseSources = { home?: string; now?: () => Date };
+export type PauseSources = { home?: string; now?: () => Date; remoteRun?: RemoteMainRun; boundTarget?: PauseTarget };
 
 const realPauseSources: PauseSources = {};
 
@@ -66,11 +69,11 @@ type Outcome =
 export async function runPause(argv: string[], io: Io, sources: PauseSources = realPauseSources): Promise<number> {
   let out = cleanedIo(io);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['reason', 'seat', 'client', 'key', 'team'], ['all', 'json']);
+  const args = readArgs(argv, ['reason', 'seat', 'client', 'key', 'team', 'machine'], ['all', 'json']);
   if (args.error) return invocation(out, args.error, json);
   const clientProblem = clientFormProblem(args.values, 'team pause --client <grant-file> --key <client-key-file>', { ownTeam: true })
-    ?? (args.values.client !== undefined && (args.rest.length > 0 || args.flags.has('all'))
-      ? '--client pauses the one team its grant names: <team> and --all are the owner\'s and take no --client'
+    ?? (args.values.client !== undefined && (args.rest.length > 0 || args.flags.has('all') || args.values.machine !== undefined)
+      ? '--client pauses the one team its grant names: <team>, --all and --machine are not for --client'
       : null);
   if (clientProblem !== null) return invocation(out, clientProblem, json);
   const all = args.flags.has('all');
@@ -84,6 +87,71 @@ export async function runPause(argv: string[], io: Io, sources: PauseSources = r
     team = plainLine(args.values.team).trim();
     if (team === '') return invocation(out, '--team needs a team name', json);
   }
+  let reason: string | undefined;
+  if (args.values.reason !== undefined) {
+    reason = plainLine(args.values.reason).trim();
+    if (reason === '') return invocation(out, '--reason needs text', json);
+  }
+  const now = sources.now?.() ?? new Date();
+  if (args.values.machine !== undefined) {
+    const machineNode = args.values.machine;
+    if (all || args.values.client !== undefined || args.values.key !== undefined || args.rest.length > 1) {
+      return invocation(out, '--machine accepts only <team> (or --team <team>, or <seat>@<team>), optional --seat <seat>, --reason <text> and --json', json);
+    }
+    const spec = args.rest[0];
+    const address = spec !== undefined && spec.includes('@') ? splitSeatAddress(spec) : null;
+    if (spec !== undefined && spec.includes('@') && address === null) {
+      return invocation(out, `"${plainLine(spec)}" is not a valid <seat>@<team> address`, json);
+    }
+    if (address !== null && (team !== undefined || seat !== undefined)) {
+      return invocation(out, 'use either <seat>@<team> or --team/--seat, not both', json);
+    }
+    if (team !== undefined && spec !== undefined) {
+      return invocation(out, '--team takes no positional name', json);
+    }
+    const remoteTeam = address !== null ? address.team : (team ?? spec);
+    const remoteSeat = address !== null ? address.seat : seat;
+    if (remoteTeam === undefined || remoteTeam.trim() === '') {
+      return invocation(out, '--machine requires <team>, --team <team>, or <seat>@<team>', json);
+    }
+    const home = sources.home ?? homedir();
+    const main = placedEntityMain(home, io);
+    if (main === null) {
+      refuse(out, json, 'pause', {
+        id: 'pause.caller',
+        message: 'only the placed entity main orchestrator can pause a team on another machine',
+        repair: null,
+      });
+      // exit: pause.caller
+      return 1;
+    }
+    const resolved = resolveAlarmSources(home, main.entity, now);
+    if (!resolved.ok) {
+      refuse(out, json, 'pause', { id: 'pause.caller', message: resolved.why, repair: null });
+      return 1;
+    }
+    const found = resolved.nodes.find((one) => one.node === machineNode);
+    if (found === undefined) {
+      refuse(out, json, 'pause', {
+        id: 'pause.caller',
+        message: `machine "${plainLine(machineNode)}" is not listed in alarm-sources for entity ${main.entity}`,
+        repair: null,
+      });
+      return 1;
+    }
+    const remoteArgs = [
+      'team-pause',
+      '--entity', main.entity,
+      '--as', `${main.seat}@${main.team}`,
+      '--from-machine', main.machine,
+      '--team', remoteTeam,
+      ...(remoteSeat === undefined ? [] : ['--seat', remoteSeat]),
+      ...(reason === undefined ? [] : ['--reason', reason]),
+      ...(json ? ['--json'] : []),
+    ];
+    const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgs, '');
+    return reportRemote(out, 'pause', found.node, ran);
+  }
   if (args.values.client !== undefined && seat !== undefined) return invocation(out, '--client pauses the one team its grant names and takes no --seat', json);
   if (all && seat !== undefined) return invocation(out, '--all and --seat can\'t be used together', json);
   if (all && team !== undefined) return invocation(out, '--all and --team can\'t be used together', json);
@@ -95,12 +163,6 @@ export async function runPause(argv: string[], io: Io, sources: PauseSources = r
   // Every team is its own document, so one `--json` cannot carry the run: the lines are the
   // only shape `--all` has, the same rule `team seats` keeps for `--watch`.
   if (all && json) return invocation(out, '--all and --json can\'t be used together', json);
-  let reason: string | undefined;
-  if (args.values.reason !== undefined) {
-    reason = plainLine(args.values.reason).trim();
-    if (reason === '') return invocation(out, '--reason needs text', json);
-  }
-  const now = sources.now?.() ?? new Date();
   // The client form: a developer grant the owner signed for ONE team at ONE folder, proven by the client's
   // own key and verified whole before anything is read. The second door of the caller rule below, never a
   // second rule: every other caller goes through it, unchanged. The run is never the owner's.
@@ -133,6 +195,7 @@ export async function runPause(argv: string[], io: Io, sources: PauseSources = r
     all,
     io,
     ...(sources.home !== undefined ? { home: sources.home } : {}),
+    ...(sources.boundTarget !== undefined ? { boundTarget: sources.boundTarget } : {}),
     now: () => now,
     owner: clientRun === null && isOwner(walked),
   });

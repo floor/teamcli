@@ -16,13 +16,16 @@ import {
 import { auditClientRefusal, authorizeClientRun, clientActor, clientBanner, clientFormProblem, enterClientForm, type ClientRun } from '../client/client-form.ts';
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
 import { entityCoordinatorForTeam, projectGrandOrchestratorForTeam } from '../entity-coordinator.ts';
+import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { leadsAuthorityOf } from '../leads-authority.ts';
 import { plainLine } from '../launch/plain.ts';
 import { logLine } from '../log.ts';
-import { hasJsonFlag, writeJson, writeJsonError } from '../output/index.ts';
+import { hasJsonFlag, refuse, writeJson, writeJsonError } from '../output/index.ts';
 import { resolveTargets, type PauseTarget, type TargetFailure } from '../pause/targets.ts';
 import { clearAccountQuotaHold, quotaSeat } from '../quota/account-hold.ts';
+import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
+import { splitSeatAddress } from '../remote-main/record.ts';
 import { pauseText, stopText, updateState, type PauseRecord } from '../state.ts';
 
 // `team resume` clears the team's pause and restarts the queue: from that instant `team next`
@@ -51,7 +54,7 @@ invocation or team file can't be read.
 `;
 
 /** What `runResume` reads from outside, so tests can stand in for the clock and the store. */
-export type ResumeSources = { home?: string; now?: () => Date };
+export type ResumeSources = { home?: string; now?: () => Date; remoteRun?: RemoteMainRun; boundTarget?: PauseTarget };
 
 const realResumeSources: ResumeSources = {};
 
@@ -71,11 +74,11 @@ type Outcome =
 export async function runResume(argv: string[], io: Io, sources: ResumeSources = realResumeSources): Promise<number> {
   let out = cleanedIo(io);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['seat', 'client', 'key', 'team'], ['all', 'json', 'quota']);
+  const args = readArgs(argv, ['seat', 'client', 'key', 'team', 'machine'], ['all', 'json', 'quota']);
   if (args.error) return invocation(out, args.error, json);
   const clientProblem = clientFormProblem(args.values, 'team resume --client <grant-file> --key <client-key-file>', { ownTeam: true })
-    ?? (args.values.client !== undefined && (args.rest.length > 0 || args.flags.has('all'))
-      ? '--client resumes the one team its grant names: <team> and --all are the owner\'s and take no --client'
+    ?? (args.values.client !== undefined && (args.rest.length > 0 || args.flags.has('all') || args.values.machine !== undefined)
+      ? '--client resumes the one team its grant names: <team>, --all and --machine are not for --client'
       : null);
   if (clientProblem !== null) return invocation(out, clientProblem, json);
   const all = args.flags.has('all');
@@ -90,6 +93,65 @@ export async function runResume(argv: string[], io: Io, sources: ResumeSources =
     if (team === '') return invocation(out, '--team needs a team name', json);
   }
   const quota = args.flags.has('quota');
+  const now = sources.now?.() ?? new Date();
+  if (args.values.machine !== undefined) {
+    const machineNode = args.values.machine;
+    if (all || quota || args.values.client !== undefined || args.values.key !== undefined || args.rest.length > 1) {
+      return invocation(out, '--machine accepts only <team> (or --team <team>, or <seat>@<team>), optional --seat <seat> and --json', json);
+    }
+    const spec = args.rest[0];
+    const address = spec !== undefined && spec.includes('@') ? splitSeatAddress(spec) : null;
+    if (spec !== undefined && spec.includes('@') && address === null) {
+      return invocation(out, `"${plainLine(spec)}" is not a valid <seat>@<team> address`, json);
+    }
+    if (address !== null && (team !== undefined || seat !== undefined)) {
+      return invocation(out, 'use either <seat>@<team> or --team/--seat, not both', json);
+    }
+    if (team !== undefined && spec !== undefined) {
+      return invocation(out, '--team takes no positional name', json);
+    }
+    const remoteTeam = address !== null ? address.team : (team ?? spec);
+    const remoteSeat = address !== null ? address.seat : seat;
+    if (remoteTeam === undefined || remoteTeam.trim() === '') {
+      return invocation(out, '--machine requires <team>, --team <team>, or <seat>@<team>', json);
+    }
+    const home = sources.home ?? homedir();
+    const main = placedEntityMain(home, io);
+    if (main === null) {
+      refuse(out, json, 'resume', {
+        id: 'resume.caller',
+        message: 'only the placed entity main orchestrator can resume a team on another machine',
+        repair: null,
+      });
+      // exit: resume.caller
+      return 1;
+    }
+    const resolved = resolveAlarmSources(home, main.entity, now);
+    if (!resolved.ok) {
+      refuse(out, json, 'resume', { id: 'resume.caller', message: resolved.why, repair: null });
+      return 1;
+    }
+    const found = resolved.nodes.find((one) => one.node === machineNode);
+    if (found === undefined) {
+      refuse(out, json, 'resume', {
+        id: 'resume.caller',
+        message: `machine "${plainLine(machineNode)}" is not listed in alarm-sources for entity ${main.entity}`,
+        repair: null,
+      });
+      return 1;
+    }
+    const remoteArgs = [
+      'team-resume',
+      '--entity', main.entity,
+      '--as', `${main.seat}@${main.team}`,
+      '--from-machine', main.machine,
+      '--team', remoteTeam,
+      ...(remoteSeat === undefined ? [] : ['--seat', remoteSeat]),
+      ...(json ? ['--json'] : []),
+    ];
+    const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgs, '');
+    return reportRemote(out, 'resume', found.node, ran);
+  }
   if (quota && seat === undefined) return invocation(out, '--quota requires --seat <seat>', json);
   if (args.values.client !== undefined && seat !== undefined) return invocation(out, '--client resumes the one team its grant names and takes no --seat', json);
   if (all && seat !== undefined) return invocation(out, '--all and --seat can\'t be used together', json);
@@ -100,7 +162,6 @@ export async function runResume(argv: string[], io: Io, sources: ResumeSources =
   if (team !== undefined && args.rest.length > 0) return invocation(out, '--team takes no positional name', json);
   if (!all && args.rest.length > 1) return invocation(out, `unexpected "${plainLine(args.rest[1] ?? '')}"`, json);
   if (all && json) return invocation(out, '--all and --json can\'t be used together', json);
-  const now = sources.now?.() ?? new Date();
   // The client form: see `team pause`. A developer grant for ONE team at ONE folder, verified whole first.
   let clientRun: ClientRun | null = null;
   if (args.values.client !== undefined) {
@@ -131,6 +192,7 @@ export async function runResume(argv: string[], io: Io, sources: ResumeSources =
     command: 'resume',
     io,
     ...(sources.home !== undefined ? { home: sources.home } : {}),
+    ...(sources.boundTarget !== undefined ? { boundTarget: sources.boundTarget } : {}),
     now: () => now,
     owner: clientRun === null && isOwner(walked),
   });

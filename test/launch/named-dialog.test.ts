@@ -90,3 +90,21 @@ describe('a Claude Code seat with no sign-in', () => {
     expect(stop.step).toContain('nothing was typed');
   });
 });
+
+const WORKTREE_TRUST = readFileSync(join(FIX, '2.1.346', 'folder-trust-repository.txt'), 'utf8');
+test('the captured repository trust dialog names the workspace without changing admission', () => {
+  expect(namedLaunchDialog('claude-code', WORKTREE_TRUST)?.name).toBe('folder trust for /workspace/project/reviewer');
+  expect(namedLaunchDialog('codex', WORKTREE_TRUST)).toBeNull();
+  expect(namedLaunchDialog('claude-code', WORKTREE_TRUST.replace('Yes, I trust this folder and its repository', 'a transcript quotation'))).toBeNull();
+});
+test('a folder-trust path is sanitized and bounded before display', () => {
+  const named = namedLaunchDialog('claude-code', WORKTREE_TRUST.replace('/workspace/project/reviewer', '/workspace/' + 'a'.repeat(1000) + '\x07'));
+  expect(named?.name.length).toBeLessThan(280);
+  expect(named?.name).not.toContain('\x07');
+});
+// Synthetic, matching test/channel-dialog.test.ts; the supplied live capture ends before this frame.
+test('a development-channel stop is named even when its channel is not auto-answerable', () => {
+  const screen = 'WARNING: Loading development channels\nChannels: server:foreign\n❯ 1. I am using this for local development\n  2. Exit\nEnter to confirm · Esc to cancel\n';
+  expect(namedLaunchDialog('claude-code', screen)?.name).toBe('development channels');
+  expect(namedLaunchDialog('claude-code', screen.replace('  2. Exit', ''))).toBeNull();
+});

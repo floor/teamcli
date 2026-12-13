@@ -153,8 +153,10 @@ export type Comparison = { rows: Row[]; differences: Difference[]; notes: string
 
 /** A wait whose cause passes with the screen: nothing is owed to the dialog once the pane reads a
  *  free prompt. Every other classification keeps its waiting row. */
-function passingWait(classification: string | undefined): boolean {
-  return classification === 'provider error' || classification === 'rate limit';
+function waitIsOver(waiting: SeatState['waiting'], kind: string): boolean {
+  if (waiting?.state !== 'waiting-owner') return false;
+  if (waiting.classification === 'question' || waiting.classification === 'confirmation') return kind === 'idle' || kind === 'working';
+  return (waiting.classification === 'provider error' || waiting.classification === 'rate limit') && kind === 'idle';
 }
 
 /** The one row a seat shows while it waits, ahead of the ordinary launch-stopped and unnamed rows. */
@@ -677,13 +679,13 @@ export function compare(
       // caused it is gone once the pane draws a free prompt again. Seen 2026-11-16: an operator
       // read "waiting for owner (provider error)" for as long as the record stood, while its
       // pane sat at a ready prompt. The live reading wins there, and a note names the stale
-      // record; a dialog that owes an answer (trust, permission, a question) keeps its row.
-      const held = waitedOn !== null && !shell && passingWait(recorded?.waiting?.classification)
-        && readScreen(seat.cli, live.screens[agent.pane]).kind === 'idle'
+      // record. A resolved question or confirmation also clears; recovery receipts and
+      // trust or permission waits retain their existing handling.
+      const held = waitedOn !== null && !shell && waitIsOver(recorded?.waiting, readScreen(seat.cli, live.screens[agent.pane]).kind)
         ? null
         : waitedOn;
       if (waitedOn !== null && held === null) {
-        notes.push(`${seat.name}: the recorded wait (${recorded?.waiting?.classification}) is over: its pane reads a ready prompt`);
+        notes.push(`${seat.name}: the recorded wait (${recorded?.waiting?.classification}) is over: its pane reads ${readScreen(seat.cli, live.screens[agent.pane]).kind === 'working' ? 'a running turn' : 'a ready prompt'}`);
       }
       if (held) {
         rows.push({
@@ -846,7 +848,8 @@ export function compare(
     // A waiting record is read only of a pane that may still hold the seat: one that lost the
     // launched process reads `exited` or `unknown` above — never `waiting for owner`, and never
     // under the declared model for a replaced one.
-    const waiting = held ? waitingView(seat.name, recorded, trust) : null;
+    const waiting = held && !(waitIsOver(recorded?.waiting, readScreen(seat.cli, live.screens[held]).kind))
+      ? waitingView(seat.name, recorded, trust) : null;
     if (waiting && held) {
       rows.push({
         name: seat.name,

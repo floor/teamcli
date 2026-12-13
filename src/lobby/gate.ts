@@ -4,7 +4,7 @@ import { mkdirSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isBriefEpoch } from '../launch/brief-id.ts';
-import { seatRunner } from '../launch/seat-program.ts';
+import { seatProgramPath, seatRunner } from '../launch/seat-program.ts';
 import { isLite } from '../lite.ts';
 import { assertNoDuplicateJsonKeys } from '../mcp/json-text.ts';
 import { shippedStartupReads } from '../profiles/profile.ts';
@@ -274,7 +274,8 @@ function readOwnedRegularJson(path: string, myUid: number, fs: FsReader): Record
  *  - when `scopedSeats` is set, `<seat>` must belong to the launched team and its channel scope
  *    must match `options.projectRoot`;
  *  - `.mcp.json` holds ONLY `mcpServers['team-inbox']` invoking TeamCLI's own runner for `<seat>`;
- *  - `.claude/settings.local.json` holds ONLY `enabledMcpjsonServers: ['team-inbox']`. */
+ *  - approval holds ONLY `enabledMcpjsonServers: ['team-inbox']`, or the absent/empty
+ *    legacy approval that the launch planner repairs before starting the CLI. */
 function isOwnGeneratedChannelPair(
   lobby: string,
   childRel: string,
@@ -304,11 +305,11 @@ function isOwnGeneratedChannelPair(
   const entry = servers['team-inbox'];
   if (!isPlainObject(entry) || Object.keys(entry).sort().join(',') !== 'args,command,env') return false;
   const runner = seatRunner(home);
-  if (entry.command !== runner.command) return false;
   if (!Array.isArray(entry.args) || entry.args.some((word) => typeof word !== 'string')) return false;
   const args = entry.args as string[];
   if ((args.length !== 7 && args.length !== 9)
-    || args[0] !== runner.entry
+    || !((entry.command === runner.command && args[0] === runner.entry)
+      || (entry.command === '/bin/sh' && args[0] === seatProgramPath(home)))
     || args[1] !== 'mcp' || args[2] !== 'serve'
     || args[3] !== '--seat' || args[4] !== seat
     || args[5] !== '--session' || args[6] === ''
@@ -343,19 +344,24 @@ function isOwnGeneratedChannelPair(
     if (scope.team !== expectedTeam) return false;
   }
 
+  // Older generated pairs can lack their approval. Only absence or the empty/closed
+  // named approval is repairable; symlinks, extra settings and other approvals stay foreign.
   const claudeDir = join(lobby, seat, '.claude');
   try {
     const dirStat = fs.lstat(claudeDir);
     if (dirStat.isSymbolicLink() || !dirStat.isDirectory() || dirStat.uid !== myUid) return false;
-  } catch {
-    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
   }
-  const settings = readOwnedRegularJson(join(claudeDir, 'settings.local.json'), myUid, fs);
+  const approvalPath = join(claudeDir, 'settings.local.json');
+  try { fs.lstat(approvalPath); }
+  catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT'; }
+  const settings = readOwnedRegularJson(approvalPath, myUid, fs);
   if (settings === null) return false;
   const settingKeys = Object.keys(settings);
-  if (settingKeys.length !== 1 || settingKeys[0] !== 'enabledMcpjsonServers') return false;
+  if (settingKeys.some((key) => key !== 'enabledMcpjsonServers')) return false;
   const enabled = settings.enabledMcpjsonServers;
-  if (!Array.isArray(enabled) || enabled.length !== 1 || enabled[0] !== 'team-inbox') return false;
+  if (enabled !== undefined && (!Array.isArray(enabled) || enabled.length > 1 || enabled.some((name) => name !== 'team-inbox'))) return false;
   return true;
 }
 

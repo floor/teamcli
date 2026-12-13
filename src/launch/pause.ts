@@ -36,6 +36,8 @@ export type PauseInput = {
   seat: string;
   /** The fresh reading that stopped the seat: a dialog, or the idle wait's timeout. */
   classification: Classification;
+  /** Display only, from this screen's named startup dialog; never persisted as policy. */
+  dialogName?: string;
   pane: string;
   workspace?: string;
   /** The label this seat's launch gives its workspace — what `up` set when it created one
@@ -383,7 +385,10 @@ export async function runPause(input: PauseInput, host: PauseHost): Promise<Paus
     }));
   }
   host.entering(input.classification);
-  host.record(display(view));
+  let dialogName = input.dialogName;
+  const named = () => view.recovery === undefined ? dialogName : undefined;
+  const shown = () => named() ?? display(view);
+  host.record(shown());
   // One unattended ask, bounded by the profile's idle timeout. A polled prompt spends that
   // same budget across its ticks.
   let askedUntil = host.now() + host.idleTimeout * 1000;
@@ -391,12 +396,12 @@ export async function runPause(input: PauseInput, host: PauseHost): Promise<Paus
   try {
     for (;;) {
       const remaining = askedUntil - host.now();
-      if (remaining <= 0) return unanswered(host.idleTimeout);
+      if (remaining <= 0) return unanswered(host.idleTimeout, named());
       // Bytes typed before this prompt was drawn were typed for something else — a keystroke
       // held down, a paste, a line the owner forgot — and are read and discarded, never
       // answered: the prompt that follows asks about the pane as it is now.
       host.drain();
-      host.prompt(promptLine(input.seat, display(view)));
+      host.prompt(promptLine(input.seat, shown()));
       const slice = host.polled ? Math.min(IDLE_POLL_MS, remaining) : remaining;
       const key = await host.key(slice);
       if (key === 'q') {
@@ -406,33 +411,35 @@ export async function runPause(input: PauseInput, host: PauseHost): Promise<Paus
       if (key === 'eof') {
         // End of input is not `q`: nobody is at the terminal any more. The run stops asking and
         // leaves the seat exactly as it is — pane, workspace and waiting record — saying so.
-        return { kind: 'left out', reason: 'its input ended; left as it is', detail: '' };
+        return { kind: 'left out', reason: `its input ended${named() === undefined ? '' : ` at ${named()}`}; left as it is`, detail: '' };
       }
       if (key === 'o') {
         const outcome = await open(input, host);
         if (outcome.kind === 'done') return outcome.result;
         if (outcome.kind === 'view') {
+          dialogName = undefined;
           view = outcome.view;
-          host.record(display(view));
+          host.record(shown());
         }
         // The owner took the pane. The poll had its own deadline; the ask that follows starts again.
         askedUntil = host.now() + host.idleTimeout * 1000;
         continue;
       }
       if (key === 's') {
-        const outcome = await skip(input, host, display(view));
+        const outcome = await skip(input, host, shown());
         if (outcome.kind === 'done') return outcome.result;
         continue;
       }
       if (key === 'timeout') {
         // The read used the time it was given. A poll that still has budget left looks again;
         // the last slice, or a clock already past the ask, ends it.
-        if (host.now() >= askedUntil || slice >= remaining) return unanswered(host.idleTimeout);
+        if (host.now() >= askedUntil || slice >= remaining) return unanswered(host.idleTimeout, named());
         const outcome = await refresh(input, host, view);
         if (outcome.kind === 'done') return outcome.result;
         if (outcome.kind === 'view') {
+          dialogName = undefined;
           view = outcome.view;
-          host.record(display(view));
+          host.record(shown());
         }
         continue;
       }
@@ -557,8 +564,8 @@ async function refresh(input: PauseInput, host: PauseHost, view: View): Promise<
 
 /** The ask ran out its idle timeout with no key. The seat stays as it is: nothing focused,
  *  nothing closed, the waiting record kept, and the run goes on to the next seat. */
-function unanswered(seconds: number): PauseResult {
-  return { kind: 'left out', reason: `timed out after ${seconds} s waiting for an answer; left as it is`, detail: '' };
+function unanswered(seconds: number, dialogName?: string): PauseResult {
+  return { kind: 'left out', reason: `timed out after ${seconds} s waiting for an answer${dialogName === undefined ? '' : ` at ${dialogName}`}; left as it is`, detail: '' };
 }
 
 /** The seat was made ready under this run's feet, by the orchestrator's `team answer`. */

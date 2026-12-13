@@ -518,6 +518,28 @@ describe('lobby .mcp.json startup read and generated per-seat pair', () => {
     expect(findings.some((f) => blocksLaunch(f))).toBe(false);
   });
 
+  test.each(['missing', 'empty', 'installed runner'] as const)('a generated legacy pair with %s approval can reach repair, then passes doctor', (kind) => {
+    const s = makeSharedLobbyScene();
+    const dir = writeGeneratedPair(s.home, s.projectA, s.lobby, 'builder-1');
+    const approval = join(dir, '.claude/settings.local.json');
+    if (kind === 'missing') require('node:fs').unlinkSync(approval);
+    else if (kind === 'empty') writeFileSync(approval, '{}\n');
+    else {
+      const mcp = JSON.parse(require('node:fs').readFileSync(join(dir, '.mcp.json'), 'utf8'));
+      mcp.mcpServers['team-inbox'].command = '/bin/sh';
+      mcp.mcpServers['team-inbox'].args[0] = join(s.home, '.config/team/seat-programs/runner.sh');
+      writeFileSync(join(dir, '.mcp.json'), JSON.stringify(mcp));
+    }
+    const scoped = verifyLobby(s.home, { create: false, lobby: s.lobby, projectRoot: s.projectA,
+      lite: false, reads: shippedStartupReads(), seatFolders: ['orchestrator', 'builder-1'] });
+    expect(scoped.ok, scoped.ok ? '' : scoped.text).toBe(true);
+    const pub = publishChannelPair(planChannelPair({ root: s.projectA, seat: 'builder-1', session: 'sess', cwd: dir, home: s.home }, true), () => {});
+    expect(pub.ok).toBe(true);
+    if (pub.ok) pub.lease.release();
+    expect(doctorFindings(claudeTeam(s.lobby), s.projectA, join(s.projectA, '.agents'), 'sess', doctorSourcesFor(s.home), [], { kind: 'none' })
+      .some((f) => f.text.includes('.mcp.json') && blocksLaunch(f))).toBe(false);
+  });
+
   test('own-seat .mcp.json with an extra server is refused by verifyLobby, doctor, and planChannelPair', () => {
     const s = makeSharedLobbyScene();
     const seatDir = writeGeneratedPair(s.home, s.projectA, s.lobby, 'builder-1');

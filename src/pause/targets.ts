@@ -58,9 +58,15 @@ export function resolveTargets(options: {
   home?: string;
   now: () => Date;
   owner: boolean;
+  /** Pre-verified target bound by a caller (e.g. remote-main) so execution uses the exact config checked. */
+  boundTarget?: PauseTarget;
 }): TargetResult {
   const home = options.home ?? homedir();
   const command = options.command ?? 'pause';
+  if (options.boundTarget !== undefined) {
+    if (options.seat !== undefined) return seatTarget(options.boundTarget, options.seat);
+    return { ok: true, targets: [options.boundTarget], skipped: [] };
+  }
   if (options.seat !== undefined) {
     const current = currentTarget(options, home);
     if (!current.ok) return current;

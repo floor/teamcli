@@ -2095,3 +2095,52 @@ describe('team status and the owner-signed security profile', () => {
     expect(notes.some((n) => n.startsWith('SECURITY PROFILE: RELAXED'))).toBe(false);
   });
 });
+
+test.each(['question', 'confirmation'] as const)('a resolved %s owner wait clears at a fresh ready prompt', async (classification) => {
+  const shown = built();
+  const pane = paneOf(shown, 'deepseek-acme');
+  live = { ...shown, screens: { ...shown.screens, [pane]: claudeScreen('Opus 5.5') } };
+  updateState(join(dir, '.agents'), (state) => {
+    state.sessions['acme-web']!.seats['deepseek-acme'] = {
+      stage: 'launched', pane, workspace: pane.split(':')[0], cli: 'claude-code',
+      waiting: { state: 'waiting-owner', classification },
+    };
+  });
+  const { out } = await status();
+  expect(out).not.toContain(`waiting for owner (${classification})`);
+  expect(out).toContain('recorded wait');
+});
+
+test('a resolved question wait stays clear while the next turn runs', async () => {
+  const shown = built(); const pane = paneOf(shown, 'deepseek-acme');
+  const frame = readFileSync(new URL('./fixtures/claude-code/2.1.302/working.txt', import.meta.url), 'utf8');
+  live = { ...shown, screens: { ...shown.screens, [pane]: frame } };
+  updateState(join(dir, '.agents'), (state) => {
+    state.sessions['acme-web']!.seats['deepseek-acme'] = { stage: 'launched', pane,
+      waiting: { state: 'waiting-owner', classification: 'question' } };
+  });
+  const { out } = await status();
+  expect(out).not.toContain('waiting for owner (question)');
+});
+test.each(['question-sent-recovery', 'trust-sent-recovery'] as const)('a ready prompt preserves %s', async (stateName) => {
+  const shown = built(); const pane = paneOf(shown, 'deepseek-acme');
+  live = { ...shown, screens: { ...shown.screens, [pane]: claudeScreen('Opus 5.5') } };
+  updateState(join(dir, '.agents'), (state) => {
+    state.sessions['acme-web']!.seats['deepseek-acme'] = { stage: 'launched', pane,
+      waiting: { state: stateName, classification: stateName === 'question-sent-recovery' ? 'question' : 'trust' } };
+  });
+  const { out } = await status();
+  expect(out).toContain('recovery required');
+});
+
+test('a recorded question wait remains while the captured MCP approval is still visible', async () => {
+  const shown = built(); const pane = paneOf(shown, 'deepseek-acme');
+  const frame = readFileSync(new URL('./fixtures/claude-code/2.1.346/mcp-project-approval.txt', import.meta.url), 'utf8');
+  live = { ...shown, screens: { ...shown.screens, [pane]: frame } };
+  updateState(join(dir, '.agents'), (state) => {
+    state.sessions['acme-web']!.seats['deepseek-acme'] = { stage: 'launched', pane,
+      waiting: { state: 'waiting-owner', classification: 'question' } };
+  });
+  const { out } = await status();
+  expect(out).toContain('waiting for owner (question)');
+});

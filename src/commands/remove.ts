@@ -52,6 +52,9 @@ import { channelStart, retireClosedChannelFolder } from '../mcp/launch-config.ts
 import { lobbyOf } from '../lobby/recorded.ts';
 import { findSeatWorktree } from './worktree.ts';
 import { firstLine, git, listedWorktree, unpublishedCommits, worktreeStatus } from '../worktree/git.ts';
+import { resolveAlarmSources } from '../policy/alarm-sources.ts';
+import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
+import { splitSeatAddress } from '../remote-main/record.ts';
 
 export type RemoveSources = DownSources & {
   /** Foreground process names in the pane, or null when the pane can't be read. */
@@ -73,6 +76,10 @@ export type RemoveSources = DownSources & {
   // The grant gate, overridable so a test can hand a granted swap its verdict. Absent: the real
   // gate (`src/grant.ts`).
   grantGate?: typeof grantGate;
+  /** Injected for tests: runs `team remote-main` over ssh when `--machine` is given. */
+  remoteRun?: RemoteMainRun;
+  /** Pre-verified team configuration bound by a caller (e.g. remote-main) so execution uses the exact config checked. */
+  boundConfig?: Extract<ReturnType<typeof readTeamConfig>, { ok: true }>;
 };
 
 function aim(session: string): string | undefined {
@@ -177,7 +184,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     // exit: remove.client-refused
     return 1;
   };
-  const args = readArgs(argv, ['session', 'file', 'client', 'key', 'team'], ['keep', 'abandon', 'json', 'dry-run']);
+  const args = readArgs(argv, ['session', 'file', 'client', 'key', 'team', 'machine'], ['keep', 'abandon', 'json', 'dry-run']);
   const dry = args.flags.has('dry-run');
   const removalFlags = [...args.flags].filter((flag) => flag !== 'dry-run').concat(Object.keys(args.values));
   const readOptions = { ...(sources.home ? { home: sources.home } : {}), ...(dry ? { checkOnly: true } : {}) };
@@ -207,6 +214,90 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     });
     // exit: remove.invocation
     return 2;
+  }
+  if (args.values.machine !== undefined) {
+    const machineNode = args.values.machine;
+    const spec = args.rest[0] ?? '';
+    const address = spec.includes('@') ? splitSeatAddress(spec) : null;
+    if (spec.includes('@') && address === null) {
+      refuse(io, json, 'remove', {
+        id: 'remove.invocation',
+        message: `"${plainLine(spec)}" is not a valid <seat>@<team> address`,
+        repair: null,
+        usage: USAGE,
+      });
+      return 2;
+    }
+    if (args.flags.has('abandon') || args.flags.has('keep') || args.values.file !== undefined || args.values.session !== undefined
+      || args.values.client !== undefined || args.values.key !== undefined) {
+      refuse(io, json, 'remove', {
+        id: 'remove.invocation',
+        message: args.flags.has('abandon')
+          ? '--abandon is owner-only and cannot be used with --machine'
+          : args.flags.has('keep')
+            ? '--keep is owner-only and cannot be used with --machine'
+            : '--machine accepts only <seat>@<team> (or <seat> --team <team>), --dry-run and --json',
+        repair: null,
+        usage: USAGE,
+      });
+      return 2;
+    }
+    const remoteTeam = address !== null ? address.team : args.values.team;
+    const seatName = address !== null ? address.seat : spec;
+    if (address !== null && args.values.team !== undefined) {
+      refuse(io, json, 'remove', {
+        id: 'remove.invocation',
+        message: 'use either <seat>@<team> or <seat> --team <team>, not both',
+        repair: null,
+        usage: USAGE,
+      });
+      return 2;
+    }
+    if (remoteTeam === undefined || remoteTeam.trim() === '') {
+      refuse(io, json, 'remove', {
+        id: 'remove.invocation',
+        message: '--machine requires <seat>@<team> or --team <team>',
+        repair: null,
+        usage: USAGE,
+      });
+      return 2;
+    }
+    const home = sources.home ?? homedir();
+    const main = placedEntityMain(home, io);
+    if (main === null) {
+      refuse(io, json, 'remove', {
+        id: 'remove.refused',
+        message: 'only the placed entity main orchestrator can remove a seat on another machine',
+        repair: null,
+      });
+      return 1;
+    }
+    const resolved = resolveAlarmSources(home, main.entity, sources.now());
+    if (!resolved.ok) {
+      refuse(io, json, 'remove', { id: 'remove.refused', message: resolved.why, repair: null });
+      return 1;
+    }
+    const found = resolved.nodes.find((one) => one.node === machineNode);
+    if (found === undefined) {
+      refuse(io, json, 'remove', {
+        id: 'remove.refused',
+        message: `machine "${plainLine(machineNode)}" is not listed in alarm-sources for entity ${main.entity}`,
+        repair: null,
+      });
+      return 1;
+    }
+    const remoteArgs = [
+      'seat-remove',
+      '--entity', main.entity,
+      '--as', `${main.seat}@${main.team}`,
+      '--from-machine', main.machine,
+      '--team', remoteTeam,
+      '--seat', seatName,
+      ...(dry ? ['--dry-run'] : []),
+      ...(json ? ['--json'] : []),
+    ];
+    const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgs, '');
+    return reportRemote(io, 'remove', found.node, ran);
   }
   // The client form: a manager grant the owner signed for ONE team at ONE folder, proven by the client's
   // own key and verified whole before anything else is read — before the terminal check below, which no
@@ -329,15 +420,17 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
   // removed from that record, never missed over the file the session launched from. A `--file`
   // names its file, and is read as that file. A cwd inside a registered root does not consult
   // the pointer, and the seat is looked up only in that team.
-  const loaded = binding.kind === 'unreadable' || binding.kind === 'ambiguous'
-    ? { ok: false as const, errors: [{ line: 0, message: binding.message }] }
-    : args.values.file !== undefined
-      ? readTeamConfig(io.cwd, { ...readOptions, file: args.values.file })
-      : binding.kind === 'bound'
-        ? readTeamConfig(binding.team.root, readOptions)
-        : launched !== undefined
-          ? readLaunchedTeam(launched, readOptions)
-          : readTeamConfig(io.cwd, readOptions);
+  const loaded = sources.boundConfig !== undefined
+    ? sources.boundConfig
+    : binding.kind === 'unreadable' || binding.kind === 'ambiguous'
+      ? { ok: false as const, errors: [{ line: 0, message: binding.message }] }
+      : args.values.file !== undefined
+        ? readTeamConfig(io.cwd, { ...readOptions, file: args.values.file })
+        : binding.kind === 'bound'
+          ? readTeamConfig(binding.team.root, readOptions)
+          : launched !== undefined
+            ? readLaunchedTeam(launched, readOptions)
+            : readTeamConfig(io.cwd, readOptions);
   if (!loaded.ok) {
     const said = loaded.errors.map((problem) => `${problem.line ? `line ${problem.line}: ` : ''}${problem.message}`);
     refuse(io, json, 'remove', {
