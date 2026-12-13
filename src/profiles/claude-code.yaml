@@ -135,6 +135,15 @@ quota:
     used: '{1}%'
     resets: '{2}'
     window: weekly
+# Permission footers captured on 2.1.346 in an isolated scratch session; only the
+# composer's footer is read, never a matching word in the transcript or input.
+status_permission_mode:
+  - match: '^\s{2,}⏵⏵\s+bypass permissions on(?:\s|$)'
+    mode: bypass
+  - match: '^\s{2,}⏸\s+manual mode(?:\s|$)'
+    mode: manual
+  - match: '^\s{2,}⏵⏵\s+auto mode on(?:\s|$)'
+    mode: auto
 status_model:
   - match: '(?:^|[\s·|])(Opus|Sonnet|Haiku|Fable)\s+([0-9]+(?:\.[0-9]+)*)(?:$|[\s·|])'
     model: 'Claude {1}'

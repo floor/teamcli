@@ -946,8 +946,8 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
         out,
         json,
         abandon
-          ? `${name}: its launch line itself names a conversation, so --abandon cannot start a fresh one; left as it is (clear the resume selection from its launch line for a fresh start)`
-          : `${name}: its launch line itself names a conversation, so --fresh cannot start a new one; left as it is (clear the resume selection from its launch line for a fresh start)`,
+          ? `${name}: the agent record's recorded launch pins a conversation, so --abandon cannot start a fresh one; left as it is (try team restart ${name} --abandon --fresh; if the resume selection cannot be stripped, correct the agent record's recorded launch)`
+          : `${name}: the agent record's recorded launch pins a conversation, so --fresh cannot start a new one; left as it is (try team restart ${name} --abandon --fresh; if the resume selection cannot be stripped, correct the agent record's recorded launch)`,
       );
     }
     if (listed?.session !== undefined && listed.session !== '' && listed.session !== resumeCandidate.id) {

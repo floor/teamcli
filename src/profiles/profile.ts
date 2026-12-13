@@ -1682,7 +1682,9 @@ export type ModelRule = {
   versionLike: RegExp | null;
 };
 
-type Shipped = { profile: Profile; status: ModelRule[]; quota: QuotaPattern[] };
+export type PermissionMode = 'bypass' | 'manual' | 'auto';
+type PermissionModeRule = { match: RegExp; mode: PermissionMode };
+type Shipped = { profile: Profile; status: ModelRule[]; permissionMode: PermissionModeRule[]; quota: QuotaPattern[] };
 
 const NAMES = ['claude-code', 'codex', 'cursor', 'antigravity', 'grok', 'gemini', 'muse', 'jules', 'vibe'] as const;
 // The keys every profile carries. `status_model` and `last_used_model` are optional: a profile
@@ -1695,7 +1697,7 @@ const LAUNCH_KEYS = ['binary', 'process_names', 'tested', 'unattended', 'rules',
 // (the delivery CLI a session runs and the public-only declaration the send path proves),
 // `features` (the pinned feature set the launch and the recorded line carry) and the watch
 // retry (`watch_wake`, `watch_wake_tries`).
-const OPTIONAL_LAUNCH_KEYS = ['exit', 'exit_keys', 'models', 'compose_module', 'session_cli', 'status_model', 'last_used_model', 'unread_model', 'exit_clear', 'exit_confirm', 'exit_completion', 'input', 'lobby_files', 'startup_reads', 'standing_rules', 'herdr_status', 'mcp_inbox', 'settings', 'typed_wake', 'typed_wake_settle_ms', 'typed_wake_max', 'wake', 'read_hint', 'watch_wake', 'watch_wake_tries', 'not_started', 'abandon_answers', 'public_only', 'features', 'desktop_control', 'live_effort'] as const;
+const OPTIONAL_LAUNCH_KEYS = ['exit', 'exit_keys', 'models', 'compose_module', 'session_cli', 'status_model', 'status_permission_mode', 'last_used_model', 'unread_model', 'exit_clear', 'exit_confirm', 'exit_completion', 'input', 'lobby_files', 'startup_reads', 'standing_rules', 'herdr_status', 'mcp_inbox', 'settings', 'typed_wake', 'typed_wake_settle_ms', 'typed_wake_max', 'wake', 'read_hint', 'watch_wake', 'watch_wake_tries', 'not_started', 'abandon_answers', 'public_only', 'features', 'desktop_control', 'live_effort'] as const;
 
 function liveEffortOf(entry: YamlEntry | undefined): LiveEffort {
   if (entry === undefined || stringOf(entry.value) === 'none') return { kind: 'none' };
@@ -2214,6 +2216,11 @@ export function statusModelRules(cli: string): readonly ModelRule[] {
   return SHIPPED[cli]?.status ?? [];
 }
 
+/** Footer readings established by a CLI capture; an undeclared CLI has none. */
+export function statusPermissionModeRules(cli: string): readonly PermissionModeRule[] {
+  return SHIPPED[cli]?.permissionMode ?? [];
+}
+
 /**
  * The `status_model` rules a YAML list spells, for a profile snippet. A bad rule throws, a
  * `version_like` not anchored at both ends included. A rule without the two declaration keys
@@ -2243,6 +2250,7 @@ function launchOf(root: YamlNode): Shipped {
   required(entries, 'screen', root.line);
   const quotaEntry = optional(entries, 'quota');
   const statusEntry = optional(entries, 'status_model');
+  const permissionModeEntry = optional(entries, 'status_permission_mode');
   const lastUsedEntry = optional(entries, 'last_used_model');
   const unreadModelEntry = optional(entries, 'unread_model');
   const exitClearEntry = optional(entries, 'exit_clear');
@@ -2381,8 +2389,21 @@ function launchOf(root: YamlNode): Shipped {
       questionAnswers: questionAnswers(optional(entries, 'question_answer')),
     },
     status: statusEntry ? modelRules(statusEntry.value, 'status_model') : [],
+    permissionMode: permissionModeEntry ? permissionModeRules(permissionModeEntry.value) : [],
     quota: quotaEntry ? quotaOf(quotaEntry.value) : [],
   };
+}
+
+function permissionModeRules(node: YamlNode): PermissionModeRule[] {
+  if (node.kind !== 'seq' || node.items.length === 0) fail(node.line, '"status_permission_mode" must be a non-empty list');
+  return node.items.map((item): PermissionModeRule => {
+    const entries = mapping(item, 'a permission mode rule');
+    only(entries, ['match', 'mode']);
+    const match = required(entries, 'match', item.line);
+    const mode = text(required(entries, 'mode', item.line), 'mode');
+    if (mode !== 'bypass' && mode !== 'manual' && mode !== 'auto') fail(item.line, 'unknown permission mode');
+    return { match: pattern(text(match, 'match'), false, match.line), mode };
+  });
 }
 
 function notStartedOf(node: YamlNode): RegExp[][] {
