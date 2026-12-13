@@ -73,7 +73,7 @@ describe('Grok launch and captured screens', () => {
     ['slash-exit', 'unsent', 'unsent'],
     ['slash-menu', 'unsent', 'unsent'],
     ['exit', 'unknown', 'unknown'],
-    ['compact-mode', 'unknown', 'unknown'],
+    ['compact-mode', 'idle', 'idle'],
   ] as const)('%s reads %s, its composer %s', (file, kind, composer) => {
     const text = fixture(file);
     expect(readScreen('grok', text).kind).toBe(kind);

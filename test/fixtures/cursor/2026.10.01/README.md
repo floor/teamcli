@@ -267,8 +267,9 @@ was typed. The session was stopped and deleted. The standing-rules texts are wha
   paste is hidden behind the marker again, and the marker itself is what the narrower
   pane wraps: `[Pasted text #1 +17` and then `lines]`. At this width the CLI's footer
   reflows too — the version drops to a row of its own, so the `Grok 4.7 …` row the
-  profile reads is gone and the screen reads `unknown`, not `unsent`. The fixture is
-  kept for what the box shows at this width, not as an `unsent` shape.
+  profile reads is gone. Status now names the visible draft as `unsent`; the
+  action-facing composer remains `unknown` and exposes no copyable box, so a typed
+  wake cannot clear or submit the folded text.
 
 The workspace line is replaced by `<workspace>` (in `rules-pasted-narrow.txt` it had
 wrapped over two rows at 27 columns and is folded back to one); the line is not part of a

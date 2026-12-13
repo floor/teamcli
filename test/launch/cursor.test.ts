@@ -1848,13 +1848,20 @@ describe('the border inserted around every other capture (Cursor)', () => {
     ].join('\n');
   };
 
-  test('every fixture of the set reads what its original reads', () => {
+  test('every fixture preserves its reading or refuses an unverified folded draft', () => {
     const differed: string[] = [];
     for (const name of NAMES) {
       const original = fixture(name).split('\n');
       const inserted = withDialogWrap(name).split('\n');
       const before = classify('cursor', original).kind;
       const after = classify('cursor', inserted).kind;
+      if (name === 'rules-pasted-narrow') {
+        // The narrow folded paste is now a status-only draft, not a verified composer.
+        // An inserted border is not part of that captured layout and must stay unreadable.
+        expect(before).toBe('unsent');
+        expect(after).toBe('unknown');
+        continue;
+      }
       if (after !== before) differed.push(`${name}: ${before} -> ${after}`);
     }
     expect(differed).toEqual([]);
@@ -1897,17 +1904,17 @@ describe('the border inserted around every other capture (Cursor)', () => {
     expect(off).toEqual([]);
     // The 8 idle and the 19 status-pinned typed captures fail closed both ways; exit-typed
     // draws no status row, so its border is inert and `unsent` stands; the 7 working and
-    // the 4 dialog captures read their own reading through a wrong-width border; the 2
-    // `unknown` originals stay `unknown`.
+    // the 4 dialog captures read their own reading through a wrong-width border. The
+    // status-only folded draft also refuses the border; the remaining unknown stays unknown.
     expect(tally).toEqual({
       'idle -> unknown': 16,
-      'unsent -> unknown': 38,
+      'unsent -> unknown': 40,
       'unsent -> unsent': 2,
       'working -> working': 14,
       'confirmation -> confirmation': 2,
       'question -> question': 2,
       'trust -> trust': 4,
-      'unknown -> unknown': 4,
+      'unknown -> unknown': 2,
     });
   });
 });

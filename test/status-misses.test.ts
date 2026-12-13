@@ -253,7 +253,7 @@ describe('Claude Code /tasks background-tasks panel is a view, not a question di
       unsentSince: undefined,
       now: new Date('2026-12-13T12:15:00Z'),
     });
-    expect(working.state).toBe('working');
+    expect(working.state).toBe('working: background');
 
     expect(reconcileStatusWithScreen('claude-code', 'idle', screenText)).toBe('idle');
     const idle = readSeatState({

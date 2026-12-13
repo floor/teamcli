@@ -21,7 +21,7 @@ export type Reset = { kind: 'at' | 'in'; value: string };
 
 export type Screen =
   | { kind: 'idle' }                 // the idle prompt, with an empty input box
-  | { kind: 'working' }              // a turn is running: herdr's status would already be stale
+  | { kind: 'working'; background?: true } // a turn or a task under its inspection panel is running
   | { kind: 'unsent' }               // text left in the input box
   | { kind: 'scroll back' }          // the pane scrolled back over its transcript: the CLI's own
                                      // rows stand at the bottom — a footer in the composer's
@@ -97,9 +97,10 @@ export function isGrokPrivacyNotice(screen: Screen): boolean {
 
 const ANSI_STRIP = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
 
+// Existing idle-notice suppression also counts resident agents. That does not prove a task is
+// running: 2.1.326/idle.txt was captured without submitting work. Status excludes that hint.
+const CLAUDE_AGENT_COUNT = /·\s*←\s*[1-9][0-9]*\s+agents?\b/;
 const CLAUDE_BACKGROUND_FOOTER = [
-  // Captured in claude-code/2.1.319/idle.txt (`· ← 1 agent`) and 2.1.326/idle.txt (`· ← 2 agents`).
-  /·\s*←\s*[1-9][0-9]*\s+agents?\b/,
   // Captured in claude-code/2.1.333/mail-queued.txt (`esc to interrupt · ← for agents`).
   /\besc to interrupt\b/i,
   // Claude Code background shell / task / local-agent footer counts.
@@ -111,18 +112,13 @@ const GEMINI_BACKGROUND_FOOTER = [
   /\b[1-9][0-9]*\s+task\(s\)\s+·\s+\/tasks\b/,
 ];
 
-/** Whether a pane's bottom footer (last 4 non-empty lines) shows active background tasks,
- *  agents, shells, or timers. Screen classification stays `idle` so typed-wake and stop-guard
- *  continue to work, while seat-notice treats the seat as working. */
-export function hasBackgroundWork(cli: string, rawScreen: string | undefined): boolean {
+const CLAUDE_TASK_PANEL_FOOTER = /^\s*↑\/↓ to navigate · x to stop · enter to view · esc to close\s*$/;
+
+/** Whether the bottom footer shows background work (or, by default, resident Claude agents).
+ *  An empty foreground composer stays idle for typed wakes; a running task inspection panel
+ *  reads working. Status excludes resident-agent counts, which alone prove no active work. */
+export function hasBackgroundWork(cli: string, rawScreen: string | undefined, options: { agentCounts?: boolean } = {}): boolean {
   if (rawScreen === undefined || rawScreen === '') return false;
-  const patterns =
-    cli === 'claude-code'
-      ? CLAUDE_BACKGROUND_FOOTER
-      : cli === 'antigravity' || cli === 'gemini'
-        ? GEMINI_BACKGROUND_FOOTER
-        : null;
-  if (patterns === null) return false;
   const footerLines = rawScreen
     .replace(/\r\n/g, '\n')
     .replace(ANSI_STRIP, '')
@@ -130,6 +126,25 @@ export function hasBackgroundWork(cli: string, rawScreen: string | undefined): b
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
     .slice(-4);
+  if (cli === 'claude-code') {
+    if (CLAUDE_TASK_PANEL_FOOTER.test(footerLines.at(-1) ?? '')) {
+      const screen = readScreen(cli, rawScreen);
+      if (screen.kind === 'working' && screen.background === true) return true;
+    }
+    if (options.agentCounts !== false && footerLines.some((line) => CLAUDE_AGENT_COUNT.test(line))) return true;
+  }
+  if (cli === 'cursor') {
+    if (!footerLines.some((line) => /^[1-9][0-9]* tasks?$/.test(line))) return false;
+    const screen = readScreen(cli, rawScreen);
+    return screen.kind === 'idle' || screen.kind === 'unsent';
+  }
+  const patterns =
+    cli === 'claude-code'
+      ? CLAUDE_BACKGROUND_FOOTER
+      : cli === 'antigravity' || cli === 'gemini'
+        ? GEMINI_BACKGROUND_FOOTER
+        : null;
+  if (patterns === null) return false;
   return footerLines.some((line) => patterns.some((re) => re.test(line)));
 }
 
@@ -309,6 +324,10 @@ export function readScreen(cli: string | ScreenData, screen: string | undefined,
         return { kind: 'dead connection', line: plain, action: data.deadConnection.action };
       }
     }
+  }
+  if (cli === 'claude-code' && resolved.kind === 'working') {
+    const last = lines.map((row) => stripSgr(row).trim()).filter(Boolean).at(-1);
+    if (last !== undefined && CLAUDE_TASK_PANEL_FOOTER.test(last)) return { kind: 'working', background: true };
   }
   return resolved;
 }

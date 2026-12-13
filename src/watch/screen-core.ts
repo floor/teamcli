@@ -566,6 +566,18 @@ export function classifyLines(data: ScreenData, lines: string[], clockOrOptions?
 
     const composed = compose(data, plain, lines, tick, expectedCwd, home);
     if (composed.kind === 'stop' || composed.kind === 'unknown') {
+      // These captures prove a draft exists, not that its folded text or input mode can be
+      // copied, cleared or submitted. The action-facing composer deliberately stays unknown.
+      if (composed.kind === 'unknown') {
+        for (const rule of data.draft?.rules ?? []) {
+          const hit = ruleMatches(data, plain, rule, tick, live, edge);
+          if (hit === 'stop') return { kind: 'unknown' };
+          if (hit) {
+            const marked = floorHits(plain, 0, -1, data.chrome, tick);
+            return marked ? floorScreen(marked) : { kind: 'unsent' };
+          }
+        }
+      }
       if (composed.kind === 'unknown' && scrolledBack(data, plain, tick)) return { kind: 'scroll back' };
       return failedComposer(data, plain, tick);
     }

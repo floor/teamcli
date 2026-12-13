@@ -55,9 +55,9 @@ the cost figure; the model name in the status rows reads `Opus 5.5`.
   spinner line works; the prompt itself is styled `38;2;153;153;153` — grey, and only
   faint is a placeholder — with the typed text plain after the reset.
 - `bash-mode-ansi.txt`: `!` bash mode, `ls -la /tmp` typed. The `!` replaces the
-  prompt glyph (styled `38;2;253;93;177`), so the composer finds no input line and
-  the screen reads unknown — never idle. Whether `!` belongs in the prompt set is an
-  open question for the profile, not this change.
+  prompt glyph (styled `38;2;253;93;177`). Status reads it as a draft. The
+  action-facing composer still finds no ordinary input line and reads unknown;
+  the shell-mode box is never copied, cleared or submitted by a typed wake.
 
 Every captured composer draws its rows directly between the two rules — `unsent-typed-ansi.txt`
 is the typed box as the pane drew it — with no empty row of its own inside the box. The

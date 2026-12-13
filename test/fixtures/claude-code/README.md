@@ -23,3 +23,12 @@
 - `shell-shortcuts-indented.txt`: constructed, not a capture. A shell prompt, a closing rule, then `  ? for shortcuts` with two leading spaces.
 - `shell-status-only.txt`: constructed, not a capture. A shell prompt, a closing rule, then `  build · Opus 5 notes` (two leading spaces, a middot, and a model word).
 - `shell-bypass-only.txt`: constructed, not a capture. A shell prompt, a closing rule, then `  bypass permissions`.
+
+## Background task panel
+
+`background-tasks-panel.txt` is the task-panel section of the real 2026-12-13
+capture `briefs/teamcli-notes/fixtures/claude-background-tasks-panel.txt`. The
+preceding transcript and opening rule are omitted, as they fall outside the
+reader's final 20 rows; the local scratch path and task labels are made neutral.
+The running shell and background-agent rows are preserved. Scheduled tasks and
+a task count alone do not prove active work.

@@ -407,6 +407,26 @@ screen:
         - '^[0-9]+\.\s*'
     confirmation:
       inline: '^\s*Switch to Plan mode\?$'
+  # 2026.10.01/rules-pasted-narrow.txt: the paste chip and model row both wrap. Status
+  # can name the draft, but the folded text is unreadable: never expose it as a copyable box.
+  draft:
+    - all:
+        - '^  → \[Pasted text #[0-9]+ \+[0-9]+$'
+        - '^    lines\]$'
+        - '^  Grok     Run Everything$'
+        - '^  [0-9]+\.[0-9]+$'
+        - '^  256K$'
+        - '^  High$'
+        - '^  (?:<workspace>|~?/.*)$'
+      only_after:
+        anchor: '^  → \[Pasted text #[0-9]+ \+[0-9]+$'
+        patterns:
+          - '^    lines\]$'
+          - '^  Grok     Run Everything$'
+          - '^  [0-9]+\.[0-9]+$'
+          - '^  256K$'
+          - '^  High$'
+          - '^  (?:<workspace>|~?/.*)$'
   composer:
     mode: status-then-one
     # The status row is its shape, and its tokens are closed: exactly two spaces, then a known
