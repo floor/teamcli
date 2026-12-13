@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HUB_EVENT_KINDS, hubEventClaimKey, isHubEventKind } from '../src/bus/hub-webhook.ts';
 import { appendEvent, EVENT_DOMAIN, signEventRecord, type EventAppendInput, type SignedEventRecord } from '../src/bus/log.ts';
-import { isEventKind } from '../src/bus/kinds.ts';
 import { makeWebhookDelivery, type WebhookDelivery, type WebhookFactoryInput } from '../src/bus/webhook.ts';
 import type { TeamFile } from '../src/file/types.ts';
 import { messageKeyOf, signDomain, type Json } from '../src/store/keys.ts';
@@ -80,13 +79,13 @@ test('each event kind owns its claim and dialog attempts have distinct keys behi
   const w = world(); const p = w.factory(); p(w.record('same')); p(w.record('same', false, 2)); await p.flush();
   expect(w.calls).toHaveLength(2);
   expect(HUB_EVENT_KINDS).toEqual(['cycle.milestone-opened', 'cycle.milestone-closed', 'seat.dialog-blocked']);
-  expect(isHubEventKind('seat.dialog-blocked')).toBe(isEventKind('seat.dialog-blocked'));
+  expect(isHubEventKind('seat.dialog-blocked')).toBe(true);
   const dialog = { kind: 'seat.dialog-blocked', session: 'app', record_id: 'episode', attempt: 1 };
   expect(hubEventClaimKey(dialog)).not.toBe(hubEventClaimKey({ ...dialog, attempt: 2 }));
   expect(isHubEventKind('seat.at-prompt')).toBe(false); expect(isHubEventKind('cycle.other')).toBe(false);
 });
 
-test('dialog delivery stays disabled until the shipped kind exists, then posts each attempt once', async () => {
+test('dialog delivery posts each attempt once across poster restarts', async () => {
   const w = world(); const p = w.factory();
   const payload = { v: 1, seq: 1, ts: '2026-12-13T16:00:00Z', kind: 'seat.dialog-blocked', session: 'app',
     record_id: 'episode', entity: 'floor', project: 'app', seat: 'worker', role: 'builder',
@@ -94,7 +93,9 @@ test('dialog delivery stays disabled until the shipped kind exists, then posts e
     question_summary: 'Read this file?', blocked_since: '2026-12-13T16:00:00Z', attempt: 1 };
   const first = w.resign(payload); const next = w.resign({ ...payload, seq: 2, attempt: 2 });
   p(first); p(first); p(next); await p.flush();
-  expect(w.calls).toHaveLength(isEventKind('seat.dialog-blocked') ? 2 : 0);
+  expect(w.calls).toHaveLength(2);
+  p.close(); const restarted = w.factory(); restarted(first); restarted(next); await restarted.replay(); await restarted.flush();
+  expect(w.calls).toHaveLength(2);
 });
 
 test('known-unsent connection failures retry but a successful event is never retried', async () => {

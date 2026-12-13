@@ -1,3 +1,4 @@
+import { runDialogBlockedEvents } from '../watch/dialog-blocked.ts';
 import { currentClaimIn, sealRecoveredRead } from '../mcp/inbox.ts';
 import { permissionPolicy } from '../permissions/permission-dialog.ts';
 import { guardProblemsOf } from '../launch/guard-check.ts';
@@ -1932,6 +1933,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // at work: the check's in-memory key drops on a flicker, a bus gap or a restart, and the
         // durable ledger beside the seat notices keeps the same wall from going out again.
         if (!foreign && sources.home !== undefined) {
+          await runDialogBlockedEvents({ home: sources.home, root, team, session, observations: passSeats,
+            now: sources.now(), publish: sources.busPublish, log: text => logLine(dir, 'watch', 'watch', text, sources.now()) });
           for (const observed of passSeats) {
             if (!observed.running || observed.stopped || observed.identity === 'gone') continue;
             const declared = team.seats.find((seat) => seat.name === observed.name);

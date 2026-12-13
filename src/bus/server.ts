@@ -278,6 +278,7 @@ const SOCKET_PUBLISH_KINDS = new Set<EventKind>([
   'seat.blocked',
   'seat.at-prompt',
   'seat.prompt-escalated',
+  'seat.dialog-blocked',
   'seat.unblocked',
   'seat.unreachable',
   'seat.done',
@@ -1291,6 +1292,14 @@ async function dispatchBusRequest(
     if (!SOCKET_PUBLISH_KINDS.has(event.kind)) {
       answerOnce(socket, { ok: false, at: 'caller', message: `a socket publish of ${event.kind} is not taken` });
       return;
+    }
+    if (event.kind === 'seat.dialog-blocked') {
+      const seat = input.team.seats.find(item => item.name === event.seat);
+      if (!input.team.entity || event.entity !== input.team.entity || event.project !== input.team.project
+        || event.session !== input.team.session || !seat || seat.human === true || event.role !== (seat.role || 'unknown')) {
+        answerOnce(socket, { ok: false, at: 'caller', message: 'the dialog event does not match this team and seat' });
+        return;
+      }
     }
     if (event.kind === 'message.arrived') {
       const verified = verifiedArrival(

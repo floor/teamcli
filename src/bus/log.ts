@@ -1,3 +1,4 @@
+import { dialogPayloadAllowed } from './dialog-payload.ts';
 // Durable, sequence-numbered, Ed25519-signed event log (`events.jsonl`, `.1`, `.2`) inside
 // `<home>/.config/team/<project>-<hash>/` (RFC 002 Amendment 01 §4.1, §4.2, §7).
 //
@@ -99,6 +100,13 @@ export type EventPayload = {
   closed_by?: string;
   previous?: string;
   cycle?: string;
+  role?: string;
+  dialog_class?: string;
+  scope_match?: string;
+  target_path?: string | null;
+  question_summary?: string;
+  blocked_since?: string;
+  attempt?: number;
   until?: string | null;
   /** On `presence.changed`: one applied, current-runtime-binding transition from a seat's
    *  presence log. The four presence words and the event that establishes them are carried
@@ -853,6 +861,7 @@ const OPTIONAL_STRING_FIELDS = [
   'config_new',
   'entity', 'project', 'team_id', 'integration_branch', 'integration_head',
   'opened_by', 'closed_by', 'previous', 'cycle',
+  'role', 'dialog_class', 'scope_match', 'question_summary', 'blocked_since',
   'reconciled',
   'outcome',
   'presence_state',
@@ -865,7 +874,7 @@ const OPTIONAL_STRING_FIELDS = [
   'status_continuity', 'status_gate', 'status_process_confirmation', 'status_reason',
 ] as const;
 
-const OPTIONAL_SEQUENCE_FIELDS = ['dropped_oldest_seq', 'dropped_newest_seq', 'presence_seq', 'status_seq'] as const;
+const OPTIONAL_SEQUENCE_FIELDS = ['dropped_oldest_seq', 'dropped_newest_seq', 'presence_seq', 'status_seq', 'attempt'] as const;
 
 /** Measured quantities carry a zero legitimately: an attempt refused before it dialed took no
  *  time. They are not sequences, and the one-based check above would refuse the honest value. */
@@ -888,6 +897,7 @@ const ALLOWED_PAYLOAD_KEYS = new Set<string>([
   'session',
   'record_id',
   'until',
+  'target_path',
   ...OPTIONAL_STRING_FIELDS,
   ...OPTIONAL_SEQUENCE_FIELDS,
   ...OPTIONAL_MEASURE_FIELDS,
@@ -899,6 +909,7 @@ export function parseEventPayload(value: unknown): EventPayload | null {
   for (const key of Object.keys(obj)) {
     if (!ALLOWED_PAYLOAD_KEYS.has(key)) return null;
   }
+  if (obj.kind === 'seat.dialog-blocked' && !dialogPayloadAllowed(obj)) return null;
   if (obj.v !== 1) return null;
   if (typeof obj.seq !== 'number' || !Number.isInteger(obj.seq) || obj.seq < 1) return null;
   if (typeof obj.ts !== 'string' || obj.ts === '' || !Number.isFinite(Date.parse(obj.ts))) return null;
@@ -919,6 +930,10 @@ export function parseEventPayload(value: unknown): EventPayload | null {
       if (typeof obj[field] !== 'string' || obj[field] === '') return null;
       payload[field] = obj[field] as string;
     }
+  }
+  if ('target_path' in obj) {
+    if (obj.target_path !== null && typeof obj.target_path !== 'string') return null;
+    payload.target_path = obj.target_path as string | null;
   }
   if ('until' in obj) {
     if (obj.until !== null && (typeof obj.until !== 'string' || !Number.isFinite(Date.parse(obj.until)))) return null;
@@ -1363,6 +1378,7 @@ function verifiedIndexEntries(segmentPath: string, seal: StoredSeal): SegmentInd
     if (typeof row['kind'] !== 'string' || typeof row['record_id'] !== 'string' || typeof row['session'] !== 'string') {
       return null;
     }
+    if (row['kind'] === 'seat.dialog-blocked' && (!Number.isSafeInteger(row['attempt']) || (row['attempt'] as number) < 1)) return null;
     const offset = row['offset'];
     if (offset <= lastOffset || offset >= seal.bytes) return null;
     lastOffset = offset;
@@ -2945,8 +2961,9 @@ function* yieldEventLock(lockDir: string): Generator<void, void, void> {
   }
 }
 
-function eventKey(payload: Pick<EventPayload, 'kind' | 'record_id' | 'session'>): string {
-  return `${payload.kind}\u0000${payload.record_id}\u0000${payload.session}`;
+function eventKey(payload: Pick<EventPayload, 'kind' | 'record_id' | 'session' | 'attempt'>): string {
+  const key = `${payload.kind}\u0000${payload.record_id}\u0000${payload.session}`;
+  return payload.kind === 'seat.dialog-blocked' ? `${key}\u0000${payload.attempt}` : key;
 }
 
 function fileStamp(path: string): LogFileStamp | null {
@@ -3415,9 +3432,10 @@ function indexWantedRecordIdInSealedIndex(
     if (typeof row['kind'] !== 'string' || typeof row['record_id'] !== 'string' || typeof row['session'] !== 'string') {
       return false;
     }
+    if (row['kind'] === 'seat.dialog-blocked' && (!Number.isSafeInteger(row['attempt']) || (row['attempt'] as number) < 1)) return false;
     if (row['record_id'] === wantedRecordId) {
       addPlace(into, row['record_id'], { file, offset: row['offset'] });
-      named.add(`${row['kind']}\u0000${row['record_id']}\u0000${row['session']}`);
+      named.add(eventKey(row as unknown as EventPayload));
     }
     searchFrom = lineEnd + 1;
   }
@@ -3710,7 +3728,7 @@ function extendIndex(
 
 /** Appends one signed event to `<storeDir>/events.jsonl` at mode 0600, minting the next sequence
  *  number (`seq = newestSeq + 1`). When `deduplicate` is true (the default), if a verified event
- *  with the same `(kind, record_id, session)` is already present in the retained log, returns it
+ *  with the same `(kind, record_id, session)` (plus `attempt` for dialog episodes) is already present in the retained log, returns it
  *  with `duplicate: true` without writing a second record. */
 /** The payload one append writes for an input at a sequence, validated: null when any field
  *  would make the record unreadable. Shared with `signEventRecord`, so an envelope signed for a
@@ -3724,6 +3742,7 @@ function eventPayloadOf(input: EventAppendInput, seq: number): EventPayload | nu
     session: input.session,
     record_id: input.record_id,
   };
+  if (input.target_path !== undefined) candidate.target_path = input.target_path;
   if (input.until !== undefined) candidate.until = input.until;
   for (const field of OPTIONAL_STRING_FIELDS) {
     if (input[field] !== undefined && input[field] !== '') {
