@@ -13,8 +13,8 @@ import {
   ensureCodexEndpoint,
   stopRecordedCodexEndpoint,
   stopSeatCodexEndpoint,
-  type CodexEndpointRecord,
 } from '../src/launch/codex-endpoint.ts';
+import type { CodexEndpointRecord } from '../src/daemon/presence/endpoint-record.ts';
 import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { emptySession, readState, updateState } from '../src/state.ts';
@@ -100,7 +100,7 @@ seats:
     };
   });
   const tid = teamIdOf(root);
-  const workerAgent = registerAgent(home, {
+  registerAgent(home, {
     name: 'worker',
     signing: { model: 'GPT Sol', version: '6.1', role: 'builder' },
     lab: 'synthetic',
@@ -118,10 +118,6 @@ seats:
     project: 'acme',
     session: 'acme',
     lobby,
-    seats: [
-      { seat: 'lead', role: 'coordinator', leads: true, agent: null },
-      { seat: 'worker', role: 'builder', leads: false, agent: workerAgent.id },
-    ],
   });
   return { base, root, workerCwd, home, lobby };
 }
@@ -192,8 +188,9 @@ function makeSources(
       agents: () => [],
     } as never,
     launch: {
-      typeLine: (_s: string, _p: string, text: string) => { opts.typed.push(text); return true; },
+      typeText: (_s: string, _p: string, text: string) => { opts.typed.push(text); return true; },
       sendKey: (_s: string, _p: string, key: string) => { opts.keys.push(key); return true; },
+      pressEnter: () => { opts.keys.push('Enter'); return true; },
       agentPanes: () => (ended && !relaunched ? [] : ['pane-worker']),
       closeWorkspace: () => true,
       stopSession: () => true,
@@ -248,7 +245,7 @@ describe('codex dead-connection restart — part 1 (stop guard and stateOf)', ()
 
   test('signalProblem refuses dead connection by default, admits it only with allowDeadConnection, and never loosens other screens', () => {
     const seat = { seat: 'worker', cli: 'codex', pane: 'pane-worker', workspace: 'ws-worker' };
-    const agent = { pane: 'pane-worker', workspace: 'ws-worker', name: 'worker', status: 'idle', cwd: '/work' };
+    const agent = { pane: 'pane-worker', workspace: 'ws-worker', name: 'worker', agent: 'codex', status: 'idle', cwd: '/work' };
     const baseReads = {
       agents: () => [agent],
       screen: () => RECONNECT_FAILED_FRAME,
@@ -543,8 +540,9 @@ describe('codex dead-connection restart — part 3 (shell exit reporting and app
         agents: () => [],
       } as never,
       launch: {
-        typeLine: (_s: string, _p: string, text: string) => { typed.push(text); return true; },
+        typeText: (_s: string, _p: string, text: string) => { typed.push(text); return true; },
         sendKey: (_s: string, _p: string, key: string) => { keys.push(key); return true; },
+        pressEnter: () => { keys.push('Enter'); return true; },
         agentPanes: () => (ended ? [] : ['pane-worker']),
         closeWorkspace: () => true,
         stopSession: () => true,
@@ -650,8 +648,9 @@ describe('codex dead-connection restart — part 3 (shell exit reporting and app
         agents: () => [],
       } as never,
       launch: {
-        typeLine: () => false,
+        typeText: () => false,
         sendKey: () => false,
+        pressEnter: () => false,
         agentPanes: () => (ended ? [] : ['pane-worker']),
         closeWorkspace: () => true,
         stopSession: () => true,
