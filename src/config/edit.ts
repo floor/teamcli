@@ -985,7 +985,20 @@ function leadEditsOwnRecord(
   rawValue?: string,
 ): { role: 'lead' | 'operator'; caller: Caller } | null {
   if (verb !== 'set' && verb !== 'unset') return null;
-  if (path.length === 0 || !LEAD_ALLOWED_TOP_KEYS.has(String(path[0]))) return null;
+  if (path.length === 0) return null;
+  const top = String(path[0]);
+  // Top-level `briefs` widens the lead's own write roots: a team's lead stays refused by
+  // `LEAD_ALLOWED_TOP_KEYS`, while the placed entity coordinator (or owner) may set/unset it.
+  if (top === 'briefs') {
+    if (path.length !== 1 || leadOnly) return null;
+    const loaded = readTeamConfig(root, { home, ...(sources.env === undefined ? {} : { env: sources.env }) });
+    if (!loaded.ok) return null;
+    const now = sources.now?.() ?? new Date();
+    if (leadsAuthorityOf(home, root, now, loaded.team) !== 'own-team') return null;
+    const coordinator = entityCoordinatorForTeam(io, { home, root, entity: loaded.team.entity });
+    return coordinator === null ? null : { role: 'lead', caller: coordinator };
+  }
+  if (!LEAD_ALLOWED_TOP_KEYS.has(top)) return null;
   if (verb === 'set' && path.length === 2 && path[0] === 'seats' && rawValue !== undefined) {
     if (wholeSeatPayloadIsReserved(parseValue(rawValue))) return null;
   }

@@ -351,6 +351,9 @@ export type TeamFile = {
   carrier?: 'talkyai' | 'legacy';
   /** Whether per-CLI worktree confinement settings are written at launch (under lite). */
   confinement?: boolean;
+  /** Optional declared briefs folder strictly inside the entity's worktrees root, added to the
+   *  lead's allowed write roots at launch. */
+  briefs?: string;
   /**
    * The file's own word on the store a send leaves for its seats, when the file writes one:
    * `first`, `parallel` or `none`, read for a seat whose chain says nothing nearer. Non-owner and
