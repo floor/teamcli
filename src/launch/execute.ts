@@ -1255,11 +1255,18 @@ export async function executePlan(
     const launch = launches.get(seat);
     let submission: GrokSubmission | null = null;
     let sentShell: LaunchShell | undefined;
-    const beforeSend = (shell: number, born: number) => {
+    let beforeSendRefusal: string | null = null;
+    const beforeSend = (shell: number, born: number): string | null => {
+      const grokSettingsProblem = grokSettingsChecks.get(seat)?.() ?? null;
+      if (grokSettingsProblem !== null) {
+        beforeSendRefusal = grokSettingsProblem;
+        return grokSettingsProblem;
+      }
       sentShell = { shell, born };
       if (host.grokProcesses !== undefined && launch?.grokSandbox !== undefined && launch.cwd !== undefined) {
         submission = grokSubmission(shell, launch.cwd, launch.grokSandbox.profile, sessionId, host.grokProcesses);
       }
+      return null;
     };
     const refusal = (): LineRefusal | null => {
       if (stopped || closing() || !guardRestore(seat)) return { why: 'its launch was stopped before the line was typed' };
@@ -1297,8 +1304,10 @@ export async function executePlan(
       for (let attempt = 1; ; attempt++) {
         const refused = refusal();
         if (refused !== null) return refused;
+        beforeSendRefusal = null;
         const sent = host.seatLaunch(session, pane, submittedLineText, expected, beforeSend);
         if (sent.sent) break;
+        if (beforeSendRefusal !== null) return { why: beforeSendRefusal };
         if (!sent.retry || attempt >= tries) {
           return { why: sent.why, shell: true };
         }
