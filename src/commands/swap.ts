@@ -72,7 +72,8 @@ import { runPresetSwap } from '../swap/preset.ts';
 // out at the seat's boundary. This command owns the queue and the listing; the run is the
 // watch's, or `team swap --run` for a team whose watch is not running.
 
-export const USAGE = `Usage: team swap <seat> <preset> [--model <model>] [--version <version>] [--vendor <vendor>] [--effort <effort>] [--dry-run] [--file <path>] [--json]
+export const USAGE = `Usage: team swap <seat> <preset> [--model <model>] [--version <version>] [--vendor <vendor>] [--effort <effort>] [--plain-launch] [--dry-run] [--file <path>] [--json]
+       team swap <seat>@<team> <preset> --machine <machine> [--model <model>] [--version <version>] [--vendor <vendor>] [--effort <effort>] [--plain-launch] [--dry-run] [--json]
        team swap [--rule | --run] [--file <path>] [--json]
        team swap queue <seat> [--to <target>] [--file <path>] [--json]
        team swap now <seat> [--file <path>] [--json]
@@ -83,6 +84,10 @@ A <preset> may be a launcher TeamCLI ships: grok-build (Grok 4.7), codex (GPT So
 (Gemini Neon 4, high), vibe (Mistral Large 4) or claude-code (the seat's own Claude model, or the one
 --model and --version name). --model, --version, --vendor and --effort override the launcher's default; they apply to a
 shipped launcher only. The seat keeps its name, role, label and access.
+On the same CLI it keeps its launch wrapper. A CLI change copies a same-CLI, vendor, model and
+version recipe from an existing seat in this entity on this machine, within the same visibility,
+and names that seat in the plan and result. If none exists, swap refuses. --plain-launch explicitly
+uses the shipped launcher's plain recipe instead; it takes a shipped launcher only.
 With no subcommand the command lists the queue. --rule reads the entity rule and takes no seat. --run drains the queue and takes no seat.
 A <target> is <cli>:<model>, and the recipe is copied from a seat of the entity that already runs it.
 A <vendor>:<model> target moves the seat between vendors of its own CLI through the profile's vendor
@@ -176,7 +181,7 @@ type RunPlan = {
   rulesOrigin?: RulesOrigin;
 };
 
-const SWITCHES = new Set(['json', 'dry-run', 'rule', 'run']);
+const SWITCHES = new Set(['json', 'dry-run', 'rule', 'run', 'plain-launch']);
 const VALUED = new Set(['file', 'to']);
 
 /** Positionals only, so the form is chosen before a parser that refuses another form's flag.
@@ -214,7 +219,7 @@ export async function runSwap(argv: string[], rawIo: Io, options: SwapCommandOpt
   if (argv.includes('--machine') || argv.some((arg) => arg.startsWith('--machine='))) {
     const io = cleanedIo(rawIo);
     const json = hasJsonFlag(argv);
-    const args = readArgs(argv, ['machine', 'team', 'vendor', 'model', 'version', 'effort'], ['dry-run', 'json']);
+    const args = readArgs(argv, ['machine', 'team', 'vendor', 'model', 'version', 'effort'], ['dry-run', 'json', 'plain-launch']);
     if (args.error || args.rest.length !== 2) {
       const why = args.error ?? 'remote swap needs <seat>@<team> <preset> --machine <node>';
       if (json) writeJsonError(rawIo, 'swap.invocation', why, null);
@@ -268,6 +273,7 @@ export async function runSwap(argv: string[], rawIo: Io, options: SwapCommandOpt
       ...(args.values.model === undefined ? [] : ['--model', args.values.model]),
       ...(args.values.version === undefined ? [] : ['--version', args.values.version]),
       ...(args.values.effort === undefined ? [] : ['--effort', args.values.effort]),
+      ...(args.flags.has('plain-launch') ? ['--plain-launch'] : []),
       ...(args.flags.has('dry-run') ? ['--dry-run'] : []),
       ...(json ? ['--json'] : []),
     ];
@@ -278,7 +284,7 @@ export async function runSwap(argv: string[], rawIo: Io, options: SwapCommandOpt
   if (words.length >= 2 && !['queue', 'now', 'cancel'].includes(words[0] ?? '')) {
     // The preset form reads only the flags it takes. runPresetSwap parses this same list and
     // is what reports a flag the form does not take.
-    readArgs(argv, ['file', 'model', 'version', 'vendor', 'effort'], ['dry-run', 'json']);
+    readArgs(argv, ['file', 'model', 'version', 'vendor', 'effort'], ['dry-run', 'json', 'plain-launch']);
     return runPresetSwap(argv, rawIo, options);
   }
   const executed = await execute(argv, rawIo, options);

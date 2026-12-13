@@ -61,7 +61,7 @@ export const USAGE = `Usage: team remote-main allow --entity <entity> --seat <ad
        team remote-main policy-set --entity <entity> --as <address> --from-machine <name> --team <team> --name cycle --value <build|milestone> [--level entity|project|team] [--until <iso>] [--dry-run] [--json]
        team remote-main project-join --entity <entity> --as <address> --from-machine <name> --team <team> --project <project> [--dry-run] [--json]
        team remote-main seat-restart --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
-       team remote-main seat-swap --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --preset <preset> [--vendor <v>] [--model <m>] [--version <v>] [--effort <e>] [--dry-run] [--json]
+       team remote-main seat-swap --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --preset <preset> [--vendor <v>] [--model <m>] [--version <v>] [--effort <e>] [--plain-launch] [--dry-run] [--json]
        team remote-main channel-setup --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
        team remote-main team-init --entity <entity> --as <address> --from-machine <name> --root <path> [--project <project>] [--json]
        team remote-main team-add --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--preset <p>] [--recipe <r>] [--vendor <v>] [--model <m>] [--version <v>] [--role <r>] [--access <a>] [--effort <e>] [--like <l>] [--worktree <w>] [--until <u>] [--temporary] [--dry-run] [--json]
@@ -174,7 +174,7 @@ export async function runRemoteMain(argv: string[], rawIo: Io, sources: RemoteMa
 export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainSources = {}): number | Promise<number> {
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['entity', 'seat', 'from-machine', 'as', 'for', 'approval', 'reason', 'subject', 'lead-key', 'local-lead-key', 'source-uid', 'private-key', 'team', 'project', 'preset', 'vendor', 'model', 'version', 'effort', 'root', 'recipe', 'role', 'access', 'like', 'worktree', 'until', 'key', 'value', 'name', 'level'], ['json', 'request', 'stdin', 'lead', 'dry-run', 'temporary', 'wait']);
+  const args = readArgs(argv, ['entity', 'seat', 'from-machine', 'as', 'for', 'approval', 'reason', 'subject', 'lead-key', 'local-lead-key', 'source-uid', 'private-key', 'team', 'project', 'preset', 'vendor', 'model', 'version', 'effort', 'root', 'recipe', 'role', 'access', 'like', 'worktree', 'until', 'key', 'value', 'name', 'level'], ['json', 'request', 'stdin', 'lead', 'dry-run', 'temporary', 'wait', 'plain-launch']);
   if (args.error) return invocation(io, json, args.error);
   const verb = args.rest[0];
   const words = args.rest.slice(1);
@@ -316,6 +316,7 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
   if (args.flags.has('dry-run') && verb !== 'send' && verb !== 'daemon-refresh' && verb !== 'project-join' && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'entity-config-set' && verb !== 'policy-set') {
     return invocation(io, json, `--dry-run is not accepted by ${verb}`);
   }
+  if (args.flags.has('plain-launch') && verb !== 'seat-swap') return invocation(io, json, '--plain-launch is accepted only by seat-swap');
   if (args.flags.has('wait') && verb !== 'team-down') {
     return invocation(io, json, `--wait is accepted only by team-down`);
   }
@@ -533,6 +534,7 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
       ...(args.values.model === undefined ? {} : { model: args.values.model }),
       ...(args.values.version === undefined ? {} : { version: args.values.version }),
       ...(args.values.effort === undefined ? {} : { effort: args.values.effort }),
+      plainLaunch: args.flags.has('plain-launch'),
       dryRun: args.flags.has('dry-run'),
       json,
     });
@@ -1082,7 +1084,7 @@ async function runRemoteSeatSwap(
   root: string,
   seatName: string,
   preset: string,
-  options: { vendor?: string; model?: string; version?: string; effort?: string; dryRun: boolean; json: boolean },
+  options: { vendor?: string; model?: string; version?: string; effort?: string; plainLaunch: boolean; dryRun: boolean; json: boolean },
 ): Promise<number> {
   const argv = [
     seatName,
@@ -1091,6 +1093,7 @@ async function runRemoteSeatSwap(
     ...(options.model === undefined ? [] : ['--model', options.model]),
     ...(options.version === undefined ? [] : ['--version', options.version]),
     ...(options.effort === undefined ? [] : ['--effort', options.effort]),
+    ...(options.plainLaunch ? ['--plain-launch'] : []),
     ...(options.dryRun ? ['--dry-run'] : []),
     ...(options.json ? ['--json'] : []),
   ];
