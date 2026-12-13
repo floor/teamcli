@@ -653,7 +653,7 @@ describe('team status', () => {
     // while host presence says working. The diagnostic must not invent a measured match.
     const shown = built();
     shown.agents.find((one) => one.name === 'deepseek-acme')!.status = 'working';
-    shown.screens['w3:p1'] = banner;
+    shown.screens[paneOf(shown, 'deepseek-acme')] = banner;
     const result = compare(parsed.team, 'acme-web', emptySession(), shown, NOW, parsed.team.watch,
       undefined, false, new Map([['deepseek-acme', { ...declared, launch: 'claude' }]]));
     expect(result.rows.find((one) => one.name === 'deepseek-acme')?.model)
