@@ -2306,7 +2306,7 @@ export async function executePlan(
             leftOut(op.seat, 'its deny-by-default settings have no guarded own start folder; nothing was launched');
             break;
           }
-          const written = writeGrokDontAskSettings(op.ownStartFolder);
+          const written = writeGrokDontAskSettings(op.ownStartFolder, undefined, { allowLocalGit: op.grokSandbox !== undefined });
           if (!written.ok) {
             leftOut(op.seat, `its deny-by-default settings file was not written and verified: ${written.why}; nothing was launched`);
             break;

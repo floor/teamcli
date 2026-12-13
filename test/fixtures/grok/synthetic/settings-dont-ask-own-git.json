@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": ["Bash(git *)"],
+    "deny": ["Bash(git push*)", "Bash(git -* push*)", "Bash(*/git push*)", "Bash(*/git -* push*)"]
+  }
+}

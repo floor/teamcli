@@ -9,6 +9,7 @@ import { NO_SECRET_STORE, type SecretLookup, type SecretStore } from '../secrets
 import type { Seat } from '../file/types.ts';
 import { profileFor, resolveModelOverride } from '../profiles/profile.ts';
 import { isLite } from '../lite.ts';
+import { GROK_GIT_PUSH_DENY } from '../settings/grok-local-git.ts';
 import { PROVIDER_SWITCHES } from '../settings/claude-auth.ts';
 
 /** What a seat may ask of a shipped launcher. `keyCommand` is the machine store's own command
@@ -22,7 +23,7 @@ export type ShippedOptions = {
   rulesFile?: string;
 };
 
-/** The seat roles that only read: they get the CLI's own denials for writes, edits and git. */
+/** Roles with read-only tool defaults; each CLI supplies its own command restrictions. */
 const READ_ONLY_ROLES: ReadonlySet<string> = new Set(['reviewer', 'tester', 'assistant']);
 
 /** Whether a seat reads only: its own `access` when it names one, otherwise its role's default.
@@ -39,11 +40,14 @@ export function readsOnly(role: string | undefined, access?: 'read' | 'write'): 
  *  Only the Bun test runner was measured for the reviewer's denials. The model is named
  *  because 1.0.77's welcome screen asks for it to be selected otherwise. */
 function grokBuild(options: ShippedOptions): LauncherDefinition {
+  // Git is allowed only by guarded seat-local settings, under the existing seat sandbox.
+  // Its own branch/commit operations are available even on a read-only tool profile; push
+  // stays explicitly denied for every role. Other read-only denials are unchanged.
   const readOnly = readsOnly(options.role, options.access);
   const permission = readOnly
     ? ['--permission-mode', 'dontAsk', '--allow', 'Read', '--allow', 'Bash(team *)',
        '--allow', 'Bash(echo *)', '--allow', 'Bash(true)',
-       '--deny', 'Write', '--deny', 'Edit', '--deny', 'Bash(git *)', '--deny', 'Bash(bun *)']
+       '--deny', 'Write', '--deny', 'Edit', '--deny', 'Bash(bun *)']
     : isLite()
       ? ['--permission-mode', 'dontAsk', '--allow', 'Read', '--allow', 'Edit', '--allow', 'Write',
          '--allow', 'Bash(team *)', '--allow', 'Bash(echo *)', '--allow', 'Bash(true)']
@@ -64,7 +68,7 @@ function grokBuild(options: ShippedOptions): LauncherDefinition {
     // fresh empty folder: with it the CLI opened straight on its prompt; without it every fresh
     // start of a seat drew the "Do you trust the contents of this directory?" dialog, in the
     // same folder each time. The folder is the seat's own, made for it by the team.
-    argv: ['grok', '--trust', '--model', model, '--no-subagents', ...permission, ...effort],
+    argv: ['grok', '--trust', '--model', model, '--no-subagents', ...permission, ...GROK_GIT_PUSH_DENY.flatMap(rule => ['--deny', rule]), ...effort],
   };
 }
 

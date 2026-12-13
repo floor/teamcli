@@ -7,3 +7,7 @@ shown. The selected marker is `●` on choice 3. The final always-approve choice
 has no visible number. The `1/5` footer is not the selected choice's number.
 
 This fixture establishes reading only. It supplies no measured answer keys.
+
+`settings-dont-ask-own-git.json` is the synthetic seat-local settings shape for
+local git with push denied. `settings-dont-ask-legacy.json` is the exact earlier
+generated file, eligible for upgrade; neither fixture reads a real CLI home.

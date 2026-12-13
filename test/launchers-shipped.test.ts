@@ -21,19 +21,21 @@ test('grok-build ships, and an unknown name does not', () => {
 
 test('a builder seat gets the always-approve line with the model named', () => {
   const made = shippedLauncher('grok-build', { role: 'builder' });
-  expect(made?.argv).toEqual(['grok', '--trust', '--model', 'grok-4.7', '--no-subagents', '--always-approve']);
+  expect(made?.argv).toEqual(['grok', '--trust', '--model', 'grok-4.7', '--no-subagents', '--always-approve',
+    '--deny', 'Bash(git push*)', '--deny', 'Bash(git -* push*)', '--deny', 'Bash(*/git push*)', '--deny', 'Bash(*/git -* push*)']);
 });
 
-test('a reviewer seat gets the read-only line: no always-approve, writes, edits, git and bun denied', () => {
+test('a reviewer seat gets the read-only line: no always-approve, writes, edits, push and bun denied', () => {
   const argv = shippedLauncher('grok-build', { role: 'reviewer' })?.argv ?? [];
   expect(argv).not.toContain('--always-approve');
   expect(argv.join(' ')).toContain('--permission-mode dontAsk');
-  for (const rule of ['Write', 'Edit', 'Bash(git *)', 'Bash(bun *)']) {
+  for (const rule of ['Write', 'Edit', 'Bash(bun *)', 'Bash(git push*)', 'Bash(git -* push*)', 'Bash(*/git push*)', 'Bash(*/git -* push*)']) {
     const at = argv.indexOf(rule);
     expect(at, rule).toBeGreaterThan(0);
     expect(argv.at(at - 1), rule).toBe('--deny');
   }
   expect(argv[argv.indexOf('Read') - 1]).toBe('--allow');
+  expect(argv).not.toContain('Bash(git *)');
 });
 
 test('the seat\'s effort rides the line when it has one', () => {

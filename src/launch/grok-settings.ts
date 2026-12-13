@@ -6,11 +6,14 @@ import { fchmodSync, openSync, writeSync } from '../host/guarded-fs.ts';
 import { excludeLocally } from '../mcp/local-exclude.ts';
 import { cliWordList } from '../profiles/profile.ts';
 import { getRelativeDirOps, type RelativeDirOps } from '../send/drop-retention.ts';
+import { GROK_OWN_GIT_ALLOW, GROK_GIT_PUSH_DENY } from '../settings/grok-local-git.ts';
 import { ownStartFolderProblem, type OwnStartFolderInput } from '../worktree/place.ts';
 
 /** Canonical seat-owned project settings file that sets Grok's permission manager prompt policy
  *  to Deny without prompting for unlisted tools. */
-export const GROK_DONT_ASK_SETTINGS = `${JSON.stringify({ permissions: { defaultMode: 'dontAsk' } }, null, 2)}\n`;
+const LEGACY_DONT_ASK_SETTINGS = `${JSON.stringify({ permissions: { defaultMode: 'dontAsk' } }, null, 2)}\n`;
+export const GROK_DONT_ASK_SETTINGS = `${JSON.stringify({ permissions: { defaultMode: 'dontAsk',
+  allow: [...GROK_OWN_GIT_ALLOW], deny: [...GROK_GIT_PUSH_DENY] } }, null, 2)}\n`;
 
 const SETTINGS_LIMIT = 4 * 1024;
 
@@ -110,14 +113,18 @@ export type GrokDontAskWrite =
   | { ok: true; path: string; check(): string | null }
   | { ok: false; why: string };
 
-/** Write and verify `<seat start folder>/.claude/settings.json` with
- *  `{"permissions":{"defaultMode":"dontAsk"}}` inside the seat's guarded own start folder.
+/** Write and verify `<seat start folder>/.claude/settings.json` with dontAsk inside the
+ *  guarded own start folder. Only a caller that proved the seat sandbox enables local git.
  *  Never touches the owner's home `.claude`, refuses foreign or symlinked files, and returns a
  *  pre-launch `check()` that re-verifies the directory and file inodes and bytes before submit. */
 export function writeGrokDontAskSettings(
   place: OwnStartFolderInput,
   supplied?: RelativeDirOps | null,
+  options: { allowLocalGit?: boolean } = {},
 ): GrokDontAskWrite {
+  // Project scope alone cannot contain git -C. Only a launch with the verified seat sandbox
+  // may add this allow; opaque/custom launchers keep their earlier dontAsk-only settings.
+  const settings = options.allowLocalGit === true ? GROK_DONT_ASK_SETTINGS : LEGACY_DONT_ASK_SETTINGS;
   const problem = ownStartFolderProblem(place);
   if (problem !== null) return { ok: false, why: problem };
   const ops = supplied === undefined ? getRelativeDirOps() : supplied;
@@ -180,17 +187,17 @@ export function writeGrokDontAskSettings(
     guardFolder();
 
     const before = readSettingsAt(ops, folderFd);
-    if (before !== null && before.text !== GROK_DONT_ASK_SETTINGS) {
+    if (before !== null && before.text !== GROK_DONT_ASK_SETTINGS && before.text !== LEGACY_DONT_ASK_SETTINGS) {
       throw new Error('the seat .claude/settings.json is a foreign settings file; refusing to overwrite it');
     }
 
-    if (before === null) {
+    if (before === null || before.text !== settings) {
       temp = `.settings.json.${randomBytes(12).toString('hex')}.tmp`;
       const opened = ops.openat(folderFd, temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
       if (opened.fd < 0) throw new Error('the private seat settings temporary could not be opened');
       tempFd = opened.fd;
       fchmodSync(tempFd, 0o600);
-      const bytes = Buffer.from(GROK_DONT_ASK_SETTINGS);
+      const bytes = Buffer.from(settings);
       let offset = 0;
       while (offset < bytes.length) {
         const count = writeSync(tempFd, bytes, offset, bytes.length - offset);
@@ -202,8 +209,10 @@ export function writeGrokDontAskSettings(
       tempFd = undefined;
 
       guardFolder();
-      if (readSettingsAt(ops, folderFd) !== null) {
-        throw new Error('the seat .claude/settings.json appeared while the deny-by-default file was generated');
+      const current = readSettingsAt(ops, folderFd);
+      if ((before === null) !== (current === null)
+        || (before !== null && current !== null && (!sameFile(before.stat, current.stat) || before.text !== current.text))) {
+        throw new Error('the seat .claude/settings.json changed while the deny-by-default file was generated');
       }
       const moved = ops.renameatReplace(folderFd, temp, folderFd, 'settings.json');
       if (!moved.ok) throw new Error('the generated seat settings file could not be published');
@@ -212,7 +221,7 @@ export function writeGrokDontAskSettings(
     }
 
     const published = readSettingsAt(ops, folderFd);
-    if (published === null || published.text !== GROK_DONT_ASK_SETTINGS) {
+    if (published === null || published.text !== settings) {
       throw new Error('the published seat .claude/settings.json could not be verified');
     }
     const fileStat = published.stat;
@@ -239,7 +248,7 @@ export function writeGrokDontAskSettings(
           return 'its deny-by-default .claude directory changed before launch';
         }
         const current = readSettingsAt(ops, checkFolderFd);
-        if (current === null || !sameFile(fileStat, current.stat) || current.text !== GROK_DONT_ASK_SETTINGS) {
+        if (current === null || !sameFile(fileStat, current.stat) || current.text !== settings) {
           return 'its deny-by-default settings file changed before launch';
         }
         return null;

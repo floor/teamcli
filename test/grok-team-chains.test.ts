@@ -3,7 +3,7 @@ import { shippedLauncher } from '../src/launchers/shipped.ts';
 import { profileFor, unattendedOptions } from '../src/profiles/profile.ts';
 
 describe('Grok team command chains: allow echo/true builtins and single-command standing rule', () => {
-  test('read-only shipped grok-build launcher allows Bash(team *), Bash(echo *), Bash(true) and keeps all deny rules', () => {
+  test('read-only shipped grok-build launcher allows Bash(team *), Bash(echo *), Bash(true) and keeps non-git denials plus explicit push denials', () => {
     const def = shippedLauncher('grok-build', { role: 'tester', version: '4.7' });
     expect(def).not.toBeNull();
     const argv = def!.argv ?? [];
@@ -17,7 +17,8 @@ describe('Grok team command chains: allow echo/true builtins and single-command 
     expect(allows).toContain('Bash(team *)');
     expect(allows).toContain('Bash(echo *)');
     expect(allows).toContain('Bash(true)');
-    expect(denies).toEqual(['Write', 'Edit', 'Bash(git *)', 'Bash(bun *)']);
+    expect(denies).toEqual(['Write', 'Edit', 'Bash(bun *)', 'Bash(git push*)', 'Bash(git -* push*)', 'Bash(*/git push*)', 'Bash(*/git -* push*)']);
+    expect(allows).not.toContain('Bash(git *)');
   });
 
   test('unattendedOptions appends Bash(echo *) and Bash(true) to stored Grok lines with Bash(team *)', () => {
