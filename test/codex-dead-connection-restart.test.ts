@@ -715,7 +715,7 @@ describe('dead-connection draft safety: styling and quit footer', () => {
     status: () => 'idle',
     screen: () => frame,
     foregroundCwd: () => '/work',
-    allowDeadConnection: true,
+    allowDeadConnection: true as const,
     ...(savedDraft === undefined ? {} : {
       savedDraft: (f: string) => {
         const b = boxUnderDeadConnection('codex', f);
