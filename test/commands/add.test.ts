@@ -544,16 +544,31 @@ describe('team add', () => {
     // The coordinator names no declared seat, refused while the file is loaded. The name the file
     // holds carries ESC — a YAML escape inside the double-quoted scalar — and the sentence the
     // terminal shows is the name cleaned.
+    const teamFile = join(project, '.agents/team.yaml');
     writeFileSync(
-      join(project, '.agents/team.yaml'),
+      teamFile,
       FILE.replace('coordinator: lead\n', 'coordinator: "x\\u001b[31my"\n'),
     );
     const io = testIo(project, owner);
     const code = await runAdd(['worker'], io, sources(world()));
     expect(code).toBe(2);
-    expect(io.err).toBe('team add: line 3: coordinator "xy" names no declared seat\n');
+    expect(io.err).toBe(`team add: ${teamFile}:3: coordinator "xy" names no declared seat\n`);
     expect(io.err).not.toContain('\x1b');
     expect(io.out).toBe('');
+
+    // A file path carrying an escape sequence is cleaned too, in both text and JSON modes.
+    const dirtyDir = join(project, 'dir\x1b[31mred');
+    mkdirSync(dirtyDir, { recursive: true });
+    const dirtyFile = join(dirtyDir, 'team.yaml');
+    writeFileSync(dirtyFile, FILE.replace('coordinator: lead\n', 'coordinator: "x\\u001b[31my"\n'));
+    const ioDirty = testIo(project, owner);
+    expect(await runAdd(['worker', '--file', dirtyFile], ioDirty, sources(world()))).toBe(2);
+    expect(ioDirty.err).toBe(`team add: ${join(project, 'dirred', 'team.yaml')}:3: coordinator "xy" names no declared seat\n`);
+    expect(ioDirty.err).not.toContain('\x1b');
+    const ioDirtyJson = testIo(project, owner);
+    expect(await runAdd(['worker', '--file', dirtyFile, '--json'], ioDirtyJson, sources(world()))).toBe(2);
+    expect(ioDirtyJson.out).not.toContain('\x1b');
+    expect(JSON.parse(ioDirtyJson.out).error.message).toBe(`${join(project, 'dirred', 'team.yaml')}:3: coordinator "xy" names no declared seat`);
   });
 
   test('a refusal names the file\'s own launch word cleaned: no escape byte reaches the terminal', async () => {
