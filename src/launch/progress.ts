@@ -59,7 +59,7 @@ export function cleanClassification(value: unknown): Classification {
  *  existed, and a launch never types its rules into it. */
 export function classificationOf(kind: Exclude<Screen['kind'], 'idle' | 'working'>): Classification {
   if (kind === 'exit question' || kind === 'feedback survey' || kind === 'resume picker') return 'question';
-  if (kind === 'scroll back' || kind === 'dead connection') return 'unknown';
+  if (kind === 'home' || kind === 'scroll back' || kind === 'dead connection') return 'unknown';
   return kind;
 }
 

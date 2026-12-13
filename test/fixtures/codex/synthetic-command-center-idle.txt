@@ -1,0 +1,40 @@
+  Agent command center  Group: Project  g
+   All 3   Needs you 0   Working 0   Ready 0   Inactive 3                                      tab/shift+tab filter
+  ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+      Tasks                                          Status         Updated  │ Task details
+  /tmp/example/other-team  1                                                │
+  › ○ Reviewer · reviewer@other-team                  Inactive      4s ago  │ Reviewer · reviewer@other-team
+                                                                            │ ○ Inactive
+  /tmp/example/demo  2                                                      │
+    ○ Helper · worker@demo                            Inactive      1d ago  │ Model: gpt-6.2-sol
+    ○ Builder · builder@demo                          Inactive      3d ago  │ Reasoning: medium
+                                                                            │
+                                                                            │ Last message
+                                                                            │ Example task has finished.
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+                                                                            │
+  ? help  esc back  ↑/↓ move  enter open  n new

@@ -24,7 +24,7 @@ import { resetCliHookState } from '../launch/cli-hook.ts';
 import { forgetLaunchedPane } from '../file/launched-file.ts';
 import { refuse, writeJson } from '../output/index.ts';
 import { profileFor } from '../profiles/index.ts';
-import { boxHoldsOwnExit, restingStatus } from '../launch/stop-guard.ts';
+import { boxHoldsOwnExit, isBlockingDialogKind, restingStatus } from '../launch/stop-guard.ts';
 import { stopRunning } from './remove.ts';
 import { stateOfPane, WAIT_SECONDS, type DownSources } from './down.ts';
 import type { SelfRequest } from './restart.ts';
@@ -91,9 +91,11 @@ export async function runDownSeat(name: string, args: Args, io: Io, sources: Dow
         if (listed.length !== 1) return { state: 'unknown' as const, agent: undefined };
         const agent = listed[0]!; const profile = profileFor(seat.cli);
         const cwd = sources.foregroundCwd?.(session, pane) ?? null;
-        let state = stateOfPane(agent.status, sources.screen(session, pane, seat.cli, cwd), { cli: seat.cli, foreground: sources.foreground(session, pane), shellBack: sources.shellBack?.(session, pane) ?? null, processNames: profile?.processNames ?? [] });
+        const screen = sources.screen(session, pane, seat.cli, cwd);
+        const blockingDialog = isBlockingDialogKind(screen.kind) && !(screen.kind === 'login' && screen.composer === 'unsent');
+        let state = stateOfPane(agent.status, screen, { cli: seat.cli, foreground: sources.foreground(session, pane), shellBack: sources.shellBack?.(session, pane) ?? null, processNames: profile?.processNames ?? [] });
         if (state === 'unsent' && restingStatus(agent.status, seat.cli) && boxHoldsOwnExit(seat.cli, sources.screenText(session, pane, seat.cli), { home, cwd: cwd ?? undefined })) state = 'free';
-        return { state, agent };
+        return { state, agent, blockingDialog };
       };
       let seen = read();
       if (args.flags.has('wait') && seen.state === 'working') {
@@ -105,7 +107,7 @@ export async function runDownSeat(name: string, args: Args, io: Io, sources: Dow
           seen = read();
         }
       }
-      if (!abandon && seen.state !== 'free' && seen.state !== 'exited') return fail(queued === undefined ? 'down.held' : 'down.deferred', `${name}: ${seen.state}; left as it is`);
+      if (!abandon && seen.state !== 'free' && seen.state !== 'exited' && !(seen.state === 'blocked' && seen.blockingDialog)) return fail(queued === undefined ? 'down.held' : 'down.deferred', `${name}: ${seen.state}; left as it is`);
       if (abandon && seen.state === 'unsent') {
         const draft = captureDraft(seat.cli, sources.screenText(session, pane, seat.cli) ?? '');
         if ('text' in draft && draft.text !== '') {
@@ -120,7 +122,7 @@ export async function runDownSeat(name: string, args: Args, io: Io, sources: Dow
       const unnamed = seen.agent?.name === null ? recordedUnnamedStop(dir, session, name, seat.cli, sources, held) : null;
       if (!abandon && seen.agent?.name === null && unnamed === null) return fail('down.held', `${name}: its unnamed CLI is not the recorded launch; left as it is`);
       const stopped = await stopRunning({ io: stopIo, dir, session, caller: describeCaller(caller), logCommand: 'down', sources,
-        seat: unnamed ?? { name, cli: seat.cli, pane, workspace: held.workspace, state: seen.state }, keep: true, abandon,
+        seat: unnamed ?? { name, cli: seat.cli, pane, workspace: held.workspace, state: seen.state, ...(seen.blockingDialog ? { blockingDialog: true as const } : {}) }, keep: true, abandon, allowBlockingDialog: true,
         ...(unnamed === null ? {} : { unnamed: () => recordedUnnamedStop(dir, session, name, seat.cli, sources, held) !== null }),
       });
       if (!stopped) return fail('down.held', `${name}: its recorded process or endpoint could not be stopped; its record was kept`);

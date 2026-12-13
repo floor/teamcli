@@ -243,8 +243,27 @@ abandon_answers:
       - '^\s*›?\s*3\. Cancel'
     keys: [escape]
 screen:
+  chrome:
+    # Exact command-center legend; never a composer or an answerable choice.
+    - '^\s*\? help  esc back  ↑/↓ move  enter open  n new\s*$'
   unknown:
     - any: ['\bmodel:\s+loading\b']
+  # Synthetic transcription of the supplied 2026-12-13 full-height command-center capture.
+  # The header may sit above the usual last-20 window. No composer; its task counts
+  # and session rows can belong to other seats, so no key is ever safe here.
+  home:
+    - all:
+        - '^\s*Agent command center\s+Group: Project\s+g\s*$'
+        - '^\s*All [0-9]+\s+Needs you [0-9]+\s+Working [0-9]+\s+Ready [0-9]+\s+Inactive [0-9]+\s+tab/shift\+tab filter\s*$'
+        - '^\s*Tasks\s+Status\s+Updated\s+│ Task details\s*$'
+      footer: '? help  esc back  ↑/↓ move  enter open  n new'
+      only_after:
+        anchor: '^\s*Agent command center\s+Group: Project\s+g\s*$'
+        patterns:
+          - '^\s*All [0-9]+\s+Needs you [0-9]+\s+Working [0-9]+\s+Ready [0-9]+\s+Inactive [0-9]+\s+tab/shift\+tab filter\s*$'
+          - '^\s*─+\s*$'
+          - '^.*│.*$'
+          - '^\s*\? help  esc back  ↑/↓ move  enter open  n new\s*$'
   trust:
     - all:
         - 'Trust this folder\?'

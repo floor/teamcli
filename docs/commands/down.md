@@ -7,7 +7,8 @@ the state records that pane and that workspace for one seat, and left running wh
 accounts for it: the name is not what decides. A pane with no name is closed on that same record.
 When the record also holds the process `up` launched, the pane is closed only while that process
 is still in the pane. Any other such pane is left as it is and named. A seat is only stopped when it
-is free, so a working, blocked or half-typed seat is left running and named. Nothing is typed: the
+is free or sits at a fully read non-working CLI dialog; a working seat, real draft or unreadable
+screen is left running and named. Nothing is typed: the
 seat's own CLI process, proven against its record, gets `SIGTERM`, then at most one `SIGKILL` once
 its profile's exit time has passed. The pane is read again right before the signal, and a seat that
 is no longer free then is left running. A box holding exactly the CLI's exit text is TeamCLI's own
@@ -15,6 +16,11 @@ leftover and no obstacle. A seat the file marks `human: true` is left running wi
 typed into it, even with `--abandon`: nothing is typed into it; left running. A seat whose profile
 says herdr cannot report it (`herdr_status: unreliable`) is free when the profile's own screen
 reads idle, whatever herdr's status says, and it is stopped by the same signal.
+Fully read folder-trust and other supported CLI dialogs are stopped without selecting or
+answering anything. Codex's complete Agent Command Center home is also stoppable: it has no
+composer, and its session list can show other seats. Its task counts describe that shared list.
+No Enter, Escape or other key is sent there; only the recorded CLI process is signalled. A fresh
+working screen, draft, foreign conversation or changed process still refuses the stop.
 A watch the state records by pid alone — one started outside a pane of the team — is stopped only
 when the live process proves it is that watch: its command line runs this install's own `team` CLI
 entry as this session's `team watch`, and its start instant is the one the watch recorded. A pid
@@ -128,7 +134,7 @@ the folder, registry id and project name are checked, the team file is not, and 
 | Outcome | What is printed | Exit |
 | --- | --- | --- |
 | the seats it could stop were stopped | `<seat>: stopped` per seat; `session <session>: stopped and cleared` | 0 |
-| a seat was left running — busy, blocked, at its own exit question, on an unreadable screen | its `  skip` line, then `team <project>: not stopped, it stays running. Still up: <seats>.` and how to stop them. The team stays `running` | 0 |
+| a seat was left running — working, holding a draft, at an unsupported dialog, on an unreadable screen | its `  skip` line, then `team <project>: not stopped, it stays running. Still up: <seats>.` and how to stop them. The team stays `running` | 0 |
 | there was nothing to stop | `session <session> is not running: nothing to stop` | 0 |
 | `--dry-run` | the plan; `dry run: nothing was run` | the refusal's own exit, else 0 |
 | the down grant, or the client run it admits, does not verify (`down.client-refused`) | `team down: <reason and the owner's next step>`; nothing ran | 1 |

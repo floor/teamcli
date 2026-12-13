@@ -68,7 +68,7 @@ import { logLine } from '../log.ts';
 import { paneHoldsOnlyShell, seatProcessVerdict } from '../launch/identity.ts';
 import { emptySession, readState, updateState, type SeatState } from '../state.ts';
 import { liveStopIo, stopSeatProcess, type StopIo } from '../launch/stop-signal.ts';
-import { bindPane, boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
+import { bindPane, isBlockingDialogKind, boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
 import { forgetLaunchedPane } from '../file/launched-file.ts';
 import { readBox, readScreen, stopReading, type Screen, type ScreenOptions } from '../watch/screen.ts';
 import { processCommandOf, processStartOf, watchLaunchOf, watchStopRead } from '../watch/pane.ts';
@@ -305,6 +305,7 @@ export function stateOf(status: string, seen: Screen, cli?: string): DownSeat['s
   // read the seat as idle, which is its prompt. Every other screen kind above keeps its word —
   // a working turn or a dialog is never made less cautious by this reading.
   if (screen.kind === 'idle' && herdrUnreliable(cli)) return 'free';
+  if (screen.kind === 'home' && status !== 'working') return 'free';
   if (status === 'idle' || status === 'done') return 'free';
   if (status === 'working' || status === 'blocked') return status;
   return 'unknown';
@@ -1356,6 +1357,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources, inte
       ...(humanOf.has(name) ? { human: true as const } : {}),
       ...(exitInBox ? { exitInBox: true } : {}),
       ...(shown.kind === 'exit question' ? { atExitQuestion: true } : {}),
+      ...(isBlockingDialogKind(shown.kind) && !(shown.kind === 'login' && shown.composer === 'unsent') ? { blockingDialog: true as const } : {}),
     });
   }
 
@@ -1574,6 +1576,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources, inte
           status: () => sources.status(sessionName, pane),
           foregroundCwd: () => (sources.foregroundCwd ? sources.foregroundCwd(sessionName, pane) : null),
           home: sources.home,
+          allowBlockingDialog: true,
         }, binding.record, seconds, proven);
         // The close that follows is of this very shell.
         if (ended.ok && ended.how !== 'gone' && shell !== undefined && born !== null) provenPanes.set(seat, { shell, born });

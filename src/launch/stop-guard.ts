@@ -148,6 +148,9 @@ function frameProof(
   const screen = readScreen(cli, text, opts);
   const kind = stopReading(screen).kind;
   if (kind === 'working') return { kind: 'no', reads: 'working' };
+  // A complete home frame proves no composer and no running turn; signalling never opens
+  // one of the sessions its list shows (which may belong to another seat).
+  if (kind === 'home') return { kind: 'empty' };
   if (allowDeadConnection && kind === 'dead connection') {
     const deadBox = boxUnderDeadConnection(cli, text, opts);
     if (deadBox.kind === 'idle') return { kind: 'empty' };
@@ -197,6 +200,7 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   const atPermissionPrompt = reads.allowPermissionPrompt === true && screenKind === 'permission';
   const atResumePicker = reads.allowResumePicker === true && screenKind === 'resume picker';
   const atDeadConnection = reads.allowDeadConnection === true && screenKind === 'dead connection';
+  const atHome = screenKind === 'home';
   const admittedBlocked = atBlockingDialog || atPermissionPrompt || atResumePicker;
   const atLiteUnknownIdle = reads.allowLiteUnknownIdle === true
     && screenKind !== 'working'
@@ -206,8 +210,8 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
     && (restingStatus(status, seat.cli) || status === 'unknown' || status == null)
     && (typeof frame !== 'string' || classifyComposer(seat.cli, frame.split('\n'), { cwd, home: reads.home }).kind !== 'unsent');
   if (entry?.status === 'working' || status === 'working') return 'it is no longer free (working)';
-  if (entry?.status === 'blocked' && !admittedBlocked && !atDeadConnection) return `it is no longer free (${entry.status})`;
-  if (!restingStatus(status, seat.cli) && !(grok !== undefined && (status == null || status === 'unknown')) && !admittedBlocked && !atDeadConnection && !atLiteUnknownIdle) {
+  if (entry?.status === 'blocked' && !admittedBlocked && !atDeadConnection && !atHome) return `it is no longer free (${entry.status})`;
+  if (!restingStatus(status, seat.cli) && !(grok !== undefined && (status == null || status === 'unknown')) && !admittedBlocked && !atDeadConnection && !atLiteUnknownIdle && !atHome) {
     return `it is no longer free (${status === 'working' ? 'working' : `herdr reports ${status ?? 'no status'}`})`;
   }
   if (grok !== undefined && (typeof frame !== 'string' || !grokLaunchFrame(frame, grok))) return 'its screen does not match the recorded Grok launch';

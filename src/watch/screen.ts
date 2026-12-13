@@ -21,6 +21,7 @@ export type Reset = { kind: 'at' | 'in'; value: string };
 
 export type Screen =
   | { kind: 'idle' }                 // the idle prompt, with an empty input box
+  | { kind: 'home' }                 // idle CLI landing screen with no composer; never accepts a wake
   | { kind: 'working'; background?: true } // a turn or a task under its inspection panel is running
   | { kind: 'unsent' }               // text left in the input box
   | { kind: 'scroll back' }          // the pane scrolled back over its transcript: the CLI's own
@@ -83,7 +84,7 @@ export type Screen =
  *  one no profile reads is `unknown`. The four words are the ones a herdr status can carry, so a
  *  profile herdr cannot report can be read with them in place of its word. */
 export function screenWord(screen: Screen): 'idle' | 'working' | 'blocked' | 'unknown' {
-  if (screen.kind === 'idle' || screen.kind === 'unsent' || screen.kind === 'scroll back') return 'idle';
+  if (screen.kind === 'home' || screen.kind === 'idle' || screen.kind === 'unsent' || screen.kind === 'scroll back') return 'idle';
   if (screen.kind === 'working') return 'working';
   if (screen.kind === 'unknown') return 'unknown';
   return 'blocked';
@@ -221,10 +222,11 @@ export function classify(cli: string | ScreenData, lines: string[], options?: Sc
     // A long Codex draft can push its prompt and blank frame above the last twenty rows
     // (0.160.0/rules-fit-17, rules-scrolled). Observe the whole visible frame with every
     // caution stage still ahead of the composer, so a spinner above the draft stays working.
-    // Only text or work is reported: this never proves an empty idle box, and the separate
+    // A fully read home/trust frame can also span this height. Home has no composer, so it
+    // permits no typing. This never proves an empty idle box, and the separate
     // composer/box readers retain their bounded proof before any typing or draft submission.
     const visible = classifyLines(data, wholeOf(lines), options);
-    if (visible.kind === 'unsent' || visible.kind === 'working') return visible;
+    if (visible.kind === 'unsent' || visible.kind === 'working' || visible.kind === 'home' || visible.kind === 'trust') return visible;
   }
   if ((cli === 'grok' || cli === 'cursor') && read.kind === 'unknown' && lines.length > recent.length) {
     // On a tall viewport the chooser or folder-trust dialog is centered near the middle and the

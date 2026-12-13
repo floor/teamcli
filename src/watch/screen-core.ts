@@ -285,6 +285,7 @@ function plainLines(lines: string[]): string[] {
 
 const SCREEN_KINDS: ReadonlySet<string> = new Set<Screen['kind']>([
   'idle',
+  'home',
   'working',
   'unsent',
   'permission',
@@ -575,6 +576,18 @@ export function classifyLines(data: ScreenData, lines: string[], clockOrOptions?
           if (hit) {
             const marked = floorHits(plain, 0, -1, data.chrome, tick);
             return marked ? floorScreen(marked) : { kind: 'unsent' };
+          }
+        }
+      }
+      if (composed.kind === 'unknown') {
+        // Landing screens are data-only and read after all caution stages and a failed
+        // composer: a running turn or any actual draft always keeps its earlier reading.
+        for (const rule of data.home?.rules ?? []) {
+          const hit = ruleMatches(data, plain, rule, tick, live, edge);
+          if (hit === 'stop') return { kind: 'unknown' };
+          if (hit) {
+            const marked = floorHits(plain, 0, -1, data.chrome, tick);
+            return marked ? floorScreen(marked) : { kind: 'home' };
           }
         }
       }
