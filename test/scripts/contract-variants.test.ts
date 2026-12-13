@@ -22,12 +22,16 @@ function render(usage = lines, forms: Form[] = [local, remote], subcommands: str
       const sub = args.rest[0];
       ${subcommands.map((sub) => `if (sub === ${JSON.stringify(sub)}) return;`).join('\n')}
     }`;
+  return inventory(name, command);
+}
+
+/** Inspect one actual command, or a synthetic replacement, without dispatching it. */
+function inventory(name: string, command?: string) {
   const cli = `const USAGE = 'Usage: team <command>';
     export const commands = { ${name}: () => import('./commands/${name}.ts') };`;
-  const contract = extract(root, new Map([
-    ['src/cli.ts', cli],
-    [`src/commands/${name}.ts`, command],
-  ]));
+  const overrides = new Map([['src/cli.ts', cli]]);
+  if (command !== undefined) overrides.set(`src/commands/${name}.ts`, command);
+  const contract = extract(root, overrides);
   return contract.commands.find((node) => node.name === name)!;
 }
 
@@ -156,3 +160,17 @@ test('typed positional shapes do not waive parser, subcommand or trailing-litera
   expect(() => render(['team messages <seat>@<team> extra [--json]'], [{ valued: [], flags: ['json'] }]))
     .toThrow(/never compares args.rest\[1\]/);
 });
+
+for (const name of ['mcp', 'swap']) {
+  test(`the actual ${name} inventory documents both supported remote team selectors`, () => {
+    const command = inventory(name);
+    const node = name === 'mcp' ? command.subcommands.find((sub) => sub.name === 'setup')! : command;
+    const address = name === 'mcp' ? 'team mcp setup <seat>@<team>' : 'team swap <seat>@<team> <preset>';
+    const separate = name === 'mcp'
+      ? 'team mcp setup <seat> --machine <node> --team <team>'
+      : 'team swap <seat> <preset> --machine <machine> --team <team>';
+    expect(node.usage.some((line) => line.startsWith(address))).toBe(true);
+    expect(node.usage.some((line) => line.startsWith(separate))).toBe(true);
+    expect(node.flags.find((flag) => flag.name === '--team')).toMatchObject({ takesValue: true, hidden: false });
+  });
+}
