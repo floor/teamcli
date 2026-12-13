@@ -148,16 +148,24 @@ export function isProtectedEnvelopeSeat(seat: Record<string, unknown>, orchestra
 }
 
 /** The owner-signed team envelope (`team-envelope-c14n-v1`): every owner-reserved top-level
- *  field (excluding lead-managed `operator` and independently self-signed `policies`) plus only
- *  protected seat stanzas. Adding, removing, swapping ordinary non-orchestrator agent seats,
- *  reassigning `operator`, or updating self-signed `policies` leaves these bytes identical. Each
- *  policy record stays verified by its own signature wherever it is read. Pure. */
+ *  field (excluding lead-managed `operator`) plus only protected seat stanzas. Adding, removing,
+ *  swapping ordinary non-orchestrator agent seats, or reassigning `operator` leaves these bytes
+ *  identical. Policies stay included: existing Format 3 signatures cover these exact bytes. Pure. */
 export function teamEnvelopeOf(team: { seats?: readonly object[] } & Record<string, unknown>): Record<string, unknown> {
-  const { operator: _operator, policies: _policies, ...record } = teamRecordOf(team);
+  const { operator: _operator, ...record } = teamRecordOf(team);
   if (!Array.isArray(record.seats)) return record;
   const orchestrator = record.orchestrator;
   return {
     ...record,
     seats: (record.seats as readonly Record<string, unknown>[]).filter((seat) => isProtectedEnvelopeSeat(seat, orchestrator)),
   };
+}
+
+
+/** Live-versus-approved drift only. Policies have their own verification path, so changing
+ * them must not require another envelope approval. Never use this projection to sign or verify
+ * a Format 3 signature: that frozen contract is teamEnvelopeOf, including policies. */
+export function teamEnvelopeForDriftOf(team: { seats?: readonly object[] } & Record<string, unknown>): Record<string, unknown> {
+  const { policies: _policies, ...record } = teamEnvelopeOf(team);
+  return record;
 }
