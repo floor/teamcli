@@ -910,6 +910,7 @@ async function startBusWalk(input: StartBusInput, path: string): Promise<StartBu
     const builtIn = input.deliver === undefined
       ? makeWebhookDelivery({
           team: input.team,
+          home,
           stderr: input.stderr,
           root: input.root,
           ...(stateDir === undefined ? {} : {
@@ -1082,11 +1083,14 @@ async function startBusWalk(input: StartBusInput, path: string): Promise<StartBu
         state: reconcileState,
         signal: closing.signal,
       }).then(
-        (res) => {
+        async (res) => {
           // A cancelled pass is the closing bus's own abort, not a failure: the walk stopped
           // between slices and left every unread record for the next pass. Only a result that
           // failed for its own reason marks the walk as stopped on an error.
           if (!res.ok && res.cancelled !== true) firstPassError = true;
+          // Policy writers append directly to the signed log. Recover those hub events, and
+          // durable known-unsent deliveries, on this existing pass rather than another timer.
+          if (!closing.signal.aborted) await builtIn?.replay();
           return res.ok ? res.raised : [];
         },
         (error: unknown) => {
@@ -1168,6 +1172,7 @@ async function startBusWalk(input: StartBusInput, path: string): Promise<StartBu
       },
       close: () => {
         if (closingPromise !== null) return closingPromise;
+        builtIn?.close();
         // Cancel before waiting: the pass in flight stops at its next boundary, and every later
         // start answers empty. Close resolves only after the pass has stopped, so no record is
         // appended after it — the endpoint it owns is released with its last write behind it.
