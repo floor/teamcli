@@ -1265,6 +1265,9 @@ export async function stopRunning(input: {
   /** The lite-mode restart observed a resting seat with an unrecognised screen (e.g. a Codex
    *  error above an idle prompt); allow SIGTERM/SIGKILL while resting and not holding a draft. */
   allowLiteUnknownIdle?: true;
+  /** The explicit restart observed the profile's dead-connection screen; allow SIGTERM/SIGKILL
+   *  while the live screen still classifies as `dead connection` (after copying any composer draft). */
+  allowDeadConnection?: true;
 }): Promise<boolean> {
   const launch = input.sources.launch;
   if (!launch) {
@@ -1310,6 +1313,7 @@ export async function stopRunning(input: {
         ...(input.allowPermissionPrompt === true ? { allowPermissionPrompt: true as const } : {}),
         ...(input.allowResumePicker === true ? { allowResumePicker: true as const } : {}),
         ...(input.allowLiteUnknownIdle === true ? { allowLiteUnknownIdle: true as const } : {}),
+        ...(input.allowDeadConnection === true ? { allowDeadConnection: true as const } : {}),
         ...(input.savedDraft === undefined ? {} : { savedDraft: (text: string) => { const held = captureDraft(cli, text); return 'text' in held && held.text === input.savedDraft; } }),
       }, input.binding?.record ?? record, seconds, proven);
     },

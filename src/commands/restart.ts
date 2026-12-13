@@ -154,7 +154,7 @@ import { parseSpec } from '../send/resolve.ts';
 import { launchLimit, readMachine, readingsText, type Machine, type SwapSample } from '../watch/machine.ts';
 import { watchLabel } from '../watch/pane.ts';
 import { endedOnError, readSeatCause } from '../status/state-reading.ts';
-import { classifyComposer, readScreen } from '../watch/screen.ts';
+import { boxUnderDeadConnection, classifyComposer, readScreen } from '../watch/screen.ts';
 import { placedStartFolders, seatCwdRefusal, seatStart } from '../worktree/place.ts';
 import { blocksLaunch, doctorFindings, realSources as doctorSources, type DoctorSources } from './doctor.ts';
 import { freshAgents as agentsNow, paneStillRunning, realSources as downSources, stateOfPane } from './down.ts';
@@ -1678,9 +1678,11 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       ? `${plainLine(name)}: will cancel a pending permission prompt (stopping CLI with SIGTERM, no keys sent)\n`
       : inspected.resumePicker === true
         ? `${plainLine(name)}: will cancel session-not-found resume picker (stopping CLI with SIGTERM, no keys sent)\n`
-        : inspected.liteUnknownIdle === true
-          ? `${plainLine(name)}: lite mode will stop resting seat with unrecognised screen (stopping CLI with SIGTERM, no keys sent)\n`
-          : '';
+        : inspected.deadConnection === true
+          ? `${plainLine(name)}: will stop seat on dead-connection screen (stopping CLI with SIGTERM, no keys sent)\n`
+          : inspected.liteUnknownIdle === true
+            ? `${plainLine(name)}: lite mode will stop resting seat with unrecognised screen (stopping CLI with SIGTERM, no keys sent)\n`
+            : '';
     // An unsent box the run would move: the dry answer names where its text waits and when it
     // goes back, so the plan never reads as a close that drops it.
     const draftStep = inspected.draftScreen === undefined
@@ -1688,7 +1690,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       : `${plainLine(name)}: input box: holds unsent text; it is copied to ${restartDraftPath(dir, session, name)} before the close and pasted back once the new pane is ready\n`;
     // The stop comes before the launch the plan prints; a seat that is not running is a skip.
     const stopPlan: PlanStep[] = inspected.agent
-      ? [{ step: 'stop', seat: name, detail: `stop ${name} in ${inspected.agent.pane} (${inspected.where})${inspected.permissionPrompt === true ? ' — will cancel a pending permission prompt with SIGTERM, no keys sent' : inspected.resumePicker === true ? ' — will cancel session-not-found resume picker with SIGTERM, no keys sent' : inspected.liteUnknownIdle === true ? ' — lite mode will stop resting seat with unrecognised screen via SIGTERM, no keys sent' : ''}`, prefix: '+' }]
+      ? [{ step: 'stop', seat: name, detail: `stop ${name} in ${inspected.agent.pane} (${inspected.where})${inspected.permissionPrompt === true ? ' — will cancel a pending permission prompt with SIGTERM, no keys sent' : inspected.resumePicker === true ? ' — will cancel session-not-found resume picker with SIGTERM, no keys sent' : inspected.deadConnection === true ? ' — will stop seat on dead-connection screen with SIGTERM, no keys sent' : inspected.liteUnknownIdle === true ? ' — lite mode will stop resting seat with unrecognised screen via SIGTERM, no keys sent' : ''}`, prefix: '+' }]
       : inspected.clearGoneRecord !== undefined
         ? [{ step: 'clear', seat: name, detail: `clear stale record for ${name} (pane ${inspected.clearGoneRecord} no longer listed by host); will launch fresh`, prefix: '+' }]
         : [{ step: 'stop', seat: name, detail: 'not currently running', prefix: 'skip' }];
@@ -2056,7 +2058,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
             cli: declared.cli,
             pane: stopObs.agent.pane,
             workspace: stopObs.agent.workspace,
-            state: closesDialog ? 'exited' : !abandon && (stopObs.brokenScreen || stopObs.permissionPrompt === true || stopObs.resumePicker === true || stopObs.liteUnknownIdle === true || draftCopy !== undefined) ? 'free' : stopObs.where,
+            state: closesDialog ? 'exited' : !abandon && (stopObs.brokenScreen || stopObs.permissionPrompt === true || stopObs.resumePicker === true || stopObs.deadConnection === true || stopObs.liteUnknownIdle === true || draftCopy !== undefined) ? 'free' : stopObs.where,
             ...(closesDialog ? { notStarted: true as const } : {}),
             ...(stopObs.exitInBox ? { exitInBox: true } : {}),
             ...(stopObs.atExitQuestion ? { atExitQuestion: true } : {}),
@@ -2083,6 +2085,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
           ...(draftText === undefined || draftCopy === undefined ? {} : { savedDraft: draftText }),
           ...(stopObs.permissionPrompt === true ? { allowPermissionPrompt: true as const } : {}),
           ...(stopObs.resumePicker === true ? { allowResumePicker: true as const } : {}),
+          ...(stopObs.deadConnection === true ? { allowDeadConnection: true as const } : {}),
           ...(stopObs.liteUnknownIdle === true ? { allowLiteUnknownIdle: true as const } : {}),
           unasked: `team ${input.command} ${name} --abandon closes it`,
         });
@@ -2935,6 +2938,8 @@ type InspectedSeat =
       resumePicker?: true;
       /** A lite-mode restart of a resting seat with an unrecognised screen (e.g. a Codex error above an idle prompt) is stopped with SIGTERM (never keys). */
       liteUnknownIdle?: true;
+      /** An explicit restart of a seat showing the profile's dead-connection screen copies any composer draft first, then stops with SIGTERM (never keys). */
+      deadConnection?: true;
       clearGoneRecord?: string;
       /** A proven settings dialog is closed directly, without typing an exit or a choice. */
       settingsDialog?: true;
@@ -3267,6 +3272,23 @@ export function inspectSeat(
   // Under dev mode, a seat stuck on its CLI's "No session found" resume picker is non-resumable:
   // stop via SIGTERM (never keys, never --abandon) and launch fresh.
   const resumePicker = draftCapture && devMode && screen.kind === 'resume picker';
+  // An explicit restart of a seat showing the profile's exact dead-connection screen copies any
+  // composer draft first, then stops via SIGTERM (never keys, never --abandon).
+  const deadConnection = draftCapture && screen.kind === 'dead connection';
+  let deadConnectionDraftScreen: string | undefined;
+  if (deadConnection && !abandon) {
+    const raw = sources.screenText(session, agent.pane, declared.cli);
+    const deadBox = boxUnderDeadConnection(declared.cli, raw, { cwd: liveCwd ?? undefined, home: sources.home });
+    if (deadBox.kind === 'uncapturable') {
+      return {
+        kind: 'busy',
+        message: `${name} holds unsent text in its input box ${deadBox.why}; left as it is (the owner clears it in its pane, or team restart ${name} --abandon closes it)`,
+      };
+    }
+    if (deadBox.kind === 'unsent') {
+      deadConnectionDraftScreen = raw;
+    }
+  }
   // Under lite mode, a resting seat whose screen is unrecognised (`unknown`, e.g. a Codex error
   // above an idle prompt) is stopped via SIGTERM (never keys, never --abandon) and relaunched,
   // provided herdr reports it resting (`idle`/`done`, never `working`) and the composer does not
@@ -3315,7 +3337,7 @@ export function inspectSeat(
     // old word stands below.
   }
 
-  if (where !== 'free' && where !== 'exited' && !abandon && !clearable && !brokenScreen && !permissionPrompt && !resumePicker && !liteUnknownIdle) {
+  if (where !== 'free' && where !== 'exited' && !abandon && !clearable && !brokenScreen && !permissionPrompt && !resumePicker && !deadConnection && !liteUnknownIdle) {
     const way = where !== 'unknown'
       ? ''
       : owner
@@ -3340,6 +3362,8 @@ export function inspectSeat(
     brokenScreen,
     ...(permissionPrompt ? { permissionPrompt: true as const } : {}),
     ...(resumePicker ? { resumePicker: true as const } : {}),
+    ...(deadConnection ? { deadConnection: true as const } : {}),
+    ...(deadConnectionDraftScreen !== undefined ? { draftScreen: deadConnectionDraftScreen } : {}),
     ...(liteUnknownIdle ? { liteUnknownIdle: true as const } : {}),
     taken: takeable,
   };
@@ -4209,7 +4233,7 @@ function deferredOf(why: string, request?: SelfRequest): { kind: 'deferred'; mes
 
 function selfStrictProblem(name: string, request: SelfRequest, seen: InspectedSeat): { kind: 'deferred'; message: string } | null {
   if (seen.kind === 'ok' && seen.agent?.pane === request.pane && seen.where === 'free' && seen.draftScreen === undefined
-    && seen.settingsDialog !== true && seen.permissionPrompt !== true && seen.resumePicker !== true && seen.liteUnknownIdle !== true && !seen.exitInBox && !seen.atExitQuestion && seen.taken !== true
+    && seen.settingsDialog !== true && seen.permissionPrompt !== true && seen.resumePicker !== true && seen.deadConnection !== true && seen.liteUnknownIdle !== true && !seen.exitInBox && !seen.atExitQuestion && seen.taken !== true
     && (!request.restoreChannel || (seen.agent.session === request.conversation && !seen.brokenScreen
       && (seen.agent.status === 'idle' || seen.agent.status === 'done')))) return null;
   const context = request.restoreChannel ? ' in its recorded conversation' : '';
