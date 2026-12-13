@@ -13,6 +13,12 @@ import { stripSgr } from '../ansi.ts';
 export type PermissionPrompt = {
   kind: 'permission' | 'login' | 'trust';
   question: string;
+  /** Grok's displayed action and literal command, read separately without inferring scope. */
+  action?: string;
+  command?: string | null;
+  selectedOption?: string | null;
+  /** Choices with no printed number remain visible but have no invented number or key. */
+  unnumberedOptions?: { label: string; selected: boolean }[];
   fingerprint: string;
   options: { option: string; label: string; key: string | null }[];
   target: string | null;
@@ -39,6 +45,7 @@ export function readPermissionPrompt(cli: string, screen: string | undefined, sc
   const kind = classified === 'login' ? 'login' : classified === 'trust' ? 'trust'
     : classified === 'permission' ? 'permission' : null;
   if (kind === null) return null;
+  if (cli === 'grok' && kind === 'permission') return readGrokPermission(screen, text);
   const hash = (value: string) => createHash('sha256').update(value).digest('hex');
   // Captured numbered dialogs only. A CLI without this adapter is still reported, but receives
   // no key. The numbered rows and Esc footer are the Claude captures' own recorded vocabulary.
@@ -101,4 +108,56 @@ export function readPermissionPrompt(cli: string, screen: string | undefined, sc
     && !/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\p{Cf}]/u.test(stripSgr(screen));
   return { kind, question: plainLine(question).slice(0, 512), fingerprint: hash(`${cli}\0${kind}\0${block}`),
     options: options.slice(0, 9), target, complete };
+}
+
+/** Read Grok's command-approval frame, never its select counter as a choice or key. The
+ * supplied synthetic layout proves text and selection only; answering still needs real key
+ * captures and the existing scope/admission gates. A wrapped or partial command is incomplete. */
+function readGrokPermission(raw: string, text: string): PermissionPrompt {
+  const lines = text.split('\n');
+  const title = /^\s*(?:[┃│]\s*)?›\s+(.+)$/;
+  const commandRow = /^\s*(?:[┃│]\s*)?│ ?(.*)$/;
+  const choice = /^\s*(?:[┃│]\s*)?(?:([1-9])\s+)?\(([○●])\)\s+(.+)$/;
+  const footer = /^\s*(?:[┃│]\s*)?([1-9])\/([1-9]):select\s*│\s*Tab:next option(?:\s*│.*)?$/;
+  const end = lines.findLastIndex(line => footer.test(line));
+  const start = lines.slice(0, end < 0 ? undefined : end).findLastIndex(line => title.test(line));
+  const block = lines.slice(Math.max(0, start), end < 0 ? undefined : end + 1).join('\n');
+  const action = start < 0 ? '' : title.exec(lines[start]!)![1]!;
+  const options: PermissionPrompt['options'] = [];
+  const unnumberedOptions: NonNullable<PermissionPrompt['unnumberedOptions']> = [];
+  const commands: string[] = []; const selected: (string | null)[] = [];
+  let bodyComplete = start >= 0;
+  for (const line of lines.slice(Math.max(0, start + 1), end < 0 ? undefined : end)) {
+    if (/^\s*[┃│]?\s*$/.test(line)) continue;
+    const option = choice.exec(line);
+    if (option) {
+      const label = plainLine(option[3]!).slice(0, 256);
+      if (option[3]!.length > 256) bodyComplete = false;
+      if (option[1]) options.push({ option: option[1], label, key: null });
+      else unnumberedOptions.push({ label, selected: option[2] === '●' });
+      if (option[2] === '●') selected.push(option[1] ?? null);
+      continue;
+    }
+    if (options.length === 0 && unnumberedOptions.length === 0) {
+      const command = commandRow.exec(line);
+      if (command) { commands.push(command[1]!); continue; }
+      if (/^\s*(?:[┃│]\s*)?←\s+.+$/.test(line)) continue;
+    }
+    bodyComplete = false;
+  }
+  const command = commands.length === 1 ? commands[0]! : null;
+  const question = plainLine(action + (command === null ? '' : `: ${command}`));
+  const visible = options.length + unnumberedOptions.length;
+  const count = end < 0 ? null : footer.exec(lines[end]!);
+  const complete = bodyComplete && command !== null && command.trim() !== '' && command.length <= 2048
+    && action.length <= 512 && question.length <= 512 && block.length <= 8192
+    && options.length >= 2 && visible <= 9 && count !== null && Number(count[2]) === visible
+    && lines[end]!.includes('Ctrl+c:cancel') && lines.slice(end + 1).every(line => line.trim() === '')
+    && selected.length === 1 && options.every((option, index) => index === 0 || Number(option.option) > Number(options[index - 1]!.option))
+    && !/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\p{Cf}]/u.test(stripSgr(raw));
+  return { kind: 'permission', question: (question || 'Unreadable permission question').slice(0, 512),
+    action: plainLine(action).slice(0, 512), command: command === null ? null : command.slice(0, 2048),
+    selectedOption: selected.length === 1 ? selected[0]! : null,
+    unnumberedOptions: unnumberedOptions.slice(0, 9), options: options.slice(0, 9), target: null, complete,
+    fingerprint: createHash('sha256').update(`grok\0permission\0${block}`).digest('hex') };
 }
