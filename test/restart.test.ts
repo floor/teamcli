@@ -1396,7 +1396,7 @@ describe('team restart <seat>', () => {
     expect(doc.action_summary).toContain('pull-only: the record names no agent session');
   });
 
-  test.each([true, false])('a placed lead can plan a Codex trust restart only for its recorded folder (%s)', async (owned) => {
+  test.each([true, false])('a placed lead restarts a proven Codex trust dialog without approving its displayed folder (owned=%s)', async (owned) => {
     const yaml = CODEX_TEAM_YAML.replace('  mode: shared\n', '  mode: shared\n  protected: []\n')
       .replace('    launch: codex -m gpt-6.1-sol', '    cwd: own-folder\n    launch: codex -m gpt-6.1-sol');
     const fixture = makeFixture(yaml);
@@ -1415,18 +1415,22 @@ describe('team restart <seat>', () => {
     run.sources.screen = () => readScreen('codex', frame);
     run.sources.upLaunch.paneCwd = () => cwd;
     run.sources.upLaunch.processInfo = () => ({ shell: 50001, foreground: [50002] });
+    const keys: string[] = [];
+    run.sources.launch!.sendKey = (_session, pane, key) => { keys.push(`${pane}:${key}`); return true; };
+    run.sources.launch!.pressEnter = (_session, pane) => { keys.push(`${pane}:Enter`); return true; };
     const io = testIo(fixture.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' });
-    expect(await runRestart(['worker', '--dry-run'], io, run.sources), io.out + io.err).toBe(owned ? 0 : 1);
+    expect(await runRestart(['worker', '--dry-run'], io, run.sources), io.out + io.err).toBe(0);
     expect(run.did.closed).toEqual([]);
     expect(run.did.typed).toEqual([]);
     if (owned) {
       const stop = run.sources.launch!.stopIo!;
       run.sources.launch!.stopIo = (session, pane, name) => ({ ...stop(session, pane, name)!, shellText: () => frame });
-      expect(await runRestart(['worker'], io, run.sources), io.out + io.err).toBe(0);
-      expect(run.did.closed).toEqual(['ws-old']);
-      expect(run.did.typed).toEqual([]);
-      expect(run.did.signals).toEqual([]);
     }
+    expect(await runRestart(['worker'], io, run.sources), io.out + io.err).toBe(0);
+    expect(run.did.closed).toEqual(['ws-old']);
+    expect(run.did.typed).toEqual([]);
+    expect(keys).toEqual([]);
+    expect(run.did.signals).toEqual(owned ? [] : ['50002:SIGTERM']);
   });
 
   test('a dev-mode restart records the mark and the caller it admitted', async () => {
@@ -2213,14 +2217,26 @@ describe('team restart <seat>', () => {
     });
 
     for (const kind of ['login', 'trust'] as const) {
-      test(`a ${kind} dialog is refused`, async () => {
+      test(`a ${kind} dialog is stopped without answering it`, async () => {
         const runFixture = makeFixture();
-        const run = makeHarness(runFixture, { workerStatus: 'idle' });
-        run.sources.screen = () => ({ kind });
+        const frame = readFileSync(new URL(kind === 'login'
+          ? './fixtures/claude-code/2.1.331/not-logged-in.txt'
+          : './fixtures/claude-code/2.1.289/trust-plain.txt', import.meta.url), 'utf8');
+        expect(readScreen('claude-code', frame).kind).toBe(kind);
+        const run = makeHarness(runFixture, { workerStatus: 'blocked', workerText: frame });
+        const keys: string[] = [];
+        run.sources.launch!.sendKey = (_session, pane, key) => { keys.push(`${pane}:${key}`); return true; };
+        run.sources.launch!.pressEnter = (_session, pane) => { keys.push(`${pane}:Enter`); return true; };
         const io = testIo(runFixture.root, { kind: 'owner' });
-        expect(await runRestart(['worker'], io, run.sources)).toBe(1);
-        expect(io.err).toBe(BLOCKED);
-        expect(run.did.closed).toEqual([]);
+        expect(await runRestart(['worker'], io, run.sources), io.out + io.err).toBe(0);
+        expect(io.err).toBe('');
+        expect(run.did.signals).toEqual(['11:SIGTERM']);
+        expect(run.did.typed).toEqual([]);
+        expect(keys).toEqual([]);
+        expect(run.did.closed).toEqual(['ws-old']);
+        expect(io.out).toContain(kind === 'login'
+          ? 'stopped cleanly via SIGTERM from owner-reserved login dialog (never answered)'
+          : 'stopped cleanly via SIGTERM from trust dialog (no key sent)');
       });
     }
   });
