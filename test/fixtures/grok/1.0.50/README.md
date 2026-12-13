@@ -34,8 +34,8 @@ The auth file's hash is unchanged.
   box holding `/`; the menu's own full-width rules sit above the box's opening rule.
 - `exit.txt`: after Enter on `/exit`: the CLI left, `Resume this session with:` and
   `grok --resume <session-id>` under its work line, the shell prompt below.
-- `compact-mode.txt`: the compact UI (`Ctrl+.`) — a frame drawn at another width that the
-  composer read cannot name: unknown, and nothing is typed into it.
+- `compact-mode.txt`: the compact UI (`Ctrl+.`) — its input row starts one column left
+  of the ordinary frame. The profile now recognizes that empty composer as idle.
 
 Two probes are not kept as fixtures: with `LEFTOVER_TEXT` standing in the box, the ctrl+u key
 left the box empty again (the profile's `exit_clear`), and `/exit` followed by one Enter left
