@@ -48,6 +48,7 @@ import { canShowModel, modelDiffers, runningModel, seatModel, type Running } fro
 import { ownStartFolderProblem } from '../worktree/place.ts';
 import { GROK_SANDBOX_UNAPPLIED, grokSandboxUnapplied, grokStartFolderProblem, settleGrokSandbox, writeGrokSandbox } from './grok-sandbox.ts';
 import { writeCursorCommandDeny } from './grok-command-deny.ts';
+import { writeGrokDontAskSettings } from './grok-settings.ts';
 import { readWithPs } from '../caller.ts';
 import { launchedIdentity, paneHoldsOnlyShell, replacedSeat, seatProcessVerdict, type LaunchedIdentity } from './identity.ts';
 import type { StopOutcome } from './stop-signal.ts';
@@ -1193,6 +1194,7 @@ export async function executePlan(
   const launchSessions = new Map<string, string>();
   // The line each seat's pane actually ran this run, read again when its resume fails on screen.
   const launchedCommands = new Map<string, string>();
+  const grokSettingsChecks = new Map<string, () => string | null>();
   const gitIdentities = new Map<string, GitIdentityLaunch>();
   const typedCommands = new Map<string, string>();
   const seatTemps = new Map<string, string>();
@@ -1263,6 +1265,8 @@ export async function executePlan(
       if (stopped || closing() || !guardRestore(seat)) return { why: 'its launch was stopped before the line was typed' };
       const launchProblem = options?.beforeLaunchLine?.(seat, pane, command) ?? null;
       if (launchProblem !== null) return { why: launchProblem };
+      const grokSettingsProblem = grokSettingsChecks.get(seat)?.() ?? null;
+      if (grokSettingsProblem !== null) return { why: grokSettingsProblem };
       try { checkLease?.(); } catch { return { why: 'its channel lease was no longer current' }; }
       return null;
     };
@@ -2284,6 +2288,20 @@ export async function executePlan(
         // leaves the seat out. It does not append --no-daemon and continue. A line the plan
         // did not mark stays unmanaged and still launches on the line it had.
         if (!guardStart(op)) break;
+        grokSettingsChecks.delete(op.seat);
+        if (op.grokDenyByDefault === true) {
+          if (op.ownStartFolder === undefined) {
+            leftOut(op.seat, 'its deny-by-default settings have no guarded own start folder; nothing was launched');
+            break;
+          }
+          const written = writeGrokDontAskSettings(op.ownStartFolder);
+          if (!written.ok) {
+            leftOut(op.seat, `its deny-by-default settings file was not written and verified: ${written.why}; nothing was launched`);
+            break;
+          }
+          grokSettingsChecks.set(op.seat, written.check);
+          if (!guardStart(op)) break;
+        }
         if (op.cursorCommandDeny !== undefined) {
           if (op.ownStartFolder === undefined) {
             leftOut(op.seat, 'its command-deny policy has no guarded own start folder; nothing was launched');

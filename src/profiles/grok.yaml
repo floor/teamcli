@@ -30,6 +30,17 @@ tested:
 # the folder trust dialog without it, on every fresh start. --always-approve and
 # --permission-mode are alternative selectors; an explicit choice keeps the profile from adding
 # another mode. The allow defaults below remain for a launch without its own --allow rules.
+#
+# Deny-by-default (`--permission-mode dontAsk`): in Grok 2.0.15, the CLI flag alone clears client
+# yolo/auto without changing the permission manager's prompt policy from Ask. TeamCLI therefore
+# also writes a seat-owned `<seat start folder>/.claude/settings.json` containing
+# `{"permissions":{"defaultMode":"dontAsk"}}` (verified by inode and content before launch) while
+# keeping `--permission-mode dontAsk` on the launch line so `auto` is not injected. Known limits:
+# - Built-in Read, Grep, and WebSearch, plus remembered grants from earlier sessions, are
+#   pre-approved before the Deny fallback.
+# - An untrusted folder drops project rules and `defaultMode` (loading only global `~/.claude`).
+# - Managed settings (and always-approve pins) outrank project `defaultMode`.
+#
 # The sandbox profile is named per launch by src/launch/grok-sandbox.ts.
 unattended:
   - --trust
