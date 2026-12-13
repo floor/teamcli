@@ -249,12 +249,15 @@ export async function runEnvelope(argv: string[], io: Io, sources: EnvelopeSourc
     io.stdout(USAGE);
     return 0;
   }
-  const sub = argv[0];
+  const args = readArgs(argv.slice(1), ['entity', 'approval', 'reason'], ['dry-run', 'request', 'json']);
+  // Keep the leading word positional: flags before the subcommand remain invalid, and an
+  // unknown subcommand still takes precedence over errors in its options.
+  args.rest.unshift(argv[0]!);
+  const sub = args.rest[0];
   if (sub !== 'sign') {
     return fail('envelope.invocation', `unknown subcommand "${plainLine(sub ?? '')}"; expected "sign"`, 2);
   }
 
-  const args = readArgs(argv.slice(1), ['entity', 'approval', 'reason'], ['dry-run', 'request', 'json']);
   if (args.error) return fail('envelope.invocation', args.error, 2);
   const entity = args.values.entity?.trim();
   if (!entity) return fail('envelope.invocation', '--entity <entity> is required', 2);

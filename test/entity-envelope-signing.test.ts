@@ -15,6 +15,8 @@ import { writePolicySet } from '../src/policy/sources.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { keyOf } from '../src/store/keys.ts';
 import { approvalStanding, storePath, writeApproval } from '../src/store/store.ts';
+import type { Caller } from '../src/caller.ts';
+import { COMMAND_GATES } from '../src/permissions/map.ts';
 import { testIo } from './helpers.ts';
 
 const dirs: string[] = [];
@@ -123,6 +125,84 @@ function syntheticThreeTeamEntity() {
 }
 
 describe('team envelope sign --entity (P1.3b)', () => {
+  test('documenting the owner-action gate changes no caller admission in any signing mode', async () => {
+    const rows = ['envelope', 'envelope:sign'].map((key) => [key, COMMAND_GATES[key]] as const);
+    const callers: Caller[] = [
+      { kind: 'owner' },
+      { kind: 'owner-no-tty' },
+      { kind: 'seat', name: 'lead', pane: 'pane-1', session: 'alpha' },
+      { kind: 'seat', name: 'builder-1', pane: 'pane-2', session: 'alpha' },
+      { kind: 'unplaced', reason: 'synthetic caller outside a team' },
+    ];
+    const exercise = async (caller: Caller) => {
+      const { home, ownerSeatStore, alpha } = syntheticThreeTeamEntity();
+      const sources = { home, now: () => NOW, ownerSeatStore, present: false };
+      const run = async (...flags: string[]) => {
+        const io = testIo(alpha.root, caller);
+        const code = await runEnvelope(['sign', '--entity', 'demo', '--json', ...flags], io, sources);
+        return { code, output: JSON.parse(io.out) };
+      };
+      const dry = await run('--dry-run');
+      const requested = await run('--request');
+      const id = requested.output.request_id as string;
+      const unanswered = await run('--approval', id);
+      expect(unanswered.output.error.message).toContain('has no owner-seat answer yet');
+      expect(approveOwnerAction(home, id, 'yes', ownerSeatStore, NOW).ok).toBe(true);
+      const approved = await run('--approval', id);
+      const replay = await run('--approval', id);
+      return [dry.code, requested.code, unanswered.code, approved.code, replay.code];
+    };
+    for (const caller of callers) {
+      let before: number[];
+      try {
+        for (const [key] of rows) Reflect.deleteProperty(COMMAND_GATES, key);
+        before = await exercise(caller);
+      } finally {
+        for (const [key, row] of rows) Reflect.set(COMMAND_GATES, key, row);
+      }
+      const after = await exercise(caller);
+      expect(before!, caller.kind).toEqual([0, 0, 1, 0, 1]);
+      expect(after, caller.kind).toEqual(before!);
+    }
+  });
+
+  test('subcommand parsing preserves help, argument order, and invocation errors', async () => {
+    for (const argv of [[], ['--help'], ['-h', 'sign', '--unknown']]) {
+      const io = testIo('/synthetic');
+      expect(await runEnvelope(argv, io)).toBe(0);
+      expect(io.out).toContain('Usage: team envelope sign');
+      expect(io.err).toBe('');
+    }
+    for (const [argv, message] of [
+      [['other', '--unknown'], 'unknown subcommand "other"; expected "sign"'],
+      [['--entity', 'demo', 'sign', '--dry-run'], 'unknown subcommand "--entity"; expected "sign"'],
+      [['sign', '--help'], 'unknown option --help'],
+      [['sign', '--entity'], '--entity needs a value'],
+      [['sign'], '--entity <entity> is required'],
+      [['sign', '--entity', 'demo'], 'choose exactly one of --dry-run, --request, or --approval <request-id>'],
+    ] as const) {
+      const io = testIo('/synthetic');
+      expect(await runEnvelope([...argv], io), argv.join(' ')).toBe(2);
+      expect(io.err).toBe(`team envelope: ${message}\n`);
+      expect(io.out).toBe('');
+      const json = testIo('/synthetic');
+      expect(await runEnvelope([argv[0], '--json', ...argv.slice(1)], json)).toBe(2);
+      expect(JSON.parse(json.out)).toMatchObject({ error: { id: 'envelope.invocation', message } });
+      expect(json.err).toBe('');
+    }
+  });
+
+  test('sign still accepts inline flags and ignores trailing positionals', async () => {
+    const { home, ownerSeatStore, alpha } = syntheticThreeTeamEntity();
+    const sources = { home, now: () => NOW, ownerSeatStore, present: false };
+    const plain = testIo(alpha.root);
+    const extra = testIo(alpha.root);
+    expect(await runEnvelope(['sign', '--entity', 'demo', '--dry-run', '--json'], plain, sources)).toBe(0);
+    expect(await runEnvelope(['sign', '--entity=demo', 'extra', '--dry-run', '--json', 'words'], extra, sources)).toBe(0);
+    expect(extra.out).toBe(plain.out);
+    expect(extra.err).toBe('');
+  });
+
   test('dry-run lists all 3 teams, their standing, invalid reasons, protected seats, and limits without writing', async () => {
     const { home, ownerSeatStore, alpha, beta, gamma } = syntheticThreeTeamEntity();
     const io = testIo(alpha.root, { kind: 'seat', name: 'lead', pane: 'pane-1', session: 'alpha' });
