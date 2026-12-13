@@ -103,7 +103,7 @@ export function endedOnError(reading: SeatCause): boolean {
  * for a profile herdr cannot report, the screen) gives the seat. A wall that names its own
  * reason — out of tokens, a full context — stands whatever that word is; a plain quota wall, a
  * model fault and a repeated API error stand once the prompt is back (`quiet`) or the word is
- * already `blocked`; a dialog stands unless a turn is running.
+ * already `blocked`; a live dialog stands even when herdr still reports `working` (matching watch).
  */
 function blockedReason(reading: SeatCause, base: string): { text: string; code: ConditionReason } | null {
   const { screen } = reading;
@@ -124,7 +124,7 @@ function blockedReason(reading: SeatCause, base: string): { text: string; code: 
     if (screen.reason === 'model') return { text: 'model error', code: 'model_error' };
     return base === 'blocked' ? { text: 'provider error', code: 'other' } : null;
   }
-  if (reading.cause === 'dialog' && base !== 'working') {
+  if (reading.cause === 'dialog') {
     return screen.kind === 'trust'
       ? { text: 'trust dialog', code: 'dialog' }
       : { text: `dialog (${screen.kind})`, code: 'dialog' };

@@ -111,6 +111,26 @@ describe('status reconciles herdr status with screen the way watch does', () => 
     const reading = readSeatState({ cli: 'claude-code', name: 'worker', status: 'idle', screenText: raw, unsentSince: undefined, now });
     expect(reading.state).not.toBe('working');
   });
+
+  test('claude-code and codex herdr working with a live permission dialog read blocked, while stale dialog above spinner stays working', () => {
+    const claudePerm = readFileSync(join(FIXTURES, 'claude-code', '2.1.302', 'permission.txt'), 'utf8');
+    const claudeReading = readSeatState({ cli: 'claude-code', name: 'worker', status: 'working', screenText: claudePerm, unsentSince: undefined, now });
+    expect(claudeReading.state).toBe('blocked: dialog (permission)');
+    expect(claudeReading.reason).toBe('dialog');
+    expect(conditionOfRow(claudeReading)).toMatchObject({ state: 'blocked', reason: 'dialog' });
+
+    const codexPerm = readFileSync(join(FIXTURES, 'codex', '0.161.0', 'permission.txt'), 'utf8');
+    const codexReading = readSeatState({ cli: 'codex', name: 'worker', status: 'working', screenText: codexPerm, unsentSince: undefined, now });
+    expect(codexReading.state).toBe('blocked: dialog (permission)');
+    expect(codexReading.reason).toBe('dialog');
+    expect(conditionOfRow(codexReading)).toMatchObject({ state: 'blocked', reason: 'dialog' });
+
+    const hookSpinner = readFileSync(FIXTURE, 'utf8').split('\n').find((l) => l.includes('running Stop hook'))!;
+    const stale = `${claudePerm.split('\n').slice(-9).join('\n')}\n${hookSpinner}`;
+    const staleReading = readSeatState({ cli: 'claude-code', name: 'worker', status: 'working', screenText: stale, unsentSince: undefined, now });
+    expect(staleReading.state).toBe('working');
+    expect(conditionOfRow(staleReading)).toMatchObject({ state: 'working' });
+  });
 });
 
 describe('status when screen cannot be read while herdr reports working', () => {
