@@ -36,7 +36,7 @@ import { LEGACY_RESTORED, LEGACY_WRONG_NAME, legacyLive, legacyTemporary, type L
 import type { ConditionReason, SeatCondition } from './seat-condition.ts';
 import { conditionOfRow, readSeatState } from './state-reading.ts';
 import { launchPermissionMode, runningPermissionMode } from './permission-mode.ts';
-import { launchModelWhenUnread, modelDiffers, recordSignedModel, runningModel, seatModel, wrapperSeat } from './statusline.ts';
+import { bannerModel, foreignModelOnClaudeCode, launchModelWhenUnread, modelDiffers, recordSignedModel, runningModel, seatModel, wrapperSeat } from './statusline.ts';
 
 // What herdr shows of a session. `screens` holds a pane's visible text, where it could be read;
 // `processes` each seat pane's process identity, where it was read, and null where herdr can't
@@ -1334,6 +1334,16 @@ function modelOf(
   // declaration, so the display read stands.
   const running = record ? recordSignedModel(seat, record, screen) : seatModel(seat, screen);
   if (!running) {
+    // A provider id can be visible even when the recorded launch cannot prove a wrapper.
+    // Name that observation without turning the declared provider or version into evidence.
+    // The successful model read above keeps precedence, including a native Claude mismatch.
+    const cli = record?.cli || seat.cli;
+    const banner = foreignModelOnClaudeCode({ cli, model: seat.model }) && seat.version
+      ? bannerModel(screen) : null;
+    if (banner !== null) {
+      notes.push(`${seat.name}: its screen shows ${banner}; the launch does not prove the provider or the declared version ${seat.version}`);
+      return `${seat.display} (declared, unread; screen shows ${banner}; provider is not proven)`;
+    }
     // A profile may say the launch line's model stands when the screen names none: its column
     // shows it labelled, and the note says where the name comes from.
     if (launchModelWhenUnread(seat.cli)) {
