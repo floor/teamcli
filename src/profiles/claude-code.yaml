@@ -282,6 +282,17 @@ screen:
   # choices — and no composer under it. A seat at it is not working and not idle. The same words
   # in a transcript are not the dialog, so every rule needs both choice rows too.
   confirmation:
+    # Native 2.1.346 project server approval, captured before any input.
+    - all:
+        - '^\s*New MCP server found in this project: [^\r\n]+$'
+        - '^\s*(?:❯\s*)?Use this MCP server\s*$'
+        - '^\s*(?:❯\s*)?Use this and all future MCP servers in this project\s*$'
+        - '^\s*(?:❯\s*)?Continue without using this MCP server\s*$'
+        - '^\s*[Ee]nter to confirm · [Ee]sc to reject\s*$'
+      below_last_rule: '^\s*New MCP server found in this project:'
+      none_after:
+        anchor: '[Ee]nter to confirm · [Ee]sc to reject'
+        patterns: ['\besc to interrupt\b', '^\s*❯\s*$']
     - all:
         - 'Held message from another session'
         - '^\s*[❯›>]\s*Deny — drop it and tell the sender it was declined\s*$'

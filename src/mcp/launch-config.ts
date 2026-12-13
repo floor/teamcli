@@ -1026,7 +1026,11 @@ export function prepareChannelConfig(
     if (project) {
       const canCreateProjectPair = input.bootstrapProject === true || liteProject;
       if (!canCreateProjectPair && !channelPairPresent(at, declared.name)) {
-        throw new ConfigRefusal('the project folder has no channel pair for this seat');
+        const servers = channelDocument(join(at, '.mcp.json')).value.mcpServers;
+        const owner = JSON.stringify({ v: 1, team: teamIdOf(input.root), seat: input.seat, session: input.session });
+        if (!object(servers) || !ownedEntry(servers[CHANNEL_SERVER], owner, input.seat, input.session)) {
+          throw new ConfigRefusal('the project folder has no channel pair for this seat');
+        }
       }
       // A pair an earlier build wrote pins the epoch of the launch it was written for. It is
       // rewritten, owned entry only, to name none, so this and every later launch serves.
@@ -1037,15 +1041,6 @@ export function prepareChannelConfig(
         if (current === null || current.epoch !== epoch) throw new ConfigRefusal('the channel launch epoch is no longer its current claim');
       };
       stillCurrent();
-      const runner = seatRunner(home);
-      const currentPair = channelDocument(join(at, '.mcp.json')).value.mcpServers;
-      const existing = object(currentPair) ? currentPair[CHANNEL_SERVER] : undefined;
-      const stablePair = runner.command !== '/bin/sh' || (object(existing) && existing.command === runner.command
-        && Array.isArray(existing.args) && existing.args[0] === runner.entry);
-      if (!input.bootstrapProject && channelPairPresent(at, declared.name) && previousSession === undefined && !channelPairPinsEpoch(at) && stablePair) {
-        if (!installSeatProgram(home)) throw new ConfigRefusal('the stable seat program could not be installed');
-        return { ok: true, lease: { check: stillCurrent, release() {} } };
-      }
       return publishChannelPair(planChannelPair(scope, false), stillCurrent);
     }
     const gate = verifyLobby(home, { lobby, create: false, projectRoot: loaded.root, lite: liteProject, seatFolders: loaded.team.seats.map((s) => s.name), ...(input.env === undefined ? {} : { env: input.env }) });

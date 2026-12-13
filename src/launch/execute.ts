@@ -85,6 +85,7 @@ import type { InboxRegistration } from '../mcp/register.ts';
 import { channelLaunchEnabled, withoutChannel } from '../mcp/channel.ts';
 import { freshFolderTrustChoice } from './fresh-folder-trust.ts';
 import { channelDialogAnswerLine, channelDialogFor, teamInboxChannel } from './channel-dialog.ts';
+import { channelApprovalCommand } from '../mcp/channel-approval.ts';
 import { prepareChannelConfig, type FreshChannelFolder } from '../mcp/launch-config.ts';
 import { featureDialog, featureDialogClose } from './reboot.ts';
 import type { SeatState, WaitingRecord } from '../state.ts';
@@ -428,6 +429,8 @@ export type Report = {
   sessionLeft?: true;
   dropped: readonly string[];
   namingFailures?: Readonly<Record<string, string>>;
+  /** The concrete final refusal, retained by single-seat callers instead of a generic timeout. */
+  failureReasons?: Readonly<Record<string, string>>;
   /** Seat names whose relaunched CLI exited back to the shell without reaching a ready prompt. */
   exitedToShell?: readonly string[];
   /** The restore sweep's outcome per seat, in the plan's order. Empty when the caller passed
@@ -864,15 +867,14 @@ export async function executePlan(
     allowedBeforeExit.add(seat);
     return true;
   };
-  // A seat whose channel could not be prepared still launches. The reason is said and logged
-  // once, and the command that runs does not carry the channel.
+  // A recipe that cannot carry the channel can declare a plan-time notice. Runtime
+  // configuration refusals stop the launch and never enter this fallback.
   const channelAside = new Map<string, string>();
-  const noteChannelAside = (seat: string, reason: string, notice?: string) => {
+  const noteChannelAside = (seat: string, notice: string) => {
     if (channelAside.has(seat)) return;
-    channelAside.set(seat, reason);
-    const line = notice ?? `its channel was not prepared (${reason}). Launching without the channel. Make the folder owned by you with no group or other write, or set channel: off.`;
-    host.say(`${seat}: ${line}\n`);
-    host.log(seat, line);
+    channelAside.set(seat, notice);
+    host.say(`${seat}: ${notice}\n`);
+    host.log(seat, notice);
   };
   const invalidStart = new Set<string>();
   const launches = new Map(steps.flatMap(step => step.do?.do === 'launch' ? [[step.do.seat, step.do] as const] : []));
@@ -1901,20 +1903,23 @@ export async function executePlan(
             { retry: host.trustFreshLobby === true },
           );
           if (!configured.ok) {
-            if (op.channel.bootstrapProject) {
-              leftOut(op.seat, `its bootstrap channel could not be prepared: ${configured.reason}`);
-              break;
-            }
-            if (configured.unpublished) {
-              leftOut(op.seat, `its lobby channel could not be prepared: ${configured.reason}`);
-              break;
-            }
-            noteChannelAside(op.seat, configured.reason);
+            leftOut(op.seat, `its channel could not be prepared: ${configured.reason}; nothing was launched`);
+            break;
           } else {
             if (configured.freshFolder !== undefined) {
               freshFolders.set(op.seat, configured.freshFolder);
               preparedChannels.set(op.seat, configured);
             } else configured.lease.release();
+          }
+        }
+        if (op.seat && op.channel !== undefined) {
+          try { channelApprovalCommand(launches.get(op.seat)!.command, op.channel.root, session, op.seat).check(); }
+          catch (error) {
+            const prepared = preparedChannels.get(op.seat);
+            if (prepared?.ok) prepared.lease.release();
+            preparedChannels.delete(op.seat);
+            leftOut(op.seat, `its channel could not be prepared: ${error instanceof Error ? error.message : String(error)}; nothing was launched`);
+            break;
           }
         }
         if (op.seat && op.codexFolder) {
@@ -2181,7 +2186,7 @@ export async function executePlan(
           const proof = host.codexTrustFolder?.(op.seat, op.cwd);
           if (proof) codexFolders.set(op.seat, proof);
         }
-        if (op.channelNotice !== undefined) noteChannelAside(op.seat, op.channelNotice, op.channelNotice);
+        if (op.channelNotice !== undefined) noteChannelAside(op.seat, op.channelNotice);
         const heldChannel = preparedChannels.get(op.seat);
         let channel: { ok: true; lease: { check(): void; release(): void } } | undefined;
         if (op.channel !== undefined && !channelAside.has(op.seat)) {
@@ -2191,18 +2196,17 @@ export async function executePlan(
               ? { ok: false as const, reason: 'a Claude channel requires a fresh scoped workspace; restart the seat' }
               : prepareChannelConfig({ ...op.channel, seat: op.seat, session, cwd: op.cwd, ...(linkTarget === undefined ? {} : { claudeSettingsTarget: linkTarget }) });
           if (!prepared.ok) {
-            if (op.channel.bootstrapProject) {
-              leftOut(op.seat, `its bootstrap channel could not be prepared: ${prepared.reason}`);
-              break;
-            }
-            noteChannelAside(op.seat, prepared.reason);
+            leftOut(op.seat, `its channel could not be prepared: ${prepared.reason}; nothing was launched`);
+            break;
           } else if (heldChannel?.ok && heldChannel.freshFolder !== undefined) {
             try {
               prepared.lease.check();
               channel = prepared;
             } catch (error) {
               freshFolders.delete(op.seat);
-              noteChannelAside(op.seat, error instanceof Error ? error.message : 'its channel lease was no longer current');
+              prepared.lease.release();
+              leftOut(op.seat, `its channel could not be prepared: ${error instanceof Error ? error.message : 'its channel lease was no longer current'}; nothing was launched`);
+              break;
             }
           } else channel = prepared;
         }
@@ -2297,6 +2301,16 @@ export async function executePlan(
           }
         }
         let command = channelAside.has(op.seat) ? withoutChannel(op.command) : op.command;
+        let approval: ReturnType<typeof channelApprovalCommand> | undefined;
+        if (channel !== undefined && op.channel !== undefined) {
+          try {
+            approval = channelApprovalCommand(command, op.channel.root, session, op.seat);
+            command = approval.command;
+          } catch (error) {
+            leftOut(op.seat, `its channel could not be prepared: ${error instanceof Error ? error.message : String(error)}; nothing was launched`);
+            break;
+          }
+        }
         let startedEndpoint = false;
         let attachedEndpoint = false;
         let turnUrl: string | undefined;
@@ -2502,6 +2516,7 @@ export async function executePlan(
         const refused = !here ? null
           : await sendLaunchLine(op.seat, here.pane, launch.command, knownSession, channel?.ok ? () => {
             channel.lease.check();
+            approval?.check();
             freshFolders.get(op.seat)?.submitting();
           } : undefined);
         if (refused !== null || !here) {
@@ -3054,6 +3069,7 @@ export async function executePlan(
         const workspace = here.workspace ?? places.get(op.seat)?.workspace;
         if (outcome === 'permission' || outcome === 'plan approval' || outcome === 'confirmation' || outcome === 'login' || outcome === 'trust' || outcome === 'question' || outcome === 'vendor notice' || outcome === 'provider error' || outcome === 'rate limit') {
           const reading = outcome === 'trust' ? 'trust' : outcome;
+          const named = namedLaunchDialog(op.cli, host.paneText?.(session, here.pane) ?? null);
           const signIn = outcome === 'login' ? signInStop(op.cli) : null;
           if (host.dialog) {
             // The seat's owner decides what happens next, at their own keyboard. The identity is
@@ -3081,14 +3097,14 @@ export async function executePlan(
             // exactly as it is — a later `up` finds it where this run left it.
             held = true;
             dropped.add(op.seat);
-            final(op.seat, { kind: 'left out', reason: `${signIn?.name ?? reading}; its workspace did not close; left as it is` }, untested() + (signIn === null ? '' : `  ${signIn.step}\n`));
+            final(op.seat, { kind: 'left out', reason: `${named?.name ?? signIn?.name ?? reading}; its workspace did not close; left as it is` }, untested() + (signIn === null ? '' : `  ${signIn.step}\n`));
             break;
           }
           if (!dropRecord(op.seat)) break;
           if (workspace) freshFolders.get(op.seat)?.rememberClosed(closedIdentity, here.pane);
           dropped.add(op.seat);
           const closed = `  its workspace was closed without ${outcome === 'trust' ? 'an answer' : 'input'} and the seat left out\n`;
-          final(op.seat, { kind: 'left out', reason: signIn?.name ?? reading }, untested() + closed + (signIn === null ? '' : `  ${signIn.step}\n`));
+          final(op.seat, { kind: 'left out', reason: named?.name ?? signIn?.name ?? reading }, untested() + closed + (signIn === null ? '' : `  ${signIn.step}\n`));
           break;
         }
         if (
@@ -3833,16 +3849,25 @@ export async function executePlan(
           final(op.seat, { kind: 'left out', reason: 'its CLI has no profile to exit with; left as it is' });
           break;
         }
-        // Prepare the optional channel before exiting. A preparation failure takes the same
-        // warn-once runtime fallback as a fresh launch; the restore proof above still governs input.
+        // Prepare the channel before exiting. A refusal keeps the running CLI untouched;
+        // the restore proof above still governs input.
         const launchAfter = launches.get(op.seat);
         if (launchAfter?.channel !== undefined) {
           const linkTarget = launchAfter.claudeSettingsLink?.targetPath;
           const prepared = launchAfter.cwd === undefined
             ? { ok: false as const, reason: 'a Claude channel requires a fresh scoped workspace; restart the seat' }
             : prepareChannelConfig({ ...launchAfter.channel, seat: op.seat, session, cwd: launchAfter.cwd, ...(linkTarget === undefined ? {} : { claudeSettingsTarget: linkTarget }) });
-          if (!prepared.ok) noteChannelAside(op.seat, prepared.reason);
-          else preparedChannels.set(op.seat, prepared);
+          if (!prepared.ok) {
+            leftOut(op.seat, `its channel could not be prepared: ${prepared.reason}; left running, nothing typed`);
+            break;
+          }
+          try { channelApprovalCommand(launchAfter.command, launchAfter.channel.root, session, op.seat).check(); }
+          catch (error) {
+            prepared.lease.release();
+            leftOut(op.seat, `its channel could not be prepared: ${error instanceof Error ? error.message : String(error)}; left running, nothing typed`);
+            break;
+          }
+          preparedChannels.set(op.seat, prepared);
         }
         const releasePrepared = (): void => {
           const ready = preparedChannels.get(op.seat);
@@ -4764,6 +4789,7 @@ export async function executePlan(
   return {
     serverFailed, watchFailed, held, ...(sessionLeft ? { sessionLeft: true as const } : {}), dropped: [...dropped], restoreBuckets,
     ...(namingFailures.size === 0 ? {} : { namingFailures: Object.fromEntries(namingFailures) }),
+    ...(leftOutReasons.size === 0 ? {} : { failureReasons: Object.fromEntries(leftOutReasons) }),
     ...(exitedToShell.size === 0 ? {} : { exitedToShell: [...exitedToShell] }),
   };
 }

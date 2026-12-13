@@ -1,0 +1,1 @@
+Captured on 2026-12-13 before any input. This fixture retains the native dialog and drops the echoed launch command, account paths and conversation identifier. No option was pressed for this capture. The marked row is Continue without using this MCP server. This dialog is diagnostic only: TeamCLI never answers it.
