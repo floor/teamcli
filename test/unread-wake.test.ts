@@ -1282,7 +1282,7 @@ describe('wakeUnreadDrops', () => {
 describe("the watch's typed wake retry", () => {
   const CURSOR_IDLE = readFileSync(new URL('./fixtures/cursor/2026.10.22/idle.txt', import.meta.url), 'utf8');
 
-  test('Linux Grok retries after compaction even while the host still says working', async () => {
+  test('Linux Grok waits until the compaction spinner is gone even when it stands above the composer', async () => {
     const made = world();
     const config = typedTeamText(made.root, lobbyDir(made.home), 'grok');
     writeFileSync(join(made.dir, 'team.yaml'), config);
@@ -1360,6 +1360,9 @@ describe("the watch's typed wake retry", () => {
     expect(wakes).toBe(0);
     one.screen = afterCompaction;
     await pass(15_000);
+    expect(wakes).toBe(0);
+    one.screen = afterCompaction.replace(/[^\n]*Compacting…[^\n]*/g, '');
+    await pass(20_000);
     expect(wakes).toBe(1);
     expect(existsSync(wakePath(dropDir, UNREAD_A))).toBe(true);
   });
@@ -1981,6 +1984,33 @@ describe("the watch's typed wake retry", () => {
     await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live: liveWith('helper', 'helper-pane', 'idle'), now: new Date(NOW.getTime() + 120_000) }), { unreadAfter: N });
     expect(calls).toHaveLength(1);
     expect(existsSync(unrecognisedScreenPath(seatMailDirIn(made.dir, 'acme', 'helper')))).toBe(false);
+  });
+
+  test('Codex holds a busy backlog, coalesces it into one pointer at idle, and leaves an existing pointer alone', async () => {
+    const made = world();
+    const team = teamOf(typedTeamText(made.root, lobbyDir(made.home), 'codex'));
+    for (let n = 1; n <= 12; n++) {
+      const id = `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+      seedMessage(made, 'acme', 'helper', id, 'waiting', new Date(NOW.getTime() - 11 * MIN));
+      seedSendLine(made, 'helper', id, { via: 'native' });
+    }
+    const busy = readFileSync(new URL('./fixtures/codex/0.177.3/working-many-queued.txt', import.meta.url), 'utf8');
+    const one = pane(busy, 'idle'); // The screen must stop a stale host idle word.
+    const calls: { pane: string; line: string; cli: string; session: string }[] = [];
+    const sources = typedSources(one, typedSeam([TYPED_DELIVERED], calls));
+    const said: string[] = [];
+    const pass = () => wakeUnreadDrops(sceneOf(made, team, one, said, { sources, live: liveWith('helper', 'helper-pane', 'idle') }), { unreadAfter: N });
+    await pass();
+    expect(calls).toEqual([]);
+    one.screen = CODEX_INTERRUPTED;
+    await pass();
+    expect(calls, JSON.stringify(said)).toHaveLength(1);
+    expect(calls[0]?.line).toContain('team: 12 unread messages waiting — read them all with: team drops --read --seat helper');
+    one.screen = CODEX_INTERRUPTED.replace(/›[^\n]*/, `› ${calls[0]!.line}`);
+    await pass();
+    expect(calls, JSON.stringify(said)).toHaveLength(1);
+    expect(one.typed).toEqual([]);
+    expect(one.enters).toBe(0);
   });
 
   test('a reliable profile keeps the terminal host’s status gate: working waits, idle reaches the seam', async () => {

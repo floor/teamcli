@@ -1,0 +1,30 @@
+sh-3.2$ /usr/bin/env -i HOME=<scratch>                                                                       /home CODE
+X_HOME=<scratch>                                                                       /codex TERM=xterm-256color /opt/
+homebrew/bin/codex --no-alt-screen -a never -s read-only -m gpt-6.1-sol -c 'model_provider="scratch"' -c 'model_provide
+rs.scratch.name="scratch"' -c 'model_providers.scratch.base_url="http://127.0.0.1:56789/v1"' -c 'model_providers.scratc
+h.wire_api="responses"' -c model_providers.scratch.requires_openai_auth=false 'Wait for the local fixture response.'
+[0m[2m╭─────────────────────────────────────────────────╮[0m
+[0m[2m│ [0m[1m[38;5;75m✨ Update available![0m [0m[1m0.177.3 -> 0.177.4[0m[2m         │[0m
+[0m[2m│ [0mRun [0m[38;5;75mbrew upgrade --cask codex[0m to update.[0m[2m        │[0m
+[0m[2m│                                                 │[0m
+[0m[2m│ [0mSee full release notes:[0m[2m                         │[0m
+[0m[2m│ [0m[4m[38;5;75mhttps://github.com/openai/codex/releases/latest[0m[2m │[0m
+[0m[2m╰─────────────────────────────────────────────────╯[0m
+
+
+  [0m[38;5;75m>_ [0m[1mOpenAI Codex[0m[2m (v0.177.3)[0m
+     [0m[2m<workspace>                                                                               [0m
+
+  [0m[1m[38;5;211mTip:[0m Maximize usage with GPT-6.1 Sol. Try it on complex work for near-Astra performance at a lower cost.
+
+
+[0m[1m[2m[38;5;255m[48;5;238m› [0m[38;5;255m[48;5;238mWait for the local fixture response.[0m[48;5;238m                                                                                 [0m
+
+ 
+[0m[2m◦[0m [0m[2mWorking[0m [0m[2m(0s • [0m[1mesc[0m[2m to interrupt)[0m
+ 
+[0m[38;5;244m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[1m›[0m [0m[2mAsk Codex to do anything[0m
+[0m[38;5;244m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  [0m[38;5;223mGPT-6.1-Sol default[0m · [0m[38;5;151m<workspace>                                                                                [0m· [0m[38;5;225mW…[0m
+  [0m[1m←[0m for agents · [0m[1m?[0m for shortcuts                                                              ⚠ [0m[38;5;179m1 warning[0m · [0m[1mf2[0m to view

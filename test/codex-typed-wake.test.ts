@@ -94,6 +94,43 @@ describe('the frames the Codex wake reads back', () => {
   });
 });
 
+describe('busy Codex with queued inputs', () => {
+  const queued = readFileSync(join(import.meta.dir, 'fixtures/codex/0.177.3/working-many-queued.txt'), 'utf8');
+  const eight = readFileSync(join(import.meta.dir, 'fixtures/codex/0.177.3/working-eight-queued.txt'), 'utf8');
+  // The actual queued rows above the older, supported composer reproduce the eight-row hole.
+  const block = eight.slice(eight.indexOf('\x1b[0m\x1b[2m• '), eight.indexOf('\x1b[0m\x1b[38;5;244m─'));
+  const busy = WORKING.replace('› Ask Codex to do anything', `${block}\n› Ask Codex to do anything`);
+
+  test('the shared reading keeps twelve queued inputs working when the spinner leaves its window', () => {
+    expect(readScreen('codex', queued).kind).toBe('working');
+  });
+
+  test('a working row above eight queued inputs never permits typing', async () => {
+    expect(readScreen('codex', busy).kind).toBe('working');
+    const pane = wakeFake(() => busy);
+    const out = await deliverTypedWake(pane.host, 'pane-1', LINE, 'codex', FAST);
+    expect(out.typed).toBe(false);
+    expect(pane.typed).toEqual([]);
+    expect(pane.enters).toBe(0);
+  });
+
+  test('an existing pointer with a different count and token receives no second pointer', async () => {
+    const pane = wakeFake(() => holding('team: 2 unread messages waiting — read them all with: team drops --read --seat helper [w:abcd]'));
+    await deliverTypedWake(pane.host, 'pane-1', 'team: 3 unread messages waiting — read them all with: team drops --read --seat helper [w:ef01]', 'codex', FAST);
+    expect(pane.typed).toEqual([]);
+    expect(pane.enters).toBe(0);
+  });
+
+  test('turn end waits for two idle reads, then types and submits one pointer', async () => {
+    const pointer = 'team: 12 unread messages waiting — read them all with: team drops --read --seat helper';
+    const pane = wakeFake((read, enters, typed) => enters > 0 ? WORKING : read < 2 ? busy : typed.length === 0 ? IDLE : holding(pointer));
+    const out = await deliverTypedWake(pane.host, 'pane-1', pointer, 'codex', { ...FAST, workingBoundMs: 5 });
+    expect(out.delivered).toBe(true);
+    expect(pane.typed).toEqual([pointer]);
+    expect(pane.enters).toBe(1);
+  });
+});
+
 describe('the Codex typed wake: the profile’s own screens gate the keys', () => {
   test('two idle reads, one line, one Enter on the captured frames: the working row is the delivery', async () => {
     const pane = wakeFake((read, enters, typed) => (enters > 0 ? WORKING : read < 2 ? IDLE : holding(typed[typed.length - 1] ?? '')));

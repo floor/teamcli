@@ -179,7 +179,7 @@ describe('the Grok typed wake: the profile’s own screens gate the keys', () =>
     expect(pane.enters).toBe(0);
   });
 
-  test('an idle prompt with a stale spinner above it is prompted once; a live working pane is not', async () => {
+  test('a spinner above the composer keeps the same working refusal as status and watch', async () => {
     const lines = IDLE.split('\n');
     const frame = lines.findLastIndex((line) => line.includes('╭'));
     lines[frame - 12] = '   ⠸ Waiting for response…        16s ⇣20.7k [stop]';
@@ -188,8 +188,8 @@ describe('the Grok typed wake: the profile’s own screens gate the keys', () =>
     const idlePane = wakeFake(() => stale);
     const woken = await deliverTypedWake(idlePane.host, 'pane-1', LINE, 'grok', FAST);
     expect(woken.delivered).toBe(false);
-    expect(woken.reason).toBe('no working screen showed after the agent prompt');
-    expect(idlePane.prompts).toEqual([LINE]);
+    expect(woken.reason).toBe('the screen stayed working until the bound; nothing was typed');
+    expect(idlePane.prompts).toEqual([]);
     expect(idlePane.typed).toEqual([]);
     expect(idlePane.enters).toBe(0);
     expect(readScreen('grok', WORKING).kind).toBe('working');

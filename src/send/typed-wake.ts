@@ -23,9 +23,6 @@ import { pastWall, type LimitOverride } from '../quota/limit-reset.ts';
 import { classifyComposer, readBox, readScreen, screenData } from '../watch/screen.ts';
 import { POLL_MS } from './native.ts';
 
-/** The wake keeps the eight-row cluster. A close, relaunch, or skip reads a working phrase anywhere. */
-const WAKE_SCREEN = { working: 'cluster' as const };
-
 /** How long after the line is typed the box is read before the first Enter, and between the two
  *  reads that have to agree before that Enter: the CLI has to have drawn the line and stopped
  *  changing it, or the guard below would press while the row was still rendering. */
@@ -177,7 +174,7 @@ type WakeMarks = { submittedAt?: number; workingAt?: number; lineWritten?: true 
 /** One word for the screen a read showed, for a reason line: the screen reading, or `unreadable`
  *  when the pane could not be read at all. */
 function seenOf(cli: string, screen: string | null): string {
-  return screen === null ? 'unreadable' : readScreen(cli, screen, WAKE_SCREEN).kind;
+  return screen === null ? 'unreadable' : readScreen(cli, screen).kind;
 }
 
 /** The bound ran out on a working screen that still held the wake's line. The Enter did not
@@ -218,7 +215,7 @@ async function pollSubmitted(
     seen?.(screen);
     const holds = boxHoldsText(cli, line, screen);
     lastHolds = holds;
-    const working = readScreen(cli, screen, WAKE_SCREEN).kind === 'working';
+    const working = readScreen(cli, screen).kind === 'working';
     if (working && holds) sawWorkingWhileHeld = true;
     if (working && !holds) return 'submitted';
   }
@@ -277,7 +274,7 @@ async function submitByAgentPrompt(
   const tries = 1;
   const observe = (read: string | null): void => {
     if (read === null) return;
-    const kind = readScreen(cli, read, WAKE_SCREEN).kind;
+    const kind = readScreen(cli, read).kind;
     if (kind !== 'working' && kind !== 'idle') return;
     if (boxHoldsText(cli, line, read)) return;
     const at = clock();
@@ -287,7 +284,7 @@ async function submitByAgentPrompt(
   await host.wait(ackSettleMs);
   const after = await host.read(pane);
   observe(after);
-  if (after !== null && readScreen(cli, after, WAKE_SCREEN).kind === 'working' && !boxHoldsText(cli, line, after)) {
+  if (after !== null && readScreen(cli, after).kind === 'working' && !boxHoldsText(cli, line, after)) {
     return { delivered: true, typed: true, tries, reason: 'the working screen showed after the agent prompt' };
   }
   const ack = await pollSubmitted(host, pane, cli, line, pollMs, verifyMs, observe, receipt);
@@ -505,7 +502,7 @@ async function withdrawLine(
     const ours = pressed === 0 ? boxHoldsText(cli, line, screen) : rest !== '' && flat(line).startsWith(rest);
     if (!ours) return { removed: false, note: 'the box holds other text than the line, so it was left as it is' };
     if (pressed >= MAX_WITHDRAW_PRESSES) return { removed: false, note: `the line stayed in the box through ${String(pressed)} clear presses` };
-    const working = readScreen(cli, screen).kind === 'working' || readScreen(cli, screen, WAKE_SCREEN).kind === 'working';
+    const working = readScreen(cli, screen).kind === 'working';
     const keys = input.clearWorking ?? (working ? null : input.clear);
     if (keys === null || keys.length === 0) return { removed: false, note: 'no key is measured to clear the box on this screen; the line was left in it' };
     let refusedFirst = false;
@@ -570,7 +567,7 @@ export async function clearLeftoverWake(
   const exitKey = options.exitClear === true && exitText !== null ? profile?.exitClear ?? null : null;
   if ((exitKey === null && keys.length === 0) || host.key === undefined) return null;
   const sitting = (screen: string | null, line: string): boolean => screen !== null
-    && readScreen(cli, screen, WAKE_SCREEN).kind === 'unsent'
+    && readScreen(cli, screen).kind === 'unsent'
     // `emptyRows`: the line may stand above empty rows of the CLI's own frame (src/watch/own-box.ts).
     && (boxHoldsText(cli, line, screen) || (options.emptyRows === true && boxHoldsTextAndEmptyRows(cli, line, screen)));
   const first = await host.read(pane);
@@ -624,7 +621,7 @@ async function clearByExitKey(
   // a key, the input row alone must read as what the keys left: the CLI may draw its slash popup
   // under a shortened `/exi`, rows it draws itself, never typed text.
   const holds = (screen: string | null, text: string, first: boolean): boolean => {
-    if (screen === null || readScreen(cli, screen, WAKE_SCREEN).kind !== 'unsent') return false;
+    if (screen === null || readScreen(cli, screen).kind !== 'unsent') return false;
     if (first) return boxHoldsText(cli, text, screen) || (emptyRows && boxHoldsTextAndEmptyRows(cli, text, screen));
     return readBox(cli, screen)?.first === text;
   };
@@ -762,7 +759,7 @@ async function walkTypedWake(
   // an Enter that did not submit. That wake presses Enter into exactly this line and never types
   // it again; the two-look guard below still stands between the look and the key.
   const heldAtFirstLook = firstScreen !== null
-    && readScreen(cli, firstScreen, WAKE_SCREEN).kind === 'unsent'
+    && readScreen(cli, firstScreen).kind === 'unsent'
     && boxHoldsText(cli, line, firstScreen);
   let tries = 0;
   let lineTyped = false;
@@ -779,7 +776,7 @@ async function walkTypedWake(
     if (reread === null) {
       return { delivered: false, typed: false, tries: 0, reason: 'the screen could not be read after the line was found in the box; no Enter was pressed' };
     }
-    const kind = readScreen(cli, reread, WAKE_SCREEN).kind;
+    const kind = readScreen(cli, reread).kind;
     if (kind === 'working') {
       return { delivered: false, typed: false, tries: 0, reason: 'a working screen showed before any Enter, so the line was not submitted by this wake; no Enter was pressed' };
     }
@@ -916,7 +913,7 @@ async function walkTypedWake(
    *  the clock the caller named, and a read before any Enter by this wake stamps nothing. */
   const observe = (read: string | null): void => {
     if (read === null || tries === 0) return;
-    const kind = readScreen(cli, read, WAKE_SCREEN).kind;
+    const kind = readScreen(cli, read).kind;
     if (kind !== 'working' && kind !== 'idle') return;
     if (boxHoldsText(cli, line, read)) return;
     const at = clock();
@@ -935,7 +932,7 @@ async function walkTypedWake(
           : 'the screen could not be read and no working screen showed; no further Enter was pressed',
       };
     }
-    const kind = readScreen(cli, screen, WAKE_SCREEN).kind;
+    const kind = readScreen(cli, screen).kind;
     if (kind === 'working') {
       if (tries === 0) {
         return { delivered: false, typed: putKeys(), tries, reason: 'a working screen showed before any Enter, so the line was not submitted by this wake; no Enter was pressed' };
@@ -994,7 +991,7 @@ async function walkTypedWake(
       if (fresh === null) {
         return { delivered: false, typed: putKeys(), tries, reason: 'the screen could not be read and no working screen showed; no further Enter was pressed' };
       }
-      const freshKind = readScreen(cli, fresh, WAKE_SCREEN).kind;
+      const freshKind = readScreen(cli, fresh).kind;
       const freshHolds = boxHoldsText(cli, line, fresh);
       if (freshKind === 'working' && !freshHolds) {
         return { delivered: true, typed: putKeys(), tries, reason: `the working screen showed after ${String(tries)} Enter${tries === 1 ? '' : 's'}` };
@@ -1033,7 +1030,7 @@ async function walkTypedWake(
     const after = await host.read(pane);
     observe(after);
     if (after !== null) {
-      const working = readScreen(cli, after, WAKE_SCREEN).kind === 'working';
+      const working = readScreen(cli, after).kind === 'working';
       const holds = boxHoldsText(cli, line, after);
       if (working && !holds) {
         return { delivered: true, typed: putKeys(), tries, reason: `the working screen showed after ${String(tries)} Enter${tries === 1 ? '' : 's'}` };
