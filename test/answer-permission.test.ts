@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { runAnswer, type AnswerHost } from '../src/commands/answer.ts';
@@ -20,7 +19,9 @@ const create = readFileSync(new URL('./fixtures/claude-code/2.1.299/permission.t
 const login = readFileSync(new URL('./fixtures/claude-code/2.1.331/not-logged-in.txt', import.meta.url), 'utf8');
 const idle = readFileSync(new URL('./fixtures/claude-code/2.1.299/idle.txt', import.meta.url), 'utf8');
 const dirs: string[] = [];
-afterEach(() => { if (dirs.length) execFileSync('trash', dirs.splice(0)); });
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 const NOW = new Date('2026-12-13T11:00:00Z');
 
 function world(cli = 'claude-code', initial = create) {
