@@ -138,15 +138,57 @@ test('codex-thread-isolation is an enforced policy, off by default, and tightens
   expect(w.effective(w.root, 'op')).toBe('off');
 });
 
-test('tampered policy chain fails closed to on', () => {
+test('unverifiable policy chain fails closed to off when no last verified value exists', () => {
   const w = world();
-  expect(writePolicySet(w.home, { level: 'entity', target: 'acme', name: 'codex-thread-isolation', value: 'off' }, { now: NOW }).ok).toBe(true);
   const policyFile = entitiesPath(w.home);
-  writeFileSync(policyFile, 'entities:\n  acme:\n    policies:\n      codex-thread-isolation:\n        value: off\n        signature: invalid-sig\n');
+  writeFileSync(policyFile, 'entities:\n  acme:\n    policies:\n      codex-thread-isolation:\n        value: on\n        signature: invalid-sig\n');
   const resolved = resolveCodexThreadIsolationPolicy({ home: w.home, root: w.root, seat: 'worker', now: NOW });
   expect(resolved.ok).toBe(false);
-  expect(resolved.value).toBe('on');
+  expect(resolved.value).toBe('off');
+  expect(codexThreadIsolationForSeat({ home: w.home, root: w.root, seat: 'worker', now: NOW })).toBe('off');
+});
+
+test('unverifiable policy chain fails closed to the seat last verified value (on stays on; later verified off stays off)', async () => {
+  const w = world();
+  const opts = { home: w.home, now: NOW };
+  const owner = testIo(w.root, { kind: 'owner' });
+
+  // 1. Verify worker=on (recorded as last verified value), while op remains off.
+  expect(await runPolicy(['set', 'seat', 'codex-thread-isolation', 'on', '--seat', 'worker'], owner, opts), owner.err).toBe(0);
+  expect(w.effective(w.root, 'worker')).toBe('on');
+  expect(w.effective(w.root, 'op')).toBe('off');
+
+  // 2. Corrupt entities.yaml: worker holds its last verified 'on', while op stays 'off'.
+  const policyFile = entitiesPath(w.home);
+  writeFileSync(policyFile, 'entities:\n  acme:\n    policies:\n      codex-thread-isolation:\n        value: off\n        signature: invalid-sig\n');
+  const brokenWorker = resolveCodexThreadIsolationPolicy({ home: w.home, root: w.root, seat: 'worker', now: NOW });
+  expect(brokenWorker.ok).toBe(false);
+  expect(brokenWorker.value).toBe('on');
   expect(codexThreadIsolationForSeat({ home: w.home, root: w.root, seat: 'worker', now: NOW })).toBe('on');
+
+  const brokenOp = resolveCodexThreadIsolationPolicy({ home: w.home, root: w.root, seat: 'op', now: NOW });
+  expect(brokenOp.ok).toBe(false);
+  expect(brokenOp.value).toBe('off');
+  expect(codexThreadIsolationForSeat({ home: w.home, root: w.root, seat: 'op', now: NOW })).toBe('off');
+
+  // 2b. Even if team.yaml itself is unreadable, worker still holds its last verified 'on'.
+  const teamYamlPath = join(w.root, '.agents', 'team.yaml');
+  const originalTeamYaml = readFileSync(teamYamlPath, 'utf8');
+  writeFileSync(teamYamlPath, ':::not valid yaml[[[');
+  expect(codexThreadIsolationForSeat({ home: w.home, root: w.root, seat: 'worker', now: NOW })).toBe('on');
+  expect(codexThreadIsolationForSeat({ home: w.home, root: w.root, seat: 'op', now: NOW })).toBe('off');
+  writeFileSync(teamYamlPath, originalTeamYaml);
+
+  // 3. Remove broken entities.yaml, explicitly unset worker back to verified 'off', then corrupt again:
+  //    worker's last verified value is now 'off', so the broken read must return 'off'.
+  rmSync(policyFile, { force: true });
+  expect(await runPolicy(['unset', 'seat', 'codex-thread-isolation', '--seat', 'worker'], owner, opts), owner.err).toBe(0);
+  expect(w.effective(w.root, 'worker')).toBe('off');
+  writeFileSync(policyFile, 'entities:\n  acme:\n    policies:\n      codex-thread-isolation:\n        value: on\n        signature: invalid-sig\n');
+  const brokenAfterOff = resolveCodexThreadIsolationPolicy({ home: w.home, root: w.root, seat: 'worker', now: NOW });
+  expect(brokenAfterOff.ok).toBe(false);
+  expect(brokenAfterOff.value).toBe('off');
+  expect(codexThreadIsolationForSeat({ home: w.home, root: w.root, seat: 'worker', now: NOW })).toBe('off');
 });
 
 test('placed entity main can switch codex-thread-isolation locally at entity, project, team, and seat levels', async () => {

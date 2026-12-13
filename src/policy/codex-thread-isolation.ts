@@ -2,16 +2,24 @@
 // `project`, `team`, or `seat`): resolves the effective value from the four-level signed policy
 // chain (`entity -> project -> team -> seat`).
 //
-// Tightening rule:
+// Tightening & fail-closed rule:
 //   - `on` tightens `off` (`lower === higher || lower === 'on'`), so a lower level may enable
 //     per-seat Codex thread isolation that higher levels left off, while a level that enabled
 //     isolation cannot be relaxed back to `off` at a lower level.
-//   - An unreadable, invalid, or unverified signed policy source in the chain fails closed to
-//     `value: 'on'` (`ok: false`).
-import { join } from 'node:path';
+//   - An unreadable, invalid, or unverified signed policy source fails closed to the seat's
+//     last verified value (stored under `<runtimeDir(home)>/codex/policy/<key>.json`, mode 0600
+//     inside a 0700 folder outside Git), and to `'off'` when no prior verified value exists.
+//     A broken policy read therefore never pushes an untouched seat onto the relay, while an
+//     already-isolated seat stays isolated.
+import { createHash, randomBytes } from 'node:crypto';
+import { closeSync, fchmodSync, lstatSync, readFileSync, realpathSync, renameSync, writeSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { machineConfigDir, runtimeDir } from '../daemon/paths.ts';
 import { declaredRoots } from '../entities.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
+import { openSync, unlinkSync } from '../host/guarded-fs.ts';
+import { makeOneFolder, OWN_FOLDER_MODE, systemFolderOps, tightenOwnFolder } from '../own-folder.ts';
 import { findAgent } from '../registry/agents.ts';
 import { get as getProject, ofTeam as projectOfTeam, projectIdOf } from '../registry/projects.ts';
 import { teamIdOf } from '../registry/teams.ts';
@@ -41,6 +49,10 @@ export type CodexThreadIsolationContext = {
   session?: string | null;
   now?: Date;
   upToLevel?: PolicyLevel;
+  /** Optional override for the seat's last verified value (primarily for pure callers/tests). */
+  lastVerified?: CodexThreadIsolationValue | null;
+  /** Set false to skip updating the seat's last-verified snapshot on a successful read. */
+  persistVerified?: boolean;
 };
 
 export type CodexThreadIsolationResolution =
@@ -53,11 +65,125 @@ export type CodexThreadIsolationResolution =
     }
   | {
       ok: false;
-      /** Fail-closed value when a policy source in the chain is unreadable, invalid, or unverified. */
-      value: 'on';
+      /** Seat's last verified value when available, otherwise `'off'`. */
+      value: CodexThreadIsolationValue;
       why: string;
       refusals: PolicyLoadRefusal[];
     };
+
+type LastVerifiedRecord = {
+  version: 1;
+  value: CodexThreadIsolationValue;
+};
+
+function physical(path: string): string {
+  try { return realpathSync(path); } catch { return resolve(path); }
+}
+
+function outsideGit(path: string): boolean {
+  for (let ancestor = path; ; ancestor = dirname(ancestor)) {
+    if (lstatSync(join(ancestor, '.git'), { throwIfNoEntry: false }) !== undefined) return false;
+    if (dirname(ancestor) === ancestor) return true;
+  }
+}
+
+function lastVerifiedFilePath(home: string, root: string, seatName: string): string {
+  const account = physical(home);
+  const checkout = physical(root);
+  const key = createHash('sha256').update(JSON.stringify([checkout, seatName])).digest('hex').slice(0, 20);
+  return join(runtimeDir(account), 'codex', 'policy', `${key}.json`);
+}
+
+function ensurePrivateDir(path: string, requireOwnMode: boolean): boolean {
+  const uid = process.getuid?.();
+  let st = lstatSync(path, { throwIfNoEntry: false });
+  if (st === undefined) {
+    makeOneFolder(path, OWN_FOLDER_MODE, systemFolderOps);
+    st = lstatSync(path);
+  }
+  if (!st.isDirectory() || st.isSymbolicLink()) return false;
+  if (uid !== undefined && st.uid !== uid) return false;
+  if ((st.mode & 0o022) !== 0) return false;
+  if (requireOwnMode && (st.mode & 0o077) !== 0) {
+    tightenOwnFolder(path, 0o077, systemFolderOps);
+    const after = lstatSync(path);
+    if ((after.mode & 0o077) !== 0) return false;
+  }
+  return true;
+}
+
+/** Reads the seat's last verified `codex-thread-isolation` value if present and strictly proven (`0600`, plain file, owned). */
+export function readLastVerifiedCodexThreadIsolation(
+  home: string,
+  root: string,
+  seatName: string,
+): CodexThreadIsolationValue | null {
+  try {
+    const file = lastVerifiedFilePath(home, root, seatName);
+    const st = lstatSync(file);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    const uid = process.getuid?.();
+    if (uid !== undefined && st.uid !== uid) return null;
+    if ((st.mode & 0o077) !== 0) return null;
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<LastVerifiedRecord>;
+    if (typeof parsed !== 'object' || parsed === null || parsed.version !== 1) return null;
+    if (parsed.value !== 'on' && parsed.value !== 'off') return null;
+    return parsed.value;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastVerifiedCodexThreadIsolation(
+  home: string,
+  root: string,
+  seatName: string,
+  value: CodexThreadIsolationValue,
+): void {
+  try {
+    const account = physical(home);
+    const file = lastVerifiedFilePath(account, root, seatName);
+    // Avoid creating folders/files on untouched seats whose verified value is the default 'off'.
+    const existing = lstatSync(file, { throwIfNoEntry: false });
+    if (value === 'off' && existing === undefined) return;
+    if (existing !== undefined && (existing.isSymbolicLink() || !existing.isFile())) return;
+
+    const policyDir = dirname(file);
+    if (!outsideGit(policyDir)) return;
+    const configDir = join(account, '.config');
+    const teamDir = machineConfigDir(account);
+    const rtDir = runtimeDir(account);
+    const codexDir = join(rtDir, 'codex');
+    if (
+      !ensurePrivateDir(configDir, false)
+      || !ensurePrivateDir(teamDir, false)
+      || !ensurePrivateDir(rtDir, true)
+      || !ensurePrivateDir(codexDir, true)
+      || !ensurePrivateDir(policyDir, true)
+    ) {
+      return;
+    }
+
+    const payload: LastVerifiedRecord = { version: 1, value };
+    const temp = join(policyDir, `.${basename(file)}.${String(process.pid)}.${randomBytes(8).toString('hex')}.tmp`);
+    let fd: number | null = null;
+    try {
+      fd = openSync(temp, 'wx', 0o600);
+      fchmodSync(fd, 0o600);
+      writeSync(fd, `${JSON.stringify(payload)}\n`);
+      closeSync(fd);
+      fd = null;
+      renameSync(temp, file);
+    } finally {
+      if (fd !== null) {
+        try { closeSync(fd); } catch { /* already closed */ }
+      }
+      try { unlinkSync(temp); } catch { /* already renamed or absent */ }
+    }
+  } catch {
+    // Recording the last verified snapshot is best-effort and must never fail a verified read.
+  }
+}
 
 function resolveProjectId(home: string, root: string | null, team: TeamFile): string | null {
   if (root) {
@@ -123,19 +249,29 @@ function findAgentIdForSeat(
 /**
  * Resolves `codex-thread-isolation` (`off | on`, default `off`) across
  * `entity -> project -> team -> seat`. Any unreadable, invalid, or unverified signed policy source
- * fails closed (`ok: false, value: 'on'`).
+ * fails closed to the seat's last verified value, and to `'off'` when there is none.
  */
 export function resolveCodexThreadIsolationPolicy(
   context: CodexThreadIsolationContext = {},
 ): CodexThreadIsolationResolution {
   const home = typeof context.home === 'string' && context.home.trim() !== '' ? context.home.trim() : null;
   const root = typeof context.root === 'string' && context.root.trim() !== '' ? context.root.trim() : null;
+  const seatName =
+    typeof context.seat === 'string' ? context.seat : (context.seat?.name ?? null);
   const now = context.now ?? new Date();
+
+  const fallbackValue = (): CodexThreadIsolationValue => {
+    if (context.lastVerified !== undefined) return context.lastVerified ?? 'off';
+    if (home !== null && root !== null && seatName !== null) {
+      return readLastVerifiedCodexThreadIsolation(home, root, seatName) ?? 'off';
+    }
+    return 'off';
+  };
 
   if (home === null || (root === null && !context.team)) {
     return {
       ok: false,
-      value: 'on',
+      value: fallbackValue(),
       why: 'missing team root or home context for codex-thread-isolation policy resolution',
       refusals: [],
     };
@@ -152,7 +288,7 @@ export function resolveCodexThreadIsolationPolicy(
       if (!loaded.ok) {
         return {
           ok: false,
-          value: 'on',
+          value: fallbackValue(),
           why: loaded.errors.map((e) => e.message).join('; ') || 'team config could not be read',
           refusals: [],
         };
@@ -161,7 +297,7 @@ export function resolveCodexThreadIsolationPolicy(
     } catch (error) {
       return {
         ok: false,
-        value: 'on',
+        value: fallbackValue(),
         why: error instanceof Error ? error.message : String(error),
         refusals: [],
       };
@@ -170,7 +306,7 @@ export function resolveCodexThreadIsolationPolicy(
   if (team === null) {
     return {
       ok: false,
-      value: 'on',
+      value: fallbackValue(),
       why: 'missing team context for codex-thread-isolation policy resolution',
       refusals: [],
     };
@@ -191,8 +327,6 @@ export function resolveCodexThreadIsolationPolicy(
     entity = entityFromDeclaredRoots(home, root);
   }
 
-  const seatName =
-    typeof context.seat === 'string' ? context.seat : (context.seat?.name ?? null);
   const seatObj: Seat | null =
     typeof context.seat === 'object' && context.seat !== null
       ? context.seat
@@ -221,7 +355,7 @@ export function resolveCodexThreadIsolationPolicy(
   if (!chain.ok) {
     return {
       ok: false,
-      value: 'on',
+      value: fallbackValue(),
       why: chain.refusals.map((r) => r.message).join('; '),
       refusals: chain.refusals,
     };
@@ -233,15 +367,20 @@ export function resolveCodexThreadIsolationPolicy(
   if (!effective) {
     return {
       ok: false,
-      value: 'on',
+      value: fallbackValue(),
       why: 'codex-thread-isolation policy is missing from the resolved policy catalogue',
       refusals: [],
     };
   }
 
+  const value: CodexThreadIsolationValue = effective.value === 'on' ? 'on' : 'off';
+  if (context.persistVerified !== false && root !== null && seatName !== null) {
+    writeLastVerifiedCodexThreadIsolation(home, root, seatName, value);
+  }
+
   return {
     ok: true,
-    value: effective.value === 'on' ? 'on' : 'off',
+    value,
     level: effective.level,
     effective,
     refusals: [],
@@ -250,15 +389,14 @@ export function resolveCodexThreadIsolationPolicy(
 
 /**
  * Convenience reader returning the effective `codex-thread-isolation` setting (`'on' | 'off'`).
- * When no team/home context is supplied (for example in unit plans with no team file), returns
- * `'off'`; when a chain exists and cannot be read or verified, fails closed to `'on'`.
+ * When a policy chain cannot be read or verified, falls back to the seat's last verified value
+ * and to `'off'` when none exists.
  */
 export function codexThreadIsolationForSeat(
   context: CodexThreadIsolationContext = {},
 ): CodexThreadIsolationValue {
   const home = typeof context.home === 'string' && context.home.trim() !== '' ? context.home.trim() : null;
   const root = typeof context.root === 'string' && context.root.trim() !== '' ? context.root.trim() : null;
-  if (home === null || (root === null && !context.team)) return 'off';
-  const resolved = resolveCodexThreadIsolationPolicy(context);
-  return resolved.ok ? resolved.value : 'on';
+  if (home === null || (root === null && !context.team)) return context.lastVerified ?? 'off';
+  return resolveCodexThreadIsolationPolicy(context).value;
 }
