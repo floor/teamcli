@@ -8,6 +8,7 @@ import { validateTeamFile } from '../src/file/validate.ts';
 import { upsertTeam, teamIdOf } from '../src/registry/teams.ts';
 import { updateState } from '../src/state.ts';
 import { runSeatNotices, STUCK_CONFIRM_MS } from '../src/watch/seat-notice.ts';
+import { DIALOG_RENOTIFY_MS } from '../src/watch/checks/prompt-escalation.ts';
 import type { SeatObservation } from '../src/watch/check.ts';
 import { testIo } from './helpers.ts';
 import { rulesOf } from '../src/launch/rules.ts';
@@ -301,4 +302,151 @@ test('declared entity roots cover work outside a checkout and malformed root dec
     writeFileSync(path, `entities:\n  example:\n    roots: ${roots}\n`); await restricted.notice();
     expect(await runAnswer(restricted.argv(), restricted.io(), restricted.host)).toBe(1); expect(restricted.keys).toEqual([]);
   }
+});
+
+test('vault-root and worktree permission prompts route to entity main with entity main answers; credentials stay refused', async () => {
+  const w = world();
+  const vault = join(dirname(w.root), 'vault');
+  const worktree = join(dirname(w.root), 'worktree-branch');
+  mkdirSync(vault, { recursive: true });
+  mkdirSync(worktree, { recursive: true });
+  upsertProject(w.home, 'widgets', { name: 'Widgets', entity: 'example' });
+  upsertTeam(w.home, teamIdOf(w.root), { projectId: 'widgets', projects: ['widgets'] });
+  const written = writePolicySet(w.home, { level: 'project', target: 'widgets', name: 'vault-root', value: vault }, { now: NOW });
+  if (!written.ok) throw new Error(written.why);
+  updateState(w.dir, (state) => {
+    state.sessions.project!.worktrees = {
+      branch: { seat: 'worker', branch: 'feat/wt', path: worktree, setup: 'ok' },
+    };
+  });
+
+  // File inside resolved vault-root and file inside recorded worktree are admitted with 'entity main answers'.
+  for (const target of [join(vault, 'spec.md'), join(worktree, 'notes.md')]) {
+    const prompt = readPermissionPrompt('claude-code', create.replaceAll('synthetic-note.txt', target))!;
+    const verdict = permissionPolicy({ home: w.home, root: w.root, team: w.team, cwd: w.root, prompt, now: NOW });
+    expect(verdict.verdict).toBe('lead');
+    expect(verdict.reason).toContain('entity main answers');
+  }
+
+  // Credential paths inside vault-root or worktree remain strictly refused.
+  for (const secret of [join(vault, '.env'), join(vault, 'secrets', 'token.txt'), join(worktree, '.ssh', 'id_ed25519')]) {
+    mkdirSync(dirname(secret), { recursive: true });
+    const prompt = readPermissionPrompt('claude-code', create.replaceAll('synthetic-note.txt', secret))!;
+    const verdict = permissionPolicy({ home: w.home, root: w.root, team: w.team, cwd: w.root, prompt, now: NOW });
+    expect(verdict.verdict).toBe('refuse');
+  }
+
+  // Admitted permission prompt routes to the entity main orchestrator with 'entity main answers',
+  // NOT 'Escalate; do not press a choice.'.
+  const delivered: Array<{ seat: string; body: string }> = [];
+  const vaultScreen = create.replaceAll('synthetic-note.txt', join(vault, 'spec.md'));
+  const obs = {
+    name: 'worker',
+    seat: w.team.seats[1],
+    cli: 'claude-code',
+    screen: { kind: 'permission' },
+    agent: { name: 'worker', pane: 'pane-worker', cwd: w.root },
+    running: true,
+    identity: 'same',
+    herdr: true,
+    quiet: true,
+    stopped: false,
+    parked: false,
+    dialogText: null,
+    dialogPrompt: readPermissionPrompt('claude-code', vaultScreen),
+  } as SeatObservation;
+  const mainTarget = { root: join(w.home, 'entity-main'), session: 'example', seat: 'entity-main' };
+  for (const delta of [0, STUCK_CONFIRM_MS]) {
+    await runSeatNotices({
+      dir: w.dir, root: w.root, session: 'project', project: 'project', lead: 'lead',
+      observations: [obs], nativeWorking: new Set(), now: NOW.getTime() + delta, delayOf: () => 10_000,
+      history: () => [], main: () => mainTarget,
+      dialogPolicy: (observation) => permissionPolicy({ home: w.home, root: w.root, team: w.team, cwd: w.root, prompt: observation.dialogPrompt!, now: NOW }),
+      send: async (target, body) => { delivered.push({ seat: target.seat, body }); return { ok: true, text: '' }; },
+      log: () => {},
+    });
+  }
+  expect(delivered).toHaveLength(1);
+  expect(delivered[0]!.seat).toBe('entity-main');
+  expect(delivered[0]!.body).toContain('entity main answers');
+  expect(delivered[0]!.body).not.toContain('Escalate; do not press a choice.');
+});
+
+test('subscription dialogs stay owner-only and out-of-scope prompts keep escalate guidance', async () => {
+  const w = world();
+  const subPrompt = {
+    ...readPermissionPrompt('claude-code', create)!,
+    question: 'Choose a subscription tier to continue',
+  };
+  const subVerdict = permissionPolicy({ home: w.home, root: w.root, team: w.team, cwd: w.root, prompt: subPrompt, now: NOW });
+  expect(subVerdict.verdict).toBe('owner');
+  expect(subVerdict.reason).toContain('subscription');
+
+  const outside = create.replaceAll('synthetic-note.txt', '/outside/file.txt');
+  await w.notice(outside);
+  expect(w.sent[0]).toContain('policy: refuse');
+  expect(w.sent[0]).toContain('Escalate; do not press a choice.');
+  expect(w.sent[0]).not.toContain('entity main answers');
+});
+
+test('dialog seat notices re-notify entity main every 5 minutes with persistent episode id and stop when cleared', async () => {
+  const w = world();
+  const delivered: Array<{ seat: string; id: string; body: string }> = [];
+  const mainTarget = { root: join(w.home, 'entity-main'), session: 'example', seat: 'entity-main' };
+  const promptObs = {
+    name: 'worker',
+    seat: w.team.seats[1],
+    cli: 'claude-code',
+    screen: { kind: 'permission' },
+    agent: { name: 'worker', pane: 'pane-worker', cwd: w.root },
+    running: true,
+    identity: 'same',
+    herdr: true,
+    quiet: true,
+    stopped: false,
+    parked: false,
+    dialogText: null,
+    dialogPrompt: readPermissionPrompt('claude-code', create),
+  } as SeatObservation;
+  const workingObs = {
+    ...promptObs,
+    screen: { kind: 'working' },
+    working: true,
+    quiet: false,
+    dialogPrompt: null,
+  } as SeatObservation;
+  const runAt = (at: number, obs: SeatObservation) => runSeatNotices({
+    dir: w.dir, root: w.root, session: 'project', project: 'project', lead: 'lead',
+    observations: [obs], nativeWorking: new Set(), now: at, delayOf: () => 10_000,
+    history: () => [], main: () => mainTarget,
+    dialogPolicy: (observation) => permissionPolicy({ home: w.home, root: w.root, team: w.team, cwd: w.root, prompt: observation.dialogPrompt!, now: NOW }),
+    send: async (target, body, id) => { delivered.push({ seat: target.seat, id, body }); return { ok: true, text: '' }; },
+    log: () => {},
+  });
+  const t0 = NOW.getTime();
+  await runAt(t0, promptObs);
+  await runAt(t0 + STUCK_CONFIRM_MS, promptObs);
+  expect(delivered).toHaveLength(1);
+  expect(delivered[0]!.seat).toBe('entity-main');
+  const ep1 = /episode ([0-9a-f]{12}), attempt 1/.exec(delivered[0]!.body)?.[1];
+  const id1 = /--notice ([0-9a-f]{64})/.exec(delivered[0]!.body)?.[1];
+  expect(ep1).toBeDefined();
+  expect(id1).toBeDefined();
+
+  // Inside 5 minutes: no re-notification.
+  await runAt(t0 + STUCK_CONFIRM_MS + DIALOG_RENOTIFY_MS - 1_000, promptObs);
+  expect(delivered).toHaveLength(1);
+
+  // At +5 minutes: attempt 2, same persistent episode id and --notice id, fresh message id.
+  await runAt(t0 + STUCK_CONFIRM_MS + DIALOG_RENOTIFY_MS, promptObs);
+  expect(delivered).toHaveLength(2);
+  expect(delivered[1]!.seat).toBe('entity-main');
+  expect(delivered[1]!.id).not.toBe(delivered[0]!.id);
+  expect(delivered[1]!.body).toContain(`episode ${ep1}, attempt 2`);
+  expect(delivered[1]!.body).toContain(`--notice ${id1}`);
+
+  // Fresh pane read proves dialog cleared: stops further re-notifications.
+  await runAt(t0 + STUCK_CONFIRM_MS + DIALOG_RENOTIFY_MS + 10_000, workingObs);
+  await runAt(t0 + STUCK_CONFIRM_MS + 2 * DIALOG_RENOTIFY_MS + 10_000, workingObs);
+  expect(delivered).toHaveLength(2);
 });

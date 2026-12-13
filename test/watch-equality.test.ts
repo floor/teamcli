@@ -28,6 +28,7 @@ import { emptySession } from '../src/state.ts';
 import type { SessionState } from '../src/state.ts';
 import type { Live } from '../src/status/compare.ts';
 import { seatModel } from '../src/status/statusline.ts';
+import { dialogEpisodeId } from '../src/watch/checks/prompt-escalation.ts';
 import { gb, recordSwap } from '../src/watch/machine.ts';
 import type { Machine } from '../src/watch/machine.ts';
 import { watchLabel } from '../src/watch/pane.ts';
@@ -586,11 +587,12 @@ describe('the modular core against the pass it replaced', () => {
     // pass's own report is pinned beside the comparison, never filtering another scenario.
     const escalates = (report: { key: string }) => report.key.startsWith('prompt-escalated:');
     const memory = newMemory();
+    const episode = dialogEpisodeId('deepseek-acme-2', 'question', 0);
     const escalateRun = (at: number) => pass({ team: team(), watch: team().watch, state: emptySession(), live: askedBusy, machine: fine, now: at, memory });
     expect(escalateRun(0).reports.filter(escalates)).toEqual([]);
     expect(escalateRun(5 * MIN).reports.filter(escalates)).toEqual([{
       key: 'prompt-escalated:deepseek-acme-2',
-      text: "deepseek-acme-2 is still at a question prompt after 5 minutes: the team's lead has not cleared it, and the entity's lead and the owner are told",
+      text: `deepseek-acme-2 is still at a question prompt after 5 minutes (episode ${episode}, attempt 1): the team's lead has not cleared it, and the entity's lead and the owner are told`,
       to: 'owner',
     }]);
     both('reports waiting', team(), [

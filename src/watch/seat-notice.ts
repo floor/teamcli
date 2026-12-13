@@ -33,6 +33,7 @@ import type { HistoryEntry } from '../send/history.ts';
 import type { SeatObservation } from './check.ts';
 import { plainLine } from '../launch/plain.ts';
 import type { PermissionPrompt, PermissionVerdict } from '../permissions/permission-dialog.ts';
+import { DIALOG_RENOTIFY_MS } from './checks/prompt-escalation.ts';
 
 export const SEAT_NOTICE_POLICY = 'seat-notice';
 export const SEAT_NOTICE_DEFAULT_SECONDS = 10;
@@ -414,7 +415,20 @@ export function seatNoticeTold(dir: string, session: string, seat: string, cause
 
 export type NoticeTarget = { root: string; session: string; seat: string };
 
-export type DialogNotice = { pane: string; cli: string; prompt: PermissionPrompt; policy: PermissionVerdict; at: number; told?: true };
+export type DialogNotice = {
+  pane: string;
+  cli: string;
+  prompt: PermissionPrompt;
+  policy: PermissionVerdict;
+  at: number;
+  told?: true;
+  /** Persistent episode identifier kept across 5-minute re-notifications (OD-20261213-11). */
+  episode?: string;
+  /** Number of notices emitted for this dialog episode. */
+  attempt?: number;
+  /** Timestamp (ms) of the last notice emitted for this dialog episode. */
+  lastNotifiedAt?: number;
+};
 
 export function dialogAnswerId(root: string, session: string, notice: DialogNotice): string {
   return createHash('sha256').update(JSON.stringify([root, session, notice.pane, notice.cli, notice.prompt.fingerprint, notice.at])).digest('hex');
@@ -549,7 +563,10 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
         || old.policy.verdict !== policy.verdict;
       next.dialogNotice = { pane: observation.agent.pane, cli: observation.cli, prompt: observation.dialogPrompt,
         policy, at: changed ? input.now : old.at,
-        ...(!changed && old.told === true ? { told: true as const } : {}) };
+        ...(!changed && old.told === true ? { told: true as const } : {}),
+        ...(!changed && old.episode !== undefined ? { episode: old.episode } : {}),
+        ...(!changed && old.attempt !== undefined ? { attempt: old.attempt } : {}),
+        ...(!changed && old.lastNotifiedAt !== undefined ? { lastNotifiedAt: old.lastNotifiedAt } : {}) };
       if (changed && next.stuck) { delete next.stuck.told; next.stuck.since = input.now; }
     }
     if (next !== undefined) seats[observation.name] = next;
@@ -579,7 +596,19 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
   const idleDue = release ? idle.filter(([name, one]) => settled(name, one)) : [];
 
   const stuckDue = Object.entries(seats).filter(([name, one]) => {
-    if (one.phase !== 'stuck' || one.stuck === undefined || one.stuck.told === true || delayOf(name) === null) return false;
+    if (one.phase !== 'stuck' || one.stuck === undefined || delayOf(name) === null) return false;
+    if (one.stuck.told === true) {
+      // OD-20261213-11: while a fresh pane read confirms the seat stays at a dialog, re-notify
+      // every 5 minutes until a fresh pane read proves the dialog cleared.
+      if (one.stuck.cause === 'dialog' && one.dialogNotice?.told === true) {
+        const current = readings.get(name);
+        if (current?.kind !== 'stuck' || current.cause !== 'dialog') return false;
+        const last = one.dialogNotice.lastNotifiedAt ?? one.dialogNotice.at;
+        if (input.now - last >= DIALOG_RENOTIFY_MS) return true;
+        dueAt(last + DIALOG_RENOTIFY_MS);
+      }
+      return false;
+    }
     if (one.stuck.cause === 'unsent' || one.stuck.cause === 'limit') {
       const current = readings.get(name);
       if (current?.kind !== 'stuck' || current.cause !== one.stuck.cause) return false;
@@ -593,6 +622,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
 
   const lines: Due[] = [];
   const toMain: Due[] = [];
+  const permissionToMain: Due[] = [];
   const keptForLead: Due[] = [];
 
   // Permission drift remains one episode across busy turns, a watch restart and unread
@@ -763,21 +793,35 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
           ? `To restart it, in team ${input.project}: team restart ${name}`
           : '';
       const dialogNotice = one.dialogNotice;
-      const detail = dialogNotice === undefined ? '' : plainLine(` Pane ${dialogNotice.pane}; ${dialogNotice.prompt.kind}: ${dialogNotice.prompt.question}; options: ${dialogNotice.prompt.options.map(option => `${option.option}. ${option.label}`).join('; ') || 'unreadable'}; policy: ${dialogNotice.policy.verdict} (${dialogNotice.policy.reason}).${dialogNotice.policy.verdict === 'lead' ? ` Answer within 2 minutes with team answer ${name} <option> --notice ${dialogAnswerId(input.root, input.session, dialogNotice)}, or escalate.` : ' Escalate; do not press a choice.'}`).slice(0, 3400);
+      const nextAttempt = dialogNotice === undefined ? 1 : (dialogNotice.attempt ?? 0) + 1;
+      const episode = dialogNotice === undefined ? undefined : (dialogNotice.episode ?? dialogAnswerId(input.root, input.session, dialogNotice).slice(0, 12));
+      const episodeTag = dialogNotice === undefined ? '' : ` episode ${episode}, attempt ${String(nextAttempt)};`;
+      const detail = dialogNotice === undefined ? '' : plainLine(` Pane ${dialogNotice.pane};${episodeTag} ${dialogNotice.prompt.kind}: ${dialogNotice.prompt.question}; options: ${dialogNotice.prompt.options.map(option => `${option.option}. ${option.label}`).join('; ') || 'unreadable'}; policy: ${dialogNotice.policy.verdict} (${dialogNotice.policy.reason}).${dialogNotice.policy.verdict === 'lead' ? ` entity main answers: answer within 2 minutes with team answer ${name} <option> --notice ${dialogAnswerId(input.root, input.session, dialogNotice)}, or escalate.` : ' Escalate; do not press a choice.'}`).slice(0, 3400);
       const due: Due = {
         seat: name,
-        key: `stuck:${name}:${stuck.cause}:${String(stuck.since)}`,
+        key: dialogNotice !== undefined && nextAttempt > 1
+          ? `stuck:${name}:${stuck.cause}:${String(stuck.since)}:attempt:${String(nextAttempt)}`
+          : `stuck:${name}:${stuck.cause}:${String(stuck.since)}`,
         line: stuck.cause === 'unsent' ? `${name} has had unsent text for ${Math.floor((input.now - stuck.since) / 60_000)} min.`
           : stuck.cause === 'machine-restart' ? `${name} ${stuck.text}.`
             : `${name} is stuck since ${clock(stuck.since)}: ${plainLine(stuck.text).slice(0, 256)}.${restart === '' ? '' : ` ${restart}`}${detail}`,
         mark: (entry) => {
           if (entry.stuck !== undefined) entry.stuck.told = true;
-          if (entry.dialogNotice !== undefined) entry.dialogNotice.told = true;
+          if (entry.dialogNotice !== undefined) {
+            entry.dialogNotice.told = true;
+            entry.dialogNotice.episode = episode;
+            entry.dialogNotice.attempt = nextAttempt;
+            entry.dialogNotice.lastNotifiedAt = input.now;
+          }
           if (stuck.cause === 'limit' && entry.quota !== undefined) entry.quota.told = true;
         },
       };
       // A lead is never told about itself: its own trouble goes to the main orchestrator.
       if (name === input.lead) toMain.push(due);
+      // OD-20261213-11: an admitted in-scope permission prompt routes to the entity main
+      // orchestrator so it can answer directly; falls back to the local lead when no distinct
+      // entity main orchestrator exists.
+      else if (dialogNotice?.policy.verdict === 'lead') permissionToMain.push(due);
       // The older notice is already kept in the lead's inbox, not delivered: the lead is not
       // written to twice, and the main orchestrator still hears that it was not reached.
       else if (elsewhere === 'kept') keptForLead.push(due);
@@ -804,7 +848,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       entry.tries = (entry.tries ?? 0) + 1;
       if (entry.tries >= NOTICE_TRIES) {
         due.mark(entry);
-        if (entry.dialogNotice !== undefined) delete entry.dialogNotice.told;
+        if (entry.dialogNotice !== undefined && (entry.dialogNotice.attempt ?? 0) <= 1) delete entry.dialogNotice.told;
         delete entry.tries;
         input.log(`${due.seat}: the seat notice was not delivered after ${String(NOTICE_TRIES)} tries (${why})`);
       }
@@ -833,7 +877,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
     input.log(`${target.seat}: a seat notice was not delivered: ${sent.text.replace(/\s+/g, ' ').trim().slice(0, 200)}`);
     return isReachabilityFailure(sent.text) ? 'unreachable' : 'other';
   };
-  const mainTarget = lines.length > 0 || toMain.length > 0 || keptForLead.length > 0 ? input.main() : null;
+  const mainTarget = lines.length > 0 || toMain.length > 0 || permissionToMain.length > 0 || keptForLead.length > 0 ? input.main() : null;
   const mainIsLead = mainTarget !== null && mainTarget.root === input.root && mainTarget.seat === input.lead;
   const viaMain = mainTarget !== null && !mainIsLead ? mainTarget : null;
   // No main team on this machine: the up-route is the alarm outbox. Its id is the notice's own,
@@ -853,6 +897,15 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
 
   const inRestartGrace = input.restartedAt !== undefined && input.now >= input.restartedAt && input.now - input.restartedAt < POST_RESTART_LEAD_GRACE_MS;
 
+  if (permissionToMain.length > 0) {
+    if (viaMain !== null) {
+      settle(permissionToMain, (await deliver(viaMain, permissionToMain, `Team ${input.project}: `)) === 'delivered', 'no route took it');
+    } else {
+      const outbox = keep(permissionToMain, `Team ${input.project}: `);
+      if (outbox !== null) settle(permissionToMain, outbox, 'the alarm outbox did not take it');
+      else lines.push(...permissionToMain);
+    }
+  }
   if (lines.length > 0) {
     const heading = lines.length === 1 ? '' : `${String(lines.length)} seats need a look:\n`;
     const localOutcome: DeliverOutcome = leadOff ? 'unreachable' : await deliver(here, lines, heading);

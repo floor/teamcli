@@ -62,6 +62,7 @@ import { isReadOrCleared, readRecord, RECEIPT_STATUSES, sameFolder, verifyRecord
 import { readState, type PauseRecord } from '../state.ts';
 import { messageKeyState } from '../store/keys.ts';
 import { minutes } from './check.ts';
+import { DIALOG_RENOTIFY_MS, dialogEpisodeId } from './checks/prompt-escalation.ts';
 import { notify as defaultNotify } from './notify.ts';
 import { questionText, readScreen, screenWord, type Screen, type ScreenOptions } from './screen.ts';
 import { seatListingDirs, seatMailDirIn } from '../queue/mail-tree.ts';
@@ -405,15 +406,20 @@ export type SeatStatusWaitStep = {
 type PromptSpell = {
   prompt: PromptKind;
   since: number;
+  /** Persistent episode id kept across re-notifications until a fresh pane read clears the dialog (OD-20261213-11). */
+  episode: string;
   escalated: boolean;
-  /** Set once the long-stretch reminder went out: one per spell, never repeated. */
-  reminded?: boolean;
+  /** Number of entity-main notifications emitted for this episode (0 before first climb). */
+  attempt: number;
+  /** Timestamp (ms) of the most recent entity-main notification emitted for this episode. */
+  lastNotifiedAt?: number;
   clearedAt?: number;
 };
 
-/** How long a seat may stay at one prompt before its lead is reminded once (the escalation at
- *  `prompt_escalation_seconds` is the first climb; this is the one reminder after it). */
-export const PROMPT_REMINDER_MS = 60 * 60 * 1000;
+/** Re-notification cadence while a seat stays at a dialog (OD-20261213-11): every 5 minutes
+ *  until a fresh pane read proves the dialog cleared. */
+export { DIALOG_RENOTIFY_MS };
+export const PROMPT_REMINDER_MS = DIALOG_RENOTIFY_MS;
 
 /** One climb the engine would write into the entity lead's mailbox. A caller that delivers it
  *  another way answers true, and the engine then writes no runtime record for it. */
@@ -793,7 +799,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     ? Math.max(0, Math.min(input.promptEscalationSeconds, EVENT_THRESHOLDS.prompt_escalation_seconds))
     : EVENT_THRESHOLDS.prompt_escalation_seconds;
   const escalationWindowMs = promptEscalationSeconds * 1000;
-  const reminderWindowMs = Math.max(escalationWindowMs, input.promptReminderMs ?? PROMPT_REMINDER_MS);
+  const renotifyIntervalMs = input.promptReminderMs ?? DIALOG_RENOTIFY_MS;
 
   const states = new Map<string, SeatTrackerState>();
   const pendingNudges = new Set<string>();
@@ -1065,7 +1071,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
   function recordEvent(
     eventInput: EventAppendInput,
-    options: { notifyOwner?: boolean; climbMailboxWhy?: string; leadOnlyAtPrompt?: boolean } = {},
+    options: { notifyOwner?: boolean; climbMailboxWhy?: string; climbEpisode?: string; leadOnlyAtPrompt?: boolean } = {},
   ): EmittedStatusEvent {
     let record: SignedEventRecord | undefined;
     if (input.root !== undefined && input.home !== undefined) {
@@ -1120,7 +1126,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
         root: input.root,
         project: team.project,
         seat: eventInput.seat,
-        episode: stamp,
+        episode: options.climbEpisode ?? stamp,
         why: options.climbMailboxWhy,
         at: atIso,
         idPrefix: `evt-prompt-${rung}`,
@@ -1142,6 +1148,74 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
       notifiedOwner,
       escalatedMailboxPaths,
     };
+  }
+
+  /** Emits the initial climb and/or due 5-minute re-notification (OD-20261213-11) while a seat
+   *  stays at a dialog, carrying a persistent episode id and incrementing attempt counter until a
+   *  fresh observation clears the dialog. */
+  function emitDuePromptEscalations(
+    seatName: string,
+    state: SeatTrackerState,
+    isLead: boolean,
+    atMs: number,
+    ts: string,
+  ): EmittedStatusEvent[] {
+    const spell = state.promptSpell;
+    if (state.status !== 'blocked' || spell === undefined || spell.clearedAt !== undefined) return [];
+    const out: EmittedStatusEvent[] = [];
+    const promptLabel = spell.prompt === 'unknown' ? 'blocked' : spell.prompt;
+    if (!spell.escalated && !isLead && atMs - spell.since >= escalationWindowMs) {
+      spell.escalated = true;
+      spell.attempt = 1;
+      // Anchor to the due instant so an overdue tick that jumps past both the initial window and
+      // one re-notification interval still raises the overdue re-notification under a second id.
+      spell.lastNotifiedAt = Math.min(atMs, spell.since + escalationWindowMs);
+      const elapsed = Math.max(minutes(escalationWindowMs), minutes(atMs - spell.since));
+      const reason = `${seatName} is still at a ${promptLabel} prompt after ${elapsed} minutes (episode ${spell.episode}, attempt ${String(spell.attempt)}): the team's lead has not cleared it, and the entity's lead and the owner are told`;
+      out.push(
+        recordEvent(
+          {
+            ts,
+            kind: 'seat.prompt-escalated',
+            session,
+            record_id: `status:prompt-escalated:${seatName}:${spell.episode}:${String(spell.attempt)}`,
+            seat: seatName,
+            subject: seatName,
+            ...(spell.prompt !== 'unknown' ? { prompt: spell.prompt } : {}),
+            to: 'owner',
+            reason,
+          },
+          { notifyOwner: true, climbMailboxWhy: reason, climbEpisode: `${spell.episode}-a${String(spell.attempt)}` },
+        ),
+      );
+    }
+    const last = spell.lastNotifiedAt ?? spell.since;
+    if (spell.escalated && atMs - last >= renotifyIntervalMs) {
+      spell.attempt += 1;
+      spell.lastNotifiedAt = atMs;
+      const elapsed = minutes(atMs - spell.since);
+      const who = isLead
+        ? "the seat is the team's lead, and the entity's lead and the owner are told"
+        : "the team's lead has not cleared it, and the entity's lead and the owner are told";
+      const reason = `${seatName} is still at a ${promptLabel} prompt after ${elapsed} minutes (episode ${spell.episode}, attempt ${String(spell.attempt)}): ${who}`;
+      out.push(
+        recordEvent(
+          {
+            ts,
+            kind: 'seat.prompt-escalated',
+            session,
+            record_id: `status:prompt-reminder:${seatName}:${spell.episode}:${String(spell.attempt)}`,
+            seat: seatName,
+            subject: seatName,
+            ...(spell.prompt !== 'unknown' ? { prompt: spell.prompt } : {}),
+            to: 'owner',
+            reason,
+          },
+          { notifyOwner: true, climbMailboxWhy: reason, climbEpisode: `${spell.episode}-a${String(spell.attempt)}` },
+        ),
+      );
+    }
+    return out;
   }
 
   /** When each seat was first seen quiet (idle or done) since it last worked, kept apart from the
@@ -1240,34 +1314,15 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
     if (status === 'blocked') {
       delete state.idleStretch;
-      // 1. Already blocked: no second `seat.at-prompt`; check if escalation window has elapsed.
+      // 1. Already blocked: no second `seat.at-prompt`; emit initial climb or due 5-minute
+      //    re-notification (OD-20261213-11) while the dialog remains open.
       if (state.status === 'blocked' && state.promptSpell && state.promptSpell.clearedAt === undefined) {
-        if (!state.promptSpell.escalated && !isLead && at - state.promptSpell.since >= escalationWindowMs) {
-          state.promptSpell.escalated = true;
-          const promptLabel = state.promptSpell.prompt === 'unknown' ? 'blocked' : state.promptSpell.prompt;
-          const reason = `${seatName} is still at a ${promptLabel} prompt after ${minutes(escalationWindowMs)} minutes: the team's lead has not cleared it, and the entity's lead and the owner are told`;
-          events.push(
-            recordEvent(
-              {
-                ts,
-                kind: 'seat.prompt-escalated',
-                session,
-                record_id: `status:prompt-escalated:${seatName}:${new Date(state.promptSpell.since).toISOString()}`,
-                seat: seatName,
-                subject: seatName,
-                ...(state.promptSpell.prompt !== 'unknown' ? { prompt: state.promptSpell.prompt } : {}),
-                to: 'owner',
-                reason,
-              },
-              { notifyOwner: true, climbMailboxWhy: reason },
-            ),
-          );
-        }
+        events.push(...emitDuePromptEscalations(seatName, state, isLead, at, ts));
         return { seat: seatName, status, events, nudgeDue: false };
       }
 
       // 2. Flicker (`blocked -> working -> blocked` within the 1-pass grace): resume the open spell
-      //    without emitting a second `seat.at-prompt` or notifying a second time.
+      //    without emitting a second `seat.at-prompt`, while honoring any due escalation/re-notify.
       if (
         state.promptSpell !== undefined
         && state.promptSpell.clearedAt !== undefined
@@ -1275,27 +1330,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
       ) {
         delete state.promptSpell.clearedAt;
         state.status = 'blocked';
-        if (!state.promptSpell.escalated && !isLead && at - state.promptSpell.since >= escalationWindowMs) {
-          state.promptSpell.escalated = true;
-          const promptLabel = state.promptSpell.prompt === 'unknown' ? 'blocked' : state.promptSpell.prompt;
-          const reason = `${seatName} is still at a ${promptLabel} prompt after ${minutes(escalationWindowMs)} minutes: the team's lead has not cleared it, and the entity's lead and the owner are told`;
-          events.push(
-            recordEvent(
-              {
-                ts,
-                kind: 'seat.prompt-escalated',
-                session,
-                record_id: `status:prompt-escalated:${seatName}:${new Date(state.promptSpell.since).toISOString()}`,
-                seat: seatName,
-                subject: seatName,
-                ...(state.promptSpell.prompt !== 'unknown' ? { prompt: state.promptSpell.prompt } : {}),
-                to: 'owner',
-                reason,
-              },
-              { notifyOwner: true, climbMailboxWhy: reason },
-            ),
-          );
-        }
+        events.push(...emitDuePromptEscalations(seatName, state, isLead, at, ts));
         return { seat: seatName, status, events, nudgeDue: false };
       }
 
@@ -1312,11 +1347,15 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
               ? { kind: source.promptKind(target), text: null }
               : { kind: 'unknown', text: null };
       const prompt = reading.kind;
+      const episode = dialogEpisodeId(seatName, prompt, at);
       state.status = 'blocked';
       state.promptSpell = {
         prompt,
         since: at,
+        episode,
         escalated: isLead,
+        attempt: isLead ? 1 : 0,
+        ...(isLead ? { lastNotifiedAt: at } : {}),
       };
       if (syncTeamLifecycle(at) === 'up') {
         stateStream?.observeSeat(
@@ -1333,8 +1372,8 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
       if (isLead) {
         // The blocked seat IS the lead: skip the first rung and escalate at once to entity's
-        // orchestrator and owner with a desktop notification.
-        const climbWhy = `${reason} — its lead is the seat at the prompt, so the climb starts above it`;
+        // orchestrator and owner with a desktop notification (attempt 1; re-notifies every 5 min).
+        const climbWhy = `${reason} (episode ${episode}, attempt 1) — its lead is the seat at the prompt, so the climb starts above it`;
         events.push(
           recordEvent(
             {
@@ -1348,7 +1387,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
               to: 'owner',
               reason,
             },
-            { notifyOwner: true, climbMailboxWhy: climbWhy },
+            { notifyOwner: true, climbMailboxWhy: climbWhy, climbEpisode: `${episode}-a1` },
           ),
         );
       } else {
@@ -1369,25 +1408,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
           ),
         );
         if (escalationWindowMs === 0) {
-          state.promptSpell.escalated = true;
-          const promptLabel = prompt === 'unknown' ? 'blocked' : prompt;
-          const climbReason = `${seatName} is still at a ${promptLabel} prompt after 0 minutes: the team's lead has not cleared it, and the entity's lead and the owner are told`;
-          events.push(
-            recordEvent(
-              {
-                ts,
-                kind: 'seat.prompt-escalated',
-                session,
-                record_id: `status:prompt-escalated:${seatName}:${ts}:${state.seq}`,
-                seat: seatName,
-                subject: seatName,
-                ...(prompt !== 'unknown' ? { prompt } : {}),
-                to: 'owner',
-                reason: climbReason,
-              },
-              { notifyOwner: true, climbMailboxWhy: climbReason },
-            ),
-          );
+          events.push(...emitDuePromptEscalations(seatName, state, isLead, at, ts));
         }
       }
       return { seat: seatName, status, events, nudgeDue: false };
@@ -1549,64 +1570,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
       const nativeHeld = input.nativeHeld?.().has(seatName) === true;
       if (nativeHeld) delete state.idleStretch;
 
-      if (
-        state.status === 'blocked'
-        && state.promptSpell !== undefined
-        && state.promptSpell.clearedAt === undefined
-        && !state.promptSpell.escalated
-        && !isLead
-        && atMs - state.promptSpell.since >= escalationWindowMs
-      ) {
-        state.promptSpell.escalated = true;
-        const promptLabel = state.promptSpell.prompt === 'unknown' ? 'blocked' : state.promptSpell.prompt;
-        const reason = `${seatName} is still at a ${promptLabel} prompt after ${minutes(escalationWindowMs)} minutes: the team's lead has not cleared it, and the entity's lead and the owner are told`;
-        emitted.push(
-          recordEvent(
-            {
-              ts,
-              kind: 'seat.prompt-escalated',
-              session,
-              record_id: `status:prompt-escalated:${seatName}:${new Date(state.promptSpell.since).toISOString()}`,
-              seat: seatName,
-              subject: seatName,
-              ...(state.promptSpell.prompt !== 'unknown' ? { prompt: state.promptSpell.prompt } : {}),
-              to: 'owner',
-              reason,
-            },
-            { notifyOwner: true, climbMailboxWhy: reason },
-          ),
-        );
-      }
-
-      if (
-        state.status === 'blocked'
-        && state.promptSpell !== undefined
-        && state.promptSpell.clearedAt === undefined
-        && state.promptSpell.escalated
-        && state.promptSpell.reminded !== true
-        && !isLead
-        && atMs - state.promptSpell.since >= reminderWindowMs
-      ) {
-        state.promptSpell.reminded = true;
-        const promptLabel = state.promptSpell.prompt === 'unknown' ? 'blocked' : state.promptSpell.prompt;
-        const reason = `${seatName} is still at a ${promptLabel} prompt after ${minutes(atMs - state.promptSpell.since)} minutes: a reminder, the only one for this prompt`;
-        emitted.push(
-          recordEvent(
-            {
-              ts,
-              kind: 'seat.prompt-escalated',
-              session,
-              record_id: `status:prompt-reminder:${seatName}:${new Date(state.promptSpell.since).toISOString()}`,
-              seat: seatName,
-              subject: seatName,
-              ...(state.promptSpell.prompt !== 'unknown' ? { prompt: state.promptSpell.prompt } : {}),
-              to: 'owner',
-              reason,
-            },
-            { notifyOwner: true, climbMailboxWhy: reason },
-          ),
-        );
-      }
+      emitted.push(...emitDuePromptEscalations(seatName, state, isLead, atMs, ts));
 
       if (
         !nativeHeld

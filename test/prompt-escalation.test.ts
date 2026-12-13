@@ -24,6 +24,7 @@ import { emptySession } from '../src/state.ts';
 import type { Live } from '../src/status/compare.ts';
 import type { Machine } from '../src/watch/machine.ts';
 import { newMemory, pass } from '../src/watch/pass.ts';
+import { dialogEpisodeId } from '../src/watch/checks/prompt-escalation.ts';
 
 const MIN = 60_000;
 const TS = '2026-10-18T12:00:00.000Z';
@@ -189,8 +190,14 @@ describe('a prompt climbs to the entity orchestrator and the owner', () => {
       text: "crew-lead waits at a permission prompt: its owner's to answer",
       to: 'owner',
     });
-    // The climb itself is the lead's at-prompt, already above the team: no clock is kept for it.
-    expect(at(stuck, 30 * MIN, memory).reports).toEqual([]);
+    // OD-20261213-11: while the lead stays at a dialog, re-notification fires every 5 minutes
+    // with a persistent episode id and incrementing attempt counter.
+    const episode = dialogEpisodeId('crew-lead', 'permission', 0);
+    expect(at(stuck, 30 * MIN, memory).reports).toEqual([{
+      key: 'prompt-escalated:crew-lead',
+      text: `crew-lead is still at a permission prompt after 30 minutes (episode ${episode}, attempt 1): the seat is the team's lead, and the entity's lead and the owner are told`,
+      to: 'owner',
+    }]);
 
     const climbed = escalatePromptReports(home, crewRoot, team(), 'crew', first.reports, TS);
     expect(climbed.failed).toEqual([]);
@@ -213,10 +220,12 @@ describe('a prompt climbs to the entity orchestrator and the owner', () => {
 });
 
 describe("a non-lead's prompt climbs when the lead has not cleared it within N", () => {
-  test('no climb before the window, one at it, and no second climb for the same spell', () => {
+  test('no climb before the window, then re-notifies every 5 minutes with a persistent episode id and attempt counter until cleared', () => {
     const { crewRoot, home } = scratch();
     const stuck = live({ 'worker-1': { status: 'idle', screen: permission } });
+    const cleared = live({ 'worker-1': { status: 'working', screen: busy } });
     const memory = newMemory();
+    const episode = dialogEpisodeId('worker-1', 'permission', 0);
     expect(at(stuck, 0, memory).reports).toEqual([
       { key: 'blocked:worker-1', text: "worker-1 waits at a permission prompt: its owner's to answer", to: 'owner' },
     ]);
@@ -224,10 +233,25 @@ describe("a non-lead's prompt climbs when the lead has not cleared it within N",
     const climb = at(stuck, 5 * MIN, memory);
     expect(climb.reports).toEqual([{
       key: 'prompt-escalated:worker-1',
-      text: "worker-1 is still at a permission prompt after 5 minutes: the team's lead has not cleared it, and the entity's lead and the owner are told",
+      text: `worker-1 is still at a permission prompt after 5 minutes (episode ${episode}, attempt 1): the team's lead has not cleared it, and the entity's lead and the owner are told`,
       to: 'owner',
     }]);
-    expect(at(stuck, 60 * MIN, memory).reports).toEqual([]);
+    // Inside the 5-minute re-notification interval: quiet.
+    expect(at(stuck, 10 * MIN - 1, memory).reports).toEqual([]);
+    // At 10 and 15 minutes: re-notifies with the same persistent episode id and incrementing attempt counter.
+    expect(at(stuck, 10 * MIN, memory).reports).toEqual([{
+      key: 'prompt-escalated:worker-1',
+      text: `worker-1 is still at a permission prompt after 10 minutes (episode ${episode}, attempt 2): the team's lead has not cleared it, and the entity's lead and the owner are told`,
+      to: 'owner',
+    }]);
+    expect(at(stuck, 15 * MIN, memory).reports).toEqual([{
+      key: 'prompt-escalated:worker-1',
+      text: `worker-1 is still at a permission prompt after 15 minutes (episode ${episode}, attempt 3): the team's lead has not cleared it, and the entity's lead and the owner are told`,
+      to: 'owner',
+    }]);
+    // Once a fresh pane read proves the dialog cleared, re-notifications stop.
+    expect(at(cleared, 16 * MIN, memory).reports).toEqual([]);
+    expect(at(cleared, 25 * MIN, memory).reports).toEqual([]);
 
     // The report the watch raises is the event the routing sends above the team.
     const mapped = watchReportEvent(climb.reports[0]!, 'crew', TS);
@@ -241,7 +265,7 @@ describe("a non-lead's prompt climbs when the lead has not cleared it within N",
     expect(written.written.length).toBe(1);
     const sent = JSON.parse(readFileSync(written.written[0]!, 'utf8')) as { payload: { to: string; body: string } };
     expect(sent.payload.to).toBe('head-lead');
-    expect(sent.payload.body).toContain('worker-1 is still at a permission prompt after 5 minutes');
+    expect(sent.payload.body).toContain(`worker-1 is still at a permission prompt after 5 minutes (episode ${episode}, attempt 1)`);
   });
 
   test('the event the watch publishes is one, addressed to the owner', async () => {
@@ -264,16 +288,21 @@ describe('a plan approval and a confirmation climb on the same clock as any prom
   test('a worker held at a plan approval climbs after the window, in that dialog’s own words', () => {
     const memory = newMemory();
     const stuck = live({ 'worker-1': { status: 'blocked', screen: plan } });
+    const episode = dialogEpisodeId('worker-1', 'plan approval', 0);
     const first = at(stuck, 0, memory);
     expect(first.reports.map((report) => report.key)).toEqual([expect.stringMatching(/^plan approval:worker-1:[0-9a-f]{12}$/)]);
     expect(first.reports[0]!.text).toBe(`worker-1 waits at a plan approval prompt — "${PLAN_TEXT}": the operator's to act on`);
     expect(at(stuck, 5 * MIN - 1, memory).reports).toEqual([]);
     expect(at(stuck, 5 * MIN, memory).reports).toEqual([{
       key: 'prompt-escalated:worker-1',
-      text: "worker-1 is still at a plan approval prompt after 5 minutes: the team's lead has not cleared it, and the entity's lead and the owner are told",
+      text: `worker-1 is still at a plan approval prompt after 5 minutes (episode ${episode}, attempt 1): the team's lead has not cleared it, and the entity's lead and the owner are told`,
       to: 'owner',
     }]);
-    expect(at(stuck, 60 * MIN, memory).reports).toEqual([]);
+    expect(at(stuck, 10 * MIN, memory).reports).toEqual([{
+      key: 'prompt-escalated:worker-1',
+      text: `worker-1 is still at a plan approval prompt after 10 minutes (episode ${episode}, attempt 2): the team's lead has not cleared it, and the entity's lead and the owner are told`,
+      to: 'owner',
+    }]);
   });
 
   test('a confirmation climbs the same way, and a change of kind starts a new clock', () => {
@@ -285,11 +314,12 @@ describe('a plan approval and a confirmation climb on the same clock as any prom
     // approval instead: the kind changed, so the confirmation's spell never climbs and the plan
     // approval's clock starts at its own first sight.
     const planScreen = live({ 'worker-1': { status: 'blocked', screen: plan } });
+    const planEpisode = dialogEpisodeId('worker-1', 'plan approval', 2 * MIN);
     at(planScreen, 2 * MIN, memory);
     expect(at(planScreen, 6 * MIN, memory).reports).toEqual([]);
     expect(at(planScreen, 7 * MIN, memory).reports).toEqual([{
       key: 'prompt-escalated:worker-1',
-      text: "worker-1 is still at a plan approval prompt after 5 minutes: the team's lead has not cleared it, and the entity's lead and the owner are told",
+      text: `worker-1 is still at a plan approval prompt after 5 minutes (episode ${planEpisode}, attempt 1): the team's lead has not cleared it, and the entity's lead and the owner are told`,
       to: 'owner',
     }]);
   });
@@ -299,16 +329,21 @@ describe('a question climbs on the same clock, so the grace can answer it wherev
   test('a worker held at a question climbs after the window, with the dialog’s own text in its first report', () => {
     const memory = newMemory();
     const stuck = live({ 'worker-1': { status: 'blocked', screen: asked } });
+    const episode = dialogEpisodeId('worker-1', 'question', 0);
     const first = at(stuck, 0, memory);
     expect(first.reports.map((report) => report.key)).toEqual([expect.stringMatching(/^question:worker-1:[0-9a-f]{12}$/)]);
     expect(first.reports[0]!.text).toBe(`worker-1 asked a question — "${ASKED_TEXT}": the operator's to act on`);
     expect(at(stuck, 5 * MIN - 1, memory).reports).toEqual([]);
     expect(at(stuck, 5 * MIN, memory).reports).toEqual([{
       key: 'prompt-escalated:worker-1',
-      text: "worker-1 is still at a question prompt after 5 minutes: the team's lead has not cleared it, and the entity's lead and the owner are told",
+      text: `worker-1 is still at a question prompt after 5 minutes (episode ${episode}, attempt 1): the team's lead has not cleared it, and the entity's lead and the owner are told`,
       to: 'owner',
     }]);
-    expect(at(stuck, 60 * MIN, memory).reports).toEqual([]);
+    expect(at(stuck, 10 * MIN, memory).reports).toEqual([{
+      key: 'prompt-escalated:worker-1',
+      text: `worker-1 is still at a question prompt after 10 minutes (episode ${episode}, attempt 2): the team's lead has not cleared it, and the entity's lead and the owner are told`,
+      to: 'owner',
+    }]);
   });
 });
 
@@ -323,12 +358,14 @@ describe('a lead acting stops the climb', () => {
     expect(at(cleared, 2 * MIN, memory).reports).toEqual([]);
     expect(at(cleared, 5 * MIN, memory).reports).toEqual([]);
     expect(at(cleared, 10 * MIN, memory).reports).toEqual([]);
-    // The same prompt returns: a new spell, counting from its own first sight.
+    // The same prompt returns: a new spell, counting from its own first sight with a new episode id.
+    const secondEpisode = dialogEpisodeId('worker-1', 'permission', 12 * MIN);
+    expect(secondEpisode).not.toBe(dialogEpisodeId('worker-1', 'permission', 0));
     expect(at(stuck, 12 * MIN, memory).reports.length).toBe(1);
     expect(at(stuck, 16 * MIN, memory).reports).toEqual([]);
     expect(at(stuck, 17 * MIN, memory).reports).toEqual([{
       key: 'prompt-escalated:worker-1',
-      text: "worker-1 is still at a permission prompt after 5 minutes: the team's lead has not cleared it, and the entity's lead and the owner are told",
+      text: `worker-1 is still at a permission prompt after 5 minutes (episode ${secondEpisode}, attempt 1): the team's lead has not cleared it, and the entity's lead and the owner are told`,
       to: 'owner',
     }]);
 
@@ -338,13 +375,24 @@ describe('a lead acting stops the climb', () => {
     expect(existsSync(join(crewRoot, '.agents', 'messages'))).toBe(false);
   });
 
-  test("a lead's own prompt keeps no clock: routing is the climb, not a timer", () => {
+  test("a lead's own prompt re-notifies every 5 minutes until a fresh pane read clears it (OD-20261213-11)", () => {
     const stuck = live({ 'crew-lead': { status: 'idle', screen: permission } });
+    const cleared = live({ 'crew-lead': { status: 'working', screen: busy } });
     const memory = newMemory();
+    const episode = dialogEpisodeId('crew-lead', 'permission', 0);
     at(stuck, 0, memory);
-    for (const minutes of [5, 10, 60]) {
-      expect(at(stuck, minutes * MIN, memory).reports.filter((report) => report.key.startsWith('prompt-escalated'))).toEqual([]);
-    }
+    expect(at(stuck, 5 * MIN, memory).reports.filter((report) => report.key.startsWith('prompt-escalated'))).toEqual([{
+      key: 'prompt-escalated:crew-lead',
+      text: `crew-lead is still at a permission prompt after 5 minutes (episode ${episode}, attempt 1): the seat is the team's lead, and the entity's lead and the owner are told`,
+      to: 'owner',
+    }]);
+    expect(at(stuck, 10 * MIN, memory).reports.filter((report) => report.key.startsWith('prompt-escalated'))).toEqual([{
+      key: 'prompt-escalated:crew-lead',
+      text: `crew-lead is still at a permission prompt after 10 minutes (episode ${episode}, attempt 2): the seat is the team's lead, and the entity's lead and the owner are told`,
+      to: 'owner',
+    }]);
+    expect(at(cleared, 11 * MIN, memory).reports.filter((report) => report.key.startsWith('prompt-escalated'))).toEqual([]);
+    expect(at(cleared, 20 * MIN, memory).reports.filter((report) => report.key.startsWith('prompt-escalated'))).toEqual([]);
   });
 });
 
