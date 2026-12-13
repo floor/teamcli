@@ -1457,7 +1457,15 @@ describe('the closed Cursor status row', () => {
     // that decide whether a line is the status row cannot disagree about which lines those
     // are.
     const status = data.composer.statusLine.map((re) => re.source);
-    const trustRows = (data.trust.rules[0]?.noneAfter?.patterns.slice(1) ?? []).map((p) => p.match.source);
+    // Identify the [a]/[q] workspace layout; a different trust layout may precede it.
+    const guardedLayouts = data.trust.rules.filter((rule) => {
+      const all = rule.all ?? [];
+      return all.some((pattern) => pattern.match.test('[a] Trust this workspace'))
+        && all.some((pattern) => pattern.match.test('[q] Quit'));
+    });
+    expect(guardedLayouts).toHaveLength(1);
+    const [guardedLayout] = guardedLayouts;
+    const trustRows = (guardedLayout?.noneAfter?.patterns.slice(1) ?? []).map((p) => p.match.source);
     const workingRows = data.working.rules[1]?.noneAfter?.patterns[0]?.except.map((re) => re.source) ?? [];
     expect(trustRows).toEqual(status);
     for (const source of status) expect(workingRows).toContain(source);

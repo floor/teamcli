@@ -39,7 +39,9 @@ describe('Gemini CLI launch and captured screens', () => {
     expect(gemini.exitTimeout).toBe(30);
     expect(gemini.startupReads).toEqual([
       { path: 'GEMINI.md', directory: false },
+      { path: '.agents/skills', directory: true },
       { path: '.gemini/settings.json', directory: false },
+      { path: '.gemini/skills', directory: true },
     ]);
     expect(screenData('gemini')).toBeDefined();
   });
