@@ -534,6 +534,11 @@ async function withdrawLine(
   }
 }
 
+/** Maximum clear-key rounds for an exact Codex own pointer. Measured on Codex
+ *  (src/profiles/codex.yaml): one [ctrl+u, ctrl+k] pair clears one row at a time (four passes for
+ *  a three-line draft); an own pointer has at most two rows (pointer plus one empty padding row). */
+const MAX_OWN_POINTER_CLEAR_ROUNDS = 4;
+
 /** What one clear did. `pressed`: a key reached the pane. `repeat`: this line already had its one
  *  clear, so nothing was pressed. */
 export type LeftoverClear = { line: string; removed: boolean; pressed: boolean; note: string; repeat?: true };
@@ -541,10 +546,13 @@ export type LeftoverClear = { line: string; removed: boolean; pressed: boolean; 
 /**
  * An earlier wake's own line, left in the box when its Enter did not submit it. Two spaced looks
  * must show a screen with no turn running and a box holding exactly one of `lines`, then the
- * profile's clear keys are pressed once and the pane is read again. A line still there is reported
- * and gets no second press; `claim`, asked before the first key, keeps that true across passes.
- * Other text, a dialog, a working screen or an unreadable screen gets no key. Null when there is
- * no such line or no clear key. The next pass wakes the seat on the empty box.
+ * profile's clear keys are pressed and the pane is read again. Exact Codex own pointers clear
+ * row by row per the profile contract for up to `MAX_OWN_POINTER_CLEAR_ROUNDS` rounds, stopping
+ * immediately if the box holds anything other than the exact own pointer; other lines take one
+ * clear pass. A line still there is reported and gets no second attempt; `claim`, asked before
+ * the first key, keeps that true across passes. Other text, a dialog, a working screen or an
+ * unreadable screen gets no key. Null when there is no such line or no clear key. The next pass
+ * wakes the seat on the empty box.
  */
 export async function clearLeftoverWake(
   host: TypedWakeHost,
@@ -583,24 +591,38 @@ export async function clearLeftoverWake(
   const fenced = options.beforeEachKey === undefined ? host : keyFenced(host, undefined, options.beforeEachKey);
   if (byExitKey) return clearByExitKey(host, fenced, pane, cli, line, exitKey, settleMs, options.emptyRows === true);
   if (keys.length === 0) return { line, removed: false, pressed: false, note: 'the profile names no clear key for this line; no key was pressed' };
+  const isOwnCodexPointer = cli === 'codex' && ownPointerSeat(line) !== null;
+  const maxRounds = isOwnCodexPointer ? MAX_OWN_POINTER_CLEAR_ROUNDS : 1;
   let pressed = false;
-  for (const key of keys) {
-    if (cli === 'codex' && ownPointerSeat(line) !== null) {
-      const current = await host.read(pane);
-      if (!sitting(current, line) && !(pressed && emptyBox(cli, current))) {
-        return { line, removed: false, pressed, note: 'the own pointer changed before the clear key; no further key was pressed' };
+  for (let round = 0; round < maxRounds; round += 1) {
+    for (const key of keys) {
+      if (isOwnCodexPointer) {
+        const current = await host.read(pane);
+        if (!sitting(current, line) && !(pressed && emptyBox(cli, current))) {
+          return { line, removed: false, pressed, note: 'the own pointer changed before the clear key; no further key was pressed' };
+        }
       }
+      if (!(await fenced.key!(pane, key))) {
+        return { line, removed: false, pressed, note: 'the pane did not take the clear key; the line may still be in the box' };
+      }
+      pressed = true;
     }
-    if (!(await fenced.key!(pane, key))) {
-      return { line, removed: false, pressed, note: 'the pane did not take the clear key; the line may still be in the box' };
+    await host.wait(settleMs);
+    const after = await host.read(pane);
+    if (after === null) return { line, removed: false, pressed, note: 'the box could not be read after the clear; no further key was pressed' };
+    if (emptyBox(cli, after)) return { line, removed: true, pressed, note: 'the line was taken back out of the box' };
+    if (isOwnCodexPointer && !sitting(after, line)) {
+      return { line, removed: false, pressed, note: 'the own pointer changed after the clear; no further key was pressed' };
     }
-    pressed = true;
   }
-  await host.wait(settleMs);
-  const after = await host.read(pane);
-  if (after === null) return { line, removed: false, pressed, note: 'the box could not be read after the clear; no further key was pressed' };
-  if (emptyBox(cli, after)) return { line, removed: true, pressed, note: 'the line was taken back out of the box' };
-  return { line, removed: false, pressed, note: 'the line did not leave the box after one clear; no further key was pressed' };
+  return {
+    line,
+    removed: false,
+    pressed,
+    note: maxRounds === 1
+      ? 'the line did not leave the box after one clear; no further key was pressed'
+      : `the line did not leave the box after ${String(maxRounds)} clear rounds; no further key was pressed`,
+  };
 }
 
 /**
