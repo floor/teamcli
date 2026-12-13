@@ -182,7 +182,12 @@ export function readSeatState(input: {
     const wall = screen.kind === 'rate limit' && screen.reset !== null ? input.limits?.seenAt?.(screen.reset.value) ?? null : null;
     return { state: `blocked: ${reason.text}`, screen, ownBox: null, reason: reason.code, ...(wall === null ? {} : { since: new Date(wall).toISOString() }), ...odd };
   }
-  if (base === 'working') return { state: 'working', screen, ownBox: null };
+  if (base === 'working') {
+    if (input.screenText === undefined || input.screenText.trim() === '') {
+      return { state: 'unknown: screen unread', screen, ownBox: null, unread: true as const };
+    }
+    return { state: 'working', screen, ownBox: null };
+  }
   if (base === 'idle' || base === 'done' || past) {
     // The box under a wall past its reset is read as the box it is.
     const holdsText = screen.kind === 'unsent' || (past && reading.box === 'text');

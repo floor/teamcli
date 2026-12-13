@@ -288,7 +288,7 @@ screen:
     - below_last_rule: '^\s*❯?\s*[0-9]\. (Yes|No)\b'
     # A pane with no composer rule whose choice is the dialog, including the
     # unmarked "1. Yes" while up is running. A choice quoted above an empty
-    # prompt is a transcript: the empty prompt comes after it.
+    # prompt or an active turn / Stop-hook spinner is a transcript, not a dialog.
     - all:
         - '^\s*❯?\s*[0-9]\. (Yes|No)\b'
       without_rule: true
@@ -296,6 +296,9 @@ screen:
         anchor: '^\s*❯?\s*[0-9]\. (Yes|No)\b'
         patterns:
           - '^\s*[❯›>]\s*$'
+          - '\besc to interrupt\b'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\(\s*\d'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\([^)\n]*\brunning\s+\w+\s+hooks?\b'
   # The CLI's own question after the exit text, from the 2.1.291/2.1.292 captures: it names the
   # background work that will stop and preselects "Exit and stop tasks", whose confirming key
   # is `exit_confirm` above. Its footer is an ordinary question's own, so this stage must read
@@ -482,6 +485,7 @@ screen:
     - any:
         - '\besc to interrupt\b'
         - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\(\s*\d'
+        - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\([^)\n]*\brunning\s+\w+\s+hooks?\b'
   # Where each dialog's question sits, so a report can quote it. The question tool's `☐` header
   # row names the field the question is about, never the question itself
   # (`claude-code/2.1.302/question.txt`, `2.1.289/question-plain.txt`); the sentence is the first

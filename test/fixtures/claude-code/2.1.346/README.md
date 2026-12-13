@@ -10,3 +10,7 @@ The text fixtures retain the composer and its footer exactly as the visible term
 returned them. The startup banner, scratch directory and empty rows above the composer were
 cropped.
 These are footer readings, independent of the model status line and of transcript text.
+
+`stop-hook.txt` was captured on 2026-12-13 in a separate scratch session with a synthetic
+HOME, dummy auth token, loopback mock SSE endpoint, and a `Stop` hook sleeping while the turn
+completed, showing the `✳ Hullaballooing… (running Stop hook · 2s · ↓ 12 tokens)` row.
