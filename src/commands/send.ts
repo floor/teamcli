@@ -74,7 +74,7 @@ import { messageKeyOf } from '../store/keys.ts';
 import { seatCanWork, type CantWorkReason } from '../watch/seat-can-work.ts';
 import { briefTransportOf, MEMORY_TRANSPORT_UNSUPPORTED } from '../policy/brief-transport.ts';
 import { teamCyclePhase } from '../policy/cycle.ts';
-import { isCycleGatedRole, refuseCycleBuild } from '../policy/cycle-gate.ts';
+import { cycleSendBlockedKind, refuseCycleBuild } from '../policy/cycle-gate.ts';
 import { codexDaemonForSeat } from '../policy/codex-daemon.ts';
 import { contextLine, hasJsonFlag, jsonError, pluralCount, renderTable, writeJson, writeJsonError, type PlanStep } from '../output/index.ts';
 import { profileFor, type TypedWake } from '../profiles/index.ts';
@@ -159,6 +159,12 @@ export const USAGE = `Usage: team send <seat> <message> [--subject <text>] [--wa
        team send --list [--json]
        team send <seat> <message> --request [--reason <text>] [--json]
        team send <seat> <message> --approval <request-id> [--dry-run] [--json]
+
+Declare work with a first body header: Work-Kind: build, merge, review or test.
+This header also belongs at the start of --file/--brief drafts and cross-machine
+messages. During cycle=build, review/test work is refused for every recipient;
+build/merge work can reach any role. Unmarked work to reviewer/tester seats stays
+refused. The subject and message kind do not declare the work kind.
 
 Writes one message to one seat. A plain send writes the body whole to a drop file
 (mode 0600, atomic rename) and types one short trigger line, for every seat; a
@@ -2131,23 +2137,6 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     const problem = clearPreflightReports({ ...report.holdScope, home: host.home, seat: to.seat, at: host.now().toISOString() });
     if (problem !== null) io.stderr(`team send: held-send reporting: ${problem}\n`);
   }
-  const recipientRole = registeredTarget?.signing.role ?? declared?.role;
-  const isOwnerTerminal = caller.kind === 'owner' && host.remoteMain === undefined && host.daemon === undefined && host.watch === undefined;
-  const isLifecycleNotice = (host.daemon !== undefined && host.daemon.reminder !== 'ci-lane') || host.watch !== undefined;
-  if (isCycleGatedRole(recipientRole) && !isOwnerTerminal && !isLifecycleNotice
-    && teamCyclePhase(host.home, to.root, host.now(), receiving.ok ? receiving.team : null) === 'build') {
-    return refuseCycleBuild({
-      io,
-      json: report.json,
-      command: 'send',
-      id: 'send.cycle-blocked',
-      project: to.project,
-      target: brief !== undefined ? `brief -> ${to.seat}` : to.seat,
-      caller: who,
-      dir: to.dir,
-      now: host.now(),
-    });
-  }
   // A seat that cannot take work is not refused here. The body has not been read yet, and
   // the message has to stay in the recipient's inbox: the walk's gate, once the record
   // exists, writes that drop and then reports the detector's reason. The folder that gate
@@ -2185,6 +2174,25 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     body = words.join(' ');
   }
   if (body.trim() === '') return usage(io, 'the message is empty', report);
+  const recipientRole = registeredTarget?.signing.role ?? declared?.role;
+  const isOwnerTerminal = caller.kind === 'owner' && host.remoteMain === undefined && host.daemon === undefined && host.watch === undefined;
+  const isLifecycleNotice = (host.daemon !== undefined && host.daemon.reminder !== 'ci-lane') || host.watch !== undefined;
+  const blockedKind = cycleSendBlockedKind(recipientRole, body);
+  if (blockedKind !== null && !isOwnerTerminal && !isLifecycleNotice
+    && teamCyclePhase(host.home, to.root, host.now(), receiving.ok ? receiving.team : null) === 'build') {
+    return refuseCycleBuild({
+      io,
+      json: report.json,
+      command: 'send',
+      workKind: blockedKind,
+      id: 'send.cycle-blocked',
+      project: to.project,
+      target: brief !== undefined ? `brief -> ${to.seat}` : to.seat,
+      caller: who,
+      dir: to.dir,
+      now: host.now(),
+    });
+  }
   // The sender's own subject, a display field beside the summary: it never stands in for the
   // body's first line, and a blank one is no subject at all.
   const subject = args.values.subject?.trim();

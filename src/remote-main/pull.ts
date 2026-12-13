@@ -15,8 +15,11 @@ import { mkdirSync, renameSync, writeFileSync } from '../host/guarded-fs.ts';
 import { appendDeliverySync } from '../queue/append.ts';
 import { queueLog } from '../queue/log.ts';
 import { seatDropDir, seatMailDirIn } from '../queue/mail-tree.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
+import { cycleBuildRefusalMessage, cycleSendBlockedKind, logCycleRefusal } from '../policy/cycle-gate.ts';
+import { teamCyclePhase } from '../policy/cycle.ts';
 import { projectIdOf } from '../registry/projects.ts';
-import { readTeams, type TeamRecord } from '../registry/teams.ts';
+import { readTeams, teamIdOf, type TeamRecord } from '../registry/teams.ts';
 import { ensureFoldersBelow } from '../send/history.ts';
 import { dropMessage } from '../send/native.ts';
 import { readRecord, sameFolder, signRecord, verifyRecord, type RecordPayload } from '../send/record.ts';
@@ -85,6 +88,20 @@ export function writePulledMessage(input: { home: string; node: string; main: { 
   const from = pulledSender(p.seat, p.project, node);
   try {
     const root = realpathSync(main.root);
+    const registered = readTeams(home)[teamIdOf(root)];
+    const role = registered?.roster.find(seat => seat.seat === main.seat)?.role;
+    const blockedKind = cycleSendBlockedKind(role, p.body);
+    if (blockedKind !== null) {
+      const loaded = readTeamConfigForMail(root, { home });
+      const team = loaded.ok && loaded.root === root && loaded.team.session === main.session
+        && loaded.team.entity === p.entity && registered?.entity === p.entity
+        && loaded.team.seats.some(seat => seat.name === main.seat) ? loaded.team : null;
+      const now = new Date();
+      if (teamCyclePhase(home, root, now, team) === 'build') {
+        logCycleRefusal(join(root, '.agents'), 'send', main.seat, from, now, blockedKind);
+        return { ok: false, reason: cycleBuildRefusalMessage(registered?.project ?? main.session, blockedKind) };
+      }
+    }
     const what = p.in_reply_to === undefined ? `message ${p.id}` : `reply ${p.id} to your message ${p.in_reply_to}`;
     const payload: RecordPayload = {
       kind: 'message', id, to: main.seat, to_id: null, root, session: main.session, at: p.at,

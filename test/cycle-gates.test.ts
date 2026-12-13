@@ -24,6 +24,8 @@ import {
   cycleBuildWarningMessage,
   cycleRefusalLogLine,
   isCycleGatedRole,
+  cycleSendBlockedKind,
+  readSendWorkKind,
   refuseCycleBuild,
 } from '../src/policy/cycle-gate.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
@@ -280,6 +282,92 @@ describe('send.ts and remote-main cycle=build gate', () => {
     const io6 = testIo(w.root, leadCaller);
     await runSend(['reviewer-1', 'milestone review'], io6, fakeSendHost(w.home, w.projectName));
     expect(io6.err).not.toContain('cycle=build');
+  });
+});
+
+describe('send work kind is explicit and independent of the receiving role', () => {
+  const principal = (session: string) => ({ kind: 'seat' as const, name: 'lead', pane: 'pane-lead', session });
+
+  test('the leading work header is explicit, bounded and unambiguous', () => {
+    for (const role of ['coordinator', 'implementer', 'operator', 'reviewer', 'tester', undefined]) {
+      for (const kind of ['build', 'merge']) expect(cycleSendBlockedKind(role, `Work-Kind: ${kind}\n\nWork.`)).toBeNull();
+      for (const kind of ['review', 'test']) expect(cycleSendBlockedKind(role, `Work-Kind: ${kind}\n\nWork.`)).toBe(kind);
+    }
+    expect(readSendWorkKind('\uFEFF\r\nwork-kind: test\r\n\r\nWork.').kind).toBe('test');
+    expect(readSendWorkKind('kind: task\n\nWork.').kind).toBeNull();
+    expect(cycleSendBlockedKind('reviewer', 'unmarked')).toBe('unknown');
+    expect(cycleSendBlockedKind('implementer', 'unmarked')).toBeNull();
+    expect(cycleSendBlockedKind('implementer', 'Work-Kind: build\nWork-Kind: review\n\nWork.')).toBe('ambiguous');
+    const invalid = cycleSendBlockedKind('implementer', 'Work-Kind: ' + 'x'.repeat(10000));
+    expect(invalid!.length).toBeLessThanOrEqual(64);
+  });
+
+  test('build briefs and merge lines pass to reviewers and testers during build', async () => {
+    const w = makeWorld('kind-build'); w.setCycle('build');
+    const brief = join(w.base, 'build.md'); writeFileSync(brief, 'Work-Kind: build\n\nImplement the fix.\n');
+    for (const seat of ['reviewer-1', 'tester-1']) {
+      for (const words of [[seat, '--brief', brief], [seat, 'Work-Kind: merge\n\nMerge the ready tip.']]) {
+        const io = testIo(w.root, principal(w.projectName));
+        const rc = await runSend([...words, '--dry-run'], io, fakeSendHost(w.home, w.projectName));
+        expect(io.err).not.toContain('cycle=build'); expect(rc, io.err).toBe(0);
+      }
+    }
+  });
+
+  test('declared review and test work refuse every receiving role and name the kind', async () => {
+    const w = makeWorld('kind-review'); w.setCycle('build');
+    for (const kind of ['review', 'test']) for (const seat of ['lead', 'builder-1', 'reviewer-1', 'tester-1']) {
+      const io = testIo(w.root, seat === 'lead' ? { ...principal(w.projectName), name: 'builder-1', pane: 'pane-builder' } : principal(w.projectName));
+      expect(await runSend([seat, `Work-Kind: ${kind}\n\nDo the work.`, '--dry-run'], io, fakeSendHost(w.home, w.projectName)), io.err).toBe(1);
+      expect(io.err).toContain('cycle=build'); expect(io.err).toContain(`work kind=${kind}`);
+    }
+  });
+
+  test('file and stdin briefs use the delivered body header; a subject cannot declare the kind', async () => {
+    const w = makeWorld('kind-files'); w.setCycle('build');
+    const brief = join(w.base, 'review.md'); writeFileSync(brief, 'Work-Kind: review\n\nReview this.\n');
+    const io = testIo(w.root, principal(w.projectName));
+    expect(await runSend(['builder-1', '--file', brief, '--json'], io, fakeSendHost(w.home, w.projectName))).toBe(1);
+    const refused = JSON.parse(io.out); expect(refused.error.id).toBe('send.cycle-blocked');
+    expect(refused.error.message).toContain('work kind=review');
+    const piped = testIo(w.root, principal(w.projectName)); piped.stdin = () => 'Work-Kind: build\n\nImplement this.';
+    expect(await runSend(['reviewer-1', '--brief', '-', '--dry-run'], piped, fakeSendHost(w.home, w.projectName)), piped.err).toBe(0);
+    const subject = testIo(w.root, principal(w.projectName));
+    expect(await runSend(['reviewer-1', 'unmarked work', '--subject', 'Work-Kind: build'], subject, fakeSendHost(w.home, w.projectName))).toBe(1);
+    expect(subject.err).toContain('work kind=unknown');
+  });
+
+  test('unknown reviewer/tester work stays closed and malformed declarations cannot hide a restricted kind', async () => {
+    const w = makeWorld('kind-unknown'); w.setCycle('build');
+    for (const body of ['unmarked work', 'Work-Kind: build\nWork-Kind: review\n\nWork.', 'Work-Kind: release\n\nWork.']) {
+      const io = testIo(w.root, principal(w.projectName));
+      expect(await runSend(['reviewer-1', body], io, fakeSendHost(w.home, w.projectName))).toBe(1);
+      expect(io.err).toContain('cycle=build'); expect(io.err).toContain('work kind=');
+    }
+    const invalid = testIo(w.root, principal(w.projectName));
+    expect(await runSend(['builder-1', 'Work-Kind: release\n\nWork.'], invalid, fakeSendHost(w.home, w.projectName))).toBe(1);
+    expect(invalid.err).toContain('work kind=release');
+    const ordinary = testIo(w.root, principal(w.projectName));
+    expect(await runSend(['builder-1', 'unmarked work', '--dry-run'], ordinary, fakeSendHost(w.home, w.projectName)), ordinary.err).toBe(0);
+  });
+
+  test('remote-main uses the same body declaration and keeps caller attribution', async () => {
+    const w = makeWorld('kind-remote'); w.setCycle('build');
+    const host = fakeSendHost(w.home, w.projectName, { remoteMain: { entity: 'acme-entity', seat: 'orchestrator',
+      team: 'acme-entity', machine: 'peer', origin: { seat: 'chief', team: 'source' }, recheck: () => ({ ok: true }) } });
+    const build = testIo(w.root, owner);
+    expect(await runSend(['reviewer-1', 'Work-Kind: merge\n\nMerge tip.', '--dry-run'], build, host), build.err).toBe(0);
+    const review = testIo(w.root, owner);
+    expect(await runSend(['builder-1', 'Work-Kind: review\n\nReview tip.'], review, host)).toBe(1);
+    expect(review.err).toContain('work kind=review'); expect(w.teamLog()).toContain('chief@source');
+  });
+
+  test('a milestone allows declared review work while the existing owner and lifecycle exceptions stand', async () => {
+    const w = makeWorld('kind-milestone'); w.setCycle('milestone');
+    const io = testIo(w.root, principal(w.projectName));
+    expect(await runSend(['reviewer-1', 'Work-Kind: review\n\nReview tip.', '--dry-run'], io, fakeSendHost(w.home, w.projectName)), io.err).toBe(0);
+    w.setCycle('build'); const own = testIo(w.root, owner);
+    expect(await runSend(['reviewer-1', 'Work-Kind: test\n\nOwner work.', '--dry-run'], own, fakeSendHost(w.home, w.projectName)), own.err).toBe(0);
   });
 });
 

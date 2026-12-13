@@ -34,6 +34,7 @@ import { plainLine } from '../launch/plain.ts';
 import { hasJsonFlag, refuse, writeJson } from '../output/index.ts';
 import { isLegacyTrust } from '../file/paths.ts';
 import { PROJECT_NAME } from '../file/sections/in_project.ts';
+import { readSendWorkKind } from '../policy/cycle-gate.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { claudeChannelSeat, planChannelPair, publishChannelPair, samePlace } from '../mcp/launch-config.ts';
 import { excludeLocally } from '../mcp/local-exclude.ts';
@@ -791,7 +792,11 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
       return refused(io, json, `message ${head} was not addressed to ${forOrigin.seat}@${forOrigin.team}; nothing was sent`);
     }
     spec = `${answered.seat}@${answered.project}`;
+    const work = readSendWorkKind(body);
     body = `(reply to your message ${head})\n${body}`;
+    // Keep an explicit declaration ahead of the transport's reply preamble. Never clean an
+    // invalid value into a valid build/merge declaration.
+    if (work.declared) body = `Work-Kind: ${work.kind ?? 'unreadable'}\n\n${body}`;
     if (subject === undefined && answered.subject !== undefined) subject = `re: ${answered.subject}`;
   } else {
     spec = head;
