@@ -82,6 +82,33 @@ describe('Cursor Watchers panel above an idle prompt is not a dialog', () => {
     });
   }
 
+  test('real captured unified Cursor idle frame with Watchers 2 panel reads idle (not blocked)', () => {
+    const idleFrame = readFileSync(join(FIX, 'unified', 'watchers-panel-idle.txt'), 'utf8');
+    expect(readScreen('cursor', idleFrame).kind).toBe('idle');
+    expect(classifyPromptKind('cursor', idleFrame)).toBe('unknown');
+    expect(reconcileStatusWithScreen('cursor', 'blocked', idleFrame)).toBe('idle');
+    const state = readSeatState({
+      cli: 'cursor',
+      name: 'builder-cursor',
+      status: 'blocked',
+      screenText: idleFrame,
+      unsentSince: undefined,
+      now: NOW,
+    });
+    expect(state.state).toBe('ready');
+    expect(state.reason).toBeUndefined();
+
+    // Draft text inside the same unified box reads unsent (never mistaken for idle).
+    const unsentFrame = idleFrame.replace('  │ ❯        ', '  │ ❯ draft  ');
+    expect(readScreen('cursor', unsentFrame).kind).toBe('unsent');
+  });
+
+  test('real captured unified Cursor working frame with Watchers 2 panel reads working', () => {
+    const workingFrame = readFileSync(join(FIX, 'unified', 'watchers-panel-working.txt'), 'utf8');
+    expect(readScreen('cursor', workingFrame).kind).toBe('working');
+    expect(reconcileStatusWithScreen('cursor', 'done', workingFrame)).toBe('working');
+  });
+
   test('an unrecognized screen with herdr status=blocked still fails closed as blocked', () => {
     const unknownFrame = [
       ' ┌─ Unexpected modal ───────────────────────┐',

@@ -1,0 +1,8 @@
+   ⠦ Thinking… 11s                                                              17s ⇣192k [stop]
+   ▾ Watchers 2
+   ⸬ Poll Outside queue changed                                                           24h38m
+   ⸬ Poll PR 577 checks finished                                                           7m45s
+  ╭────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ❯                                                                                          │
+  ╰───────────────────────────────────────────────────────── Grok 4.7 (high) · always-approve ─╯
+  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+.:shortcuts                                [unified]

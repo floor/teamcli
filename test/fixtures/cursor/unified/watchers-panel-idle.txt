@@ -1,0 +1,8 @@
+     Worked for 29s
+   ▾ Watchers 2
+   ⋅ Poll Outside queue changed                                                           24h37m
+   ⋅ Poll PR 577 checks finished                                                           7m23s
+  ╭────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ❯                                                                                          │
+  ╰───────────────────────────────────────────────────────── Grok 4.7 (high) · always-approve ─╯
+  Shift+Tab:mode  │  Ctrl+.:shortcuts                                                  [unified]
