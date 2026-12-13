@@ -1,7 +1,7 @@
 import { lstatSync } from 'node:fs';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { machineConfigDir } from '../daemon/paths.ts';
 import { namesRuntimeCopy, readInstalledProgram } from '../daemon/runtime-entry.ts';
@@ -34,6 +34,21 @@ function packageRoots(home: string): string[] {
     '/usr/lib/node_modules/team',
     join(home, '.bun/install/global/node_modules/team'),
   ])];
+}
+
+/** Recognize the older direct installed CLI invocation for an unlaunched seat's stored
+ * channel pair. This is a shape check, never authority to run that stale program. */
+export function historicalSeatRunner(home: string, command: unknown, entry: string): boolean {
+  if (typeof command !== 'string') return false;
+  const roots = packageRoots(home);
+  if (!roots.some(root => entry === join(root, 'dist', 'cli.js'))) return false;
+  const interpreters = [process.execPath, join(home, '.bun/bin/bun'), join(home, '.local/node/bin/node'),
+    join(home, '.local/bin/node'), join(home, '.local/bin/bun'),
+    '/opt/homebrew/bin/bun', '/usr/local/bin/bun', '/usr/bin/bun',
+    '/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node'];
+  if (interpreters.includes(command)) return true;
+  return roots.some(root => [join(root, 'node_modules'), dirname(root)]
+    .some(parent => /^@oven\/bun-[A-Za-z0-9_-]+\/bin\/bun$/.test(relative(parent, command))));
 }
 
 /** Only account install locations can select the package and Bun. A CLI run from a checkout
