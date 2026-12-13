@@ -2350,6 +2350,10 @@ export async function executePlan(
         }
         let directoryGrants: LaunchDirectories | undefined;
         if (op.directoryAccess !== undefined) {
+          for (const note of op.directoryAccess.notes ?? []) {
+            hold(op.seat, `${op.seat}: ${note}\n`);
+            host.log(op.seat, note);
+          }
           const grants = existingLaunchDirectories(op.directoryAccess.home, op.directoryAccess, tempDir);
           if (!grants.ok) { leftOut(op.seat, `${grants.why}; nothing was launched`); break; }
           directoryGrants = grants.directories;

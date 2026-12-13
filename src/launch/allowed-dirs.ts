@@ -8,9 +8,12 @@ import { credentialGrantBoundaries } from './grok-sandbox-deny.ts';
 import { appendOnLaunchLine } from './cli-scope.ts';
 import { shellQuote } from '../profiles/profile.ts';
 import { parseToml } from './toml.ts';
+import { filledPath } from '../file/root-word.ts';
+import { resolveBriefsDir } from '../file/briefs.ts';
+import { git } from '../worktree/git.ts';
 
 export type LaunchDirectories = { readOnly: string[]; readWrite: string[] };
-export type LaunchDirectoryRequest = LaunchDirectories & { home: string; settingsPath?: string };
+export type LaunchDirectoryRequest = LaunchDirectories & { home: string; settingsPath?: string; notes?: string[] };
 
 function within(path: string, root: string): boolean {
   const tail = relative(root, path);
@@ -27,6 +30,31 @@ export function vaultLaunchDirectories(home: string, root: string, team: TeamFil
   const projectId = homeProjectIdOf(home, root, team);
   const work = resolveWorkSettings(readPolicyChain({ home, teamRoot: root, team, projectId }), {}, { home });
   return { readOnly: work.vaultRoot.value === null ? [] : [work.vaultRoot.value], readWrite: [] };
+}
+
+/** Role grants come from the loaded entity configuration, never a seat name or a guessed
+ * integration branch. Existence and credential boundaries are rechecked before launch. */
+export function operatorLaunchDirectories(home: string, root: string, team: TeamFile, seatName: string): { readWrite: string[]; notes: string[] } {
+  const readWrite: string[] = [], notes: string[] = [];
+  if (team.seats.find((seat) => seat.name === seatName)?.role !== 'operator') return { readWrite, notes };
+  const worktrees = filledPath('{worktrees}', home, team.entity ?? null);
+  if (worktrees.ok) readWrite.push(worktrees.path);
+  else notes.push(`operator worktrees folder was not resolved: ${worktrees.why}`);
+  const common = git(root, ['rev-parse', '--git-common-dir']);
+  if (common.code === 0 && common.stdout.trim() !== '') readWrite.push(resolve(root, common.stdout.trim()));
+  else notes.push('operator Git common directory was not resolved; no Git root was added');
+  if (team.briefs === undefined) {
+    notes.push('operator team.briefs is not declared; no additional heavy-run lock folder was granted');
+  } else {
+    const briefs = resolveBriefsDir({ raw: team.briefs, home, entity: team.entity, root, project: team.project,
+      ...(team.workspace === undefined ? {} : { workspaceMode: team.workspace.mode, workspacePath: team.workspace.path }),
+      seats: team.seats, mode: 'launch',
+    });
+    if (briefs.kind === 'ok') readWrite.push(briefs.path);
+    else if (briefs.kind === 'missing') notes.push(briefs.note);
+    else if (briefs.kind === 'refused') notes.push(`operator briefs folder was not granted: ${briefs.why}`);
+  }
+  return { readWrite, notes };
 }
 
 export function existingLaunchDirectories(home: string, requested: LaunchDirectories, ownTemp?: string):
