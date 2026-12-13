@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { stripSgr } from '../ansi.ts';
 import { modelFaultTail, outOfTokensReset, outOfTokensTail, repeatedApiErrorTail } from '../quota/token-fallback.ts';
-import { classifyLines, composerBox, composeLines, foldMarked, foldOf, questionTextOf, statusRowOf, type Box, type Fold, type QuestionReading, type ReadClock, type ScreenOptions } from './screen-core.ts';
+import { classifyLines, composerBox, composeLines, foldMarked, foldOf, placeholder, questionTextOf, statusRowOf, type Box, type Fold, type QuestionReading, type ReadClock, type ScreenOptions } from './screen-core.ts';
 import type { DeadConnectionAction, ScreenData, VersionRange } from './screen-data.ts';
 import { quotaFor } from '../profiles/profile.ts';
 import { figuresOf } from '../profiles/quota.ts';
@@ -379,6 +379,75 @@ export function readBox(cli: string, screen: string | undefined, options?: Scree
   const data = DATA[cli];
   if (data === undefined || screen === undefined) return null;
   return composerBox(data, windowOf(screen.split('\n')), options);
+}
+
+/** Reads the composer box under a profile-declared `dead connection` screen, where the CLI may
+ *  replace its normal status row with a short quit hint (for example Codex's `^c quit`) while
+ *  keeping the composer prompt row editable above it. Only runs when the screen itself classifies
+ *  as `dead connection`; every other screen returns `{ kind: 'unknown' }`. */
+export function boxUnderDeadConnection(
+  cli: string,
+  text: string | undefined,
+  options?: ScreenOptions,
+): { kind: 'idle' } | { kind: 'unsent'; text: string } | { kind: 'uncapturable'; why: string } | { kind: 'unknown' } {
+  const data = DATA[cli];
+  if (data === undefined || text === undefined || text === '') return { kind: 'unknown' };
+  if (readScreen(cli, text, options).kind !== 'dead connection') return { kind: 'unknown' };
+  if (foldMarked(data, windowOf(text.split('\n')))) return { kind: 'uncapturable', why: 'behind its fold marker' };
+  const normal = composeLines(data, linesFor(data, text.split('\n')), options);
+  if (normal.kind === 'idle') return { kind: 'idle' };
+  if (normal.kind === 'unsent') {
+    const box = composerBox(data, windowOf(text.split('\n')), options);
+    if (box === null) return { kind: 'uncapturable', why: 'but its rows could not be read' };
+    if (box.rows.length > 0) return { kind: 'uncapturable', why: 'over more than one drawn row, where a soft wrap cannot be told from a newline' };
+    const first = stripSgr(box.first);
+    if (/\[Pasted text #\d+ \+(\d+) lines?\]/.test(first)) return { kind: 'uncapturable', why: 'behind a paste chip' };
+    const stripped = first.replace(data.composer.prompt, '').trim();
+    if (stripped === '') return { kind: 'uncapturable', why: 'but its rows could not be read' };
+    return { kind: 'unsent', text: stripped };
+  }
+  const deadPatterns = data.deadConnection?.patterns;
+  const deadFooter = data.deadConnection?.footer;
+  if (!deadPatterns || deadPatterns.length === 0 || deadFooter === undefined) return { kind: 'unknown' };
+  const rawLines = text.split('\n');
+  const plainLines = rawLines.map((line) => stripSgr(line).trimEnd());
+  let deadIdx = -1;
+  for (let i = plainLines.length - 1; i >= 0; i -= 1) {
+    const trimmed = plainLines[i]!.trim();
+    if (trimmed !== '' && deadPatterns.some((re) => re.test(trimmed))) {
+      deadIdx = i;
+      break;
+    }
+  }
+  if (deadIdx === -1) return { kind: 'unknown' };
+  let footerIdx = plainLines.length - 1;
+  while (footerIdx > deadIdx && plainLines[footerIdx]!.trim() === '') footerIdx -= 1;
+  if (footerIdx <= deadIdx) return { kind: 'unknown' };
+  if (!deadFooter.test(plainLines[footerIdx]!)) return { kind: 'unknown' };
+  let promptIdx = -1;
+  for (let i = footerIdx - 1; i > deadIdx; i -= 1) {
+    if (data.composer.prompt.test(plainLines[i]!)) {
+      promptIdx = i;
+      break;
+    }
+  }
+  if (promptIdx === -1) return { kind: 'unknown' };
+  const extraRows: string[] = [];
+  for (let i = promptIdx + 1; i < footerIdx; i += 1) {
+    const line = plainLines[i]!;
+    if (line.trim() !== '') extraRows.push(line);
+  }
+  if (extraRows.length > 0) {
+    return { kind: 'uncapturable', why: 'over more than one drawn row, where a soft wrap cannot be told from a newline' };
+  }
+  const promptLine = plainLines[promptIdx]!;
+  if (/\[Pasted text #\d+ \+(\d+) lines?\]/.test(promptLine)) {
+    return { kind: 'uncapturable', why: 'behind a paste chip' };
+  }
+  const typed = promptLine.replace(data.composer.prompt, '').trim();
+  if (typed === '') return { kind: 'idle' };
+  if (placeholder(typed, data.composer, promptLine, rawLines[promptIdx])) return { kind: 'idle' };
+  return { kind: 'unsent', text: typed };
 }
 
 /** The one line a quota figure may come from: the composer's own status row, in the pane's last

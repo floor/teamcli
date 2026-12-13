@@ -173,7 +173,7 @@ const DEAD_CONNECTION_ACTIONS: readonly DeadConnectionAction[] = ['alert', 'rest
 
 function deadConnectionOf(entry: YamlEntry): DeadConnectionSpec {
   const entries = mapping(entry.value, 'dead_connection');
-  only(entries, ['action', 'patterns']);
+  only(entries, ['action', 'patterns', 'footer']);
   const actionEntry = required(entries, 'action', entry.line);
   const actionText = stringOf(actionEntry.value);
   if (actionText === null) fail(actionEntry.line, '"dead_connection.action" must be a string');
@@ -190,7 +190,18 @@ function deadConnectionOf(entry: YamlEntry): DeadConnectionSpec {
     if (text === null || text === '') fail(item.line, '"dead_connection.patterns" entries must be non-empty strings');
     patterns.push(patternOf(text, false, item.line));
   }
-  return { action: actionText as DeadConnectionAction, patterns };
+  const footerEntry = optional(entries, 'footer');
+  let footer: RegExp | undefined;
+  if (footerEntry !== undefined) {
+    const footerText = stringOf(footerEntry.value);
+    if (footerText === null || footerText === '') fail(footerEntry.line, '"dead_connection.footer" must be a non-empty string');
+    footer = patternOf(footerText, false, footerEntry.line);
+  }
+  return {
+    action: actionText as DeadConnectionAction,
+    patterns,
+    ...(footer === undefined ? {} : { footer }),
+  };
 }
 
 /** The only answer the product ever sends to a feedback survey: `'0'` (`Skip`), once. */

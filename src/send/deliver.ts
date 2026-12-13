@@ -21,7 +21,7 @@ import { basename, dirname, join } from 'node:path';
 import { stripSgr } from '../ansi.ts';
 import { boxHoldsText } from '../launch/deliver.ts';
 import { profileFor, type InputBlock } from '../profiles/profile.ts';
-import { classify, classifyComposer, readBox, readFoldMark, readScreen, type Reset } from '../watch/screen.ts';
+import { boxUnderDeadConnection, classify, classifyComposer, readBox, readFoldMark, readScreen, type Reset } from '../watch/screen.ts';
 import { dropMessage, POLL_MS, SETTLE_MS, sawSubmission, type NativePane } from './native.ts';
 import { pastWall } from '../quota/limit-reset.ts';
 import { quotaOutOf } from './quota-out.ts';
@@ -266,7 +266,14 @@ function captureBox(profile: string, screen: string): Capture {
  *  marker, a paste chip, or a box whose rows cannot be read). The read `restart` makes before it
  *  closes a pane, so the text can be pasted back into the new one. */
 export function captureDraft(profile: string, screen: string): Capture {
-  return captureBox(profile, screen);
+  const normal = captureBox(profile, screen);
+  if ('text' in normal) return normal;
+  if (readScreen(profile, screen).kind === 'dead connection') {
+    const dead = boxUnderDeadConnection(profile, screen);
+    if (dead.kind === 'unsent') return { text: dead.text };
+    if (dead.kind === 'uncapturable') return { why: dead.why };
+  }
+  return normal;
 }
 
 /** Puts a captured draft back with a bracketed paste and reads it back as its rows — or, for a
