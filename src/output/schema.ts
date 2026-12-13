@@ -1929,7 +1929,7 @@ export const DOWN_OUTPUT_SCHEMA: CommandSchemaSpec = buildActionSchemaSpec({
   name: 'team.down',
   fileName: 'down.schema.json',
   title: 'team down --json output',
-  statuses: ['stopped', 'partial', 'idle', 'dry-run'],
+  statuses: ['stopped', 'partial', 'idle', 'dry-run', 'queued'],
   required: ['seats'],
   properties: {
     seats: { type: 'array', items: { type: 'string', minLength: 1 } },

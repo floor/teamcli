@@ -3777,6 +3777,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     refusals.push({ id: 'up.seat', message: `no declared seat ${undeclared.map(plainText).join(', ')}; nothing was started` });
   }
   for (const seat of team.seats) {
+    if (internal?.restore === true && recorded?.stopped_seats?.[seat.name] !== undefined) continue;
     const held = recorded?.seats[seat.name];
     const declaresChannel = channelLaunchEnabled(held?.launch_line) || channelLaunchEnabled(seat.launch);
     const restoring = held?.launched !== undefined
@@ -5487,6 +5488,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
           const retained = current.retained_seats?.[name];
           if (current.retained_seats?.[name]) delete current.retained_seats[name];
           const id = prior.id ?? retained?.id ?? mintSeatId();
+          if (patch.stage === 'ready' && current.stopped_seats) delete current.stopped_seats[name];
           const isSkipReady = current.seats[name]?.stage === 'ready' && patch.stage === 'ready';
           const declared = team.seats.find((seat) => seat.name === name);
           // The policy this run kept or launched with: the bound record's model, version and
@@ -5572,6 +5574,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         // launch's own reading (`started`), never rewritten from the file.
         const seat = effectiveSeatOf(declared, plannedByName.get(name));
         startedSeats.add(name);
+        updateState(dir, (file) => { const current = file.sessions[session]; if (current?.stopped_seats) delete current.stopped_seats[name]; });
         // The pane ran this seat's launch line: the settings file the install wrote is in a
         // process now, so its minted successor is the seat's from here on, whatever the run
         // reaches afterwards. A repair's close dropped the record the install put it on; it is

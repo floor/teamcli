@@ -366,13 +366,13 @@ function isTeamLaunchedAgent(
   return seatProcessVerdict(seat.launched, sources.processes?.(session, agent.pane) ?? null) === 'same';
 }
 
-export async function runDown(argv: string[], io: Io, sources: DownSources): Promise<number> {
+export async function runDown(argv: string[], io: Io, sources: DownSources, internal: { selfRequest?: import('./restart.ts').SelfRequest } = {}): Promise<number> {
   // A bad option stops the parser before `--json` is read when it comes first, and the
   // structured refusal is still the one the caller asked for.
   const json = hasJsonFlag(argv);
   if (argv.includes('--machine') || argv.some((arg) => arg.startsWith('--machine='))) {
-    const rargs = readArgs(argv, ['machine', 'team'], ['dry-run', 'wait', 'json']);
-    if (rargs.error || rargs.rest.length > 0) {
+    const rargs = readArgs(argv, ['machine', 'team', 'seat'], ['dry-run', 'wait', 'json']);
+    if (rargs.error || rargs.rest.length > 1 || (rargs.values.seat !== undefined && rargs.rest.length > 0)) {
       refuse(io, json, 'down', { id: 'down.invocation', message: rargs.error ?? `unexpected "${rargs.rest[0]}"`, repair: null, usage: USAGE });
       return 2;
     }
@@ -406,6 +406,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
       '--from-machine', main.machine,
       ...(main.origin === undefined ? [] : ['--for', `${main.origin.seat}@${main.origin.team}`]),
       '--team', teamName,
+      ...((rargs.values.seat ?? rargs.rest[0]) === undefined ? [] : ['--seat', (rargs.values.seat ?? rargs.rest[0])!]),
       ...(rargs.flags.has('wait') ? ['--wait'] : []),
       ...(rargs.flags.has('dry-run') ? ['--dry-run'] : []),
       ...(json ? ['--json'] : []),
@@ -413,7 +414,19 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgs, '');
     return reportRemote(io, 'down', found.node, ran);
   }
-  const args = readArgs(argv, ['session', 'file', 'client', 'key', 'team', 'approval', 'reason'], ['dry-run', 'wait', 'abandon', 'stop-unlaunched', 'json', 'request']);
+  const args = readArgs(argv, ['session', 'file', 'client', 'key', 'team', 'approval', 'reason', 'seat'], ['dry-run', 'wait', 'abandon', 'stop-unlaunched', 'json', 'request', 'self']);
+  const oneSeat = args.values.seat ?? args.rest[0];
+  if (args.error === undefined && ((args.values.seat !== undefined && args.rest.length > 0) || args.rest.length > 1 || (args.flags.has('self') && oneSeat === undefined))) {
+    refuse(io, json, 'down', { id: 'down.invocation', message: 'name one seat, with a positional name or --seat; --self requires that seat', repair: null, usage: USAGE });
+    return 2;
+  }
+  if (oneSeat !== undefined && args.error === undefined) {
+    if (args.values.client !== undefined || args.values.key !== undefined || args.flags.has('request') || args.values.approval !== undefined || args.values.reason !== undefined || args.flags.has('stop-unlaunched')) {
+      refuse(io, json, 'down', { id: 'down.invocation', message: 'a one-seat stop takes no client grant, owner request, or --stop-unlaunched', repair: null, usage: USAGE });
+      return 2;
+    }
+    args.rest.splice(0);
+  }
   // The lines plain output writes while it works ride on the document as notes under `--json`.
   const jsonNotes: string[] = [];
   const collect = (text: string): void => {
@@ -503,6 +516,10 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     }
     namedTeamRoot = scoped[0]!.root;
     io = { ...io, cwd: namedTeamRoot };
+  }
+  if (oneSeat !== undefined) {
+    const { runDownSeat } = await import('./down-seat.ts');
+    return runDownSeat(oneSeat, args, io, sources, internal);
   }
   const dry = args.flags.has('dry-run');
   const ownerFlagRefused = (file: boolean, message: string): number => {

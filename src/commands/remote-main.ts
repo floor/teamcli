@@ -326,7 +326,7 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
   if ((args.values.key !== undefined || args.values.value !== undefined) && verb !== 'entity-config-set') {
     return invocation(io, json, '--key and --value are accepted only by entity-config-set');
   }
-  if (args.values.seat !== undefined && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-pause' && verb !== 'team-resume') {
+  if (args.values.seat !== undefined && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'seat-remove' && verb !== 'channel-setup' && verb !== 'team-add' && verb !== 'team-up' && verb !== 'team-down' && verb !== 'team-pause' && verb !== 'team-resume') {
     return invocation(io, json, `--seat is not accepted by ${verb}`);
   }
   if ((args.values.preset !== undefined || args.values.vendor !== undefined || args.values.model !== undefined || args.values.version !== undefined || args.values.effort !== undefined) && verb !== 'seat-swap' && verb !== 'team-add') {
@@ -647,6 +647,7 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
       return refused(io, json, `team "${bound.loaded.team.project}" is not in project ${forOrigin.team}; nothing was stopped`);
     }
     return runRemoteTeamDown(rawIo, sources, home, bound, {
+      ...(args.values.seat === undefined ? {} : { seat: args.values.seat }),
       wait: args.flags.has('wait'),
       dryRun: args.flags.has('dry-run'),
       json,
@@ -1174,9 +1175,10 @@ async function runRemoteTeamDown(
   sources: RemoteMainSources,
   home: string,
   bound: BoundRemoteTarget,
-  options: { wait: boolean; dryRun: boolean; json: boolean },
+  options: { seat?: string; wait: boolean; dryRun: boolean; json: boolean },
 ): Promise<number> {
   const argv = [
+    ...(options.seat === undefined ? [] : ['--seat', options.seat]),
     ...(options.wait ? ['--wait'] : []),
     ...(options.dryRun ? ['--dry-run'] : []),
     ...(options.json ? ['--json'] : []),

@@ -47,6 +47,8 @@ export type SelfRestartRequest = {
   launched: string;
   requested_at: string;
   channel_restore?: true;
+  /** A signed one-seat stop; absence retains the existing restart protocol. */
+  action?: 'stop';
   signature: string;
 };
 
@@ -59,12 +61,13 @@ const identity = (launched: unknown): string => JSON.stringify(launched ?? null)
 
 /** Writes the signed request for the seat's current launch; a second request replaces the first. */
 export function writeSelfRestartRequest(input: {
-  home: string; dir: string; session: string; seat: string; conversation: string; pane: string; launched: unknown; now: Date; channelRestore?: true;
+  home: string; dir: string; session: string; seat: string; conversation: string; pane: string; launched: unknown; now: Date; channelRestore?: true; action?: 'stop';
 }): SelfRestartRequest {
   const body: Signed = {
     format: 1, seat: input.seat, session: input.session, conversation: input.conversation,
     pane: input.pane, launched: identity(input.launched), requested_at: input.now.toISOString(),
     ...(input.channelRestore === true ? { channel_restore: true } : {}),
+    ...(input.action === 'stop' ? { action: 'stop' as const } : {}),
   };
   const request: SelfRestartRequest = { ...body, signature: signDomain(DOMAIN, body, messageKeyOf(input.home)) };
   mkdirSync(folderOf(input.dir, input.session), { recursive: true });
@@ -120,7 +123,9 @@ function readRequest(home: string, path: string): { text: string | null; request
     if (body.format !== 1 || typeof signature !== 'string' || typeof body.seat !== 'string' || typeof body.session !== 'string'
       || typeof body.conversation !== 'string' || typeof body.pane !== 'string' || typeof body.launched !== 'string'
       || typeof body.requested_at !== 'string' || Number.isNaN(Date.parse(body.requested_at))
-      || (body.channel_restore !== undefined && body.channel_restore !== true)) return { text, request: null };
+      || (body.channel_restore !== undefined && body.channel_restore !== true)
+      || (body.action !== undefined && body.action !== 'stop')
+      || (body.action === 'stop' && body.channel_restore === true)) return { text, request: null };
     const key = messageKeyState(home);
     if (key.kind !== 'key' || !verifyDomain(DOMAIN, body, signature, key.key)) return { text, request: null };
     return { text, request: parsed };
@@ -194,6 +199,7 @@ function noticeId(root: string, request: SelfRestartRequest): string {
 export type SelfRestartDeps = {
   /** Runs `team restart` with these words for the seat's own request; the exit code. */
   restart: (argv: string[], io: Io, request: SelfRequest) => Promise<number>;
+  stop?: (argv: string[], io: Io, request: SelfRequest) => Promise<number>;
   /** Writes one signed notice to the lead in the request's session; a second write with the
    *  same id finds the first. */
   notify: (input: { session: string; lead: string; body: string; id: string }) => boolean;
@@ -264,17 +270,18 @@ export async function runSelfRestarts(input: {
         continue;
       }
       const { seat, conversation } = request;
+      const stopping = request.action === 'stop';
       const held = readState(dir).sessions[session]?.seats[seat];
-      const stale = held?.pane !== request.pane || identity(held.launched) !== request.launched || held.agent_session !== conversation
+      const stale = held?.pane !== request.pane || identity(held.launched) !== request.launched || (stopping ? held.agent_session ?? '' : held.agent_session) !== conversation
         || (request.channel_restore === true && held.channel_launch !== false);
       const expired = now().getTime() - Date.parse(request.requested_at) > bound;
       const declared = team.seats.find((one) => one.name === seat);
       if (stale || expired || declared === undefined) {
         const taken = claim(path, text);
         if (taken === null) continue;
-        if (stale) lines.push(`${seat}: its self-restart request names an earlier launch; dropped unrun`);
-        else if (expired) report(request, `${seat}: self-restart given up: it did not come idle with an empty input line within ${String(Math.round(bound / 60_000))} min of ${request.requested_at}; \`team restart ${seat} --self\` queues it again`);
-        else report(request, `${seat}: self-restart dropped: the seat is no longer declared`);
+        if (stale) lines.push(`${seat}: its ${stopping ? 'self-stop' : 'self-restart'} request names an earlier launch; dropped unrun`);
+        else if (expired) report(request, `${seat}: ${stopping ? 'self-stop' : 'self-restart'} given up: it did not come idle with an empty input line within ${String(Math.round(bound / 60_000))} min of ${request.requested_at}; \`team ${stopping ? 'down' : 'restart'} ${seat} --self\` queues it again`);
+        else report(request, `${seat}: ${stopping ? 'self-stop' : 'self-restart'} dropped: the seat is no longer declared`);
         taken.done();
         continue;
       }
@@ -288,7 +295,7 @@ export async function runSelfRestarts(input: {
         } catch { continue; }
       }
       const machine = sources.machine?.(root);
-      const load = machine === undefined ? null : launchLimit(machine, team.machine, [], now().getTime());
+      const load = stopping || machine === undefined ? null : launchLimit(machine, team.machine, [], now().getTime());
       if (load !== null) continue;
       // Never while it works, holds unsent text or shows a dialog; the restart reads it again
       // under its run lock, on the request's own pane and launch, before it stops anything.
@@ -302,8 +309,9 @@ export async function runSelfRestarts(input: {
         cwd: root, env, stdinIsTTY: false, stdoutIsTTY: false, stderrIsTTY: false, caller: input.caller,
         stdout: (one) => out.push(one), stderr: (one) => out.push(one),
       };
-      const argv = [seat, '--resume', conversation, '--session', session, '--json', ...(input.launchFile === undefined ? [] : ['--file', input.launchFile])];
-      const exit = await deps.restart(argv, io, {
+      const argv = [seat, ...(stopping ? [] : ['--resume', conversation]), '--session', session, '--json', ...(input.launchFile === undefined ? [] : ['--file', input.launchFile])];
+      const operation = stopping ? deps.stop : deps.restart;
+      const exit = operation === undefined ? 1 : await operation(argv, io, {
         seat, pane: request.pane, launched: request.launched, conversation, stopping: taken.stopping,
         ...(request.channel_restore === true ? { restoreChannel: true, ownRestore: true } : {}),
       });
@@ -317,11 +325,11 @@ export async function runSelfRestarts(input: {
         taken.done();
         lines.push(awaitingOwner
           ? `${seat}: relaunched its recorded conversation and waits for the owner's answer in its pane`
-          : `${seat}: restarted itself with its conversation ${conversation}`);
+          : stopping ? `${seat}: stopped itself` : `${seat}: restarted itself with its conversation ${conversation}`);
         continue;
       }
       const refused = refusalOf(out.join(''));
-      if (refused?.id === 'restart.deferred' || refused?.id === 'restart.run-lock') {
+      if (refused?.id === (stopping ? 'down.deferred' : 'restart.deferred') || refused?.id === (stopping ? 'down.run-lock' : 'restart.run-lock')) {
         // Proven before any effect: the seat was not idle at an empty prompt under the run lock,
         // or another run held the session. The request stays queued for a later beat, unless a
         // newer one replaced it. Every other outcome, `restart.busy` after a stop included, is
@@ -330,7 +338,7 @@ export async function runSelfRestarts(input: {
         continue;
       }
       taken.done();
-      report(request, `${seat}: self-restart failed (${refused?.message ?? `exit ${String(exit)}`})`);
+      report(request, `${seat}: ${stopping ? 'self-stop' : 'self-restart'} failed (${refused?.message ?? `exit ${String(exit)}`})`);
     }
   }
   return lines;
