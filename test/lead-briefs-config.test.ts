@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runConfig } from '../src/commands/config.ts';
 import type { Caller } from '../src/caller.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { leadBriefsDirForLaunch, resolveBriefsDir } from '../src/file/briefs.ts';
 
 const created: string[] = [];
 afterEach(() => {
@@ -175,20 +176,76 @@ describe('team.yaml briefs key validation and config authority', () => {
     if (declared.ok) expect(declared.team.briefs).toBe(f.briefsDir);
   });
 
-  test('refuses briefs outside worktrees root, symlink escapes, worktrees root itself, git dirs, and seat worktrees', () => {
+  test('accepts a declared briefs folder beside worktrees, inside the resolved entity root', async () => {
+    const f = makeFixture(); const briefs = join(f.entityRoot, 'briefs'); mkdirSync(briefs);
+    for (const candidate of [briefs, '{root}/briefs']) {
+      const read = validateTeamFile(f.teamYaml(`briefs: "${candidate}"`), { home: f.home, root: f.projRoot });
+      expect(read.ok, JSON.stringify(read)).toBe(true);
+      if (read.ok) {
+        expect(read.team.briefs).toBe(briefs);
+        expect(leadBriefsDirForLaunch(read.team, f.home, f.projRoot, 'lead')).toEqual({ kind: 'ok', path: briefs });
+      }
+    }
+    const owner = makeIo(f.projRoot, { kind: 'owner' });
+    expect(await runConfig(['set', 'briefs', '{root}/briefs'], owner.io, { home: f.home, env: {} }), owner.err()).toBe(0);
+  });
+
+  test('a missing folder under the entity root is valid config but not a launch grant', () => {
+    const f = makeFixture(); const missing = join(f.entityRoot, 'not-created');
+    const input = { raw: missing, home: f.home, entity: 'acme', root: f.projRoot };
+    expect(resolveBriefsDir({ ...input, mode: 'config' })).toEqual({ kind: 'ok', path: missing });
+    expect(resolveBriefsDir({ ...input, mode: 'launch' })).toMatchObject({ kind: 'missing', path: missing });
+  });
+
+  test('an entity coordinator registered at the entity root does not block a dedicated briefs folder', () => {
+    const f = makeFixture(); const briefs = join(f.entityRoot, 'briefs'); mkdirSync(briefs);
+    mkdirSync(join(f.entityRoot, '.agents'));
+    writeFileSync(join(f.entityRoot, '.agents/team.yaml'), readFileSync(join(f.coordRoot, '.agents/team.yaml'), 'utf8')
+      .replace('    role: coordinator', `    role: coordinator\n    cwd: ${f.entityRoot}`));
+    upsertTeam(f.home, teamIdOf(f.entityRoot), { project: 'acme', root: f.entityRoot, entity: 'acme', session: 'entity-coord',
+      lobby: join(f.home, '.config/team/lobby'), lifecycle: 'running', roster: [] });
+    expect(resolveBriefsDir({ raw: briefs, home: f.home, entity: 'acme', root: f.projRoot, mode: 'launch' }))
+      .toEqual({ kind: 'ok', path: briefs });
+  });
+
+  test('refuses briefs outside entity root, symlink escapes, roots, git dirs, and seat worktrees', () => {
     const f = makeFixture();
     const badCases = [
       f.outsideDir,
+      '{root}',
       '{worktrees}',
       f.escapeLink,
       f.danglingLink,
       f.bareGit,
       f.seatWt,
       '{worktrees}/proj/.git',
+      '{root}/.git/objects',
     ];
     for (const candidate of badCases) {
       const res = validateTeamFile(f.teamYaml(`briefs: "${candidate}"`), { home: f.home, root: f.projRoot });
       expect(res.ok).toBe(false);
+    }
+  });
+
+  test('entity containment resolves aliases and missing leaves without accepting a prefix sibling', () => {
+    const f = makeFixture(); const briefs = join(f.entityRoot, 'briefs'); mkdirSync(briefs);
+    const alias = join(f.entityRoot, 'alias'); symlinkSync(briefs, alias);
+    const rootAlias = join(f.entityRoot, 'root-alias'); symlinkSync(f.entityRoot, rootAlias);
+    const escape = join(f.entityRoot, 'escape'); symlinkSync(f.outsideDir, escape);
+    const prefix = `${f.entityRoot}-other`; mkdirSync(prefix);
+    expect(resolveBriefsDir({ raw: alias, home: f.home, entity: 'acme', mode: 'launch' })).toEqual({ kind: 'ok', path: briefs });
+    for (const raw of [rootAlias, escape, join(escape, 'missing'), prefix]) {
+      expect(resolveBriefsDir({ raw, home: f.home, entity: 'acme', mode: 'config' }).kind).toBe('refused');
+    }
+  });
+
+  test('credential aliases are refused even when the real credential directory is inside the entity', () => {
+    const f = makeFixture(); const secret = join(f.entityRoot, 'private-keys'); mkdirSync(secret);
+    symlinkSync(secret, join(f.home, '.ssh'));
+    const alias = join(f.entityRoot, 'looks-like-briefs'); symlinkSync(secret, alias);
+    for (const raw of [secret, alias, join(secret, 'missing')]) {
+      const read = resolveBriefsDir({ raw, home: f.home, entity: 'acme', mode: 'config' });
+      expect(read.kind).toBe('refused');
     }
   });
 
