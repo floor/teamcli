@@ -40,3 +40,7 @@ The Bash ask rule yields two options, not three. The new footer is `tab to amend
 cancel`. The product permits only one-time choices: the measured broader Edit option remains
 refused. These captures prove the UI and keys, not arbitrary command scope: an action whose
 target cannot be verified inside the entity remains unanswerable.
+
+`stop-hook.txt` was captured on 2026-12-13 in a separate scratch session with a synthetic
+HOME, dummy auth token, loopback mock SSE endpoint, and a `Stop` hook sleeping while the turn
+completed, showing the `✳ Hullaballooing… (running Stop hook · 2s · ↓ 12 tokens)` row.

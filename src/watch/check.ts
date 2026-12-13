@@ -9,6 +9,7 @@ import type { Seen } from '../budgets/readings.ts';
 import type { TeamFile } from '../file/types.ts';
 import type { HerdrAgent } from '../herdr.ts';
 import type { ReplacedContinuity, SeatProcessVerdict } from '../launch/identity.ts';
+import type { PermissionMode } from '../profiles/profile.ts';
 import type { QuotaFigure } from '../profiles/quota.ts';
 import type { ModelRuleEntry } from '../policy/model-rule.ts';
 import type { LivenessThresholds } from '../settings/inherit.ts';
@@ -97,6 +98,8 @@ export type SeatObservation = {
   // Whether the session answered at all: false is every seat absent for the same reason.
   herdr: boolean;
   screen: Screen;
+  /** Captured footer against this seat's recorded launch; null is an unread half. */
+  permissionMode?: { recorded: PermissionMode | null; measured: PermissionMode | null };
   cli: string;
   // The model's maker: the file's seat vendor, or the one a temporary seat is like. For the
   // ceilings, and the model a seat was declared to run; the budget's account is `account` below.

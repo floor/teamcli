@@ -1431,7 +1431,25 @@ function resolveVendorModel(
       }
     }
   }
-  return matches.length === 1 ? matches[0]! : null;
+  if (matches.length === 1) return matches[0]!;
+  if (matches.length > 1) return null;
+  const versioned = /^(.+?)\s+(v?[0-9]+(?:\.[0-9]+)*)$/i.exec(trimmed);
+  if (versioned && versioned[1]) {
+    const family = versioned[1].trim().toLowerCase();
+    for (const block of blocks) {
+      for (const item of block.models) {
+        if (item.model.toLowerCase() === family) {
+          const key = `${block.name}\0${item.id}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            matches.push({ id: item.id, model: item.model, version: item.version, vendor: block.name });
+          }
+        }
+      }
+    }
+    if (matches.length === 1) return matches[0]!;
+  }
+  return null;
 }
 
 function synthesizeModelId(cli: string, modelName: string, version: string): string | null {

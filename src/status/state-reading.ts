@@ -6,6 +6,7 @@ import { limitStateOf, type LimitContext, type LimitState } from '../quota/limit
 import { herdrUnreliable } from '../profiles/index.ts';
 import { ownBoxText } from '../watch/own-box.ts';
 import { boxUnderError, readScreen, screenWord, type Screen, type ScreenOptions } from '../watch/screen.ts';
+import { reconcileStatusWithScreen } from '../watch/status-events.ts';
 import { UNREAD_TEXT, type ConditionReason, type SeatCondition } from './seat-condition.ts';
 import { plainLine } from '../launch/plain.ts';
 import { wakeAge } from './wake.ts';
@@ -102,7 +103,7 @@ export function endedOnError(reading: SeatCause): boolean {
  * for a profile herdr cannot report, the screen) gives the seat. A wall that names its own
  * reason — out of tokens, a full context — stands whatever that word is; a plain quota wall, a
  * model fault and a repeated API error stand once the prompt is back (`quiet`) or the word is
- * already `blocked`; a dialog stands unless a turn is running.
+ * already `blocked`; a live dialog stands even when herdr still reports `working` (matching watch).
  */
 function blockedReason(reading: SeatCause, base: string): { text: string; code: ConditionReason } | null {
   const { screen } = reading;
@@ -123,7 +124,7 @@ function blockedReason(reading: SeatCause, base: string): { text: string; code: 
     if (screen.reason === 'model') return { text: 'model error', code: 'model_error' };
     return base === 'blocked' ? { text: 'provider error', code: 'other' } : null;
   }
-  if (reading.cause === 'dialog' && base !== 'working') {
+  if (reading.cause === 'dialog') {
     return screen.kind === 'trust'
       ? { text: 'trust dialog', code: 'dialog' }
       : { text: `dialog (${screen.kind})`, code: 'dialog' };
@@ -172,9 +173,12 @@ export function readSeatState(input: {
   }
   // The host's word is matched as it is printed: control characters are never part of a word.
   const status = plainLine(input.status);
+  const reconciledStatus = (status === 'idle' || status === 'working' || status === 'done' || status === 'blocked')
+    ? reconcileStatusWithScreen(input.cli, status, input.screenText)
+    : status;
   const past = reading.limit === 'unproven';
   // A profile herdr cannot report is read from its screen; a wall past its reset is its prompt.
-  const base = !herdrUnreliable(input.cli) ? status : past ? 'idle' : screenWord(screen);
+  const base = !herdrUnreliable(input.cli) ? reconciledStatus : past ? 'idle' : screenWord(screen);
   // A herdr word outside its own set is said in a note, unless the profile's screen stands for it.
   const odd = (herdrUnreliable(input.cli) && screen.kind !== 'unknown') || HERDR_WORDS.has(status) ? {} : { odd: status };
   const reason = blockedReason(reading, base);
@@ -182,7 +186,12 @@ export function readSeatState(input: {
     const wall = screen.kind === 'rate limit' && screen.reset !== null ? input.limits?.seenAt?.(screen.reset.value) ?? null : null;
     return { state: `blocked: ${reason.text}`, screen, ownBox: null, reason: reason.code, ...(wall === null ? {} : { since: new Date(wall).toISOString() }), ...odd };
   }
-  if (base === 'working') return { state: 'working', screen, ownBox: null };
+  if (base === 'working') {
+    if (input.screenText === undefined || input.screenText.trim() === '') {
+      return { state: 'unknown: screen unread', screen, ownBox: null, unread: true as const };
+    }
+    return { state: 'working', screen, ownBox: null };
+  }
   if (base === 'idle' || base === 'done' || past) {
     // The box under a wall past its reset is read as the box it is.
     const holdsText = screen.kind === 'unsent' || (past && reading.box === 'text');

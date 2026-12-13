@@ -144,6 +144,7 @@ import { ensureSeatLine, registerEnd, registerLaunch } from '../registry/sync.ts
 import { beginSession } from '../sessions/registry.ts';
 import { seatSocketDirs, liveSocketOf } from '../send/address.ts';
 import { livePlacement } from '../send/placement.ts';
+import { launchPermissionMode, runningPermissionMode } from '../status/permission-mode.ts';
 import { bannerModel, modelDiffers, seatModel, wrapperSeat } from '../status/statusline.ts';
 import { quotaSeat, accountQuotaHold, accountQuotaWords } from '../quota/account-hold.ts';
 import { approvalStanding, findStore, readApproval, type Ceilings, type Standing } from '../store/store.ts';
@@ -1189,6 +1190,13 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
         notes.push(`team restart: ${orderNote}`);
       }
       if (performed.effortNote !== undefined) internal.onEffortReadBack?.(performed.effortNote);
+      if (performed.permissionModeNote !== undefined) {
+        const detail = `${name}: ${performed.permissionModeNote}`;
+        logLine(dir, 'restart', clientText ?? describeCaller(caller), detail, sources.now());
+        const line = `team restart: ${detail}`;
+        if (!json) out.stdout(`${plainLine(line)}\n`);
+        notes.push(line);
+      }
       return readyExit(
         out,
         json,
@@ -1340,6 +1348,7 @@ export type PerformResult =
       readBack: ReadBack;
       adopted?: true;
       effortNote?: string;
+      permissionModeNote?: string;
       /** The handover file the launch was actually given. Absent when no file was there to read,
        *  so a caller never reports a handover the launch did not get. */
       handover?: string;
@@ -2533,6 +2542,10 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     })) logLine(dir, input.command, who, note, sources.now());
     const screen = sources.screenText(session, afterwards.pane, next.cli);
     const effortNote = restartEffortNote(launching, screen);
+    const expectedMode = launchPermissionMode(launching.cli, declaredLaunch);
+    const measuredMode = runningPermissionMode(launching.cli, screen);
+    const permissionModeNote = input.command === 'restart' && expectedMode !== null && measuredMode !== null && expectedMode !== measuredMode
+      ? `permission mode ${measuredMode}; recorded launch says ${expectedMode}; restart did not restore it` : undefined;
     if (deadShell !== undefined && next.cli === 'grok' && resumed === undefined) {
       const said = `${name}: retired its dead launch record and started Grok fresh`;
       noteIo.stdout(`${plainLine(said)}\n`);
@@ -2544,6 +2557,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       pane: afterwards.pane,
       readBack: readBackOf(launching, screen),
       ...(effortNote === undefined ? {} : { effortNote }),
+      ...(permissionModeNote === undefined ? {} : { permissionModeNote }),
       ...(handoverPath === undefined ? {} : { handover: handoverPath }),
       ...(handoverAsked === undefined ? {} : { handoverAsked }),
       ...(record.kind === 'bound' ? {} : { pullOnly: bindWhy ?? record.why }),

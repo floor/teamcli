@@ -222,6 +222,12 @@ screen:
         - match: '(?:Do you trust (?:this|the) folder\?|One you trust\?)'
           ignore_case: true
         - '^\s*[❯›>]?\s*1\.\s+Yes\b'
+      none_after:
+        anchor: '^\s*[❯›>]?\s*1\.\s+Yes\b'
+        patterns:
+          - '\besc to interrupt\b'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\(\s*\d'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\([^)\n]*\brunning\s+\w+\s+hooks?\b'
     - all:
         - '^\s*[❯›>]?\s*Yes, I trust this folder\b'
       footer: 'Enter to confirm · Esc to cancel'
@@ -233,6 +239,12 @@ screen:
         - '^\s*❯\s*No, exit\s*$'
         - '^\s*Yes, I trust this folder\s*$'
         - 'Enter to confirm · Esc to cancel'
+      none_after:
+        anchor: 'Enter to confirm · Esc to cancel'
+        patterns:
+          - '\besc to interrupt\b'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\(\s*\d'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\([^)\n]*\brunning\s+\w+\s+hooks?\b'
   # A plan the agent wrote and is waiting to execute, from the 2.1.289 captures
   # (`claude-code/2.1.289/permission-plan-wide-{plain,ansi}.txt`): the plan above the dialog's
   # own rule, then the sentence, the two "Yes" rows and the change row under it. Read before
@@ -245,6 +257,12 @@ screen:
         - '^\s*[❯›>]?\s*1\. Yes, and use auto mode\s*$'
         - '^\s*2\. Yes, manually approve edits\s*$'
       below_last_rule: 'Claude has written up a plan and is ready to execute\. Would you like to proceed\?'
+      none_after:
+        anchor: '^\s*2\. Yes, manually approve edits\s*$'
+        patterns:
+          - '\besc to interrupt\b'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\(\s*\d'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\([^)\n]*\brunning\s+\w+\s+hooks?\b'
     # The same dialog in a pane whose rule is out of the window. A plan quoted above an empty
     # prompt is a transcript: the prompt comes after it.
     - all:
@@ -256,6 +274,9 @@ screen:
         anchor: '^\s*2\. Yes, manually approve edits\s*$'
         patterns:
           - '^\s*[❯›>]\s*$'
+          - '\besc to interrupt\b'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\(\s*\d'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\([^)\n]*\brunning\s+\w+\s+hooks?\b'
   # A cross-session message held for a person to let through, from the 2.1.302 capture
   # (`claude-code/2.1.302/held.txt`): a rule, the headline, the frame's own prose, then the two
   # choices — and no composer under it. A seat at it is not working and not idle. The same words
@@ -266,6 +287,12 @@ screen:
         - '^\s*[❯›>]\s*Deny — drop it and tell the sender it was declined\s*$'
         - '^\s*Deliver this message to Claude\s*$'
       below_last_rule: '^\s*Held message from another session\s*$'
+      none_after:
+        anchor: '^\s*Deliver this message to Claude\s*$'
+        patterns:
+          - '\besc to interrupt\b'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\(\s*\d'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\([^)\n]*\brunning\s+\w+\s+hooks?\b'
     # The same three rows with the rule out of the window; a message quoted above an empty
     # prompt is a transcript.
     - all:
@@ -277,6 +304,9 @@ screen:
         anchor: '^\s*Deliver this message to Claude\s*$'
         patterns:
           - '^\s*[❯›>]\s*$'
+          - '\besc to interrupt\b'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\(\s*\d'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\([^)\n]*\brunning\s+\w+\s+hooks?\b'
   # A quoted question above the composer's rule is not a dialog. The footer is the
   # captured last line and needs the question. A Yes/No choice below the last rule
   # is the other shape; the mark is optional, as on an unmarked "2. No".
@@ -286,9 +316,15 @@ screen:
       footer: 'Esc to cancel · Tab to amend'
       below_last_rule: 'Esc to cancel · Tab to amend'
     - below_last_rule: '^\s*❯?\s*[0-9]\. (Yes|No)\b'
+      none_after:
+        anchor: '^\s*❯?\s*[0-9]\. (Yes|No)\b'
+        patterns:
+          - '\besc to interrupt\b'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\(\s*\d'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\([^)\n]*\brunning\s+\w+\s+hooks?\b'
     # A pane with no composer rule whose choice is the dialog, including the
     # unmarked "1. Yes" while up is running. A choice quoted above an empty
-    # prompt is a transcript: the empty prompt comes after it.
+    # prompt or an active turn / Stop-hook spinner is a transcript, not a dialog.
     - all:
         - '^\s*❯?\s*[0-9]\. (Yes|No)\b'
       without_rule: true
@@ -296,6 +332,9 @@ screen:
         anchor: '^\s*❯?\s*[0-9]\. (Yes|No)\b'
         patterns:
           - '^\s*[❯›>]\s*$'
+          - '\besc to interrupt\b'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\(\s*\d'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\([^)\n]*\brunning\s+\w+\s+hooks?\b'
   # The CLI's own question after the exit text, from the 2.1.291/2.1.292 captures: it names the
   # background work that will stop and preselects "Exit and stop tasks", whose confirming key
   # is `exit_confirm` above. Its footer is an ordinary question's own, so this stage must read
@@ -373,8 +412,14 @@ screen:
         - '[Ee]sc to cancel'
       on_footer: true
     - below_last_rule: 'Enter to select|↑/↓ to navigate|[Ee]nter to confirm|[Ee]sc to cancel'
+      none_after:
+        anchor: 'Enter to select|↑/↓ to navigate|[Ee]nter to confirm|[Ee]sc to cancel'
+        patterns:
+          - '\besc to interrupt\b'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\(\s*\d'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\([^)\n]*\brunning\s+\w+\s+hooks?\b'
     # The footer has a status line under it and the rule is out of the window.
-    # A phrase quoted above an empty prompt is a transcript.
+    # A phrase quoted above an empty prompt or an active turn is a transcript.
     - any:
         - 'Enter to select'
         - '↑/↓ to navigate'
@@ -385,6 +430,9 @@ screen:
         anchor: 'Enter to select|↑/↓ to navigate|[Ee]nter to confirm|[Ee]sc to cancel'
         patterns:
           - '^\s*[❯›>]\s*$'
+          - '\besc to interrupt\b'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\(\s*\d'
+          - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\([^)\n]*\brunning\s+\w+\s+hooks?\b'
   # Claude Code with no sign-in draws its ordinary prompt, so a seat in this state looks idle.
   # The one row that says otherwise is this right-aligned notice directly above the box
   # (`claude-code/2.1.331/not-logged-in.txt`, a real launch with no credential). The banner's
@@ -482,6 +530,7 @@ screen:
     - any:
         - '\besc to interrupt\b'
         - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\(\s*\d'
+        - '^[^\S\n]*[✢✳✶✻✼✽][^\n]*…\s*\([^)\n]*\brunning\s+\w+\s+hooks?\b'
   # Where each dialog's question sits, so a report can quote it. The question tool's `☐` header
   # row names the field the question is about, never the question itself
   # (`claude-code/2.1.302/question.txt`, `2.1.289/question-plain.txt`); the sentence is the first

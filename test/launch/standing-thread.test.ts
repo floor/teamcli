@@ -75,7 +75,7 @@ test('a resumed thread confirms both its identity and the saved reasoning effort
       expect(socket).toBe('/tmp/acme/app.sock');
       expect(calls).toEqual([{
         method: 'thread/resume',
-        params: { threadId: THREAD, config: { model_reasoning_effort: 'medium' }, model: 'gpt-6.2-sol', cwd: '/seat/folder' },
+        params: { threadId: THREAD, config: { model_reasoning_effort: 'medium' }, excludeTurns: true, model: 'gpt-6.2-sol', cwd: '/seat/folder' },
       }]);
       return { ok: true, replies: [{ ok: true, result: { thread: { id }, reasoningEffort: effort } }] };
     },
@@ -84,6 +84,111 @@ test('a resumed thread confirms both its identity and the saved reasoning effort
   expect(await resume(THREAD, 'xhigh')).toContain('did not read back the saved effort');
   expect(await resume(THREAD)).toContain('did not read back the saved effort');
   expect(await resume('other', 'medium')).toContain('did not name the selected conversation');
+});
+
+test('resumeCodexEffort handles >1MiB thread/resume replies, 0.177.3 reply shapes, and preserves RPC failure why', async () => {
+  // 1. Real 0.177.3 ThreadResumeResponse with thread.reasoningEffort / collaborationMode fallback
+  const fallbackOk = await resumeCodexEffort({
+    url: URL, threadId: THREAD, effort: 'medium',
+    rpc: async () => ({
+      ok: true,
+      replies: [{
+        ok: true,
+        result: {
+          thread: { id: THREAD, reasoningEffort: 'medium', turns: [] },
+          reasoningEffort: null,
+          collaborationMode: { mode: 'default', settings: { model: 'gpt-6.2-sol', reasoning_effort: 'medium' } },
+        },
+      }],
+    }),
+  });
+  expect(fallbackOk).toBeNull();
+
+  // Top-level mismatch still fails closed even if nested fields match
+  const topMismatch = await resumeCodexEffort({
+    url: URL, threadId: THREAD, effort: 'medium',
+    rpc: async () => ({
+      ok: true,
+      replies: [{
+        ok: true,
+        result: {
+          thread: { id: THREAD, reasoningEffort: 'medium', turns: [] },
+          reasoningEffort: 'high',
+        },
+      }],
+    }),
+  });
+  expect(topMismatch).toContain('did not read back the saved effort');
+
+  // 2. Preserves rpc failure reason when !resumed.ok
+  const rpcErr = await resumeCodexEffort({
+    url: URL, threadId: THREAD, effort: 'medium',
+    rpc: async () => ({ ok: false, why: 'no answer within 5000 ms', replies: [] }),
+  });
+  expect(rpcErr).toContain('no answer within 5000 ms');
+
+  // 3. >1MiB WebSocket frame from thread/resume succeeds instead of hitting the 1MiB relay cap
+  const { createServer } = await import('node:net');
+  const { createHash } = await import('node:crypto');
+  const dir = folder();
+  const sock = join(dir, 'big-resume.sock');
+  const bigPreview = 'A'.repeat(1_200_000);
+  const wsFrame = (text: string): Buffer => {
+    const payload = Buffer.from(text, 'utf8');
+    if (payload.length < 126) return Buffer.concat([Buffer.from([0x81, payload.length]), payload]);
+    if (payload.length < 65536) {
+      const hdr = Buffer.alloc(4);
+      hdr[0] = 0x81; hdr[1] = 126; hdr.writeUInt16BE(payload.length, 2);
+      return Buffer.concat([hdr, payload]);
+    }
+    const hdr = Buffer.alloc(10);
+    hdr[0] = 0x81; hdr[1] = 127; hdr.writeBigUInt64BE(BigInt(payload.length), 2);
+    return Buffer.concat([hdr, payload]);
+  };
+  const server = createServer((conn) => {
+    let upgraded = false;
+    let buf = Buffer.alloc(0);
+    conn.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (!upgraded) {
+        const end = buf.indexOf('\r\n\r\n');
+        if (end < 0) return;
+        const head = buf.subarray(0, end).toString('utf8');
+        buf = buf.subarray(end + 4);
+        const key = /^sec-websocket-key:\s*(\S+)\s*$/im.exec(head)?.[1] ?? '';
+        const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+        conn.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+        upgraded = true;
+      }
+      while (buf.length >= 2) {
+        const masked = (buf[1]! & 0x80) !== 0;
+        let len = buf[1]! & 0x7f;
+        let off = 2;
+        if (len === 126) { if (buf.length < 4) break; len = buf.readUInt16BE(2); off = 4; }
+        else if (len === 127) { if (buf.length < 10) break; len = Number(buf.readBigUInt64BE(2)); off = 10; }
+        const maskLen = masked ? 4 : 0;
+        if (buf.length < off + maskLen + len) break;
+        const mask = masked ? buf.subarray(off, off + 4) : null;
+        const payload = Buffer.from(buf.subarray(off + maskLen, off + maskLen + len));
+        if (mask) for (let i = 0; i < payload.length; i++) payload[i] = payload[i]! ^ mask[i % 4]!;
+        buf = buf.subarray(off + maskLen + len);
+        const msg = JSON.parse(payload.toString('utf8')) as { id?: string; method?: string };
+        if (msg.id === 'initialize') conn.write(wsFrame(JSON.stringify({ id: 'initialize', result: {} })));
+        else if (msg.method === 'thread/resume') {
+          conn.write(wsFrame(JSON.stringify({
+            id: msg.id,
+            result: { thread: { id: THREAD, preview: bigPreview, reasoningEffort: 'medium', turns: [] }, reasoningEffort: 'medium' },
+          })));
+        }
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(sock, resolve));
+  try {
+    expect(await resumeCodexEffort({ url: `unix://${sock}`, threadId: THREAD, effort: 'medium' })).toBeNull();
+  } finally {
+    server.close();
+  }
 });
 
 function launchSteps(extra: { standingPrompt?: string; awaitInbox?: string; standingRoot?: string } = {}): Step[] {
