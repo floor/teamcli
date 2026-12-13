@@ -51,6 +51,7 @@ function scratch(): { root: string; home: string } {
   mkdirSync(home, { recursive: true });
   execFileSync('git', ['init', '-q'], { cwd: root });
   writeFileSync(join(root, '.agents', 'team.yaml'), TEAM);
+  upsertTeam(home, teamIdOf(root), { root, project: 'acme', session: 'acme', lifecycle: 'running' });
   return { root, home };
 }
 
