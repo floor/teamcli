@@ -99,30 +99,38 @@ function isGitDirOrWorktree(path: string, exists: boolean): string | null {
   return null;
 }
 
-function sessionsOfState(root: string): Pick<SessionState, 'seats' | 'worktrees'>[] {
+function sessionsOfState(root: string): { ok: true; sessions: Pick<SessionState, 'seats' | 'worktrees'>[] } | { ok: false; why: string } {
   try {
     const state = readState(join(root, '.agents'));
-    return Object.values(state.sessions ?? {});
-  } catch {
-    return [];
+    return { ok: true, sessions: Object.values(state.sessions ?? {}) };
+  } catch (error) {
+    return { ok: false, why: `cannot read team state at ${join(root, '.agents', 'team.state.json')}: ${(error as Error).message}` };
   }
 }
 
 /** Lightly reads a sibling team's `team.yaml` (without recursive `validateTeamFile`) to extract
- *  its `workspace` and `seats` so its effective worktrees are excluded across the whole entity. */
+ *  its `workspace` and `seats` so its effective worktrees are excluded across the whole entity.
+ *  Fails closed when a registered same-entity sibling's `team.yaml` is missing, unreadable, or invalid. */
 function readSiblingTeamSpec(root: string, home: string): {
-  project?: string;
-  workspaceMode?: 'worktree' | 'shared';
-  workspacePath?: string | null;
-  seats: EffectiveWorktreeSeat[];
-} | null {
+  ok: true;
+  spec: {
+    project?: string;
+    workspaceMode?: 'worktree' | 'shared';
+    workspacePath?: string | null;
+    seats: EffectiveWorktreeSeat[];
+  };
+} | { ok: false; why: string } {
   const path = join(root, '.agents', 'team.yaml');
-  if (!existsSync(path)) return null;
+  if (!existsSync(path)) {
+    return { ok: false, why: `sibling team.yaml is missing at ${path}` };
+  }
   try {
     const tree = parseYaml(readFileSync(path, 'utf8'));
     fillRootWords(tree, home, { unfilled: 'keep' });
     const val = toValue(tree);
-    if (val === null || typeof val !== 'object' || Array.isArray(val)) return null;
+    if (val === null || typeof val !== 'object' || Array.isArray(val)) {
+      return { ok: false, why: `sibling team.yaml at ${path} is not a YAML map` };
+    }
     const obj = val as Record<string, unknown>;
     const project = typeof obj.project === 'string' ? obj.project : undefined;
     const ws = obj.workspace !== null && typeof obj.workspace === 'object' && !Array.isArray(obj.workspace)
@@ -144,9 +152,9 @@ function readSiblingTeamSpec(root: string, home: string): {
         });
       }
     }
-    return { project, workspaceMode, workspacePath, seats };
-  } catch {
-    return null;
+    return { ok: true, spec: { project, workspaceMode, workspacePath, seats } };
+  } catch (error) {
+    return { ok: false, why: `sibling team.yaml at ${path} could not be parsed: ${(error as Error).message}` };
   }
 }
 
@@ -158,50 +166,57 @@ function collectEntityExclusions(input: {
   workspaceMode?: 'worktree' | 'shared';
   workspacePath?: string | null;
   seats?: readonly EffectiveWorktreeSeat[];
-}): { seatWorktrees: string[]; workspaceParents: string[]; otherTeamRoots: string[] } {
+}): { ok: true; seatWorktrees: string[]; workspaceParents: string[]; otherTeamRoots: string[] } | { ok: false; why: string } {
   const seatWorktrees = new Set<string>();
   const workspaceParents = new Set<string>();
   const otherTeamRoots = new Set<string>();
   const currentRootReal = input.root === undefined ? null : realLanding(input.root, '.').real;
 
   if (input.root !== undefined) {
+    const ownStates = sessionsOfState(input.root);
+    if (!ownStates.ok) return ownStates;
     const own = effectiveTeamWorktreePaths({
       root: input.root,
       ...(input.project === undefined ? {} : { project: input.project }),
       ...(input.workspaceMode === undefined ? {} : { workspaceMode: input.workspaceMode }),
       ...(input.workspacePath === undefined ? {} : { workspacePath: input.workspacePath }),
       seats: input.seats ?? [],
-      states: sessionsOfState(input.root),
+      states: ownStates.sessions,
     });
     for (const p of own.seatWorktrees) seatWorktrees.add(p);
     for (const p of own.workspaceParents) workspaceParents.add(p);
   }
 
-  let teams: ReturnType<typeof readTeams> = {};
+  let teams: ReturnType<typeof readTeams>;
   try {
     teams = readTeams(input.home);
-  } catch {
-    teams = {};
+  } catch (error) {
+    return { ok: false, why: `cannot read team registry: ${(error as Error).message}` };
   }
   for (const record of Object.values(teams)) {
     if (record.entity !== input.entity || typeof record.root !== 'string' || record.root === '') continue;
     const recRootReal = realLanding(record.root, '.').real;
     if (currentRootReal !== null && recRootReal === currentRootReal) continue;
     otherTeamRoots.add(recRootReal);
-    const spec = readSiblingTeamSpec(record.root, input.home);
+    const siblingRead = readSiblingTeamSpec(record.root, input.home);
+    if (!siblingRead.ok) return siblingRead;
+    const siblingStates = sessionsOfState(record.root);
+    if (!siblingStates.ok) return siblingStates;
+    const spec = siblingRead.spec;
     const sibling = effectiveTeamWorktreePaths({
       root: record.root,
-      project: spec?.project ?? record.project,
-      ...(spec?.workspaceMode === undefined ? {} : { workspaceMode: spec.workspaceMode }),
-      ...(spec?.workspacePath === undefined ? {} : { workspacePath: spec.workspacePath }),
-      seats: spec?.seats ?? [],
-      states: sessionsOfState(record.root),
+      project: spec.project ?? record.project,
+      ...(spec.workspaceMode === undefined ? {} : { workspaceMode: spec.workspaceMode }),
+      ...(spec.workspacePath === undefined ? {} : { workspacePath: spec.workspacePath }),
+      seats: spec.seats,
+      states: siblingStates.sessions,
     });
     for (const p of sibling.seatWorktrees) seatWorktrees.add(p);
     for (const p of sibling.workspaceParents) workspaceParents.add(p);
   }
 
   return {
+    ok: true,
     seatWorktrees: [...seatWorktrees],
     workspaceParents: [...workspaceParents],
     otherTeamRoots: [...otherTeamRoots],
@@ -263,6 +278,9 @@ export function resolveBriefsDir(input: {
     ...(input.workspacePath === undefined ? {} : { workspacePath: input.workspacePath }),
     ...(input.seats === undefined ? {} : { seats: input.seats }),
   });
+  if (!exclusions.ok) {
+    return { kind: 'refused', why: `briefs: ${exclusions.why}` };
+  }
 
   for (const otherRoot of exclusions.otherTeamRoots) {
     if (resolved.path === otherRoot || isInside(otherRoot, resolved.path) || isInside(resolved.path, otherRoot)) {

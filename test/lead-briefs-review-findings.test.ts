@@ -223,4 +223,58 @@ describe('lead briefs write-root containment findings', () => {
       expect(leadBriefsDirForLaunch({ ...ok.team, briefs: join(s.projB, 'briefs') }, s.home, s.projA, 'lead').kind).toBe('refused');
     }
   });
+
+  test('fail-closed on corrupt registry (readTeams throws)', () => {
+    const s = makeEntityScene();
+    const ok = validateTeamFile(s.teamAYaml('briefs: "{worktrees}/proj-a/briefs"'), { home: s.home, root: s.projA });
+    expect(ok.ok).toBe(true);
+
+    // Corrupt teams.yaml so readTeams throws.
+    writeFileSync(join(s.home, '.config', 'team', 'teams.yaml'), 'not: [valid: yaml\n');
+
+    const cfgRes = validateTeamFile(s.teamAYaml('briefs: "{worktrees}/proj-a/briefs"'), { home: s.home, root: s.projA });
+    expect(cfgRes.ok).toBe(false);
+
+    if (ok.ok) {
+      const launchRes = leadBriefsDirForLaunch(ok.team, s.home, s.projA, 'lead');
+      expect(launchRes.kind).toBe('refused');
+      if (launchRes.kind === 'refused') expect(launchRes.why).toMatch(/registry|teams/i);
+    }
+  });
+
+  test('fail-closed on unreadable or invalid sibling team.yaml', () => {
+    const s = makeEntityScene();
+    const ok = validateTeamFile(s.teamAYaml('briefs: "{worktrees}/proj-a/briefs"'), { home: s.home, root: s.projA });
+    expect(ok.ok).toBe(true);
+
+    // Corrupt sibling team B's team.yaml.
+    writeFileSync(join(s.projB, '.agents', 'team.yaml'), ':\n  - [unclosed\n');
+
+    const cfgRes = validateTeamFile(s.teamAYaml('briefs: "{worktrees}/proj-a/briefs"'), { home: s.home, root: s.projA });
+    expect(cfgRes.ok).toBe(false);
+
+    if (ok.ok) {
+      const launchRes = leadBriefsDirForLaunch(ok.team, s.home, s.projA, 'lead');
+      expect(launchRes.kind).toBe('refused');
+      if (launchRes.kind === 'refused') expect(launchRes.why).toMatch(/sibling|team\.yaml/i);
+    }
+  });
+
+  test('fail-closed on corrupt team.state.json (own team or sibling)', () => {
+    const s = makeEntityScene();
+    const ok = validateTeamFile(s.teamAYaml('briefs: "{worktrees}/proj-a/briefs"'), { home: s.home, root: s.projA });
+    expect(ok.ok).toBe(true);
+
+    // Corrupt sibling team B's team.state.json.
+    writeFileSync(join(s.projB, '.agents', 'team.state.json'), '{not-json');
+
+    const cfgRes = validateTeamFile(s.teamAYaml('briefs: "{worktrees}/proj-a/briefs"'), { home: s.home, root: s.projA });
+    expect(cfgRes.ok).toBe(false);
+
+    if (ok.ok) {
+      const launchRes = leadBriefsDirForLaunch(ok.team, s.home, s.projA, 'lead');
+      expect(launchRes.kind).toBe('refused');
+      if (launchRes.kind === 'refused') expect(launchRes.why).toMatch(/state/i);
+    }
+  });
 });
