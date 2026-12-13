@@ -69,20 +69,27 @@ export function seatDeclarationPolicyProblem(input: {
   /** When true and no explicit `allowed-models` policy is set, restrict non-owner leads to the
    *  `(cli, vendor, model, version)` tuples already declared across the entity's teams (never `*`). */
   enforceInUseModelDefault?: boolean;
+  /** True when adding a new seat (`team add`); false/omitted for in-place `swap` or `config set`. */
+  isAdd?: boolean;
 }): string | null {
   const { home, root, team, seat, projectId, now } = input;
   const chain = loadAndResolvePolicyChain({ home, team, teamRoot: root, projectId }, { now, upToLevel: 'team' });
   if (!chain.ok) return `the owner's limits could not be verified (${chain.refusals[0]?.message ?? 'unreadable policy'})`;
   const scope = entityFlag(team);
 
-  const rolePolicy = chain.policies['allowed-roles'];
-  const allowedRoles = Array.isArray(rolePolicy?.value)
-    ? (rolePolicy.value as readonly string[])
-    : DEFAULT_ALLOWED_ROLES;
-  const normalizedRole = seat.role.trim().toLowerCase();
-  if (!allowedRoles.includes(normalizedRole)) {
-    const widened = [...allowedRoles, normalizedRole].join(',');
-    return `role "${seat.role}" is outside entity limit allowed-roles (${allowedRoles.join(', ')}); owner widens: team policy set ${scope} allowed-roles ${widened}`;
+  const baseline = input.baselineTeam ?? team;
+  const baselineSeat = input.isAdd === true ? undefined : baseline.seats.find((existing) => existing.name === seat.name);
+  const roleUnchangedFromBaseline = baselineSeat !== undefined && baselineSeat.role === seat.role;
+  if (!roleUnchangedFromBaseline) {
+    const rolePolicy = chain.policies['allowed-roles'];
+    const allowedRoles = Array.isArray(rolePolicy?.value)
+      ? (rolePolicy.value as readonly string[])
+      : DEFAULT_ALLOWED_ROLES;
+    const normalizedRole = seat.role.trim().toLowerCase();
+    if (!allowedRoles.includes(normalizedRole)) {
+      const widened = [...allowedRoles, normalizedRole].join(',');
+      return `role "${seat.role}" is outside entity limit allowed-roles (${allowedRoles.join(', ')}); owner widens: team policy set ${scope} allowed-roles ${widened}`;
+    }
   }
 
   const modelId = declarationModelId(seat, team, home);

@@ -144,6 +144,7 @@ export function checkStaffingLimits(input: StaffingLimitsInput): string | null {
     ...(accountModels !== undefined ? { accountModels } : {}),
     ...(input.baselineTeam !== undefined ? { baselineTeam: input.baselineTeam } : {}),
     enforceInUseModelDefault: true,
+    isAdd: input.isAdd === true,
   });
   if (policyProblem !== null) return policyProblem;
 
