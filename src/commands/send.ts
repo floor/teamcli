@@ -7,6 +7,7 @@ import { linuxGrokProcesses } from '../launch/linux-grok.ts';
 import { processStartOf } from '../launch/codex-endpoint.ts';
 import { readProcessParent } from '../process-parent-adapter.ts';
 import { channelFlagDropped, claudeAdapterRoot, TYPED_REQUESTED } from '../queue/resend.ts';
+import { channelReconnectHint } from '../send/channel-health.ts';
 import { ACTOR_LEVEL } from '../queue/floor.ts';
 import { channelWithdrawal } from '../queue/channel-liveness.ts';
 import { listenerKeyOf, offerAcks } from '../comms/offer.ts';
@@ -680,6 +681,7 @@ type Report = {
   /** Why the receiving seat's channel was not walked, when its process carries no channel flag. */
   channelNote?: string;
   heldWithoutRoute?: boolean;
+  missingListenerSeat?: string;
   json: boolean;
   seat: string | null;
   sent: string | null;
@@ -1261,6 +1263,7 @@ type WalkOrderPlan = {
   typingSetAside: DeliveryLeg[];
   noEventAdapter: boolean;
   adapterRoot: boolean;
+  missingListener: boolean;
   chosen: readonly WalkLeg[];
 };
 
@@ -1547,6 +1550,7 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
     typingSetAside,
     noEventAdapter,
     adapterRoot,
+    missingListener: adapterRoot && !listening,
     chosen,
   };
 }
@@ -2294,6 +2298,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   if (channelSkip === CHANNEL_FLAG_DROPPED || channelSkip === CHANNEL_WITHDRAWN) report.channelNote = channelSkip;
   report.heldWithoutRoute = plan.adapterRoot && chosen.length === 1 && chosen[0] === 'drop'
     && (plan.channelProbe?.live === false || channelFlagDropped(to.root, to.session, to.seat));
+  if (plan.missingListener) report.missingListenerSeat = to.seat;
   // A direct-only walk (the watch's idle dispatch) is a wake or nothing: only a route that
   // reaches a live receiver stays. The native leg types and the drop leg is a stored copy rather
   // than a wake, so neither is attempted. The profile-gated typed wake stays when the plan walks
@@ -7364,6 +7369,10 @@ async function deliverSocketFrame(
 
 /** The event legs a seat's own resolved order lets a watch re-offer a stored message on. */
 export type PermittedEventLegs = {
+  /** Read-only inspection of the same walk a sender uses, when requested. */
+  walk?: readonly WalkLeg[];
+  adapterRoot?: boolean;
+  missingListener?: boolean;
   channel: boolean;
   socket: boolean;
   /** The Claude adapter's typed pointer (§2.4): permitted unless the pane is a person's or the
@@ -7392,6 +7401,7 @@ export function permittedEventLegs(input: {
   team: TeamFile;
   now: () => Date;
   build?: () => BuildIdentity;
+  inspectWalk?: boolean;
 }): PermittedEventLegs {
   const declared = input.team.seats.find((one) => one.name === input.seat);
   if (declared === undefined) return { channel: false, socket: false, why: 'the team file names no such seat' };
@@ -7426,7 +7436,8 @@ export function permittedEventLegs(input: {
     now: input.now,
     ...(input.build === undefined ? {} : { build: input.build }),
   });
-  if (plan.human) return { channel: false, socket: false, pointer: false, why: 'its pane is a human\'s' };
+  const inspection = input.inspectWalk ? { walk: plan.chosen, adapterRoot: plan.adapterRoot, missingListener: plan.missingListener } : {};
+  if (plan.human) return { ...inspection, channel: false, socket: false, pointer: false, why: 'its pane is a human\'s' };
   // The protected panes take no key, and wait for their hook or a pull:
   // - the entity's main orchestrator, which runs in the owner's pane by design: the orchestrator
   //   of the team whose project is the entity itself. It is found by its role in the signed team
@@ -7446,11 +7457,11 @@ export function permittedEventLegs(input: {
     if (leg === 'webhook') return plan.webhookReason === null;
     return leg !== 'drop';
   });
-  if (watchPointer || directWake) return { channel, socket, pointer };
+  if (watchPointer || directWake) return { ...inspection, channel, socket, pointer };
   const reason = declared.cli === 'claude-code'
     ? plan.channelFailed ?? plan.channelSkip ?? 'its resolved delivery order has no wake route'
     : 'its resolved delivery order has no wake route';
-  return { channel, socket, pointer, noLiveRoute: reason };
+  return { ...inspection, channel, socket, pointer, noLiveRoute: reason };
 }
 
 /** The same read-only drop-only finding for check and status, including a restored Claude pane. */
@@ -8746,9 +8757,10 @@ function notDelivered(
 ): number {
   const next = reason === 'no live route' && !unstored ? scheduledDeliveryOf(report, host) : null;
   const held = reason === 'no live route' && !unstored && report.heldWithoutRoute === true;
+  const reconnect = reason === 'no live route' && report.missingListenerSeat ? `; ${channelReconnectHint(report.missingListenerSeat)}` : '';
   if (next !== null) {
     const message = withId(held
-      ? `${seat}: held, not woken: no live route; queued for delivery ${String(next)} when a route returns; do not resend`
+      ? `${seat}: held, not woken: no live route${reconnect}; queued for delivery ${String(next)} when a route returns; do not resend`
       : `${seat}: queued: delivery ${String(next)} will follow (up to two automatic reoffers); do not resend`, report);
     logLine(dir, 'send', who, message, host.now());
     if (report.json) writeAction(io, report, { status: 'queued', summary: message, nextDelivery: next });
@@ -8759,8 +8771,8 @@ function notDelivered(
     ? '; not kept (store none)'
     : report.sent !== null && report.sent !== '' ? `; kept in ${seat}'s inbox` : '';
   const message = withId(held
-    ? `${seat}: held, not woken: no live route${kept}`
-    : `${seat}: not delivered: ${detail ?? reason}${kept}`, report);
+    ? `${seat}: held, not woken: no live route${reconnect}${kept}`
+    : `${seat}: not delivered: ${detail ?? reason}${reconnect}${kept}`, report);
   logLine(dir, 'send', who, message, host.now());
   if (report.json) writeSendError(io, 'send.not-delivered', message, report);
   else io.stderr(`team send: ${message}\n`);

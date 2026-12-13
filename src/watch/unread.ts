@@ -78,7 +78,7 @@ import type { Seat, SeatWebhook } from '../file/types.ts';
 import { boxHoldsText } from '../launch/deliver.ts';
 import { acquireSeatLock } from '../launch/seat-lock.ts';
 import { claimBindingIn, currentClaimIn, inboxLive, listUnread, receiptHeld } from '../mcp/inbox.ts';
-import { channelPushPath } from '../mcp/channel.ts';
+import { channelLaunchEnabled, channelPushPath } from '../mcp/channel.ts';
 import { herdrUnreliable, profileFor } from '../profiles/profile.ts';
 import { AGENT_ID_PATTERN, getAgent } from '../registry/agents.ts';
 import { getTeam, teamIdOf } from '../registry/teams.ts';
@@ -122,6 +122,7 @@ import { liveChannelCopy, noteAttemptOutcome, withdrawAttempt } from '../queue/h
 import { liveFloorActors } from '../queue/floor-actors.ts';
 import { queuePlaceOf } from '../queue/append.ts';
 import { readState, readStateShared } from '../state.ts';
+import { channelReconnectHint, noteMissingChannel } from '../send/channel-health.ts';
 import { ownBoxText } from './own-box.ts';
 import { claimLimitWake, heldWakeRefusal, limitContextOf, limitStateOf, pastWall, refusalProbeOf, releaseLimitWake, wallOf } from '../quota/limit-reset.ts';
 import { accountQuotaHold, accountQuotaProbeDue, claimAccountQuotaProbe, quotaRefusalOf, quotaSeat, type AccountQuotaHold } from '../quota/account-hold.ts';
@@ -1272,6 +1273,17 @@ async function tendChannelLiveness(scene: RetryScene, seat: Seat, key: KeyObject
     if (!claudeAdapterRoot(seat.cli, scene.root, home, seat.webhook !== undefined) || !floorActive(scene.root, home)) return;
     const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
     const live = inboxLive(dropDir, scene.root, scene.session, seat.name);
+    const held = readState(scene.dir).sessions[scene.session]?.seats[seat.name];
+    if (held?.stage === 'ready' && !seat.parked
+      && (held.channel_launch === true || channelLaunchEnabled(held.launch_line ?? seat.launch))) {
+      const { permittedEventLegs } = await import('../commands/send.ts');
+      const walk = permittedEventLegs({ dir: scene.dir, root: scene.root, home, session: scene.session, seat: seat.name,
+        team: scene.team, now: () => scene.now, inspectWalk: true });
+      if (noteMissingChannel({ home, root: scene.root, session: scene.session, seat: seat.name, lead: scene.team.orchestrator,
+        at: scene.now.toISOString(), missing: walk.missingListener === true })) {
+        scene.say(`${seat.name}: drop only: no listener; ${channelReconnectHint(seat.name)}.`, false);
+      }
+    }
     if (!live.live || live.listener.channel !== true || (live.listener.level ?? 0) < ACTOR_LEVEL) return;
     if (channelFlagDropped(scene.root, scene.session, seat.name)) return;
     const listenerKey = listenerKeyOf(live.listener);
