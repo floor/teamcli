@@ -319,4 +319,82 @@ describe('remote pause, resume, and remove with --machine', () => {
     expect(opIo.err).toContain('operator');
     expect(removeCalled).toBe(false);
   });
+
+  test('peer refuses team-pause, team-resume and seat-remove when target config entity disagrees with admitted entity', async () => {
+    const srv = await setupServer(true);
+    // Keep the routing registry entry under entity 'acme', but rewrite the live team.yaml
+    // as a valid file-source configuration of entity 'beta' with beta's valid lobby.
+    const betaLobby = resolveLobby(srv.home, { entity: 'beta' });
+    mkdirSync(betaLobby, { recursive: true });
+    writeFileSync(
+      join(srv.teamRoot, '.agents', 'team.yaml'),
+      `format: 1\nproject: acme-sub\nentity: beta\ncoordinator: lead\noperator: op\nsession: acme-sub\nworkspace:\n  mode: shared\ntrust:\n  - ${betaLobby}\n  - ${srv.teamRoot}\ndelivery_order: [drop]\nseats:\n` +
+        `  - role: coordinator\n    name: lead\n    cli: claude-code\n    vendor: test\n    model: Test\n    version: "1"\n    launch: claude\n` +
+        `  - role: operator\n    name: op\n    cli: claude-code\n    vendor: test\n    model: Test\n    version: "1"\n    launch: claude\n` +
+        `  - role: implementer\n    name: builder-1\n    cli: claude-code\n    vendor: test\n    model: Test\n    version: "1"\n    launch: claude\n`,
+    );
+
+    const base = ['--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--team', 'acme-sub'];
+    let runnerCalls = 0;
+
+    // 1. team-pause refused, no pause state written, no runner called.
+    const pauseIo = sshIo(srv.home);
+    expect(
+      await runRemoteMain(['team-pause', ...base, '--reason', 'should-not-write'], pauseIo, {
+        home: srv.home,
+        now: () => NOW,
+        ownerSeatStore: srv.store,
+      }),
+    ).toBe(1);
+    expect(pauseIo.err).toContain('beta');
+    expect(readState(join(srv.teamRoot, '.agents')).pause).toBeUndefined();
+
+    const pauseSpyIo = sshIo(srv.home);
+    expect(
+      await runRemoteMain(['team-pause', ...base], pauseSpyIo, {
+        home: srv.home,
+        now: () => NOW,
+        ownerSeatStore: srv.store,
+        pauseRunner: async () => { runnerCalls += 1; return 0; },
+      }),
+    ).toBe(1);
+
+    // 2. team-resume refused, existing pause state untouched, no runner called.
+    updateState(join(srv.teamRoot, '.agents'), (state) => {
+      state.pause = { by: 'owner', at: NOW.toISOString(), reason: 'keep', stops: [] };
+    });
+    const resumeIo = sshIo(srv.home);
+    expect(
+      await runRemoteMain(['team-resume', ...base], resumeIo, {
+        home: srv.home,
+        now: () => NOW,
+        ownerSeatStore: srv.store,
+      }),
+    ).toBe(1);
+    expect(resumeIo.err).toContain('beta');
+    expect(readState(join(srv.teamRoot, '.agents')).pause?.reason).toBe('keep');
+
+    const resumeSpyIo = sshIo(srv.home);
+    expect(
+      await runRemoteMain(['team-resume', ...base], resumeSpyIo, {
+        home: srv.home,
+        now: () => NOW,
+        ownerSeatStore: srv.store,
+        resumeRunner: async () => { runnerCalls += 1; return 0; },
+      }),
+    ).toBe(1);
+
+    // 3. seat-remove refused, no runner called.
+    const removeIo = sshIo(srv.home);
+    expect(
+      await runRemoteMain(['seat-remove', ...base, '--seat', 'builder-1', '--dry-run'], removeIo, {
+        home: srv.home,
+        now: () => NOW,
+        ownerSeatStore: srv.store,
+        removeRunner: async () => { runnerCalls += 1; return 0; },
+      }),
+    ).toBe(1);
+    expect(removeIo.err).toContain('beta');
+    expect(runnerCalls).toBe(0);
+  });
 });

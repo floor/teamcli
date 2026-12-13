@@ -49,7 +49,7 @@ invocation or team file can't be read.
 `;
 
 /** What `runPause` reads from outside, so tests can stand in for the clock and the store. */
-export type PauseSources = { home?: string; now?: () => Date; remoteRun?: RemoteMainRun };
+export type PauseSources = { home?: string; now?: () => Date; remoteRun?: RemoteMainRun; boundTarget?: PauseTarget };
 
 const realPauseSources: PauseSources = {};
 
@@ -193,6 +193,7 @@ export async function runPause(argv: string[], io: Io, sources: PauseSources = r
     all,
     io,
     ...(sources.home !== undefined ? { home: sources.home } : {}),
+    ...(sources.boundTarget !== undefined ? { boundTarget: sources.boundTarget } : {}),
     now: () => now,
     owner: clientRun === null && isOwner(walked),
   });

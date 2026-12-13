@@ -77,6 +77,8 @@ export type RemoveSources = DownSources & {
   grantGate?: typeof grantGate;
   /** Injected for tests: runs `team remote-main` over ssh when `--machine` is given. */
   remoteRun?: RemoteMainRun;
+  /** Pre-verified team configuration bound by a caller (e.g. remote-main) so execution uses the exact config checked. */
+  boundConfig?: Extract<ReturnType<typeof readTeamConfig>, { ok: true }>;
 };
 
 function aim(session: string): string | undefined {
@@ -417,15 +419,17 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
   // removed from that record, never missed over the file the session launched from. A `--file`
   // names its file, and is read as that file. A cwd inside a registered root does not consult
   // the pointer, and the seat is looked up only in that team.
-  const loaded = binding.kind === 'unreadable' || binding.kind === 'ambiguous'
-    ? { ok: false as const, errors: [{ line: 0, message: binding.message }] }
-    : args.values.file !== undefined
-      ? readTeamConfig(io.cwd, { ...readOptions, file: args.values.file })
-      : binding.kind === 'bound'
-        ? readTeamConfig(binding.team.root, readOptions)
-        : launched !== undefined
-          ? readLaunchedTeam(launched, readOptions)
-          : readTeamConfig(io.cwd, readOptions);
+  const loaded = sources.boundConfig !== undefined
+    ? sources.boundConfig
+    : binding.kind === 'unreadable' || binding.kind === 'ambiguous'
+      ? { ok: false as const, errors: [{ line: 0, message: binding.message }] }
+      : args.values.file !== undefined
+        ? readTeamConfig(io.cwd, { ...readOptions, file: args.values.file })
+        : binding.kind === 'bound'
+          ? readTeamConfig(binding.team.root, readOptions)
+          : launched !== undefined
+            ? readLaunchedTeam(launched, readOptions)
+            : readTeamConfig(io.cwd, readOptions);
   if (!loaded.ok) {
     const said = loaded.errors.map((problem) => `${problem.line ? `line ${problem.line}: ` : ''}${problem.message}`);
     refuse(io, json, 'remove', {

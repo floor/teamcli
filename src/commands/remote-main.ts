@@ -19,7 +19,7 @@
 //   reply   one answer to a message the main orchestrator outbox carried from a seat here;
 //   export  the main orchestrator outbox of the entity, signed, and the entity's teams here;
 //   ack     marks outbox messages the other machine wrote into the orchestrator's mailbox.
-import { readFileSync, readSync } from 'node:fs';
+import { readFileSync, readSync, realpathSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { readArgs } from '../args.ts';
 import { callerOf, describeCaller } from '../caller.ts';
@@ -39,7 +39,7 @@ import { claudeChannelSeat, planChannelPair, publishChannelPair, samePlace } fro
 import { excludeLocally } from '../mcp/local-exclude.ts';
 import { get as getProject, projectIdOf } from '../registry/projects.ts';
 import { findTeams, readTeams, setTeamProjectMembership, teamIdOf, type TeamRecord } from '../registry/teams.ts';
-import { isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { admitRemoteMain } from '../remote-main/admit.ts';
 import { ackLeadMessages, ackMainMessages, isSignedMainMessage, mainOutboxDir, verifyMainMessage, waitingLeadMessages, waitingMainMessages } from '../remote-main/outbox.ts';
 import { LEAD_EXCHANGE_BATCH, type LeadReceiver } from '../remote-main/lead.ts';
@@ -680,15 +680,9 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     if (seatName !== undefined && !PROJECT_NAME.test(seatName)) return invocation(io, json, `"${plainLine(seatName)}" is not a valid seat name`);
     const admitted = admitRemoteMain(rawIo, home, ask, store, now());
     if (!admitted.ok) return refused(io, json, admitted.why);
-    const found = (() => { try { return findTeams(home, teamName); } catch { return []; } })();
-    const mine = found.filter((team) => team.entity === entity);
-    if (mine.length !== 1) {
-      return refused(io, json, mine.length === 0
-        ? `no team "${teamName}" of entity ${entity} is registered on this machine`
-        : `"${teamName}" names more than one team of entity ${entity} here`);
-    }
-    const targetTeam = mine[0]!;
-    return runRemoteTeamPause(rawIo, sources, home, targetTeam.root, {
+    const bound = bindRemoteTargetConfig(home, teamName, admitted.claim.entity);
+    if (!bound.ok) return refused(io, json, bound.why);
+    return runRemoteTeamPause(rawIo, sources, home, bound, {
       ...(seatName === undefined ? {} : { seat: seatName }),
       ...(args.values.reason === undefined ? {} : { reason: args.values.reason }),
       json,
@@ -704,15 +698,9 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     if (seatName !== undefined && !PROJECT_NAME.test(seatName)) return invocation(io, json, `"${plainLine(seatName)}" is not a valid seat name`);
     const admitted = admitRemoteMain(rawIo, home, ask, store, now());
     if (!admitted.ok) return refused(io, json, admitted.why);
-    const found = (() => { try { return findTeams(home, teamName); } catch { return []; } })();
-    const mine = found.filter((team) => team.entity === entity);
-    if (mine.length !== 1) {
-      return refused(io, json, mine.length === 0
-        ? `no team "${teamName}" of entity ${entity} is registered on this machine`
-        : `"${teamName}" names more than one team of entity ${entity} here`);
-    }
-    const targetTeam = mine[0]!;
-    return runRemoteTeamResume(rawIo, sources, home, targetTeam.root, {
+    const bound = bindRemoteTargetConfig(home, teamName, admitted.claim.entity);
+    if (!bound.ok) return refused(io, json, bound.why);
+    return runRemoteTeamResume(rawIo, sources, home, bound, {
       ...(seatName === undefined ? {} : { seat: seatName }),
       json,
     });
@@ -727,20 +715,12 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     if (!PROJECT_NAME.test(seatName)) return invocation(io, json, `"${plainLine(seatName)}" is not a valid seat name`);
     const admitted = admitRemoteMain(rawIo, home, ask, store, now());
     if (!admitted.ok) return refused(io, json, admitted.why);
-    const found = (() => { try { return findTeams(home, teamName); } catch { return []; } })();
-    const mine = found.filter((team) => team.entity === entity);
-    if (mine.length !== 1) {
-      return refused(io, json, mine.length === 0
-        ? `no team "${teamName}" of entity ${entity} is registered on this machine`
-        : `"${teamName}" names more than one team of entity ${entity} here`);
-    }
-    const targetTeam = mine[0]!;
-    const loaded = readTeamConfig(targetTeam.root, { home });
-    if (!loaded.ok) return refused(io, json, `team "${teamName}" config could not be read`);
-    if (seatName === loaded.team.orchestrator || seatName === loaded.team.operator) {
+    const bound = bindRemoteTargetConfig(home, teamName, admitted.claim.entity);
+    if (!bound.ok) return refused(io, json, bound.why);
+    if (seatName === bound.loaded.team.orchestrator || seatName === bound.loaded.team.operator) {
       return refused(io, json, `only the owner removes the orchestrator's or the operator's seat; "${seatName}" cannot be removed via remote-main`);
     }
-    return runRemoteSeatRemove(rawIo, sources, home, targetTeam.root, seatName, {
+    return runRemoteSeatRemove(rawIo, sources, home, bound, seatName, {
       dryRun: args.flags.has('dry-run'),
       json,
     });
@@ -928,11 +908,64 @@ async function runRemoteSeatRestart(
   return runRestart(argv, restartIo, { ...realSources, home, ...(sources.now === undefined ? {} : { now: sources.now }) });
 }
 
+type LoadedTeamConfig = Extract<ReturnType<typeof readTeamConfig>, { ok: true }>;
+
+type BoundRemoteTarget = {
+  ok: true;
+  root: string;
+  dir: string;
+  loaded: LoadedTeamConfig;
+};
+
+/** Resolve the target team's configuration and bind it to the admitted claim's entity (NFC) before
+ *  any state change or owner-level runner executes. */
+function bindRemoteTargetConfig(
+  home: string,
+  teamName: string,
+  admittedEntity: string,
+): BoundRemoteTarget | { ok: false; why: string } {
+  const found = (() => { try { return findTeams(home, teamName); } catch { return []; } })();
+  const expectedEntity = admittedEntity.normalize('NFC');
+  const mine = found.filter((team) => team.entity !== null && team.entity.normalize('NFC') === expectedEntity);
+  if (mine.length !== 1) {
+    return {
+      ok: false,
+      why: mine.length === 0
+        ? `no team "${teamName}" of entity ${admittedEntity} is registered on this machine`
+        : `"${teamName}" names more than one team of entity ${admittedEntity} here`,
+    };
+  }
+  const targetTeam = mine[0]!;
+  let resolvedRoot: string;
+  try {
+    resolvedRoot = realpathSync(targetTeam.root);
+  } catch {
+    return { ok: false, why: `team "${teamName}" root could not be resolved` };
+  }
+  const loaded = readTeamConfig(resolvedRoot, { home });
+  if (!loaded.ok) {
+    return { ok: false, why: `team "${teamName}" configuration could not be read` };
+  }
+  const configEntity = loaded.team.entity?.normalize('NFC') ?? null;
+  if (configEntity === null || configEntity !== expectedEntity) {
+    return {
+      ok: false,
+      why: `team "${teamName}" configuration belongs to entity ${loaded.team.entity ?? 'none'}, not ${admittedEntity}`,
+    };
+  }
+  return {
+    ok: true,
+    root: loaded.root,
+    dir: dirname(loaded.path),
+    loaded,
+  };
+}
+
 async function runRemoteTeamPause(
   rawIo: Io,
   sources: RemoteMainSources,
   home: string,
-  root: string,
+  bound: BoundRemoteTarget,
   options: { seat?: string; reason?: string; json: boolean },
 ): Promise<number> {
   const argv = [
@@ -940,38 +973,46 @@ async function runRemoteTeamPause(
     ...(options.reason === undefined ? [] : ['--reason', options.reason]),
     ...(options.json ? ['--json'] : []),
   ];
-  const pauseIo: Io = { ...rawIo, cwd: root, caller: { kind: 'owner' } };
+  const pauseIo: Io = { ...rawIo, cwd: bound.root, caller: { kind: 'owner' } };
   if (sources.pauseRunner !== undefined) {
     return sources.pauseRunner(argv, pauseIo);
   }
   const { runPause } = await import('./pause.ts');
-  return runPause(argv, pauseIo, { home, ...(sources.now === undefined ? {} : { now: sources.now }) });
+  return runPause(argv, pauseIo, {
+    home,
+    boundTarget: { team: bound.loaded.team, root: bound.root, dir: bound.dir },
+    ...(sources.now === undefined ? {} : { now: sources.now }),
+  });
 }
 
 async function runRemoteTeamResume(
   rawIo: Io,
   sources: RemoteMainSources,
   home: string,
-  root: string,
+  bound: BoundRemoteTarget,
   options: { seat?: string; json: boolean },
 ): Promise<number> {
   const argv = [
     ...(options.seat === undefined ? [] : ['--seat', options.seat]),
     ...(options.json ? ['--json'] : []),
   ];
-  const resumeIo: Io = { ...rawIo, cwd: root, caller: { kind: 'owner' } };
+  const resumeIo: Io = { ...rawIo, cwd: bound.root, caller: { kind: 'owner' } };
   if (sources.resumeRunner !== undefined) {
     return sources.resumeRunner(argv, resumeIo);
   }
   const { runResume } = await import('./resume.ts');
-  return runResume(argv, resumeIo, { home, ...(sources.now === undefined ? {} : { now: sources.now }) });
+  return runResume(argv, resumeIo, {
+    home,
+    boundTarget: { team: bound.loaded.team, root: bound.root, dir: bound.dir },
+    ...(sources.now === undefined ? {} : { now: sources.now }),
+  });
 }
 
 async function runRemoteSeatRemove(
   rawIo: Io,
   sources: RemoteMainSources,
   home: string,
-  root: string,
+  bound: BoundRemoteTarget,
   seatName: string,
   options: { dryRun: boolean; json: boolean },
 ): Promise<number> {
@@ -980,12 +1021,17 @@ async function runRemoteSeatRemove(
     ...(options.dryRun ? ['--dry-run'] : []),
     ...(options.json ? ['--json'] : []),
   ];
-  const removeIo: Io = { ...rawIo, cwd: root, caller: { kind: 'owner' } };
+  const removeIo: Io = { ...rawIo, cwd: bound.root, caller: { kind: 'owner' } };
   if (sources.removeRunner !== undefined) {
     return sources.removeRunner(argv, removeIo);
   }
   const { realSources, runRemove } = await import('./remove.ts');
-  return runRemove(argv, removeIo, { ...realSources, home, ...(sources.now === undefined ? {} : { now: sources.now }) });
+  return runRemove(argv, removeIo, {
+    ...realSources,
+    home,
+    boundConfig: bound.loaded,
+    ...(sources.now === undefined ? {} : { now: sources.now }),
+  });
 }
 
 async function runRemoteSeatSwap(

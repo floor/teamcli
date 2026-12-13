@@ -52,7 +52,7 @@ invocation or team file can't be read.
 `;
 
 /** What `runResume` reads from outside, so tests can stand in for the clock and the store. */
-export type ResumeSources = { home?: string; now?: () => Date; remoteRun?: RemoteMainRun };
+export type ResumeSources = { home?: string; now?: () => Date; remoteRun?: RemoteMainRun; boundTarget?: PauseTarget };
 
 const realResumeSources: ResumeSources = {};
 
@@ -190,6 +190,7 @@ export async function runResume(argv: string[], io: Io, sources: ResumeSources =
     command: 'resume',
     io,
     ...(sources.home !== undefined ? { home: sources.home } : {}),
+    ...(sources.boundTarget !== undefined ? { boundTarget: sources.boundTarget } : {}),
     now: () => now,
     owner: clientRun === null && isOwner(walked),
   });
