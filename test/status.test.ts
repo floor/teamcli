@@ -20,7 +20,7 @@ import type { Standing } from '../src/store/store.ts';
 import { emptySession, readState, updateState } from '../src/state.ts';
 import { enqueueSwap } from '../src/swap/queue.ts';
 import { compare, type Live } from '../src/status/compare.ts';
-import { runningModel } from '../src/status/statusline.ts';
+import { modelDiffers, recordSignedModel, runningModel, signedSeatModel } from '../src/status/statusline.ts';
 import { writeListener } from '../src/mcp/inbox.ts';
 import { watchLabel } from '../src/watch/pane.ts';
 import { testIo, withWas, wrapperPane } from './helpers.ts';
@@ -614,6 +614,50 @@ describe('team status', () => {
     const { code, out } = await status();
     expect(out).toContain('difference: deepseek-acme: running Claude Opus 5.5, file says claude fable 5.1');
     expect(code).toBe(1);
+  });
+
+  test('a foreign banner on bare Claude names the observation without claiming a proven provider', async () => {
+    writeFileSync(file, example.replace(
+      '    display: DeepSeek V4.1 Flash\n    launch: team-deepseek',
+      '    display: DeepSeek Flash V4.1\n    launch: claude',
+    ));
+    approveOnDisk();
+    const shown = built();
+    const pane = paneOf(shown, 'deepseek-acme');
+    live = { ...shown, screens: { ...shown.screens, [pane]: wrapperPane('deepseek-flash') } };
+    const expected = 'DeepSeek Flash V4.1 (declared, unread; screen shows deepseek-flash; provider is not proven)';
+    const text = await status();
+    expect(text.code).toBe(0);
+    expect(text.out).toContain(expected);
+    const doc = JSON.parse((await status('--json')).out);
+    expect(doc.rows.find((row: { name: string }) => row.name === 'deepseek-acme').model).toBe(expected);
+    expect(doc.notes).toContain('deepseek-acme: its screen shows deepseek-flash; the launch does not prove the provider or the declared version V4.1');
+  });
+
+  test('a foreign banner follows recorded launch provenance and keeps different models as mismatches', () => {
+    const parsed = validateTeamFile(example);
+    if (!parsed.ok) throw new Error('the example fixture does not validate');
+    const declared = { cli: 'claude-code', model: 'DeepSeek Flash', version: 'V4.1', launch: 'team-deepseek' };
+    const banner = wrapperPane('deepseek-flash');
+    expect(signedSeatModel(declared, banner)).toEqual({ model: 'DeepSeek Flash', version: 'V4.1' });
+    for (const other of ['deepseek-chat', 'deepseek-v4.2-flash', 'glm-5.3']) {
+      const observed = signedSeatModel(declared, wrapperPane(other));
+      expect(observed).not.toBeNull();
+      expect(modelDiffers(observed!, declared)).toBe(true);
+    }
+    expect(recordSignedModel(declared, { cli: 'claude-code', launch: 'claude' }, banner)).toBeNull();
+    const native = recordSignedModel(declared, { cli: 'claude-code', launch: 'claude' }, banner + claudeScreen('Opus 5.5'));
+    expect(native).toEqual({ model: 'Claude Opus', version: '5.5' });
+    expect(modelDiffers(native!, declared)).toBe(true);
+    // The file still names a recognized wrapper; the bare launch in the record wins, even
+    // while host presence says working. The diagnostic must not invent a measured match.
+    const shown = built();
+    shown.agents.find((one) => one.name === 'deepseek-acme')!.status = 'working';
+    shown.screens['w3:p1'] = banner;
+    const result = compare(parsed.team, 'acme-web', emptySession(), shown, NOW, parsed.team.watch,
+      undefined, false, new Map([['deepseek-acme', { ...declared, launch: 'claude' }]]));
+    expect(result.rows.find((one) => one.name === 'deepseek-acme')?.model)
+      .toBe('deepseek flash v4.1 (declared, unread; screen shows deepseek-flash; provider is not proven)');
   });
 
   // A provider's id is its own spelling of the same model: the version's number inside the
