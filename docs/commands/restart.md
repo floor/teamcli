@@ -2,7 +2,7 @@
 
 Restarts one declared seat in place without editing the team's configuration: prints the seat's input-box,
 turn and context facts, asks a free seat to exit and waits for its pane to return to its shell,
-closes its workspace, and launches the seat again in a fresh workspace. A seat that is busy —
+closes its workspace, and launches the seat again in a fresh workspace. To restart a down server lead from another machine, the entity coordinator runs `team restart <seat>@<team> --machine <peer>` from its own machine. A seat that is busy —
 working, blocked at a prompt, at its own exit question, or holding unsent text — is left as it is
 unless `--abandon` is given. Unsent text is the exception: an idle seat holding it is restarted,
 its text copied under the state folder before the stop and pasted back into the new pane's box
