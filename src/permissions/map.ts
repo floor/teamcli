@@ -690,6 +690,10 @@ function buildGates(): Record<string, Gate> {
       kind: 'any-caller',
       why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only; edits allowlisted seat launch and display settings in a checked target of the admitted entity (no --for origin or owner flags)',
     },
+    'remote-main:team-status': {
+      kind: 'any-caller',
+      why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only; reads status of a bound team of the admitted entity without writing or waking (no --for origin or owner flags)',
+    },
     'remote-main:channel-setup': {
       kind: 'any-caller',
       why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); writes the project channel pair (.mcp.json and .claude/settings.local.json) for a Claude channel seat',
