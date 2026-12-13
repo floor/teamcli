@@ -745,12 +745,18 @@ export function channelDocument(path: string) {
   const previous = present(path);
   const bytes = (expected: Seen): string => {
     const now = lstatSync(path);
-    if (!now.isFile() || now.isSymbolicLink() || now.uid !== process.getuid?.() || now.nlink !== 1 || !same(now, expected)) {
-      throw new ConfigRefusal('the channel configuration is not the same owned regular file');
-    }
+    const refused = (condition: string): never => { throw new ConfigRefusal(`the channel configuration ${path}: ${condition}`); };
+    // Keep each ownership/identity guard. Name the first failed condition so a safe refusal
+    // does not masquerade as an unexplained restart race, and identify which pair member failed.
+    if (now.isSymbolicLink()) refused('is a symbolic link; replace the link with an owned, single-link regular file and retry');
+    if (!now.isFile()) refused('is not a regular file; move it aside, restore an owned, single-link JSON file and retry');
+    const uid = process.getuid?.();
+    if (now.uid !== uid) refused(`owner uid ${now.uid} does not match this process uid ${uid ?? 'unavailable'}; have the owner correct the file ownership and retry`);
+    if (now.nlink !== 1) refused(`has ${now.nlink} hard links; replace it with a single-link copy (cp -p to a new file, then mv) and retry`);
+    if (!same(now, expected)) refused('file identity changed since the snapshot (device or inode differs); let other writers finish and retry');
     const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
-      if (!same(fstatSync(fd), expected)) throw new ConfigRefusal('the channel configuration changed before it could be read');
+      if (!same(fstatSync(fd), expected)) refused('file identity changed between lstat and open (device or inode differs); let other writers finish and retry');
       return readFileSync(fd, 'utf8');
     } finally { closeSync(fd); }
   };
