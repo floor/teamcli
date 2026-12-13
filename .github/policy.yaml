@@ -82,6 +82,7 @@ signers:
   - { display: "Gemini Neon 4", role: "builder", model: "Gemini Neon", version: "4" }
   - { display: "Gemini Neon 4", role: "builder", model: "Gemini Neon", version: "4", effort: "high" }
   - { display: "Gemini Neon 4", role: "reviewer", model: "Gemini Neon", version: "4" }
+  - { display: "Gemini Neon 4", role: "reviewer", model: "Gemini Neon", version: "4", effort: "medium" }
   - { display: "Gemini Neon 4", role: "reviewer", model: "Gemini Neon", version: "4", effort: "high" }
   - { display: "Gemini Neon 4", role: "tester", model: "Gemini Neon", version: "4" }
   - { display: "Gemini Neon 4", role: "tester", model: "Gemini Neon", version: "4", effort: "high" }
