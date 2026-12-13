@@ -1555,8 +1555,23 @@ function statusLast(
   // The dialect rewrites the arrow in the compiled prompt, so the source does not spell `→`.
   // The row is the column: two spaces, then the arrow, at the top of the window.
   const opensOnPrompt = input === 0 && /^ {2}→/u.test(lines[input] ?? '');
+  const statusLine = lines[status] ?? '';
+  const unifiedBox = input > 0
+    && /^\s*╭─+╮\s*$/u.test(above)
+    && /^\s*╰─+.*─+╯\s*$/u.test(statusLine)
+    && above.trimEnd().length === statusLine.trimEnd().length;
   let end = status;
-  if (border && input > 0 && border.top.test(above)) {
+  if (unifiedBox) {
+    if (!composer.statusLine.some((re) => anchored(re.source) && re.test(statusLine))) {
+      return { kind: 'unknown' };
+    }
+    const workspace = lines[status + 1];
+    if (!composer.statusBelow || workspace === undefined || !composer.statusBelow.line.test(workspace)) return { kind: 'unknown' };
+    for (let i = status + 2; i < lines.length; i++) {
+      if ((lines[i] ?? '').trim() !== '') return { kind: 'unknown' };
+    }
+    end = status;
+  } else if (border && input > 0 && border.top.test(above)) {
     // The pane's own rows (`own_rows`: the background-task count) may stand between the frame's
     // bottom row and the status row, as a finished turn with a task draws them: `▀…`, `  1 task`,
     // then the status row. Nothing else may.
@@ -1567,7 +1582,6 @@ function statusLast(
     const under = lines[bottomAt] ?? '';
     if (!border.bottom.test(under) || under.length !== above.length) return { kind: 'unknown' };
     if ((lines[bottomAt - 1] ?? '').trim() === '') return { kind: 'unknown' };
-    const statusLine = lines[status] ?? '';
     if (under.length !== statusLine.length + 1) return { kind: 'unknown' };
     if (!composer.statusLine.some((re) => anchored(re.source) && re.test(statusLine))) {
       return { kind: 'unknown' };
