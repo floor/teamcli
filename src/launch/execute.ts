@@ -2339,16 +2339,6 @@ export async function executePlan(
           }
         }
         let command = channelAside.has(op.seat) ? withoutChannel(op.command) : op.command;
-        let approval: ReturnType<typeof channelApprovalCommand> | undefined;
-        if (channel !== undefined && op.channel !== undefined) {
-          try {
-            approval = channelApprovalCommand(command, op.channel.root, session, op.seat, op.cwd === undefined ? undefined : join(op.cwd, '.mcp.json'));
-            command = approval.command;
-          } catch (error) {
-            leftOut(op.seat, `its channel could not be prepared: ${error instanceof Error ? error.message : String(error)}; nothing was launched`);
-            break;
-          }
-        }
         let directoryGrants: LaunchDirectories | undefined;
         if (op.directoryAccess !== undefined) {
           for (const note of op.directoryAccess.notes ?? []) {
@@ -2373,6 +2363,18 @@ export async function executePlan(
           // Codex workspace sandboxes and Grok's workspace profile already permit outside
           // reads. A vault is deliberately never added to their native writable-root lists.
           if (!guardStart(op)) break;
+        }
+        // Directory grants rewrite the generated settings file. Bind the final approval only
+        // after that authorized write; every subsequent inode or byte change still refuses.
+        let approval: ReturnType<typeof channelApprovalCommand> | undefined;
+        if (channel !== undefined && op.channel !== undefined) {
+          try {
+            approval = channelApprovalCommand(command, op.channel.root, session, op.seat, op.cwd === undefined ? undefined : join(op.cwd, '.mcp.json'));
+            command = approval.command;
+          } catch (error) {
+            leftOut(op.seat, `its channel could not be prepared: ${error instanceof Error ? error.message : String(error)}; nothing was launched`);
+            break;
+          }
         }
         let startedEndpoint = false;
         let attachedEndpoint = false;

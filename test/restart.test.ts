@@ -5,7 +5,7 @@ import type { StopIo } from '../src/launch/stop-signal.ts';
 import { exitedStopIo, stopIoFor } from './helpers/stop-io.ts';
 import { runUp } from '../src/commands/up.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { readScreen } from '../src/watch/screen.ts';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { Caller, CallerSources } from '../src/caller.ts';
@@ -20,6 +20,7 @@ import type { HerdrAgent } from '../src/herdr.ts';
 import { acquireSeatLock, seatLockPath } from '../src/launch/seat-lock.ts';
 import { selfRestartPath } from '../src/launch/self-restart.ts';
 import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
+import { seatTempOf } from '../src/launch/seat-temp.ts';
 import { acquireRunLock } from '../src/launch/run-lock.ts';
 import { codexEndpointSocket } from '../src/launch/codex-endpoint.ts';
 import { seatDeliveryClass } from '../src/launch/delivery-class.ts';
@@ -703,6 +704,45 @@ describe('the fixture temp folder', () => {
 });
 
 describe('team restart <seat>', () => {
+  test('a channel restart pins its generated settings after granting the seat scratch directory', async () => {
+    const fixture = makeFixture();
+    const { sources, did } = makeHarness(fixture);
+    const run = sources.upLaunch.paneRun;
+    let settingsAtLaunch: { enabledMcpjsonServers: string[]; permissions: { additionalDirectories: string[] } } | undefined;
+    sources.upLaunch.paneRun = (session, pane, command) => {
+      settingsAtLaunch = JSON.parse(readFileSync(cliHookSettingsPath(fixture.dir, 'acme', 'worker')!, 'utf8'));
+      return run(session, pane, command);
+    };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources), io.err).toBe(0);
+    expect(did.runs).toHaveLength(1);
+    expect(settingsAtLaunch?.enabledMcpjsonServers).toEqual(['team-inbox']);
+    expect(settingsAtLaunch?.permissions.additionalDirectories).toContain(seatTempOf(fixture.home, fixture.root, 'acme', 'worker').path);
+  });
+
+  test.each(['bytes', 'inode'] as const)('a channel settings %s change after final pinning stops the launch retry', async (change) => {
+    const fixture = makeFixture();
+    const { sources, did } = makeHarness(fixture);
+    let attempts = 0;
+    sources.upLaunch.seatLaunch = () => {
+      attempts++;
+      const path = cliHookSettingsPath(fixture.dir, 'acme', 'worker')!;
+      const before = readFileSync(path, 'utf8');
+      if (change === 'bytes') writeFileSync(path, `${before} `);
+      else {
+        const replacement = `${path}.replacement`;
+        writeFileSync(replacement, before, { mode: 0o600 });
+        renameSync(replacement, path);
+      }
+      return { sent: false, retry: true, why: 'synthetic shell is not ready yet' };
+    };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources)).toBe(1);
+    expect(attempts).toBe(1);
+    expect(did.runs).toEqual([]);
+    expect(io.err).toContain('its channel lease was no longer current');
+  });
+
   test.each(['launch shell', 'recorded process', 'legacy launch record', 'legacy foreign group', 'provisional launch', 'provisional other pane', 'dry run', 'rename retry', 'live name holder', 'shell draft', 'wrong sandbox', 'no sandbox', 'other worktree', 'changed process'] as const)(
     'recovers an unnamed Linux Grok launch from a stale name (%s)', async (evidence) => {
       const fixture = makeFixture(GROK_TEAM_YAML);
@@ -1356,7 +1396,7 @@ describe('team restart <seat>', () => {
     expect(doc.action_summary).toContain('pull-only: the record names no agent session');
   });
 
-  test.each([true, false])('a placed lead can plan a Codex trust restart only for its recorded folder (%s)', async (owned) => {
+  test.each([true, false])('a placed lead restarts a proven Codex trust dialog without approving its displayed folder (owned=%s)', async (owned) => {
     const yaml = CODEX_TEAM_YAML.replace('  mode: shared\n', '  mode: shared\n  protected: []\n')
       .replace('    launch: codex -m gpt-6.1-sol', '    cwd: own-folder\n    launch: codex -m gpt-6.1-sol');
     const fixture = makeFixture(yaml);
@@ -1375,18 +1415,22 @@ describe('team restart <seat>', () => {
     run.sources.screen = () => readScreen('codex', frame);
     run.sources.upLaunch.paneCwd = () => cwd;
     run.sources.upLaunch.processInfo = () => ({ shell: 50001, foreground: [50002] });
+    const keys: string[] = [];
+    run.sources.launch!.sendKey = (_session, pane, key) => { keys.push(`${pane}:${key}`); return true; };
+    run.sources.launch!.pressEnter = (_session, pane) => { keys.push(`${pane}:Enter`); return true; };
     const io = testIo(fixture.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' });
-    expect(await runRestart(['worker', '--dry-run'], io, run.sources), io.out + io.err).toBe(owned ? 0 : 1);
+    expect(await runRestart(['worker', '--dry-run'], io, run.sources), io.out + io.err).toBe(0);
     expect(run.did.closed).toEqual([]);
     expect(run.did.typed).toEqual([]);
     if (owned) {
       const stop = run.sources.launch!.stopIo!;
       run.sources.launch!.stopIo = (session, pane, name) => ({ ...stop(session, pane, name)!, shellText: () => frame });
-      expect(await runRestart(['worker'], io, run.sources), io.out + io.err).toBe(0);
-      expect(run.did.closed).toEqual(['ws-old']);
-      expect(run.did.typed).toEqual([]);
-      expect(run.did.signals).toEqual([]);
     }
+    expect(await runRestart(['worker'], io, run.sources), io.out + io.err).toBe(0);
+    expect(run.did.closed).toEqual(['ws-old']);
+    expect(run.did.typed).toEqual([]);
+    expect(keys).toEqual([]);
+    expect(run.did.signals).toEqual(owned ? [] : ['50002:SIGTERM']);
   });
 
   test('a dev-mode restart records the mark and the caller it admitted', async () => {
@@ -2173,14 +2217,26 @@ describe('team restart <seat>', () => {
     });
 
     for (const kind of ['login', 'trust'] as const) {
-      test(`a ${kind} dialog is refused`, async () => {
+      test(`a ${kind} dialog is stopped without answering it`, async () => {
         const runFixture = makeFixture();
-        const run = makeHarness(runFixture, { workerStatus: 'idle' });
-        run.sources.screen = () => ({ kind });
+        const frame = readFileSync(new URL(kind === 'login'
+          ? './fixtures/claude-code/2.1.331/not-logged-in.txt'
+          : './fixtures/claude-code/2.1.289/trust-plain.txt', import.meta.url), 'utf8');
+        expect(readScreen('claude-code', frame).kind).toBe(kind);
+        const run = makeHarness(runFixture, { workerStatus: 'blocked', workerText: frame });
+        const keys: string[] = [];
+        run.sources.launch!.sendKey = (_session, pane, key) => { keys.push(`${pane}:${key}`); return true; };
+        run.sources.launch!.pressEnter = (_session, pane) => { keys.push(`${pane}:Enter`); return true; };
         const io = testIo(runFixture.root, { kind: 'owner' });
-        expect(await runRestart(['worker'], io, run.sources)).toBe(1);
-        expect(io.err).toBe(BLOCKED);
-        expect(run.did.closed).toEqual([]);
+        expect(await runRestart(['worker'], io, run.sources), io.out + io.err).toBe(0);
+        expect(io.err).toBe('');
+        expect(run.did.signals).toEqual(['11:SIGTERM']);
+        expect(run.did.typed).toEqual([]);
+        expect(keys).toEqual([]);
+        expect(run.did.closed).toEqual(['ws-old']);
+        expect(io.out).toContain(kind === 'login'
+          ? 'stopped cleanly via SIGTERM from owner-reserved login dialog (never answered)'
+          : 'stopped cleanly via SIGTERM from trust dialog (no key sent)');
       });
     }
   });
