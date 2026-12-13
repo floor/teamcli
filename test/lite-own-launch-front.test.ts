@@ -39,7 +39,7 @@ function fakeSources(overrides: {
     sessionState: () => 'running',
     workspaces: () => [],
     upLaunch: {
-      agentPanes: () => ['wE:p1'],
+      agentPanes: () => ['pane-1'],
       processInfo: () => proc,
       processStartOf: () => 500,
       readProcess: () => null,
@@ -51,8 +51,8 @@ describe('lite restart when own recorded launch pid is in front of an unlisted p
   const recorded: SeatState = {
     id: 'rec-vibe-1',
     stage: 'launched',
-    pane: 'wE:p1',
-    workspace: 'wE',
+    pane: 'pane-1',
+    workspace: 'ws-1',
     pane_shell: 1000,
     pane_shell_start: 500,
     launched: { shell: 1000, cli: [2000] },
@@ -65,7 +65,7 @@ describe('lite restart when own recorded launch pid is in front of an unlisted p
     );
     expect(res.kind).toBe('ok');
     if (res.kind === 'ok') {
-      expect(res.agent?.pane).toBe('wE:p1');
+      expect(res.agent?.pane).toBe('pane-1');
       expect(res.liteUnknownIdle).toBe(true);
       expect(res.proven).toEqual({ shell: 1000, foreground: [2000] });
     }
