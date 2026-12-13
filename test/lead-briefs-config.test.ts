@@ -6,6 +6,7 @@ import { runConfig } from '../src/commands/config.ts';
 import type { Caller } from '../src/caller.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { seatOwner } from './helpers/owner-seat.ts';
 import { leadBriefsDirForLaunch, resolveBriefsDir } from '../src/file/briefs.ts';
 
 const created: string[] = [];
@@ -295,7 +296,18 @@ describe('team.yaml briefs key validation and config authority', () => {
     }
   });
 
-  test('refuses a team lead setting briefs on its own team, while entity coordinator and owner succeed', async () => {
+  test('a lead requests the owner change without writing briefs', async () => {
+    const f = makeFixture(); const store = seatOwner(f.home);
+    const before = readFileSync(join(f.projRoot, '.agents', 'team.yaml'), 'utf8');
+    const lead = makeIo(f.projRoot, { kind: 'seat', name: 'lead', session: 'proj-sess', pane: 'pane-1' });
+    const code = await runConfig(['set', 'briefs', '{worktrees}/proj/briefs', '--request'], lead.io,
+      { home: f.home, env: {}, ownerSeatStore: store });
+    expect(code, lead.err()).toBe(0);
+    expect(lead.out()).toMatch(/owner-seat request oa_[0-9a-f]{24}/);
+    expect(readFileSync(join(f.projRoot, '.agents', 'team.yaml'), 'utf8')).toBe(before);
+  });
+
+  test('only the owner sets briefs directly; team leads and entity coordinators ask with --request', async () => {
     const f = makeFixture();
 
     // 1. Placed team lead -> refused (existing top-level allowlist).
@@ -309,7 +321,7 @@ describe('team.yaml briefs key validation and config authority', () => {
     expect(leadCode).not.toBe(0);
     expect(leadRun.err()).toMatch(/only the owner edits/i);
 
-    // 2. Placed entity coordinator -> succeeds for valid briefs path.
+    // 2. The entity coordinator is also refused for this owner-reserved key.
     const coordCaller: Caller = { kind: 'seat', name: 'coord', session: 'acme-sess', pane: 'pane-2' };
     const coordRun = makeIo(f.projRoot, coordCaller);
     const coordCode = await runConfig(
@@ -317,9 +329,10 @@ describe('team.yaml briefs key validation and config authority', () => {
       coordRun.io,
       { home: f.home, env: {} },
     );
-    expect(coordCode, `err=${coordRun.err()} out=${coordRun.out()}`).toBe(0);
+    expect(coordCode, `err=${coordRun.err()} out=${coordRun.out()}`).not.toBe(0);
+    expect(coordRun.err()).toMatch(/only the owner edits/i);
 
-    // 3. Entity coordinator setting an out-of-bounds path -> refused by validation.
+    // 3. An out-of-bounds path remains refused.
     const coordBad = makeIo(f.projRoot, coordCaller);
     const coordBadCode = await runConfig(
       ['set', 'briefs', f.outsideDir],

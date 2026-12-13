@@ -914,7 +914,7 @@
     "briefs": {
       "type": "string",
       "minLength": 1,
-      "$comment": "optional path to the team's declared briefs folder ({root} and {worktrees} allowed), strictly inside the entity root; added to the lead's allowed write roots at launch"
+      "$comment": "optional path to the team's declared briefs folder ({root} and {worktrees} allowed), strictly inside the entity root; owner-reserved: the owner sets it, a lead asks with --request; added to the lead's allowed write roots at launch"
     },
     "messaging": {
       "type": "object",
