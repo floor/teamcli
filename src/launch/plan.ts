@@ -1,4 +1,5 @@
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs';
+import { operatorLaunchDirectories, vaultLaunchDirectories, type LaunchDirectoryRequest } from './allowed-dirs.ts';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ownStartFolderProblem, type StartFolder, type OwnStartFolderInput } from '../worktree/place.ts';
@@ -161,6 +162,8 @@ export type Op =
        * refuses the seat; the line is not launched without the profile.
        */
       grokSandbox?: GrokSandbox;
+      /** Resolved directory requests, checked against existing physical folders at launch. */
+      directoryAccess?: LaunchDirectoryRequest;
       /** When set, write and verify `<seat-cwd>/.claude/settings.json` with
        *  `permissions.defaultMode: "dontAsk"` before submitting the Grok launch line. */
       grokDenyByDefault?: true;
@@ -2399,6 +2402,14 @@ export function upPlan(input: UpInput): Step[] {
         if (effectiveSubmitted !== undefined) effectiveSubmitted = `${carrierPrefix}${effectiveSubmitted}`;
       }
       const seatTemp = input.home === undefined ? undefined : seatTempOf(input.home, input.root, session, seat.name);
+      const operatorDirectories = input.home === undefined || input.team === undefined ? { readWrite: [], notes: [] }
+        : operatorLaunchDirectories(input.home, input.root, input.team, seat.name);
+      const directoryAccess = input.home === undefined || input.team === undefined || !['claude-code', 'codex', 'grok'].includes(profile.cli) ? undefined : {
+        ...vaultLaunchDirectories(input.home, input.root, input.team), home: input.home,
+        readWrite: [...(seatTemp === undefined ? [] : [seatTemp.path]), ...operatorDirectories.readWrite],
+        notes: operatorDirectories.notes,
+        ...(input.cliHooks?.[seat.name] === undefined ? {} : { settingsPath: input.cliHooks[seat.name] }),
+      };
       const localLine = seatTemp === undefined ? effectiveCommand : withSeatTemp(effectiveCommand, seatTemp.path);
       const previewLine = seatTemp === undefined ? effectiveSubmitted ?? effectiveCommand
         : gitIdentity === undefined ? localLine : withGitIdentity(localLine, gitIdentity) ?? localLine;
@@ -2406,8 +2417,8 @@ export function upPlan(input: UpInput): Step[] {
       steps.push({
         kind: 'run',
         argv: herdr(session, 'pane', 'run', pane, previewLine),
-        note: fullLaunchNote,
-        do: { do: 'launch', seat: seat.name, label: seat.label, command: effectiveCommand, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(noticeWithBriefs ? { notice: noticeWithBriefs } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(seatTemp === undefined ? {} : { seatTemp }), ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(grokDenyByDefault ? { grokDenyByDefault: true as const } : {}), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(confinementMeta === undefined ? {} : { confinement: confinementMeta }), ...(claudeSettingsLink === undefined ? {} : { claudeSettingsLink }), ...(desktopControl ? {} : { desktopControl: false as const }) },
+        note: [fullLaunchNote, ...operatorDirectories.notes].filter(Boolean).join('; '),
+        do: { do: 'launch', seat: seat.name, label: seat.label, command: effectiveCommand, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(noticeWithBriefs ? { notice: noticeWithBriefs } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(seatTemp === undefined ? {} : { seatTemp }), ...(directoryAccess === undefined ? {} : { directoryAccess }), ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(grokDenyByDefault ? { grokDenyByDefault: true as const } : {}), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(confinementMeta === undefined ? {} : { confinement: confinementMeta }), ...(claudeSettingsLink === undefined ? {} : { claudeSettingsLink }), ...(desktopControl ? {} : { desktopControl: false as const }) },
       });
     }
     const rules = profile.rulesMode;

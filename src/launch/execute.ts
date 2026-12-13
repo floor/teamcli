@@ -1,3 +1,5 @@
+import { codexDirectoryCommand, existingLaunchDirectories, type LaunchDirectories } from './allowed-dirs.ts';
+import { grantCliHookDirectories } from './cli-hook.ts';
 import { namedLaunchDialog, signInStop, type NamedDialog } from './named-dialog.ts';
 import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
@@ -2346,6 +2348,31 @@ export async function executePlan(
             break;
           }
         }
+        let directoryGrants: LaunchDirectories | undefined;
+        if (op.directoryAccess !== undefined) {
+          for (const note of op.directoryAccess.notes ?? []) {
+            hold(op.seat, `${op.seat}: ${note}\n`);
+            host.log(op.seat, note);
+          }
+          const grants = existingLaunchDirectories(op.directoryAccess.home, op.directoryAccess, tempDir);
+          if (!grants.ok) { leftOut(op.seat, `${grants.why}; nothing was launched`); break; }
+          directoryGrants = grants.directories;
+          if (op.cli === 'codex') {
+            const placed = codexDirectoryCommand(command, grants.directories.readWrite, codexEndpointConfig(command));
+            if (!placed.ok) { leftOut(op.seat, `${placed.why}; nothing was launched`); break; }
+            command = placed.command;
+          }
+          if (op.cli === 'claude-code' && (grants.directories.readOnly.length > 0 || grants.directories.readWrite.length > 0)) {
+            const path = op.directoryAccess.settingsPath;
+            if (path === undefined || !grantCliHookDirectories(path, grants.directories)) {
+              leftOut(op.seat, 'its allowed directories could not be added to its private generated Claude settings; nothing was launched');
+              break;
+            }
+          }
+          // Codex workspace sandboxes and Grok's workspace profile already permit outside
+          // reads. A vault is deliberately never added to their native writable-root lists.
+          if (!guardStart(op)) break;
+        }
         let startedEndpoint = false;
         let attachedEndpoint = false;
         let turnUrl: string | undefined;
@@ -2364,8 +2391,8 @@ export async function executePlan(
         // be written refuses the seat. Nothing is launched without it. The record names the
         // cause and the repair.
         if (op.grokSandbox !== undefined) {
-          const settled = settleGrokSandbox(tempDir === undefined ? op.grokSandbox : {
-            ...op.grokSandbox, readWrite: [...op.grokSandbox.readWrite, tempDir],
+          const settled = settleGrokSandbox({
+            ...op.grokSandbox, readWrite: [...new Set([...op.grokSandbox.readWrite, ...(directoryGrants?.readWrite ?? (tempDir === undefined ? [] : [tempDir]))])],
           });
           if (!settled.ok) {
             leftOut(op.seat, settled.why);
@@ -2389,7 +2416,7 @@ export async function executePlan(
         }
         if (op.codexEndpoint !== undefined) {
           const effort = op.codexEndpoint.effort;
-          const config = codexEndpointStartConfig(op.command, op.desktopControl !== false);
+          const config = codexEndpointStartConfig(command, op.desktopControl !== false);
           const read = host.managedCodexEndpoint === undefined
             ? { kind: 'unmanaged' as const, why: 'this launch starts no managed Codex endpoint' }
             : await host.managedCodexEndpoint({ dir: op.codexEndpoint.dir, session, seat: op.seat, config, ...(tempDir === undefined ? {} : { tempDir }), ...(here ? { pane: here.pane } : {}), ...(op.cwd === undefined ? {} : { cwd: op.cwd }) });
