@@ -102,7 +102,7 @@ describe('launch edit audit and lead whole-seat unset through remove', () => {
     const { root, home } = makeScene();
     const io = testIo(root, LEAD);
     const code = await runConfig(
-      ['set', 'seats.worker.launch', 'claude --model claude-sonnet-5-5'],
+      ['set', 'seats.worker.launch', 'claude --model claude-opus-5-5 --verbose'],
       io,
       { home, now: () => NOW, agents: () => [] },
     );
@@ -113,7 +113,7 @@ describe('launch edit audit and lead whole-seat unset through remove', () => {
     expect(log).toContain('config-launch');
     expect(log).toContain('worker');
     expect(log).toContain('claude --model claude-opus-5-5');
-    expect(log).toContain('claude --model claude-sonnet-5-5');
+    expect(log).toContain('claude --model claude-opus-5-5 --verbose');
   });
 
   test('non-launch seat edit does not write a config-launch audit line', async () => {

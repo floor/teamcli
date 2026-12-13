@@ -205,6 +205,8 @@ describe('Lead team config on non-reserved keys (P1.6)', () => {
     const parsed = validateTeamFile(updatedYaml, { home, root });
     if (!parsed.ok) throw new Error(parsed.errors.map((e) => e.message).join('; '));
     writeApproval(storePath(SESSION, root, home), { approval: envelopeApprovalOf(parsed.team, root, NOW), file: updatedYaml }, [], home, NOW);
+    // Explicitly widen allowed-models so this test exercises the limits.vendors gate directly.
+    expect(writePolicySet(home, { level: 'entity', target: 'demo', name: 'allowed-models', value: '*' }, { now: NOW }).ok).toBe(true);
 
     const agents = () => [
       { name: 'lead', agent: 'claude', cwd: root, pane: 'pane-1', workspace: 'w1', status: 'idle' },
