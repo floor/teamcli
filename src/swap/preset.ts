@@ -1,5 +1,6 @@
 // The direct preset form. It keeps the queued model-rule form's stop/launch engine, but
 // installs a whole recipe at once and never borrows the old conversation's session id.
+import { swapLaunchRecipe } from './launch-recipe.ts';
 import { retiredModelDeclaration } from '../profiles/model-retirements.ts';
 import { antigravityModelId, codexModelId, isShippedLauncher, VIBE_EFFORT_LEVELS, vibeModelSpec } from '../launchers/shipped.ts';
 import { homedir } from 'node:os';
@@ -40,7 +41,7 @@ import { approvalStanding } from '../store/store.ts';
 import { createPresetFolder, presetFolder, rollbackPresetFolder, type PresetAllocation } from './folder.ts';
 import { performSwapLaunch, swapAccountNotice, type SwapLaunch } from './launch.ts';
 
-type Recipe = SeatModelFields & { launcher?: string };
+export type Recipe = SeatModelFields & { launcher?: string };
 const NO_DEV = { on: false, by: null, governed: false, ignored: false, expired: null, refusals: [] };
 
 /** What a swap onto a shipped launcher may say about the model; the rest is the launcher's. */
@@ -354,7 +355,7 @@ export function presetRecipe(name: string, team: TeamFile, root: string, cwd: st
 }
 
 export async function runPresetSwap(argv: string[], io: Io, options: SwapCommandOptions): Promise<number> {
-  const args = readArgs(argv, ['file', 'model', 'version', 'vendor', 'effort'], ['dry-run', 'json']);
+  const args = readArgs(argv, ['file', 'model', 'version', 'vendor', 'effort'], ['dry-run', 'json', 'plain-launch']);
   const json = hasJsonFlag(argv);
   const fail = (id: string, why: string, code: 1 | 2 = 1): number => {
     if (json) writeJsonError(io, id, plainText(why), null, code);
@@ -417,13 +418,29 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   if (!isShippedLauncher(preset) && Object.keys(choice).length > 0) {
     return fail('swap.invocation', '--model, --version, --vendor and --effort apply to a shipped launcher (grok-build, claude-code, codex, antigravity, vibe)', 2);
   }
-  const recipe = isShippedLauncher(preset)
-    ? shippedRecipe(preset, choice, declared, { root, home })
+  const plain = args.flags.has('plain-launch');
+  if (plain && !isShippedLauncher(preset)) return fail('swap.invocation', '--plain-launch takes a shipped launcher', 2);
+  const plainSeat = { ...declared, launch: profileFor(declared.cli)?.binary ?? '' };
+  delete plainSeat.launcher;
+  // Opting out of a wrapper does not discard the existing Codex approval/sandbox choice.
+  if (declared.cli === 'codex') plainSeat.launch = preserveCodexSandboxAndApprovalFlags(declared.launch, plainSeat.launch);
+  let recipe = isShippedLauncher(preset)
+    ? shippedRecipe(preset, choice, plain ? plainSeat : declared, { root, home })
     : presetRecipe(preset, team, root, declared.cwd);
   if ('why' in recipe) return fail('swap.target', recipe.why);
-  if (declared.cli === 'codex' && recipe.cli === 'codex') {
-    recipe.launch = preserveCodexSandboxAndApprovalFlags(declared.launch, recipe.launch);
+  const selected = plain ? { recipe } : swapLaunchRecipe({ home, root, team, declared, recipe, ...(choice.effort === undefined ? {} : { effort: choice.effort }) });
+  if ('why' in selected) return fail('swap.target', selected.why);
+  recipe = selected.recipe;
+  if (preset === 'grok-build') {
+    const wrapped = wrappedGrokLaunch({ ...declared, ...recipe }, recipe, recipe.effort, { root, home });
+    if (wrapped !== null) {
+      if ('why' in wrapped) return fail('swap.target', wrapped.why);
+      recipe.launch = wrapped.launch;
+    }
   }
+  const donor = 'donor' in selected ? selected.donor : undefined;
+  const copied = donor === undefined ? '' : `; launch recipe from ${donor.seat}@${donor.team}`;
+  const credit = donor === undefined ? {} : { donor };
   const charter = charterGate(home, { operation: 'swap', cwd: root, vendor: recipe.vendor }, options.ownerSeatStore);
   if (charter.kind === 'block' && !owner && !lite) return fail('swap.caller', charter.message);
   if (charter.kind === 'block' && owner) passCharterOwner(io, charter.message, { dir, command: 'swap', caller: callerLabel(walkCaller(io)), now });
@@ -465,11 +482,11 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   }));
   if (args.flags.has('dry-run')) {
     const accountNotice = swapAccountNotice(declared, next);
-    if (json) writeJson(io, 'team.swap', { format: 1, dry_run: true, project: team.project, session: team.session, seat: name, preset,
-      status: 'planned', action_summary: `swap: ${name} to ${preset}`, changes, worktree: folder.create ?? null, fresh: true,
+    if (json) writeJson(io, 'team.swap', { format: 1, dry_run: true, project: team.project, session: team.session, seat: name, preset, ...credit,
+      status: 'planned', action_summary: `swap: ${name} to ${preset}${copied}`, changes, worktree: folder.create ?? null, fresh: true,
       ...(accountNotice === null ? {} : { notes: [accountNotice] }) });
     else {
-      io.stdout(`swap ${name} to ${preset} (dry run)\n${JSON.stringify(changes, null, 2)}\n${folder.create ? `create worktree ${folder.cwd}\n` : ''}restart fresh\n`);
+      io.stdout(`swap ${name} to ${preset} (dry run)${copied}\n${JSON.stringify(changes, null, 2)}\n${folder.create ? `create worktree ${folder.cwd}\n` : ''}restart fresh\n`);
       if (accountNotice !== null) io.stderr(`team swap: ${name}: ${accountNotice}\n`);
     }
     return 0; // exit: swap.preset-planned
@@ -485,11 +502,11 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
     const rulesProblem = refreshSeatRules(team, next, root, home, rulesOriginOf(current.source));
     if (rulesProblem !== null) return fail('swap.run-failed', `preset saved; ${rulesProblem}`);
     const notes = ['session is not running; the next team up will launch this preset'];
-    logLine(dir, 'swap', describeCaller(judged.caller), `${name}: preset ${preset}; recorded (session not running)`, now);
+    logLine(dir, 'swap', describeCaller(judged.caller), `${name}: preset ${preset}; recorded (session not running)${copied}`, now);
     if (!owner) recordLeadChurn(dir, 'swap', describeCaller(judged.caller), name, now);
-    if (json) writeJson(io, 'team.swap', { format: 1, dry_run: false, project: team.project, session: team.session, seat: name, preset,
-      status: 'swapped', action_summary: `swap: ${name} to ${preset} (recorded; session not running)`, changes, fresh: true, pane: null, notes });
-    else io.stdout(`swapped: ${name} to ${preset} in record (session not running; run team up to launch)\n`);
+    if (json) writeJson(io, 'team.swap', { format: 1, dry_run: false, project: team.project, session: team.session, seat: name, preset, ...credit,
+      status: 'swapped', action_summary: `swap: ${name} to ${preset} (recorded; session not running)${copied}`, changes, fresh: true, pane: null, notes });
+    else io.stdout(`swapped: ${name} to ${preset} in record (session not running; run team up to launch)${copied}\n`);
     return 0; // exit: swap.preset-swapped
   }
   const agents = sources.agents(team.session);
@@ -536,10 +553,10 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
       `the new screen does not match the preset model (expected ${result.readBack.expected}, screen showed ${result.readBack.shown})`,
     );
   }
-  logLine(dir, 'swap', describeCaller(judged.caller), `${name}: preset ${preset}; fresh conversation`, now);
+  logLine(dir, 'swap', describeCaller(judged.caller), `${name}: preset ${preset}; fresh conversation${copied}`, now);
   if (!owner) recordLeadChurn(dir, 'swap', describeCaller(judged.caller), name, now);
-  if (json) writeJson(io, 'team.swap', { format: 1, dry_run: false, project: team.project, session: team.session, seat: name, preset,
-    status: 'swapped', action_summary: `swap: ${name} to ${preset}`, changes, fresh: true, pane: result.pane, notes });
-  else io.stdout(`swapped: ${name} to ${preset} in ${result.pane} (fresh conversation)\n`);
+  if (json) writeJson(io, 'team.swap', { format: 1, dry_run: false, project: team.project, session: team.session, seat: name, preset, ...credit,
+    status: 'swapped', action_summary: `swap: ${name} to ${preset}${copied}`, changes, fresh: true, pane: result.pane, notes });
+  else io.stdout(`swapped: ${name} to ${preset} in ${result.pane} (fresh conversation)${copied}\n`);
   return 0; // exit: swap.preset-swapped
 }

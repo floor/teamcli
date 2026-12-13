@@ -66,6 +66,13 @@ seats:
     version: '6.1'
     launch: codex -m gpt-6.1-sol
   - role: reviewer
+    name: grok-donor
+    cli: grok
+    vendor: xai
+    model: Grok
+    version: '4.7'
+    launch: grok --model grok-4.7
+  - role: reviewer
     name: claude-preset
     cli: claude-code
     vendor: anthropic

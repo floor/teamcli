@@ -28,7 +28,8 @@ in the queue marked `halted`, so no pass repeats it, until `team swap now <seat>
 
 ## Synopsis
 
-    team swap <seat> <preset> [--model <model>] [--version <version>] [--vendor <vendor>] [--effort <effort>] [--dry-run] [--file <path>] [--json]
+    team swap <seat> <preset> [--model <model>] [--version <version>] [--vendor <vendor>] [--effort <effort>] [--plain-launch] [--dry-run] [--file <path>] [--json]
+    team swap <seat>@<team> <preset> --machine <machine> [--model <model>] [--version <version>] [--vendor <vendor>] [--effort <effort>] [--plain-launch] [--dry-run] [--json]
     team swap [--file <path>] [--json]
     team swap --rule [--file <path>] [--json]
     team swap queue <seat> [--to <target>] [--file <path>] [--json]
@@ -46,6 +47,21 @@ a shipped launcher only. The seat keeps its name, role, label and access; a Grok
 folder of its own gets the team's seat folder (`worktrees/{project}/{team}/{seat}`), and the
 restart the swap runs launches the seat through the launcher. Example:
 `team swap builder-2 grok-build`, or `team swap reviewer-1 claude-code --vendor deepseek --model "DeepSeek Flash" --version 4.0`.
+
+On the same CLI, a direct preset swap keeps the seat's launch wrapper and updates its model
+and effort flags in place. A CLI change copies a recipe from an existing seat in the same entity
+on the receiving machine, matching CLI, vendor, model and version. The current team is preferred;
+public and private teams keep their existing recipe boundary. Both the dry run and the result
+name the copied seat (`<seat>@<team>`); JSON includes `donor`. Relative wrapper paths retain their
+source location when copied across folders. A custom launcher's effective
+wrapper is materialized for this seat, leaving its shared definition unchanged; one from another
+folder is resolved there, rather than borrowing its name in the target team.
+A recipe requiring an adapter that cannot be carried is refused.
+
+Without a matching recipe, the swap refuses before stopping or writing anything. For a shipped
+launcher, `--plain-launch` explicitly selects its plain recipe and permits replacing an existing
+wrapper; a same-CLI Codex seat retains its approval and sandbox flags. The same choice works
+locally and with `--machine`; no remote config edit is needed.
 
 A `<target>` is `<cli>:<model>`, and the recipe is copied from a seat of the entity that already
 runs it. A name in the seat's own CLI profile's vendor table — `<vendor>:<model>` — moves the seat
