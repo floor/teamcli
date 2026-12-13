@@ -685,12 +685,24 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
         }
       }
     }
-    if ((auditRule.startsWith('leads-own-team:') || auditRule.startsWith('dev-mode:')) && namesAfter.ok && modifiesOwnerReservedEnvelope(root, home, namesAfter.team, rawIo.env)) {
-      return {
-        policyRefused: auditRule.startsWith('dev-mode:')
-          ? 'this change modifies an owner-reserved envelope field on a signed Format 3 team; request an owner card instead of dev-mode lift'
-          : 'this change modifies an owner-reserved envelope field',
-      };
+    if (namesAfter.ok && !isOwner(callerOf(rawIo))) {
+      const verifiedOwnerCard = seatApproved && (auditRule === 'owner-seat' || auditRule.startsWith('owner-seat:'));
+      if (verifiedOwnerCard) {
+        if (
+          modifiesOwnerReservedEnvelope(root, home, namesAfter.team, rawIo.env)
+          && (beforeTeam === undefined || modifiesOwnerReservedEnvelope(root, home, beforeTeam, rawIo.env))
+        ) {
+          return {
+            policyRefused: 'this change modifies an owner-reserved envelope field and the live team record no longer matches the signed Format 3 standing',
+          };
+        }
+      } else if (modifiesOwnerReservedEnvelope(root, home, namesAfter.team, rawIo.env)) {
+        return {
+          policyRefused: auditRule.startsWith('dev-mode:')
+            ? 'this change modifies an owner-reserved envelope field on a signed Format 3 team; request an owner card instead of dev-mode lift'
+            : 'this change modifies an owner-reserved envelope field',
+        };
+      }
     }
     const wrote = writeTeamText(file, next, {
       home, env, command: `config ${verb}`, ...(now !== undefined ? { now } : {}),

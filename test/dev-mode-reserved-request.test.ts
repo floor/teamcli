@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { envelopeApprovalOf } from '../src/approve/approval.ts';
 import { approveOwnerAction, readOwnerActionRecord } from '../src/client/owner-action.ts';
+import { actionRequestsFolder } from '../src/client/team-create.ts';
 import { runConfig } from '../src/commands/config.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { keyOf } from '../src/store/keys.ts';
@@ -166,5 +167,96 @@ describe('dev-mode --request for owner-reserved envelope edits', () => {
     );
     expect(reqCode).not.toBe(0);
     expect(reqIo.err).toContain('dev mode admits this call: run it without --request');
+  });
+
+  test('wrong, missing, mismatched, forged, and reused --approval ids are all refused without writing', async () => {
+    const s = makeFormat3DevModeScene();
+    const run = (argv: string[]) => {
+      const io = testIo(s.root, s.leadCaller);
+      io.env = { TEAMCLI_DEV_MODE: '1' };
+      return runConfig(argv, io, { home: s.home, now: () => NOW, agents: s.agents, ownerSeatStore: s.store, present: false })
+        .then((code) => ({ code, io }));
+    };
+
+    // Wrong id ("nope").
+    const wrong = await run(['set', 'rules.1', 'Updated rule one.', '--approval', 'nope']);
+    expect(wrong.code).not.toBe(0);
+    expect(readFileSync(s.teamPath, 'utf8')).toBe(s.teamText);
+
+    // Missing oa_ id.
+    const missingId = `oa_${'0'.repeat(24)}`;
+    const missing = await run(['set', 'rules.1', 'Updated rule one.', '--approval', missingId]);
+    expect(missing.code).not.toBe(0);
+    expect(readFileSync(s.teamPath, 'utf8')).toBe(s.teamText);
+
+    // Real request id, unanswered -> refused.
+    const req = await run(['set', 'rules.1', 'Updated rule one.', '--request']);
+    expect(req.code).toBe(0);
+    const id = requestIdOf(req.io.out);
+
+    const early = await run(['set', 'rules.1', 'Updated rule one.', '--approval', id]);
+    expect(early.code).not.toBe(0);
+    expect(readFileSync(s.teamPath, 'utf8')).toBe(s.teamText);
+
+    // Mismatched arguments -> refused.
+    const mismatched = await run(['set', 'rules.1', 'Different rule.', '--approval', id]);
+    expect(mismatched.code).not.toBe(0);
+    expect(readFileSync(s.teamPath, 'utf8')).toBe(s.teamText);
+
+    // Forged seat-answer file -> refused.
+    writeFileSync(join(actionRequestsFolder(s.home), `${id}.seat-answer.json`), `${JSON.stringify({
+      owner_seat_answer: { choice: 'once', team: 'floor', seat: 'owner', at: NOW.toISOString() },
+      signer: 'mac',
+      signature: '00',
+    })}\n`);
+    const forged = await run(['set', 'rules.1', 'Updated rule one.', '--approval', id]);
+    expect(forged.code).not.toBe(0);
+    expect(readFileSync(s.teamPath, 'utf8')).toBe(s.teamText);
+
+    // Real approval applies once, then reuse is refused.
+    const req2 = await run(['set', 'rules.1', 'Updated rule one.', '--request']);
+    expect(req2.code).toBe(0);
+    const id2 = requestIdOf(req2.io.out);
+    expect(approveOwnerAction(s.home, id2, 'oui', s.store, NOW)).toMatchObject({ ok: true });
+    const first = await run(['set', 'rules.1', 'Updated rule one.', '--approval', id2]);
+    expect(first.code).toBe(0);
+    const afterFirst = readFileSync(s.teamPath, 'utf8');
+    expect(afterFirst).toContain('Updated rule one.');
+
+    const reused = await run(['set', 'rules.1', 'Third rule.', '--approval', id2]);
+    expect(reused.code).not.toBe(0);
+    expect(readFileSync(s.teamPath, 'utf8')).toBe(afterFirst);
+  });
+
+  test('standing change or live envelope drift between --request and --approval refuses without writing', async () => {
+    const s = makeFormat3DevModeScene();
+    const run = (argv: string[]) => {
+      const io = testIo(s.root, s.leadCaller);
+      io.env = { TEAMCLI_DEV_MODE: '1' };
+      return runConfig(argv, io, { home: s.home, now: () => NOW, agents: s.agents, ownerSeatStore: s.store, present: false })
+        .then((code) => ({ code, io }));
+    };
+
+    const req = await run(['set', 'rules.1', 'Updated rule one.', '--request']);
+    expect(req.code).toBe(0);
+    const id = requestIdOf(req.io.out);
+
+    // Re-sign standing with different rules while team.yaml on disk stays at original text.
+    const movedText = s.teamText.replace('  - Rule one.', '  - Standing moved.');
+    const parsedMoved = validateTeamFile(movedText, { home: s.home, root: s.root });
+    if (!parsedMoved.ok) throw new Error('invalid moved fixture');
+    writeApproval(
+      storePath('demo', s.root, s.home),
+      { approval: envelopeApprovalOf(parsedMoved.team, s.root, NOW), file: movedText },
+      [],
+      s.home,
+      NOW,
+    );
+
+    expect(approveOwnerAction(s.home, id, 'oui', s.store, NOW)).toMatchObject({ ok: true });
+    const applied = await run(['set', 'rules.1', 'Updated rule one.', '--approval', id]);
+    expect(applied.code).not.toBe(0);
+    expect(applied.io.err).toContain('modifies an owner-reserved envelope field');
+    expect(readFileSync(s.teamPath, 'utf8')).toBe(s.teamText);
   });
 });
