@@ -483,6 +483,42 @@ const captured: [string, string, (lines: string[]) => Screen['kind']][] = [
 ];
 
 describe('codex, cursor and antigravity through the screen core', () => {
+  test('a Codex long draft is observed without widening the composer proof used to type', () => {
+    const raw = readFileSync(new URL('./fixtures/codex/0.160.0/rules-fit-19.txt', import.meta.url), 'utf8');
+    expect(classify('codex', raw.split('\n')).kind).toBe('unsent');
+    expect(classifyComposer('codex', raw.split('\n')).kind).toBe('unknown');
+    // Neither a missing prompt nor a missing blank frame becomes a draft or an empty box.
+    const noPrompt = raw.replace('› row 1', '  row 1');
+    const noFrame = raw.trimStart();
+    expect(readScreen('codex', noPrompt).kind).toBe('unknown');
+    expect(readScreen('codex', noFrame).kind).toBe('unknown');
+  });
+
+  test('a Codex spinner above a long draft keeps the screen working', () => {
+    const raw = readFileSync(new URL('./fixtures/codex/0.160.0/rules-fit-19.txt', import.meta.url), 'utf8');
+    const working = readFileSync(new URL('./fixtures/codex/0.157.0/working.txt', import.meta.url), 'utf8');
+    const spinner = working.split('\n').find((row) => row.includes('esc to interrupt'));
+    expect(spinner).toBeDefined();
+    const busy = `${spinner}\n${raw}`;
+    expect(readScreen('codex', busy).kind).toBe('working');
+    // The wake's optional cluster reading may ignore only a spinner above an EMPTY box.
+    expect(readScreen('codex', busy, { working: 'cluster' }).kind).toBe('working');
+  });
+
+  test('the Codex long-draft observation never proves an empty composer', () => {
+    const raw = readFileSync(new URL('./fixtures/codex/0.160.0/rules-fit-19.txt', import.meta.url), 'utf8');
+    const rows = raw.split('\n').map((row) => row.startsWith('›') ? '› Ask Codex to do anything' : row.startsWith('  row ') ? '' : row);
+    expect(readScreen('codex', rows.join('\n')).kind).toBe('unknown');
+    expect(classifyComposer('codex', rows).kind).toBe('unknown');
+  });
+
+  test('Codex queued-input and spinner captures stay working', () => {
+    for (const file of ['0.157.0/working.txt', '0.161.0/working.txt', '0.177.3/working-eight-queued.txt', '0.177.3/working-many-queued.txt']) {
+      const raw = readFileSync(new URL(`./fixtures/codex/${file}`, import.meta.url), 'utf8');
+      expect(readScreen('codex', raw).kind, file).toBe('working');
+    }
+  });
+
   test('typed text ending in ctrl+c to stop is a running turn, and the composer reads no row without a workspace line', () => {
     // Constructed, not a capture, drawn at the capture's own columns: the prompt sits at
     // the pane's second column, as unsent.txt draws it, under the blank frame row every
