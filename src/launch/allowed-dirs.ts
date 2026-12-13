@@ -5,6 +5,9 @@ import { homeProjectIdOf } from '../registry/projects.ts';
 import { readPolicyChain } from '../policy/sources.ts';
 import { resolveWorkSettings } from '../policy/work-settings.ts';
 import { credentialGrantBoundaries } from './grok-sandbox-deny.ts';
+import { appendOnLaunchLine } from './cli-scope.ts';
+import { shellQuote } from '../profiles/profile.ts';
+import { parseToml } from './toml.ts';
 
 export type LaunchDirectories = { readOnly: string[]; readWrite: string[] };
 export type LaunchDirectoryRequest = LaunchDirectories & { home: string; settingsPath?: string };
@@ -65,10 +68,41 @@ export function claudeDirectorySettings(settings: Record<string, unknown>, direc
   const permissions = map(settings.permissions);
   const reads = [...directories.readOnly, ...directories.readWrite].map((path) => `Read(${path}/**)`);
   const writes = directories.readWrite.flatMap((path) => [`Edit(${path}/**)`, `Write(${path}/**)`]);
-  return { ...settings, permissions: {
+  const sandbox = map(settings.sandbox), filesystem = map(sandbox.filesystem);
+  return { ...settings,
+    ...(directories.readWrite.length === 0 ? {} : { sandbox: { ...sandbox, filesystem: {
+      ...filesystem, allowWrite: [...new Set([...words(filesystem.allowWrite), ...directories.readWrite])],
+    } } }),
+    permissions: {
     ...permissions,
     allow: [...new Set([...words(permissions.allow), ...reads, ...writes])],
     deny: [...new Set([...words(permissions.deny), ...directories.readOnly.map((path) => `Edit(${path}/**)`)])],
     ...(directories.readWrite.length === 0 ? {} : { additionalDirectories: [...new Set([...words(permissions.additionalDirectories), ...directories.readWrite])] }),
   } };
+}
+
+/** Use the verified Codex native workspace-write setting. Keep its explicit sandbox/approval
+ * mode and all other config words; the endpoint receives the same resulting overrides. */
+export function codexDirectoryCommand(command: string, extra: readonly string[], config: readonly string[]):
+  { ok: true; command: string } | { ok: false; why: string } {
+  if (extra.length === 0) return { ok: true, command };
+  let held: string[] = [];
+  try {
+    for (let at = 0; at < config.length; at++) {
+      if (config[at] !== '-c') continue;
+      const word = config[++at] ?? '', eq = word.indexOf('=');
+      const key = word.slice(0, eq).trim();
+      if (key !== 'sandbox_workspace_write.writable_roots' && key !== 'sandbox_workspace_write') continue;
+      const parsed = parseToml(`value=${word.slice(eq + 1)}`).value;
+      const value = key === 'sandbox_workspace_write' ? map(parsed).writable_roots : parsed;
+      if (value === undefined && key === 'sandbox_workspace_write') continue;
+      if (!Array.isArray(value) || value.some((path) => typeof path !== 'string')) {
+        return { ok: false, why: 'the existing Codex writable roots are not a path list' };
+      }
+      held = value as string[];
+    }
+  } catch { return { ok: false, why: 'the existing Codex writable-root config cannot be parsed' }; }
+  const roots = [...new Set([...held, ...extra])];
+  const placed = appendOnLaunchLine(command, `-c ${shellQuote(`sandbox_workspace_write.writable_roots=${JSON.stringify(roots)}`)}`, 'codex');
+  return placed.uncertain ? { ok: false, why: 'the Codex launch cannot place its native directory override' } : { ok: true, command: placed.line };
 }

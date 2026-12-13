@@ -2401,11 +2401,12 @@ export function upPlan(input: UpInput): Step[] {
         effectiveCommand = `${carrierPrefix}${effectiveCommand}`;
         if (effectiveSubmitted !== undefined) effectiveSubmitted = `${carrierPrefix}${effectiveSubmitted}`;
       }
+      const seatTemp = input.home === undefined ? undefined : seatTempOf(input.home, input.root, session, seat.name);
       const directoryAccess = input.home === undefined || input.team === undefined ? undefined : {
         ...vaultLaunchDirectories(input.home, input.root, input.team), home: input.home,
+        readWrite: seatTemp === undefined ? [] : [seatTemp.path],
         ...(input.cliHooks?.[seat.name] === undefined ? {} : { settingsPath: input.cliHooks[seat.name] }),
       };
-      const seatTemp = input.home === undefined ? undefined : seatTempOf(input.home, input.root, session, seat.name);
       const localLine = seatTemp === undefined ? effectiveCommand : withSeatTemp(effectiveCommand, seatTemp.path);
       const previewLine = seatTemp === undefined ? effectiveSubmitted ?? effectiveCommand
         : gitIdentity === undefined ? localLine : withGitIdentity(localLine, gitIdentity) ?? localLine;

@@ -2,10 +2,23 @@ import { afterEach, expect, test } from 'bun:test';
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { existingLaunchDirectories, claudeDirectorySettings, vaultLaunchDirectories } from '../src/launch/allowed-dirs.ts';
+import { existingLaunchDirectories, claudeDirectorySettings, vaultLaunchDirectories, codexDirectoryCommand } from '../src/launch/allowed-dirs.ts';
 import { grantCliHookDirectories } from '../src/launch/cli-hook.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import type { TeamFile } from '../src/file/types.ts';
+import { prepareSeatTemp, seatTempOf } from '../src/launch/seat-temp.ts';
+import { codexEndpointConfig, upPlan } from '../src/launch/plan.ts';
+import { executePlan, type Host } from '../src/launch/execute.ts';
+import { grokSandboxOf } from '../src/launch/grok-sandbox.ts';
+
+function host(over: Partial<Host>): Host {
+  return {
+    startServer: () => true, sessionUp: () => true, createWorkspace: (_s, _c, label) => ({ pane: 'p1', workspace: `w-${label}` }),
+    paneRun: () => true, typeLine: () => false, renameAgent: () => true, closeWorkspace: () => true, stopSession: () => true,
+    kill: () => true, agentPanes: () => ['p1'], classify: () => 'idle', sleep: async () => {}, now: () => 0, allow: () => null,
+    record: () => {}, running: () => {}, drop: () => {}, say: () => {}, log: () => {}, ...over,
+  };
+}
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -69,4 +82,60 @@ test('only a private, unlinked generated Claude settings file can be extended', 
   linkSync(settings, join(w.base, 'hardlink'));
   expect(grantCliHookDirectories(settings, { readOnly: [], readWrite: [w.root] })).toBe(false);
   expect(JSON.parse(readFileSync(settings, 'utf8'))).toEqual(after);
+});
+
+test('only this seat’s prepared scratch root is writable, never its parent or a peer’s root', () => {
+  const w = world(); const own = prepareSeatTemp(seatTempOf(w.home, w.root, 'demo', 'worker'));
+  const peer = prepareSeatTemp(seatTempOf(w.home, w.root, 'demo', 'peer'));
+  expect(existingLaunchDirectories(w.home, { readOnly: [w.vault], readWrite: [own] }, own))
+    .toEqual({ ok: true, directories: { readOnly: [w.vault], readWrite: [own] } });
+  for (const path of [join(w.home, '.config/team/seat-tmp'), peer]) {
+    expect(existingLaunchDirectories(w.home, { readOnly: [], readWrite: [path] }, own).ok).toBe(false);
+  }
+});
+
+test('Codex preserves wrapper and sandbox mode, merges writable roots and carries them to app-server config', () => {
+  const w = world(); const own = prepareSeatTemp(seatTempOf(w.home, w.root, 'demo', 'worker'));
+  const before = `zsh ./as-account.sh codex -s workspace-write -a never -c 'sandbox_workspace_write.writable_roots=["${w.root}"]' -- 'a prompt'`;
+  const changed = codexDirectoryCommand(before, [own], codexEndpointConfig(before));
+  expect(changed.ok).toBe(true); if (!changed.ok) return;
+  expect(changed.command).toStartWith('zsh ./as-account.sh codex -s workspace-write -a never');
+  expect(changed.command).toEndWith("-- 'a prompt'");
+  const config = codexEndpointConfig(changed.command);
+  expect(config).toContain(`sandbox_workspace_write.writable_roots=${JSON.stringify([w.root, own])}`);
+  expect(changed.command).not.toContain(w.vault);
+});
+
+test('Claude adds the own scratch root through native writable roots and permission scope', () => {
+  const w = world(); const own = prepareSeatTemp(seatTempOf(w.home, w.root, 'demo', 'worker'));
+  const next = claudeDirectorySettings({ sandbox: { enabled: true, filesystem: { allowWrite: [w.root] } }, permissions: { deny: ['Bash(git *)'] } }, { readOnly: [w.vault], readWrite: [own] });
+  expect(next.sandbox).toEqual({ enabled: true, filesystem: { allowWrite: [w.root, own] } });
+  expect(next.permissions).toMatchObject({ additionalDirectories: [own], deny: ['Bash(git *)', `Edit(${w.vault}/**)`] });
+});
+
+test('execution prepares and grants only the own scratch folder before the native launch', async () => {
+  for (const cli of ['codex', 'claude-code', 'grok']) {
+    const w = world(); const runs: string[] = [];
+    const temp = seatTempOf(w.home, w.root, 'scratch', 'worker');
+    const settings = join(w.base, 'settings.json');
+    writeFileSync(settings, '{"hooks":{"Stop":[]}}', { mode: 0o600 });
+    const steps = upPlan({ root: w.root, home: w.home, session: 'scratch', sessionRunning: true, watchAlive: true,
+      watchLabel: 'Watch', stateDir: join(w.root, '.agents'),
+      seats: [{ name: 'worker', cli, channelOff: true, launch: cli === 'claude-code' ? `claude --settings '${settings}'` : cli,
+        cwd: w.root, label: 'worker', stopped: false, rules: 'Rules.', repairLine: 'repair' }],
+    });
+    const op = steps.find((step) => step.do?.do === 'launch')?.do;
+    expect(op?.do).toBe('launch'); if (op?.do !== 'launch') continue;
+    delete op.channel;
+    op.command = cli === 'claude-code' ? `claude --settings '${settings}'` : cli;
+    op.directoryAccess = { home: w.home, readOnly: [w.vault], readWrite: [temp.path], settingsPath: settings };
+    const sandbox = grokSandboxOf({ home: w.home, root: w.root, cwd: w.root, project: 'demo', seat: 'worker', session: 'scratch', env: {} });
+    if (cli === 'grok') op.grokSandbox = sandbox;
+    const notes: string[] = [];
+    await executePlan(steps, 'scratch', host({ say: (line) => { notes.push(line); }, log: (_seat, line) => { notes.push(line); }, paneRun: (_s, _p, line) => { runs.push(line); return true; } }));
+    expect({ cli, notes: runs.length === 0 ? notes : [], launched: runs.length > 0 }).toEqual({ cli, notes: [], launched: true });
+    if (cli === 'codex') expect(runs.join('\n')).toContain('sandbox_workspace_write.writable_roots=');
+    if (cli === 'claude-code') expect(JSON.parse(readFileSync(settings, 'utf8')).sandbox.filesystem.allowWrite).toContain(temp.path);
+    if (cli === 'grok') expect(readFileSync(sandbox.file, 'utf8')).toContain(temp.path);
+  }
 });
