@@ -3,6 +3,7 @@
 // work drops and the ring. A check never reads herdr, a screen or the file itself — only the
 // observation it is handed (RFC 0002 § 4.2).
 import { createHash } from 'node:crypto';
+import { readPermissionPrompt } from '../permissions/permission-dialog.ts';
 import { observe, observeCheck, type Seen } from '../budgets/readings.ts';
 import type { CheckOutcome } from '../budgets/run.ts';
 import { CLIS } from '../clis.ts';
@@ -673,6 +674,7 @@ export function pass({
       ...(seat?.role === undefined ? {} : { role: seat.role }),
       attention: attentionOf(screen, agent.status, quiet, theirWord, limitReported),
       dialogText: questionText(cli, pane),
+      dialogPrompt: readPermissionPrompt(cli, pane, screen.kind),
       ...(guardProblems?.[name] === undefined ? {} : { guardProblem: guardProblems[name] }),
       ...(ownBox === null ? {} : { ownBox: ownBox.kind }),
       ...(draftSince === undefined ? {} : { draftSince }),

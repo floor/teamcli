@@ -1,4 +1,5 @@
 import { currentClaimIn, sealRecoveredRead } from '../mcp/inbox.ts';
+import { permissionPolicy } from '../permissions/permission-dialog.ts';
 import { guardProblemsOf } from '../launch/guard-check.ts';
 import { cliHookLegacySettingsPath as guardLegacySettingsPath, cliHookSettingsPath as guardSettingsPath, resetCliHookState } from '../launch/cli-hook.ts';
 import { SOCKET_OFF_ON_ACTIVE, socketSuppressed } from '../queue/floor.ts';
@@ -3304,6 +3305,9 @@ async function sendSeatNotices(
   try {
     return await runSeatNotices({
       dir, root, session, project: team.project, lead: team.orchestrator, observations, nativeWorking,
+      dialogPolicy: observation => observation.dialogPrompt === undefined || observation.dialogPrompt === null
+        ? { verdict: 'refuse', reason: 'the dialog is unreadable' }
+        : permissionPolicy({ home, root, team, cwd: observation.agent?.cwd ?? null, prompt: observation.dialogPrompt, now: now() }),
       nativeTurn: (seat) => (nativeIdleSince.has(seat) ? lastFinishedTurn(dir, session, seat) : probedTurn(dir, session, seat)),
       now: now().getTime(),
       restartedAt: startedAt,

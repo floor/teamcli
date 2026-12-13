@@ -1,4 +1,8 @@
 import { execFileSync } from 'node:child_process';
+import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
+import { permissionPolicy, readPermissionPrompt } from '../permissions/permission-dialog.ts';
+import { dialogAnswerId, readDialogNotice } from '../watch/seat-notice.ts';
+import { permissionVersionSupported } from '../profiles/permission-answer.ts';
 import { homedir } from 'node:os';
 import { basename, dirname, resolve } from 'node:path';
 import { dialogsTrustInForce } from '../permissions/dialogs-trust.ts';
@@ -32,6 +36,7 @@ import { realHost as realSendHost, runSend, type SendHost } from './send.ts';
 
 export const USAGE = `Usage: team answer <seat> trust [--session <name>] [--file <path>] [--json]
        team answer <seat> question [--session <name>] [--file <path>] [--json]
+       team answer <seat> <option> --notice <id> [--session <name>] [--file <path>] [--json]
 
 Presses the one recorded key of a dialog, and only that key. trust answers a folder-trust
 dialog, and the folder must be the lobby on three readings at once: the path the screen
@@ -39,7 +44,9 @@ shows, the folder the pane itself reports working in, and the lobby's parent dir
 question dismisses a question, plan approval or confirmation dialog with that CLI's recorded
 let-me-type-or-cancel key, then sends the seat one line through the ordinary send path and
 never a keystroke at a choice: decide within your rules or ask your orchestrator with team
-send. A permission, login or trust-to-run-a-command prompt is never answered. Every check
+send. A numbered option answers only a noticed, unchanged, one-time permission inside the
+entity, using the recorded key. Login, account and credential dialogs are never answered.
+Trust keeps its existing rule. Every check
 has to pass on two fresh reads of the pane, and the question word's two reads must agree on
 the dialog and on its text. <seat> names one seat of the team file. No option takes a key,
 a text, or another dialog. The pane is the terminal host's one agent of that name; a pane
@@ -166,16 +173,19 @@ const answer: Command = (argv, io) => runAnswer(argv, io, realHost);
 export default answer;
 
 export async function runAnswer(argv: string[], io: Io, host: AnswerHost): Promise<number> {
-  const args = readArgs(argv, ['session', 'file'], ['json']);
+  const args = readArgs(argv, ['session', 'file', 'notice'], ['json']);
   // Raw argv, before the parser: `--nope --json` and `--json=1` must still answer with the
   // structured error document, and the parser errors before its flag set sees them.
   const json = hasJsonFlag(argv);
   const seatName = args.rest[0];
   const dialog = args.rest[1];
-  if (args.error || args.rest.length !== 2 || !seatName || (dialog !== 'trust' && dialog !== 'question')) {
+  const permission = dialog !== undefined && /^[1-9]$/.test(dialog);
+  if (args.error || args.rest.length !== 2 || !seatName || (dialog !== 'trust' && dialog !== 'question' && !permission)) {
     const message = args.error ?? (dialog && dialog !== 'trust' && dialog !== 'question' ? `unknown dialog "${dialog}"` : 'a seat and trust or question are required');
     return usage(io, json, message);
   }
+  const word = permission ? 'permission' : dialog as 'trust' | 'question';
+  if (args.values.notice !== undefined && (!permission || !/^[0-9a-f]{64}$/.test(args.values.notice))) return usage(io, json, '--notice names the id of a permission notice');
   const detached = detachedRefusal(walkCaller(io), { who: 'the owner or the orchestrator from its own seat', where: 'a terminal outside herdr or its own seat' });
   if (detached !== undefined) {
     if (json) writeJsonError(io, 'answer.detached', detached, 'run team answer from a terminal outside herdr');
@@ -217,7 +227,7 @@ export async function runAnswer(argv: string[], io: Io, host: AnswerHost): Promi
           class: 'caller',
           message: `team answer: ${sessionOwnerRefusal(walked)}`,
         },
-        dialog,
+        word,
       );
     }
   }
@@ -245,13 +255,14 @@ export async function runAnswer(argv: string[], io: Io, host: AnswerHost): Promi
     : judgeCallerIn(io, dir, team);
   const { caller } = judged;
   const session = judged.session;
-  const who = logTag(caller);
+  const coordinator = permission ? entityCoordinatorForTeam(io, { home: host.home, root, entity: team.entity }) : null;
+  const who = logTag(coordinator ?? caller);
 
-  const refused = (reason: Refusal): number => refuse(io, json, dir, who, seatName, host, reason, dialog);
+  const refused = (reason: Refusal): number => refuse(io, json, dir, who, seatName, host, reason, word);
 
   const standingAt = standingOf(dir, session, caller);
   const callerProblem = callerProblemOf(caller, team, seatName, standingAt);
-  if (callerProblem) {
+  if (callerProblem && coordinator === null) {
     // The file's own operator place answers too, while dev mode is
     // on and the `lead-gates` policy includes it — with the same placement proof the
     // orchestrator shows, its own warning, and its own audit line beside the answer's. Every
@@ -273,7 +284,7 @@ export async function runAnswer(argv: string[], io: Io, host: AnswerHost): Promi
   // next dialog. The recovery path below still receives the standing, whose rules delivery
   // reads no approval gate.
   const standing = host.standing(root);
-  if (!dialogsTrustInForce(host.home, root, host.now())) {
+  if (!permission && !dialogsTrustInForce(host.home, root, host.now())) {
     return refused(refusedClass('policy', `${seatName}: use team up and [o] (dialogs.trust is off; only the owner can turn it on: team grant @team --capabilities dialogs.trust)`));
   }
 
@@ -317,6 +328,9 @@ export async function runAnswer(argv: string[], io: Io, host: AnswerHost): Promi
     const workspace = agent.workspace;
     const waiting = recorded?.waiting;
     if (waiting?.manual === true) return refused(refusedClass('state', `${seatName}: the owner has the pane open`));
+    if (permission) {
+      return await answerPermission(io, json, host, dir, root, session, team, configured, recorded, pane, dialog!, args.values.notice, who, refused);
+    }
     // Nothing has been sent yet: a clean refusal puts the record back exactly as it was, and a
     // rollback that does not take leaves the recovery, the direction that only observes. Both
     // words refuse from this point the same way.
@@ -635,6 +649,99 @@ function deliveryFailure(io: Io, json: boolean, human: string): number {
   return 1;
 }
 
+async function answerPermission(
+  io: Io, json: boolean, host: AnswerHost, dir: string, root: string, session: string,
+  team: TeamFile, configured: Seat, recorded: SeatState | undefined, pane: string, option: string, noticeId: string | undefined,
+  who: string, refused: (reason: Refusal) => number,
+): Promise<number> {
+  const no = (reason: RefusalClass, message: string) => refused(refusedClass(reason, `${configured.name}: ${message}`));
+  if (!recorded?.launched) return no('identity', 'its launched identity was not recorded');
+  const profile = host.profile?.(configured.cli) ?? profileFor(configured.cli);
+  if (!profile) return no('version', 'no recorded permission answer for this CLI');
+  const version = host.version(profile.binary);
+  if (!permissionVersionSupported(configured.cli, version)) return no('version', 'no captured permission answer for this installed CLI version');
+  // Resolve host lookups before each process check and capture. Nothing slow runs between
+  // the final capture and the recorded key. Policy is read again before that last capture.
+  const inspect = () => {
+    const cwd = host.foregroundCwd(session, pane);
+    const problem = checkProcess(configured.name, host, session, pane, recorded.launched);
+    if (problem) return { problem };
+    const screen = host.pane(session, pane);
+    return { prompt: readPermissionPrompt(configured.cli, screen), cwd };
+  };
+  const first = inspect();
+  if ('problem' in first) return refused(first.problem!);
+  if (first.prompt?.kind === 'login') return no('login', 'login, account and credential dialogs are never answered');
+  if (first.prompt?.kind !== 'permission') return no('permission', 'the pane is not at a readable permission dialog');
+  const notice = readDialogNotice(dir, session, configured.name);
+  if (!notice || notice.pane !== pane || notice.cli !== configured.cli || !notice.prompt
+    || !Number.isFinite(notice.at)) {
+    return no('state', 'no current delivered dialog notice names this pane');
+  }
+  if (notice.prompt.kind !== first.prompt.kind || notice.prompt.fingerprint !== first.prompt.fingerprint) return no('disagree', 'the dialog changed since its notice');
+  if (noticeId === undefined || noticeId !== dialogAnswerId(root, session, notice)) {
+    return no('disagree', 'the notice is missing or changed; copy the --notice id from the current notice');
+  }
+  if (notice.policy?.verdict !== 'lead') return no('policy', 'the notice does not admit a permission answer');
+  const verdict = permissionPolicy({ home: host.home, root, team, cwd: first.cwd!, prompt: first.prompt, now: host.now() });
+  if (verdict.verdict !== 'lead') return no('policy', verdict.reason);
+  const chosen = first.prompt.options.find(item => item.option === option);
+  if (chosen?.key === undefined || chosen.key === null) return no('action', 'that option has no recorded one-time permission key');
+  const id = `${notice.prompt.fingerprint}:${String(notice.at)}`;
+  if (recorded.permissionAnswer?.id === id) return no('state', 'this permission answer was already attempted; observe or escalate');
+  if (recorded.waiting?.state.endsWith('recovery')) return no('state', 'another answer needs recovery first');
+  const again = inspect();
+  if ('problem' in again) return refused(again.problem!);
+  if (again.prompt?.fingerprint !== first.prompt.fingerprint || again.cwd !== first.cwd) return no('disagree', 'the dialog or its folder changed');
+  const fresh = permissionPolicy({ home: host.home, root, team, cwd: again.cwd!, prompt: again.prompt, now: host.now() });
+  if (fresh.verdict !== 'lead') return no('policy', fresh.reason);
+  try {
+    updateState(dir, state => {
+      const current = state.sessions[session]?.seats[configured.name];
+      if (!current || current.pane !== pane) throw new Error('seat moved');
+      current.permissionAnswer = { id, pane, option, at: host.now().toISOString() };
+    });
+    if (readState(dir).sessions[session]?.seats[configured.name]?.permissionAnswer?.id !== id) return no('state', 'the permission receipt could not be recorded');
+  } catch { return no('state', 'the permission receipt could not be recorded'); }
+  const cleanRefusal = (reason: Refusal): number => {
+    try {
+      updateState(dir, state => {
+        const current = state.sessions[session]?.seats[configured.name];
+        if (current?.permissionAnswer?.id === id) {
+          if (recorded.permissionAnswer === undefined) delete current.permissionAnswer;
+          else current.permissionAnswer = recorded.permissionAnswer;
+        }
+      });
+    } catch { /* Leave the intent in recovery rather than risk a second key. */ }
+    return refused(reason);
+  };
+  const problem = checkProcess(configured.name, host, session, pane, recorded.launched);
+  if (problem) return cleanRefusal(problem);
+  const last = readPermissionPrompt(configured.cli, host.pane(session, pane));
+  if (last?.kind !== 'permission' || last.fingerprint !== first.prompt.fingerprint) {
+    return cleanRefusal(refusedClass('disagree', `${configured.name}: the dialog changed before the key`));
+  }
+  const key = last.options.find(item => item.option === option)?.key;
+  if (key !== chosen.key) return cleanRefusal(refusedClass('action', `${configured.name}: the option changed before the key`));
+  let sent = false;
+  try { sent = host.sendKey(session, pane, key); } catch { /* An uncertain key must never be repeated. */ }
+  if (!sent) return no('action', 'the permission key was not confirmed; observe or escalate');
+  await host.sleep(100);
+  const afterProblem = checkProcess(configured.name, host, session, pane, recorded.launched);
+  if (afterProblem) return refused(afterProblem);
+  const after = readScreen(configured.cli, host.pane(session, pane)).kind;
+  if (after !== 'idle' && after !== 'working' && after !== 'unsent') return no('incomplete', 'the permission dialog is not confirmed gone; observe or escalate');
+  updateState(dir, state => {
+    const receipt = state.sessions[session]?.seats[configured.name]?.permissionAnswer;
+    if (receipt?.id === id) receipt.confirmed = true;
+  });
+  logLine(dir, 'answer', who, `${configured.name}: permission answered option ${option} pane ${pane} dialog ${first.prompt.fingerprint}`, host.now());
+  if (json) writeJson(io, 'team.answer', { format: 1, dry_run: false, status: 'answered', action_summary: `${configured.name}: answered permission option ${option}`,
+    project: team.project, session, seat: configured.name, pane, dialog: 'permission', state: 'ready' });
+  else io.stdout(`${configured.name}: answered permission option ${option}\n`);
+  return 0;
+}
+
 function checkProcess(
   seat: string,
   host: AnswerHost,
@@ -889,7 +996,7 @@ function refuse(
   seat: string,
   host: AnswerHost,
   reason: Refusal,
-  word: 'trust' | 'question',
+  word: 'trust' | 'question' | 'permission',
 ): number {
   // No directory means this folder had no team file to log beside. Writing the line would create
   // `.agents` and `team.log` wherever the command was run.

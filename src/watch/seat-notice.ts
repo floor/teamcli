@@ -15,7 +15,7 @@
 //   notice is kept in this machine's alarm outbox for it to pull, as the other climbs are.
 //
 // The ledger is durable, so a watch restart repeats no notice and misses no episode that began
-// while it was down. It holds seat names, times and reasons only.
+// while it was down. Dialog notices also keep bounded excerpts and a fingerprint for answer.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -31,6 +31,8 @@ import type { Reset } from './screen.ts';
 import type { DeadConnectionAction } from './screen-data.ts';
 import type { HistoryEntry } from '../send/history.ts';
 import type { SeatObservation } from './check.ts';
+import { plainLine } from '../launch/plain.ts';
+import type { PermissionPrompt, PermissionVerdict } from '../permissions/permission-dialog.ts';
 
 export const SEAT_NOTICE_POLICY = 'seat-notice';
 export const SEAT_NOTICE_DEFAULT_SECONDS = 10;
@@ -216,6 +218,7 @@ export function seatReadingOf(
 type QuotaNotice = { reset: Reset | null; resetAt: number | null; since: number; told?: true };
 
 export type SeatEntry = {
+  dialogNotice?: DialogNotice;
   phase: 'quiet' | 'working' | 'idle' | 'stuck';
   /** The earliest this turn can have begun: the last moment the seat was seen not working. */
   turnFrom?: number;
@@ -411,6 +414,18 @@ export function seatNoticeTold(dir: string, session: string, seat: string, cause
 
 export type NoticeTarget = { root: string; session: string; seat: string };
 
+export type DialogNotice = { pane: string; cli: string; prompt: PermissionPrompt; policy: PermissionVerdict; at: number; told?: true };
+
+export function dialogAnswerId(root: string, session: string, notice: DialogNotice): string {
+  return createHash('sha256').update(JSON.stringify([root, session, notice.pane, notice.cli, notice.prompt.fingerprint, notice.at])).digest('hex');
+}
+
+/** Only an episode actually delivered to the lead/coordinator is an answerable notice. */
+export function readDialogNotice(dir: string, session: string, seat: string): DialogNotice | null {
+  const entry = readLedger(dir).sessions[session]?.[seat];
+  return entry?.stuck?.told === true && entry.dialogNotice?.told === true ? entry.dialogNotice : null;
+}
+
 /** Grace window after a daemon/watch restart before escalating an unreachable local lead to the
  *  entity's main orchestrator (120 s: covers the measured channel/bus reconnect window). */
 export const POST_RESTART_LEAD_GRACE_MS = 120_000;
@@ -423,6 +438,7 @@ export type SeatNoticeInput = {
   /** The team's lead, or '' when it names none. */
   lead: string;
   observations: readonly SeatObservation[];
+  dialogPolicy?(observation: SeatObservation): PermissionVerdict;
   nativeWorking: ReadonlySet<string>;
   /** The seat's last finished turn by its CLI's own events, where it reports them. */
   nativeTurn?(seat: string): { from: number; to: number } | null;
@@ -526,6 +542,16 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
     const reading: SeatReading = (seen.kind === 'idle' || seen.kind === 'stuck') && turn !== null ? { ...seen, turn } : seen;
     readings.set(observation.name, reading);
     const next = stepSeat(held[observation.name], reading, input.now, input.launchOf?.(observation.name) ?? null);
+    if (next !== undefined && seen.kind === 'stuck' && observation.dialogPrompt && observation.agent?.pane) {
+      const old = held[observation.name]?.dialogNotice;
+      const policy = input.dialogPolicy?.(observation) ?? { verdict: 'refuse' as const, reason: 'policy could not be verified' };
+      const changed = old === undefined || old.prompt.fingerprint !== observation.dialogPrompt.fingerprint || old.pane !== observation.agent.pane
+        || old.policy.verdict !== policy.verdict;
+      next.dialogNotice = { pane: observation.agent.pane, cli: observation.cli, prompt: observation.dialogPrompt,
+        policy, at: changed ? input.now : old.at,
+        ...(!changed && old.told === true ? { told: true as const } : {}) };
+      if (changed && next.stuck) { delete next.stuck.told; next.stuck.since = input.now; }
+    }
     if (next !== undefined) seats[observation.name] = next;
   }
 
@@ -712,7 +738,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
         continue;
       }
       // The older notice names no restart command, so an exited seat always gets this one.
-      const elsewhere = stuck.cause === 'exited' ? false : input.toldElsewhere?.(name, stuck.cause) ?? false;
+      const elsewhere = stuck.cause === 'exited' || one.dialogNotice !== undefined ? false : input.toldElsewhere?.(name, stuck.cause) ?? false;
       if (elsewhere === true) {
         stuck.told = true;
         if (stuck.cause === 'limit' && one.quota !== undefined) one.quota.told = true;
@@ -736,14 +762,17 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
         : stuck.cause === 'dead-connection'
           ? `To restart it, in team ${input.project}: team restart ${name}`
           : '';
+      const dialogNotice = one.dialogNotice;
+      const detail = dialogNotice === undefined ? '' : plainLine(` Pane ${dialogNotice.pane}; ${dialogNotice.prompt.kind}: ${dialogNotice.prompt.question}; options: ${dialogNotice.prompt.options.map(option => `${option.option}. ${option.label}`).join('; ') || 'unreadable'}; policy: ${dialogNotice.policy.verdict} (${dialogNotice.policy.reason}).${dialogNotice.policy.verdict === 'lead' ? ` Answer within 2 minutes with team answer ${name} <option> --notice ${dialogAnswerId(input.root, input.session, dialogNotice)}, or escalate.` : ' Escalate; do not press a choice.'}`).slice(0, 3400);
       const due: Due = {
         seat: name,
         key: `stuck:${name}:${stuck.cause}:${String(stuck.since)}`,
         line: stuck.cause === 'unsent' ? `${name} has had unsent text for ${Math.floor((input.now - stuck.since) / 60_000)} min.`
           : stuck.cause === 'machine-restart' ? `${name} ${stuck.text}.`
-            : `${name} is stuck since ${clock(stuck.since)}: ${stuck.text}.${restart === '' ? '' : ` ${restart}`}`,
+            : `${name} is stuck since ${clock(stuck.since)}: ${plainLine(stuck.text).slice(0, 256)}.${restart === '' ? '' : ` ${restart}`}${detail}`,
         mark: (entry) => {
           if (entry.stuck !== undefined) entry.stuck.told = true;
+          if (entry.dialogNotice !== undefined) entry.dialogNotice.told = true;
           if (stuck.cause === 'limit' && entry.quota !== undefined) entry.quota.told = true;
         },
       };
@@ -775,6 +804,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       entry.tries = (entry.tries ?? 0) + 1;
       if (entry.tries >= NOTICE_TRIES) {
         due.mark(entry);
+        if (entry.dialogNotice !== undefined) delete entry.dialogNotice.told;
         delete entry.tries;
         input.log(`${due.seat}: the seat notice was not delivered after ${String(NOTICE_TRIES)} tries (${why})`);
       }
@@ -864,6 +894,10 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       // orchestrator's own trouble has nobody above it.
       const outbox = keep(toMain, `Team ${input.project}, its lead: `);
       settle(toMain, outbox ?? true, 'the alarm outbox did not take it');
+      if (outbox === null) for (const due of toMain) {
+        const notice = seats[due.seat]?.dialogNotice;
+        if (notice !== undefined) delete notice.told;
+      }
     } else {
       settle(toMain, (await deliver(viaMain, toMain, `Team ${input.project}, its lead: `)) === 'delivered', 'no route took it');
     }

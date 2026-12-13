@@ -256,6 +256,7 @@ function rulesInputOf(
     },
     work: [
       ...workLines(work, team.project),
+      ...(isLeadSeat(team, seat.name) ? ['On a dialog notice, read its policy verdict and recorded options. Answer an admitted permission with team answer <seat> <option> --notice <id> within 2 minutes, or escalate to the coordinator or owner. Never answer login, account or credential dialogs; folder trust keeps its existing rule.'] : []),
       ...policyRuleLines(work, { lead: isLeadSeat(team, seat.name), entity: team.entity !== null }),
     ],
     origin,

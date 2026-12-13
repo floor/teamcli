@@ -151,6 +151,8 @@ export type SeatObservation = {
   // The dialog's own question, read off the pane when the profile places one: what the seat waits
   // to be asked about, quoted in the report. Null for every other screen.
   dialogText: string | null;
+  /** Bounded permission/trust/login reading; the watch never presses a choice. */
+  dialogPrompt?: import('../permissions/permission-dialog.ts').PermissionPrompt | null;
   // A box that reads as unsent and holds exactly a line TeamCLI typed (src/watch/own-box.ts): its
   // own leftover, never a person's draft. Absent for every other screen.
   ownBox?: 'exit' | 'wake' | 'rules';

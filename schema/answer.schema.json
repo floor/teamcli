@@ -121,7 +121,8 @@
       "type": "string",
       "enum": [
         "trust",
-        "question"
+        "question",
+        "permission"
       ]
     },
     "dialog_kind": {

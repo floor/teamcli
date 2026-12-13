@@ -40,6 +40,18 @@ dialog; the line arrives the way any other message to the seat arrives.
 
 ## What it reads and writes
 
+The numbered permission form reads the delivered dialog snapshot from `seat-notices.json`.
+The snapshot binds the pane, CLI and a hash of the full displayed dialog block (including the
+action, question and options). The current policy verifies the registered entity and resolves
+the target's filesystem links before admitting a one-time choice. Missing scope, external
+targets, credential material and hard links refuse. Existing validated entity root declarations
+cover work such as briefs outside a checkout, and constrain the allowed paths when present.
+Only a machine with no root declarations falls back to the entity's verified registered
+checkouts; malformed declarations never enable that fallback. An answer receipt in the existing seat
+state is written and verified before the final process and pane read; a changed dialog restores
+the prior receipt without pressing a key. An uncertain key keeps the receipt, so retries observe
+or escalate. This form does not change `trust`, `question` or their grant and recovery paths.
+
 Reads the team file, the seat's state, the installed CLI's version, and the pane — the screen's
 own lines, the folder the terminal host reports the pane working in, and the lobby's parent
 directory. The version must match an answer record: the trust word's record is keyed to the
