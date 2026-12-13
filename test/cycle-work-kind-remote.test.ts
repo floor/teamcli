@@ -112,7 +112,7 @@ test('the main outbox pull checks the original body before wrapping or writing i
 test('the actual SSH remote-main send and reply preserve the work header and kind refusal', async () => {
   const w = world(); const store = seatOwner(w.home);
   const sources = { home: w.home, now: () => NOW, ownerSeatStore: store, sendHost: w.host };
-  const allow = ['allow', '--entity', 'floor', '--seat', 'chief@floor', '--from-machine', 'peer'];
+  const allow = ['allow', '--entity', 'floor', '--seat', 'synthetic-chief@synthetic-origin', '--from-machine', 'peer'];
   const requested = testIo(w.home, { kind: 'owner-no-tty' });
   expect(await runRemoteMain([...allow, '--request'], requested, { ...sources, ownerSeatStore: { ...store, available: () => false } }), requested.err).toBe(0);
   const id = /owner-seat request (oa_[0-9a-f]{24})/.exec(requested.out)![1]!;
@@ -125,7 +125,7 @@ test('the actual SSH remote-main send and reply preserve the work header and kin
     io.callerSources = (): CallerSources => ({ ancestors: () => [{ pid: 40, name: 'zsh' }, { pid: 39, name: 'sshd' }], agents: () => null, paneRootPid: () => null, env: {}, stdinIsTTY: false });
     return io;
   };
-  const who = ['--entity', 'floor', '--as', 'chief@floor', '--from-machine', 'peer', '--stdin'];
+  const who = ['--entity', 'floor', '--as', 'synthetic-chief@synthetic-origin', '--from-machine', 'peer', '--stdin'];
   const queued = queueMainMessage(w.home, { entity: 'floor', seat: 'helper', project: 'app', body: 'original', at: NOW.toISOString() });
   if (!queued.ok) throw new Error(queued.why);
   for (const verb of ['send', 'reply']) for (const kind of ['build', 'merge', 'review', 'test']) {
