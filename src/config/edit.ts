@@ -537,6 +537,24 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     }
   }
   if (next === text) {
+    const named = nameFieldOf(path);
+    if (verb === 'set' && named !== null && !dry && !sources.planOnly && !args.flags.has('request')) {
+      const current = validateTeamFile(text, { home, root });
+      if (current.ok) {
+        const seat = current.team.seats[resolveNamedListIndex(current.team.seats, named.seat)];
+        const ownerCard = seatApproved && (auditRule === 'owner-seat' || auditRule.startsWith('owner-seat:'));
+        if (seat !== undefined) {
+          // A no-op used to have no live effect. It must not turn a dev-mode or charter
+          // shortcut into permission to relabel an owner-reserved seat.
+          if (isOwnerReservedConfigPath(path, current.team) && !isOwner(callerOf(rawIo)) && !ownerCard) {
+            io.stderr(`team config: ${seat.name}: workspace label was not changed; this protected seat needs the owner or its signed approval; verify its recorded pane and process, then run team restart ${seat.name}\n`);
+          } else for (const note of await syncLiveLabels({
+            home, root, file, text, env, before: current.team, after: current.team, repairSeat: seat.name,
+            ...(sources.labelHost === undefined ? {} : { host: sources.labelHost }),
+          })) io.stderr(note);
+        }
+      }
+    }
     if (json) writeJson(io, 'team.config-edit', { format: 1, verb, path: rawPath ?? null, changed: false, source: target.kind, comments_kept: true, ...(identity === null && expected === undefined ? {} : { dry_run: dry }) });
     else io.stdout(`nothing changed in ${where}\n`);
     // exit: config.unchanged

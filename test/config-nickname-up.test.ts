@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { envelopeApprovalOf } from '../src/approve/approval.ts';
@@ -10,8 +10,9 @@ import { runConfig } from '../src/commands/config.ts';
 import { runRemoteMain } from '../src/commands/remote-main.ts';
 import { runUp, type Launch, type UpSources } from '../src/commands/up.ts';
 import { readTeamConfig } from '../src/file/team-config.ts';
+import { writeDevelopmentMode } from '../src/development_mode.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
-import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { getTeam, teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { emptySession, readState, updateState } from '../src/state.ts';
 import { storePath, writeApproval } from '../src/store/store.ts';
 import { CLAUDE_IDLE, gitEnv, testIo } from './helpers.ts';
@@ -113,6 +114,34 @@ seats:
     } };
 }
 
+function storeB(w: ReturnType<typeof world>) {
+  // Simulate the prior installed writer: config and roster changed, the live title did not.
+  writeFileSync(w.file, readFileSync(w.file, 'utf8').replaceAll('SyntheticA', 'SyntheticB'));
+  const record = getTeam(w.home, teamIdOf(w.root))!;
+  upsertTeam(w.home, teamIdOf(w.root), { roster: record.roster.map(line => line.seat === 'worker' ? { ...line, nickname: 'SyntheticB' } : line) });
+}
+
+for (const field of ['nickname', 'label']) test(`setting the stored ${field} B repairs the proved live title A without rewriting config`, async () => {
+  const w = world(); storeB(w); const text = readFileSync(w.file, 'utf8'); const before = statSync(w.file);
+  const state = readFileSync(join(w.dir, 'team.state.json'), 'utf8'); const io = testIo(w.root, { kind: 'owner' });
+  expect(await runConfig(['set', `seats.worker.${field}`, field === 'nickname' ? 'SyntheticB' : AFTER, '--json'], io, w.configSources), io.out + io.err).toBe(0);
+  expect(w.label()).toBe(AFTER); expect(w.renamed).toEqual([AFTER]);
+  expect(JSON.parse(io.out).changed).toBe(false); expect(io.err).toContain('workspace label updated');
+  expect(readFileSync(w.file, 'utf8')).toBe(text); expect(statSync(w.file).ino).toBe(before.ino); expect(statSync(w.file).mtimeMs).toBe(before.mtimeMs);
+  expect(readFileSync(join(w.dir, 'team.state.json'), 'utf8')).toBe(state);
+  const up = testIo(w.root, { kind: 'owner' });
+  expect(await runUp(['worker'], up, w.upSources), up.out + up.err).toBe(0);
+});
+
+for (const fault of ['process', 'shell-birth', 'cli-birth', 'foreign-name', 'extra-pane', 'no-identity', 'duplicate-seat']) {
+  test(`a same-value repair refuses an unproved workspace (${fault})`, async () => {
+    const w = world(); storeB(w); w.fault(fault); const io = testIo(w.root, { kind: 'owner' });
+    expect(await runConfig(['set', 'seats.worker.nickname', 'SyntheticB'], io, w.configSources)).toBe(0);
+    expect(w.label()).toBe(BEFORE); expect(w.renamed).toEqual([]);
+    expect(io.err).toContain('workspace label was not changed'); expect(io.err).toContain('team restart worker');
+  });
+}
+
 test('local config nickname A to B relabels only the proved live workspace, then up resumes its waiting seat', async () => {
   const w = world(); const io = testIo(w.root, { kind: 'owner' });
   expect(await runConfig(['set', 'seats.worker.nickname', 'SyntheticB'], io, w.configSources), io.out + io.err).toBe(0);
@@ -142,8 +171,8 @@ test('a remaining unproved up label mismatch still refuses and names the next st
   expect(up.out + up.err).toContain('team restart worker'); expect(w.renamed).toEqual([]);
 });
 
-test('a process replaced between the two fresh proofs is never relabelled', async () => {
-  const w = world(); const original = w.labelHost.processInfo; let reads = 0;
+for (const sameValue of [false, true]) test(`a process replaced between proofs never relabels ${sameValue ? 'a stored value' : 'a changed value'}`, async () => {
+  const w = world(); if (sameValue) storeB(w); const original = w.labelHost.processInfo; let reads = 0;
   w.labelHost.processInfo = () => ++reads >= 3 ? { shell: 100, foreground: [201] } : original();
   const io = testIo(w.root, { kind: 'owner' });
   expect(await runConfig(['set', 'seats.worker.nickname', 'SyntheticB'], io, w.configSources)).toBe(0);
@@ -151,8 +180,8 @@ test('a process replaced between the two fresh proofs is never relabelled', asyn
   expect(io.err).toContain('workspace label was not changed');
 });
 
-test('a concurrent config edit cannot be overwritten by a stale label update', async () => {
-  const w = world(); const original = w.labelHost.processInfo; let reads = 0;
+for (const sameValue of [false, true]) test(`a concurrent config edit cannot be overwritten by ${sameValue ? 'a stored-value repair' : 'a label update'}`, async () => {
+  const w = world(); if (sameValue) storeB(w); const original = w.labelHost.processInfo; let reads = 0;
   w.labelHost.processInfo = () => {
     if (++reads === 3) writeFileSync(w.file, readFileSync(w.file, 'utf8').replaceAll('SyntheticB', 'SyntheticC'));
     return original();
@@ -180,8 +209,8 @@ test('a placed lead label edit uses the same proof, and an unchanged edit has no
   expect(w.label()).toBe(AFTER); expect(w.renamed).toEqual([AFTER]);
 });
 
-test('a config preflight and a filed request do not touch the live workspace', async () => {
-  const w = world(); const before = readFileSync(w.file, 'utf8');
+for (const sameValue of [false, true]) test(`a config preflight and filed request leave ${sameValue ? 'a stored value' : 'a changed value'} alone`, async () => {
+  const w = world(); if (sameValue) storeB(w); const before = readFileSync(w.file, 'utf8');
   const preview = testIo(w.root, { kind: 'owner' });
   expect(await runConfig(['set', 'seats.worker.nickname', 'SyntheticB'], preview, { ...w.configSources, planOnly: true })).toBe(0);
   const store = seatOwner(w.home); const request = testIo(w.root, { kind: 'owner-no-tty' });
@@ -189,8 +218,27 @@ test('a config preflight and a filed request do not touch the live workspace', a
   expect(w.label()).toBe(BEFORE); expect(w.renamed).toEqual([]); expect(readFileSync(w.file, 'utf8')).toBe(before);
 });
 
-test('remote config and up use their existing admitted runners and the same proved peer workspace', async () => {
+test('a title changed after the same-value snapshot is not overwritten', async () => {
+  const w = world(); storeB(w); const original = w.labelHost.workspaces; let reads = 0;
+  w.labelHost.workspaces = () => ++reads >= 2 ? [{ id: SPACE, label: 'SyntheticConcurrent · builder' }] : original();
+  const io = testIo(w.root, { kind: 'owner' });
+  expect(await runConfig(['set', 'seats.worker.nickname', 'SyntheticB'], io, w.configSources)).toBe(0);
+  expect(w.renamed).toEqual([]); expect(io.err).toContain('workspace label was not changed');
+});
+
+test('dev mode does not turn a same-value protected-seat set into a live relabel permission', async () => {
+  const w = world(); storeB(w);
+  writeFileSync(w.file, readFileSync(w.file, 'utf8').replace('operator: chief', 'operator: worker'));
+  expect(writeDevelopmentMode({ home: w.home, mode: 'local-fast', now: NOW, caller: 'synthetic-owner' }).ok).toBe(true);
+  const io = testIo(w.root, { kind: 'seat', name: 'chief', pane: 'synthetic-chief-pane', session: w.project });
+  expect(await runConfig(['set', 'seats.worker.nickname', 'SyntheticB'], io, w.configSources), io.out + io.err).toBe(0);
+  expect(w.label()).toBe(BEFORE); expect(w.renamed).toEqual([]);
+  expect(io.err).toContain('protected seat needs the owner or its signed approval');
+});
+
+for (const sameValue of [false, true]) test(`remote config and up repair ${sameValue ? 'the stored value' : 'a changed value'} on the proved peer workspace`, async () => {
   const client = world('demo'); const peer = world(); const store = seatOwner(peer.home);
+  if (sameValue) storeB(peer);
   expect(writePolicySet(client.home, { level: 'entity', target: 'demo', name: 'alarm-sources', value: 'server=account@server' }, { now: NOW }).ok).toBe(true);
   const allow = ['allow', '--entity', 'demo', '--seat', 'chief@demo', '--from-machine', defaultMachineName()];
   const ask = testIo(peer.root, { kind: 'owner-no-tty' });
