@@ -5939,9 +5939,16 @@ test('a foreign private approval refuses restart before stopping the running sea
   expect(io.err.trim().split('\n')).toHaveLength(1);
 });
 
-test('restart preserves the named MCP approval cause in its refusal', async () => {
+test.each([
+  { file: 'mcp-project-approval.txt', name: 'MCP server approval (team-inbox)' },
+  { file: 'folder-trust-repository.txt', name: 'folder trust for /workspace/project/reviewer' },
+  { file: null, name: 'development channels' },
+])('restart preserves the named $name cause in its refusal', async ({ file, name }) => {
   const fixture = makeFixture();
-  const frame = readFileSync(new URL('./fixtures/claude-code/2.1.346/mcp-project-approval.txt', import.meta.url), 'utf8');
+  // The development frame is synthetic: the supplied live capture ends at folder trust.
+  const frame = file === null
+    ? 'WARNING: Loading development channels\nChannels: server:foreign\n❯ 1. I am using this for local development\n  2. Exit\nEnter to confirm · Esc to cancel\n'
+    : readFileSync(new URL(`./fixtures/claude-code/2.1.346/${file}`, import.meta.url), 'utf8');
   updateState(fixture.dir, (state) => {
     (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old',
       id: 'seat_0123456789ab', launched: { shell: 300, cli: [301] } };
@@ -5949,7 +5956,7 @@ test('restart preserves the named MCP approval cause in its refusal', async () =
   const { sources } = makeHarness(fixture, { newPaneScreen: frame });
   const io = testIo(fixture.root, { kind: 'owner' });
   expect(await runRestart(['worker'], io, sources)).toBe(1);
-  expect(io.err).toContain('MCP server approval (team-inbox)');
+  expect(io.err).toContain(name);
   expect(io.err).not.toContain('did not reach a ready prompt');
 });
 

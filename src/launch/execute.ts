@@ -1,4 +1,4 @@
-import { namedLaunchDialog, signInStop } from './named-dialog.ts';
+import { namedLaunchDialog, signInStop, type NamedDialog } from './named-dialog.ts';
 import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
@@ -1576,6 +1576,7 @@ export async function executePlan(
           await dialog.run({
             seat,
             classification,
+            ...(named === null ? {} : { dialogName: named.name }),
             pane: here.pane,
             label,
             repairLine,
@@ -1660,6 +1661,7 @@ export async function executePlan(
     const lock = host.seatLock?.(op.seat);
     if (lock && 'held' in lock) return leftOut(op.seat, 'another command holds it; left as it is');
     let classification: Classification = op.record.classification;
+    let named: NamedDialog | null = null;
     try {
       // The state is a hint of where to look, never an authority: the pane is proven this seat's
       // from fresh reads before anything acts on the record — nothing else's record names the
@@ -1684,10 +1686,14 @@ export async function executePlan(
         return 'idle';
       }
       classification = kind === 'working' || kind === 'idle' ? op.record.classification : classificationOf(kind);
+      if (op.record.state === 'waiting-owner' && kind !== 'working' && kind !== 'idle') {
+        try { named = namedLaunchDialog(op.cli, host.paneText?.(session, op.pane) ?? null); }
+        catch { /* an unreadable pane keeps its generic classification */ }
+      }
       if (dialog.mode === 'keep') {
         host.recordWaiting?.(op.seat, { state: 'waiting-owner', classification }, op.pane, op.workspace);
         dropped.add(op.seat);
-        final(op.seat, { kind: 'left out', reason: classification }, `  a lead finishes it with \`team up\`\n`);
+        final(op.seat, { kind: 'left out', reason: named?.name ?? classification }, `  a lead finishes it with \`team up\`\n`);
         return 'settled';
       }
       if (dialog.mode === 'notice') {
@@ -1714,6 +1720,7 @@ export async function executePlan(
           await dialog.run({
             seat: op.seat,
             classification,
+            ...(named === null ? {} : { dialogName: named.name }),
             pane: op.pane,
             label: op.label,
             repairLine: op.repairLine,

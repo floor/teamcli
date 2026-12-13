@@ -1023,3 +1023,21 @@ test('execute passes only the leased MCP path to the channel launch', async () =
   expect(h.calls).toContain('spawn');
   expect(cliWordList('claude-code', h.command())).toContain(w.config());
 });
+
+
+test.each([
+  { file: 'folder-trust-repository.txt', kind: 'question' as const, name: 'folder trust for /workspace/project/reviewer' },
+  { file: 'mcp-project-approval.txt', kind: 'confirmation' as const, name: "Claude Code's MCP server approval (team-inbox)" },
+])('an up prompt carries the concrete dialog name from $file', async ({ file, kind, name }) => {
+  const w = world(); const h = host(w);
+  const frame = readFileSync(new URL(`./fixtures/claude-code/2.1.346/${file}`, import.meta.url), 'utf8');
+  const seen: string[] = [];
+  h.fake.paneText = () => h.command() ? frame : 'fixture % ';
+  h.fake.classify = () => kind;
+  h.fake.dialog = { mode: 'prompt', run: async (input) => {
+    seen.push(input.dialogName ?? 'unnamed');
+    return { kind: 'left out', reason: 'its input ended', detail: '' };
+  } };
+  await executePlan(plan(w).filter((step) => ['create', 'launch', 'idle'].includes(step.do?.do ?? '')), SESSION, h.fake);
+  expect(seen).toEqual([name]);
+});
