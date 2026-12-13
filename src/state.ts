@@ -80,6 +80,8 @@ export type BriefRecord = {
 };
 
 export type SeatState = {
+  /** Write-before-key receipt: an uncertain permission answer is observed, never sent twice. */
+  permissionAnswer?: { id: string; pane: string; option: string; at: string; confirmed?: true };
   /** Stable seat handle (`seat_<12 lowercase hex>`), minted when the seat is first recorded. */
   id?: string;
   stage: 'launched' | 'named' | 'ready';

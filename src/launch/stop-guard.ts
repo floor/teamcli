@@ -23,7 +23,7 @@ import type { HerdrAgent } from '../herdr.ts';
 import { stripSgr } from '../ansi.ts';
 import { herdrUnreliable, isNotStartedScreen, profileFor } from '../profiles/profile.ts';
 import { ownBoxText } from '../watch/own-box.ts';
-import { boxUnderError, classifyComposer, readScreen, stopReading, type ScreenOptions } from '../watch/screen.ts';
+import { boxUnderDeadConnection, boxUnderError, classifyComposer, readScreen, stopReading, type ScreenOptions } from '../watch/screen.ts';
 import { bareShellEmptyPrompt } from './bare-shell.ts';
 import { boxHoldsText } from './deliver.ts';
 import { cliExitedInRecordedShell, paneHoldsOnlyShell } from './identity.ts';
@@ -82,6 +82,10 @@ export type GuardReads = {
    *  error above an idle prompt), allow SIGTERM/SIGKILL while herdr reports resting (`idle`/`done`,
    *  never `working`), the screen classifies as `unknown`, and the composer holds no unsent draft. */
   allowLiteUnknownIdle?: true;
+  /** When true (explicit `team restart` of a seat showing the profile's exact `dead connection`
+   *  screen), allow SIGTERM/SIGKILL while not working and either the composer holds no unsent text
+   *  or `savedDraft` matches for SIGTERM. Never admits any other screen with text in the box. */
+  allowDeadConnection?: true;
 };
 
 /** Whether the host's word lets a seat be taken for resting: idle or done, or any word for a
@@ -100,11 +104,22 @@ export function boxHoldsOwnExit(cli: string, text: string | undefined, opts: Scr
 }
 
 /** What a frame proves: the CLI's empty box, exactly TeamCLI's own exit text, or neither. */
-function frameProof(cli: string, text: string | null | undefined, opts: ScreenOptions): { kind: 'empty' | 'own' } | { kind: 'no'; reads: string } {
+function frameProof(
+  cli: string,
+  text: string | null | undefined,
+  opts: ScreenOptions,
+  allowDeadConnection = false,
+): { kind: 'empty' | 'own' } | { kind: 'no'; reads: string } {
   if (text === null || text === undefined || text.trim() === '') return { kind: 'no', reads: 'its screen cannot be read' };
   const screen = readScreen(cli, text, opts);
   const kind = stopReading(screen).kind;
   if (kind === 'working') return { kind: 'no', reads: 'working' };
+  if (allowDeadConnection && kind === 'dead connection') {
+    const deadBox = boxUnderDeadConnection(cli, text, opts);
+    if (deadBox.kind === 'idle') return { kind: 'empty' };
+    if (deadBox.kind === 'unsent' || deadBox.kind === 'uncapturable') return { kind: 'no', reads: 'its screen reads unsent' };
+    return { kind: 'no', reads: `its screen reads ${kind}` };
+  }
   if (kind === 'provider error' || kind === 'rate limit') {
     if (boxUnderError(cli, text, opts) === 'idle') return { kind: 'empty' };
   } else if (kind === 'idle' && classifyComposer(cli, text.split('\n'), opts).kind === 'idle') return { kind: 'empty' };
@@ -143,6 +158,7 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   const screenKind = typeof frame === 'string' ? readScreen(seat.cli, frame, { cwd, home: reads.home }).kind : undefined;
   const atPermissionPrompt = reads.allowPermissionPrompt === true && screenKind === 'permission';
   const atResumePicker = reads.allowResumePicker === true && screenKind === 'resume picker';
+  const atDeadConnection = reads.allowDeadConnection === true && screenKind === 'dead connection';
   const admittedBlocked = atPermissionPrompt || atResumePicker;
   const atLiteUnknownIdle = reads.allowLiteUnknownIdle === true
     && screenKind !== 'working'
@@ -152,15 +168,15 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
     && (restingStatus(status, seat.cli) || status === 'unknown' || status == null)
     && (typeof frame !== 'string' || classifyComposer(seat.cli, frame.split('\n'), { cwd, home: reads.home }).kind !== 'unsent');
   if (entry?.status === 'working' || status === 'working') return 'it is no longer free (working)';
-  if (entry?.status === 'blocked' && !admittedBlocked) return `it is no longer free (${entry.status})`;
-  if (!restingStatus(status, seat.cli) && !(grok !== undefined && (status == null || status === 'unknown')) && !admittedBlocked && !atLiteUnknownIdle) {
+  if (entry?.status === 'blocked' && !admittedBlocked && !atDeadConnection) return `it is no longer free (${entry.status})`;
+  if (!restingStatus(status, seat.cli) && !(grok !== undefined && (status == null || status === 'unknown')) && !admittedBlocked && !atDeadConnection && !atLiteUnknownIdle) {
     return `it is no longer free (${status === 'working' ? 'working' : `herdr reports ${status ?? 'no status'}`})`;
   }
   if (grok !== undefined && (typeof frame !== 'string' || !grokLaunchFrame(frame, grok))) return 'its screen does not match the recorded Grok launch';
   if (admittedBlocked || atLiteUnknownIdle) return null;
   if (signal === 'SIGTERM' && typeof frame === 'string' && reads.noComposer?.(frame) === true) return null;
-  if (signal === 'SIGTERM' && typeof frame === 'string' && reads.savedDraft?.(frame) === true && stopReading(readScreen(seat.cli, frame, { cwd, home: reads.home })).kind === 'unsent') return null;
-  const proof = frameProof(seat.cli, frame, { cwd, home: reads.home });
+  if (signal === 'SIGTERM' && typeof frame === 'string' && reads.savedDraft?.(frame) === true && (stopReading(readScreen(seat.cli, frame, { cwd, home: reads.home })).kind === 'unsent' || atDeadConnection)) return null;
+  const proof = frameProof(seat.cli, frame, { cwd, home: reads.home }, reads.allowDeadConnection === true);
   if (proof.kind === 'no') return `it is no longer free (${proof.reads})`;
   if (signal === 'SIGKILL' && proof.kind !== 'empty') return 'its screen shows no empty box';
   return null;

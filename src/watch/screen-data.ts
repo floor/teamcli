@@ -210,6 +210,8 @@ export type DeadConnectionAction = 'alert' | 'restart';
 export type DeadConnectionSpec = {
   action: DeadConnectionAction;
   patterns: RegExp[];
+  /** Measured quit-hint footer pattern beneath the composer box on a dead-connection frame. */
+  footer?: RegExp;
 };
 
 export type ScreenData = {

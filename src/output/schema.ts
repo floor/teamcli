@@ -322,6 +322,9 @@ const SEAT_WAKE_SCHEMA: JsonSchema = {
     conversation: { type: 'boolean' },
     endpoint: { type: 'boolean' },
     listener: { type: 'boolean' },
+    delivery: { type: 'string', enum: ['drop only', 'drop only: no listener'] },
+    missing_listener: { type: 'boolean', const: true },
+    walk: { type: 'array', items: { type: 'string', enum: ['channel', 'drop'] } },
     unread: { type: ['integer', 'null'], minimum: 0 },
     oldest_unread_seconds: { type: ['integer', 'null'] },
     legacy_unsigned: { type: 'integer', minimum: 1 },
@@ -2512,7 +2515,7 @@ export const ANSWER_OUTPUT_SCHEMA: CommandSchemaSpec = buildActionSchemaSpec({
   properties: {
     seat: { type: 'string', minLength: 1 },
     pane: { type: ['string', 'null'] },
-    dialog: { type: 'string', enum: ['trust', 'question'] },
+    dialog: { type: 'string', enum: ['trust', 'question', 'permission'] },
     dialog_kind: { type: 'string', enum: ['question', 'plan approval', 'confirmation'] },
     state: { type: 'string', const: 'ready' },
     folder: { type: 'string', minLength: 1 },
@@ -3098,6 +3101,27 @@ export const CONFIG_KEYS_OUTPUT_SCHEMA: CommandSchemaSpec = {
   },
 };
 
+/** Published signatures from the current seat record. */
+export const SIGNATURE_OUTPUT_SCHEMA: CommandSchemaSpec = {
+  name: 'team.signature',
+  fileName: 'signature.schema.json',
+  title: 'team signature <seat> --json output',
+  required: ['format', 'seat', 'vendor', 'model', 'version', 'display', 'role', 'commit', 'pullRequest', 'coAuthor'],
+  properties: {
+    format: { type: 'integer', const: 1 },
+    seat: { type: 'string', minLength: 1 },
+    vendor: { type: 'string', minLength: 1 },
+    model: { type: 'string', minLength: 1 },
+    version: { type: 'string', minLength: 1 },
+    display: { type: 'string', minLength: 1 },
+    effort: { type: 'string', minLength: 1 },
+    role: { type: 'string', minLength: 1 },
+    commit: { type: 'string', minLength: 1 },
+    pullRequest: { type: 'string', minLength: 1 },
+    coAuthor: { type: ['string', 'null'] },
+  },
+};
+
 /** Published `--json` output schema for `team seat <seat>` (`schema/seat.schema.json`): the seat's
  *  settings, the row `team seats` reads for it, its last turn and its newest session. */
 export const SEAT_OUTPUT_SCHEMA: CommandSchemaSpec = {
@@ -3642,6 +3666,7 @@ export const COMMAND_OUTPUT_SCHEMAS: readonly CommandSchemaSpec[] = [
   ANALYSE_OUTPUT_SCHEMA,
   STATUS_OUTPUT_SCHEMA,
   SEATS_OUTPUT_SCHEMA,
+  SIGNATURE_OUTPUT_SCHEMA,
   PROJECTS_OUTPUT_SCHEMA,
   DOCTOR_OUTPUT_SCHEMA,
   CHECK_OUTPUT_SCHEMA,

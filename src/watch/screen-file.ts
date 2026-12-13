@@ -51,7 +51,7 @@ export function loadScreen(text: string, baseDir?: string, profileFile?: string)
   // declaration, the pinned feature set and the vendor list with its credential store are each
   // read by profile.ts, so a screen-only snippet may name all of them, as it may the watch
   // retry keys.
-  only(entries, ['format', 'cli', 'screen', 'screen_module', 'quota', 'trust_answer', 'question_answer', 'binary', 'process_names', 'tested', 'unattended', 'features', 'desktop_control', 'rules', 'delivery', 'standing_rules', 'herdr_status', 'login', 'exit', 'exit_keys', 'compose_module', 'session_cli', 'public_only', 'exit_clear', 'exit_confirm', 'exit_completion', 'input', 'lobby_files', 'startup_reads', 'mcp_inbox', 'settings', 'live_effort', 'typed_wake', 'typed_wake_settle_ms', 'typed_wake_max', 'wake', 'read_hint', 'watch_wake', 'watch_wake_tries', 'timeouts', 'models', 'vendors', 'credentials', 'status_model', 'last_used_model', 'unread_model', 'not_started', 'abandon_answers']);
+  only(entries, ['format', 'cli', 'screen', 'screen_module', 'quota', 'trust_answer', 'question_answer', 'binary', 'process_names', 'tested', 'unattended', 'features', 'desktop_control', 'rules', 'delivery', 'standing_rules', 'herdr_status', 'login', 'exit', 'exit_keys', 'compose_module', 'session_cli', 'public_only', 'exit_clear', 'exit_confirm', 'exit_completion', 'input', 'lobby_files', 'startup_reads', 'mcp_inbox', 'settings', 'live_effort', 'typed_wake', 'typed_wake_settle_ms', 'typed_wake_max', 'wake', 'read_hint', 'watch_wake', 'watch_wake_tries', 'timeouts', 'models', 'vendors', 'credentials', 'status_model', 'status_permission_mode', 'last_used_model', 'unread_model', 'not_started', 'abandon_answers']);
   const format = required(entries, 'format', root.line);
   if (format.value.kind !== 'scalar' || format.value.value !== 1) fail(format.line, '"format" must be 1');
   const cli = required(entries, 'cli', root.line);
@@ -173,7 +173,7 @@ const DEAD_CONNECTION_ACTIONS: readonly DeadConnectionAction[] = ['alert', 'rest
 
 function deadConnectionOf(entry: YamlEntry): DeadConnectionSpec {
   const entries = mapping(entry.value, 'dead_connection');
-  only(entries, ['action', 'patterns']);
+  only(entries, ['action', 'patterns', 'footer']);
   const actionEntry = required(entries, 'action', entry.line);
   const actionText = stringOf(actionEntry.value);
   if (actionText === null) fail(actionEntry.line, '"dead_connection.action" must be a string');
@@ -190,7 +190,18 @@ function deadConnectionOf(entry: YamlEntry): DeadConnectionSpec {
     if (text === null || text === '') fail(item.line, '"dead_connection.patterns" entries must be non-empty strings');
     patterns.push(patternOf(text, false, item.line));
   }
-  return { action: actionText as DeadConnectionAction, patterns };
+  const footerEntry = optional(entries, 'footer');
+  let footer: RegExp | undefined;
+  if (footerEntry !== undefined) {
+    const footerText = stringOf(footerEntry.value);
+    if (footerText === null || footerText === '') fail(footerEntry.line, '"dead_connection.footer" must be a non-empty string');
+    footer = patternOf(footerText, false, footerEntry.line);
+  }
+  return {
+    action: actionText as DeadConnectionAction,
+    patterns,
+    ...(footer === undefined ? {} : { footer }),
+  };
 }
 
 /** The only answer the product ever sends to a feedback survey: `'0'` (`Skip`), once. */

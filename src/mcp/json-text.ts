@@ -31,6 +31,9 @@ function atPath(root: Span, path: readonly string[]): Span | undefined {
   for (const key of path) node = node?.properties?.get(key)?.value;
   return node;
 }
+export function assertNoDuplicateJsonKeys(text: string): void {
+  tree(text);
+}
 export function jsonValueText(text: string, path: readonly string[]): string | undefined {
   const node = atPath(tree(text), path); return node === undefined ? undefined : text.slice(node.start, node.end);
 }

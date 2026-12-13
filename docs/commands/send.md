@@ -523,9 +523,13 @@ no caller check.
 | an assistant seat | its entity's lead coordinator |
 | any seat | its own team's orchestrator |
 | a caller an owner-signed grant names for `send` | what the grant names |
+| any declared seat | any declared seat of its own team or its own entity |
 
-A team's leads brief its own seats directly; another team's seats are reached through that team's
-orchestrator, or by an owner-signed grant naming the pair.
+Inside one entity, any roster-declared seat writes to any other roster-declared seat of that entity
+with no grant (open by default; the asker's `seats_cross_teams` chain may still close this reach at
+entity, project, team or seat level, with only the project level able to reopen an entity closure).
+Seats of another entity, seats with no entity, and off-roster pairs still require an owner-signed
+grant naming the pair (or an earlier rule).
 
 The operator pair is the one rule that reads a role's word: two seats of one team whose file
 writes `role: operator` on their lines may write to each other, and to each other only. It is not

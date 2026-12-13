@@ -889,3 +889,80 @@ test('a seat missing since machine restart is reported without a CLI exit or a r
   expect(w.sent[0]!.body).not.toContain('its CLI has exited');
   expect(w.sent[0]!.body).not.toContain('team restart a');
 });
+
+describe('permission-mode drift episodes', () => {
+  const checked = validateTeamFile(`format: 1
+project: acme
+coordinator: lead
+operator: lead
+workspace:
+  mode: shared
+seats:
+${['lead', 'worker'].map(name => `  - name: ${name}\n    role: ${name === 'lead' ? 'coordinator' : 'implementer'}\n    cli: claude-code\n    vendor: anthropic\n    model: Claude Opus\n    version: "5.5"\n    launch: claude --model claude-opus-5-5\n`).join('')}`);
+  if (!checked.ok) throw new Error(JSON.stringify(checked.errors));
+  const team = checked.team;
+  const bypassLaunch = 'claude --model claude-opus-5-5 --dangerously-skip-permissions';
+  function observed(mode: string, opts: { launch?: string; registry?: string | null; foreign?: boolean } = {}): SeatObservation {
+    const capture = readFileSync(new URL(`./fixtures/claude-code/2.1.346/permission-${mode === 'unread' ? 'manual' : mode}.txt`, import.meta.url), 'utf8');
+    const screen = mode === 'unread' ? capture.replace(/^  ⏸.*$/m, '  ? for shortcuts') : capture;
+    const state = emptySession();
+    state.seats.worker = { stage: 'ready', pane: 'synthetic-mode-pane', cli: 'claude-code',
+      agent_session: 'saved-conversation', launch_line: opts.launch ?? bypassLaunch };
+    let observation: SeatObservation | undefined;
+    pass({
+      team, state, watch: team.watch, memory: newMemory(), now: T0,
+      machine: { loadPerCore: 1, memoryFree: 50, diskFree: 200e9, swapTotal: null, swapFree: null, swapUsed: null },
+      live: { running: true, agents: [{ name: 'worker', agent: 'claude', pane: 'synthetic-mode-pane',
+        workspace: 'synthetic-mode-workspace', status: 'working', cwd: null,
+        session: opts.foreign ? 'another-conversation' : 'saved-conversation' }],
+        workspaces: [], screens: { 'synthetic-mode-pane': screen } },
+      ...(opts.registry === undefined ? {} : { signing: new Map([['worker', opts.registry === null ? null : {
+        model: 'Claude Opus', version: '5.5', cli: 'claude-code', launch: opts.registry,
+      }]]) }),
+      onObservations: (seats) => { observation = seats.find(seat => seat.name === 'worker'); },
+    });
+    if (!observation) throw new Error('worker was not observed');
+    return observation;
+  }
+
+  test('the pass reads captured footer modes against the registry before the runtime launch', () => {
+    expect(observed('manual').permissionMode).toEqual({ recorded: 'bypass', measured: 'manual' });
+    expect(observed('manual', { registry: 'claude --permission-mode default' }).permissionMode).toEqual({ recorded: 'manual', measured: 'manual' });
+    expect(observed('manual', { registry: null }).permissionMode?.recorded).toBeNull();
+    expect(observed('manual', { foreign: true }).permissionMode).toBeUndefined();
+  });
+
+  test('one lead notice per drift episode survives busy turns and unread redraws, with no automatic restart', async () => {
+    let restarts = 0;
+    const w = world({ nativeWorking: new Set(['worker']), restartPlain: async () => { restarts++; return { ok: true }; } });
+    for (const [at, mode] of [[0, 'manual'], [1_000, 'auto'], [2_000, 'unread'], [3_000, 'manual']] as const) {
+      await w.at(T0 + at, [working('lead'), observed(mode)]);
+    }
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.target).toEqual({ root: '/r', session: 's', seat: 'lead' });
+    expect(w.sent[0]!.body).toContain('worker: permission mode manual; recorded launch says bypass; fix: team restart worker');
+    expect(JSON.parse(readFileSync(seatNoticePath(w.dir), 'utf8')).sessions.s.worker.permissionMode.told).toBe(true);
+    await w.at(T0 + 4_000, [working('lead'), observed('bypass')]);
+    await w.at(T0 + 5_000, [working('lead'), observed('manual')]);
+    expect(w.sent).toHaveLength(2);
+    expect(new Set(w.sent.map(notice => notice.id)).size).toBe(2);
+    expect(restarts).toBe(0);
+  });
+
+  test('matching, unread, unselected, foreign and unavailable registry modes send nothing', async () => {
+    const w = world();
+    const observations = [observed('bypass'), observed('unread'), observed('manual', { launch: 'claude' }),
+      observed('manual', { foreign: true }), observed('manual', { registry: null }),
+      observed('manual', { registry: 'claude --permission-mode default' })];
+    for (let i = 0; i < observations.length; i++) await w.at(T0 + i * 1_000, [working('lead'), observations[i]!]);
+    expect(w.sent).toEqual([]);
+  });
+
+  test('the lead own mode drift follows the existing escalation path', async () => {
+    const w = world({ lead: 'worker' });
+    await w.at(T0, [observed('manual')]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.target).toEqual({ root: '/main', session: 'm', seat: 'chief' });
+    expect(w.sent[0]!.body).toContain('fix: team restart worker');
+  });
+});

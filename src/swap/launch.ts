@@ -8,6 +8,8 @@
 import { performRestart, dropSeatRecord, type PerformInput, type PerformResult } from '../commands/restart.ts';
 import { rewriteSeatPreset, type SeatModelFields } from '../file/lines.ts';
 import { readTeamText, writeTeamText } from '../file/team-text.ts';
+import { recordLedger, storePath } from '../store/store.ts';
+import { refreshSeatRules } from '../launch/refresh-seat-rules.ts';
 import type { Seat } from '../file/types.ts';
 import { holdSeatSettings } from '../launch/cli-hook.ts';
 import { namedLaunchDialog } from '../launch/named-dialog.ts';
@@ -201,6 +203,10 @@ export async function performSwapLaunch(
       // whatever the file gained while the launch ran stays.
       const text = live === after && before !== undefined ? before : rewriteSeatPreset(live, name, fieldsOf(declared));
       const wrote = writeTeamText(path, text, where);
+      if (wrote.ok) {
+        const problem = refreshSeatRules(input.team, declared, input.root, home, input.rulesOrigin ?? 'file');
+        if (problem !== null) return { ok: false, why: problem };
+      }
       back = wrote.ok ? { ok: true } : { ok: false, why: wrote.errors.map((problem) => problem.message).join('; ') };
     } catch (error) {
       back = { ok: false, why: messageOf(error) };
@@ -221,6 +227,9 @@ export async function performSwapLaunch(
           wroteNew = true;
           before = held;
           try { after = readTeamText(path, where); } catch { after = undefined; }
+          recordLedger(storePath(input.team.project, input.root, home), [declared, next]);
+          const problem = refreshSeatRules(input.team, next, input.root, home, input.rulesOrigin ?? 'file');
+          if (problem !== null) return { ok: false, why: problem };
         }
         return wrote;
       },

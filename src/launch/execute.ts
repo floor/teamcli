@@ -428,6 +428,8 @@ export type Report = {
   sessionLeft?: true;
   dropped: readonly string[];
   namingFailures?: Readonly<Record<string, string>>;
+  /** Seat names whose relaunched CLI exited back to the shell without reaching a ready prompt. */
+  exitedToShell?: readonly string[];
   /** The restore sweep's outcome per seat, in the plan's order. Empty when the caller passed
    *  no `restoreSeats` (`down`, `restart`, `reload`, `add`, `remove`). */
   restoreBuckets: readonly SeatRestoreBucket[];
@@ -916,6 +918,7 @@ export async function executePlan(
   const finalReady = new Set<string>();
   const leftOutReasons = new Map<string, string>();
   const namingFailures = new Map<string, string>();
+  const exitedToShell = new Set<string>();
   const skippedWorking = new Set<string>();
   const provedRestored = new Set<string>();
   /** The seats this run is restoring, when the caller named them. A plan-time refusal is held
@@ -1325,6 +1328,7 @@ export async function executePlan(
   // A seat this run did not launch has no entry, so a later record keeps what an earlier launch wrote.
   const recordLines = new Map<string, string>();
   const restoreEndpoints = new Map<string, string>();
+  const startedEndpoints = new Map<string, { dir: string; url: string }>();
   const turnAttachments = new Map<string, { pane: string; url: string }>();
   // A reading of the very pids the record already names never drops the CLI starts the record
   // holds (a launch's, or the restart rebind's `rebindRestartedSeats`): plan-time and re-tie
@@ -2389,6 +2393,9 @@ export async function executePlan(
             if (!placed.uncertain) turnUrl = read.attachUrl;
             if (prompt !== undefined) command = appendOnLaunchLine(command, shellQuote(prompt), 'codex').line;
             startedEndpoint = read.started;
+            if (read.started && op.codexEndpoint !== undefined) {
+              startedEndpoints.set(op.seat, { dir: op.codexEndpoint.dir, url: read.url });
+            }
             attachedEndpoint = true;
             if (options?.restoreConversation?.(op.seat) !== undefined) restoreEndpoints.set(op.seat, read.url);
             endpointConfig = config;
@@ -3116,6 +3123,22 @@ export async function executePlan(
         }
         const read = endedRead ?? host.paneText?.(session, here.pane) ?? null;
         if (outcome === 'ended') {
+          exitedToShell.add(op.seat);
+          const startedEp = startedEndpoints.get(op.seat);
+          if (startedEp !== undefined) {
+            startedEndpoints.delete(op.seat);
+            const stopped = host.stopManagedCodexEndpoint?.({
+              dir: startedEp.dir,
+              session,
+              seat: op.seat,
+              expectedUrl: startedEp.url,
+            });
+            if (stopped !== undefined && !stopped.stopped) {
+              const said = `${op.seat}: ${stopped.why ?? 'the managed Codex endpoint could not be stopped'}`;
+              hold(op.seat, `${said}\n`);
+              host.log(op.seat, said);
+            }
+          }
           // The report says only what was read: the shell has been the pane's foreground
           // program for `endedFor` seconds — the whole time since it was first seen back in
           // this wait — and no CLI prompt is on the screen. The workspace is left open; the
@@ -4741,6 +4764,7 @@ export async function executePlan(
   return {
     serverFailed, watchFailed, held, ...(sessionLeft ? { sessionLeft: true as const } : {}), dropped: [...dropped], restoreBuckets,
     ...(namingFailures.size === 0 ? {} : { namingFailures: Object.fromEntries(namingFailures) }),
+    ...(exitedToShell.size === 0 ? {} : { exitedToShell: [...exitedToShell] }),
   };
 }
 

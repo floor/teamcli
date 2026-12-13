@@ -583,7 +583,7 @@ const MAX_SERVER_FRAME_BYTES = 1024 * 1024;
 /** While the handshake is incomplete, anything past this is not a handshake this probe reads. */
 const MAX_HANDSHAKE_BYTES = 16 * 1024;
 
-export function decodeServerWsFrames(buffer: Buffer): { frames: string[]; rest: Buffer; error?: string } {
+export function decodeServerWsFrames(buffer: Buffer, maxFrameBytes = MAX_SERVER_FRAME_BYTES): { frames: string[]; rest: Buffer; error?: string } {
   const frames: string[] = [];
   let offset = 0;
   while (offset + 2 <= buffer.length) {
@@ -613,7 +613,7 @@ export function decodeServerWsFrames(buffer: Buffer): { frames: string[]; rest: 
     } else if (payloadLen === 127) {
       if (offset + 10 > buffer.length) break;
       const bigLen = buffer.readBigUInt64BE(offset + 2);
-      if (bigLen > BigInt(MAX_SERVER_FRAME_BYTES)) {
+      if (bigLen > BigInt(maxFrameBytes)) {
         return {
           frames,
           rest: buffer.subarray(offset),
@@ -623,7 +623,7 @@ export function decodeServerWsFrames(buffer: Buffer): { frames: string[]; rest: 
       payloadLen = Number(bigLen);
       headerLen = 10;
     }
-    if (payloadLen > MAX_SERVER_FRAME_BYTES) {
+    if (payloadLen > maxFrameBytes) {
       return {
         frames,
         rest: buffer.subarray(offset),

@@ -15,17 +15,24 @@
 //   notice is kept in this machine's alarm outbox for it to pull, as the other climbs are.
 //
 // The ledger is durable, so a watch restart repeats no notice and misses no episode that began
-// while it was down. It holds seat names, times and reasons only.
+// while it was down. Dialog notices also keep bounded excerpts and a fingerprint for answer.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { renameSync, writeFileSync } from '../host/guarded-fs.ts';
+import { listUnread } from '../mcp/inbox.ts';
 import { EVENT_THRESHOLDS } from '../policy/events.ts';
+import { seatListingDirs, seatMailDirIn } from '../queue/mail-tree.ts';
 import { resetInstant, resetKey } from '../quota/limit-reset.ts';
+import { readRecord, verifyRecord } from '../send/record.ts';
+import { isSystemNotice } from '../send/system-notice.ts';
+import { messageKeyState } from '../store/keys.ts';
 import type { Reset } from './screen.ts';
 import type { DeadConnectionAction } from './screen-data.ts';
 import type { HistoryEntry } from '../send/history.ts';
 import type { SeatObservation } from './check.ts';
+import { plainLine } from '../launch/plain.ts';
+import type { PermissionPrompt, PermissionVerdict } from '../permissions/permission-dialog.ts';
 
 export const SEAT_NOTICE_POLICY = 'seat-notice';
 export const SEAT_NOTICE_DEFAULT_SECONDS = 10;
@@ -43,6 +50,80 @@ export const NOTICE_TRIES = 3;
 /** Bound after which a seat sitting idle with unread mail is reported as possibly stuck:
  *  sourced from `EVENT_THRESHOLDS.held_threshold_seconds` (600 s, `src/policy/events.ts:161`). */
 export const IDLE_UNREAD_STUCK_MS = EVENT_THRESHOLDS.held_threshold_seconds * 1000;
+
+/** Roles whose seats sit idle on demand between assignments (same read-only / on-demand set
+ *  named in `src/file/types.ts`: reviewer, tester, assistant). They receive one daily digest
+ *  per lead instead of per-seat stuck alerts. */
+const IDLE_BY_DESIGN_ROLES: ReadonlySet<string> = new Set(['tester', 'reviewer', 'assistant']);
+
+export function isIdleByDesignRole(role: string | undefined): boolean {
+  return role !== undefined && IDLE_BY_DESIGN_ROLES.has(role.trim().toLowerCase());
+}
+
+export function isStandbyRole(role: string | undefined): boolean {
+  return role !== undefined && role.trim().toLowerCase() === 'standby';
+}
+
+/** Whether a project, entity, or session name marks a test team (e.g. `teamtest`, `demo-test`). */
+export function isTestTeamName(name: string | null | undefined): boolean {
+  if (name === null || name === undefined || name === '') return false;
+  return /(?:^|[-_.])test(?:$|[-_.])|^teamtest/i.test(name.trim());
+}
+
+/** Verified direct-mail unread count and oldest signed timestamp (ms) for a seat.
+ *  Uses `listUnread` (excluding receipt/marker files, read/replied/acked/cleared drops, and
+ *  superseded/carried briefs), then excludes daemon/runtime system notices (`isSystemNotice`),
+ *  broadcasts, self-drops, and unverified/legacy drops. */
+export function directUnreadSummary(input: {
+  dir: string;
+  root: string;
+  home: string;
+  session: string;
+  seat: string;
+  lead?: string;
+}): { count: number; oldestMs: number } | null {
+  try {
+    const dropDir = seatMailDirIn(input.dir, input.session, input.seat);
+    const unread = listUnread(
+      dropDir,
+      { root: input.root, session: input.session, to: input.seat, ...(input.lead === undefined ? {} : { lead: input.lead }) },
+      input.home,
+      undefined,
+      undefined,
+      { queue: 'skip' },
+    );
+    if (unread.length === 0) return null;
+    const key = messageKeyState(input.home);
+    if (key.kind !== 'key') return null;
+    const folders = seatListingDirs(dropDir);
+    let count = 0;
+    let oldestMs = Number.POSITIVE_INFINITY;
+    for (const msg of unread) {
+      if (msg.legacy === true) continue;
+      let verified = null;
+      for (const folder of folders) {
+        const read = readRecord(join(folder, msg.id), msg.id);
+        if (read.ok && read.record !== null && verifyRecord(read.record, key.key)) {
+          verified = read.record.payload;
+          break;
+        }
+      }
+      if (verified === null) continue;
+      if (verified.to !== input.seat) continue;
+      if (verified.from === input.seat) continue;
+      if (isSystemNotice(verified)) continue;
+      if (/\bbroadcast\b/i.test(verified.rule)) continue;
+      count += 1;
+      const ts = Date.parse(verified.at);
+      const fallback = Date.parse(msg.ts);
+      const at = Number.isFinite(ts) ? ts : fallback;
+      if (Number.isFinite(at) && at < oldestMs) oldestMs = at;
+    }
+    return count > 0 && Number.isFinite(oldestMs) ? { count, oldestMs } : null;
+  } catch {
+    return null;
+  }
+}
 
 export type StuckCause = 'unsent' | 'dialog' | 'login' | 'limit' | 'api-error' | 'exited' | 'machine-restart' | 'idle-unread' | 'dead-connection';
 
@@ -137,6 +218,7 @@ export function seatReadingOf(
 type QuotaNotice = { reset: Reset | null; resetAt: number | null; since: number; told?: true };
 
 export type SeatEntry = {
+  dialogNotice?: DialogNotice;
   phase: 'quiet' | 'working' | 'idle' | 'stuck';
   /** The earliest this turn can have begun: the last moment the seat was seen not working. */
   turnFrom?: number;
@@ -155,12 +237,19 @@ export type SeatEntry = {
   boot?: true;
   /** Durable episode tracker for a seat sitting idle with unread mail past `IDLE_UNREAD_STUCK_MS`. */
   idleUnread?: { since: number; told?: true };
+  /** Independent of turns: a drift ends only on a measured match or when the seat stops. */
+  permissionMode?: { since: number; told?: true };
 };
 
 /** Non-quota limit screens and repeated API errors can persist across reported turns. */
 const LASTING: ReadonlySet<StuckCause> = new Set(['limit', 'api-error']);
 
-export type NoticeLedger = { v: 1; sessions: Record<string, Record<string, SeatEntry>> };
+export type NoticeLedger = {
+  v: 1;
+  sessions: Record<string, Record<string, SeatEntry>>;
+  /** Last UTC calendar day (`YYYY-MM-DD`) an idle-by-design unread digest was sent per session. */
+  digestDay?: Record<string, string>;
+};
 
 /** One seat's next ledger entry. Undefined forgets the seat. `launch` is the start of the CLI now
  *  in its pane, when the state records one: a new process begins a new life, whose first turn may
@@ -325,6 +414,18 @@ export function seatNoticeTold(dir: string, session: string, seat: string, cause
 
 export type NoticeTarget = { root: string; session: string; seat: string };
 
+export type DialogNotice = { pane: string; cli: string; prompt: PermissionPrompt; policy: PermissionVerdict; at: number; told?: true };
+
+export function dialogAnswerId(root: string, session: string, notice: DialogNotice): string {
+  return createHash('sha256').update(JSON.stringify([root, session, notice.pane, notice.cli, notice.prompt.fingerprint, notice.at])).digest('hex');
+}
+
+/** Only an episode actually delivered to the lead/coordinator is an answerable notice. */
+export function readDialogNotice(dir: string, session: string, seat: string): DialogNotice | null {
+  const entry = readLedger(dir).sessions[session]?.[seat];
+  return entry?.stuck?.told === true && entry.dialogNotice?.told === true ? entry.dialogNotice : null;
+}
+
 /** Grace window after a daemon/watch restart before escalating an unreachable local lead to the
  *  entity's main orchestrator (120 s: covers the measured channel/bus reconnect window). */
 export const POST_RESTART_LEAD_GRACE_MS = 120_000;
@@ -337,6 +438,7 @@ export type SeatNoticeInput = {
   /** The team's lead, or '' when it names none. */
   lead: string;
   observations: readonly SeatObservation[];
+  dialogPolicy?(observation: SeatObservation): PermissionVerdict;
   nativeWorking: ReadonlySet<string>;
   /** The seat's last finished turn by its CLI's own events, where it reports them. */
   nativeTurn?(seat: string): { from: number; to: number } | null;
@@ -368,6 +470,14 @@ export type SeatNoticeInput = {
   recordedPaneRunsCli?(seat: string): boolean;
   /** Unread drop count and oldest unread timestamp (ms) for a seat, for the idle-with-unread bound. */
   unreadOf?(seat: string): { count: number; oldestMs: number } | null;
+  /** Entity name for test-team suppression on idle-with-unread alerts. */
+  entity?: string | null;
+  /** Skip idle-with-unread alerts altogether (e.g. paused team or test team). */
+  skipIdleUnread?: boolean;
+  /** Declared seat role, used to skip standby seats and group idle-by-design seats into a daily digest. */
+  seatRole?(seat: string): string | undefined;
+  /** Whether a seat is a human pane (skipped by idle-with-unread alerts). */
+  isHuman?(seat: string): boolean;
   /** Plain restart (never --fresh or --abandon) for a seat whose profile declares
    *  `dead_connection.action: restart`. Absent or returning `{ ok: false }` falls back to alerting. */
   restartPlain?(seat: string): Promise<{ ok: boolean; text?: string }>;
@@ -421,6 +531,7 @@ type Due = { seat: string; key: string; line: string; mark(entry: SeatEntry): vo
 export async function runSeatNotices(input: SeatNoticeInput): Promise<number | null> {
   const ledger = readLedger(input.dir);
   const before = JSON.stringify(ledger.sessions[input.session] ?? {});
+  const beforeDigestDay = ledger.digestDay?.[input.session];
   const seats: Record<string, SeatEntry> = {};
   const held = ledger.sessions[input.session] ?? {};
   const readings = new Map<string, SeatReading>();
@@ -431,6 +542,16 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
     const reading: SeatReading = (seen.kind === 'idle' || seen.kind === 'stuck') && turn !== null ? { ...seen, turn } : seen;
     readings.set(observation.name, reading);
     const next = stepSeat(held[observation.name], reading, input.now, input.launchOf?.(observation.name) ?? null);
+    if (next !== undefined && seen.kind === 'stuck' && observation.dialogPrompt && observation.agent?.pane) {
+      const old = held[observation.name]?.dialogNotice;
+      const policy = input.dialogPolicy?.(observation) ?? { verdict: 'refuse' as const, reason: 'policy could not be verified' };
+      const changed = old === undefined || old.prompt.fingerprint !== observation.dialogPrompt.fingerprint || old.pane !== observation.agent.pane
+        || old.policy.verdict !== policy.verdict;
+      next.dialogNotice = { pane: observation.agent.pane, cli: observation.cli, prompt: observation.dialogPrompt,
+        policy, at: changed ? input.now : old.at,
+        ...(!changed && old.told === true ? { told: true as const } : {}) };
+      if (changed && next.stuck) { delete next.stuck.told; next.stuck.since = input.now; }
+    }
     if (next !== undefined) seats[observation.name] = next;
   }
 
@@ -474,12 +595,52 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
   const toMain: Due[] = [];
   const keptForLead: Due[] = [];
 
-  // Generic idle-with-unread-mail bound: a seat sitting idle with unread mail past
+  // Permission drift remains one episode across busy turns, a watch restart and unread
+  // redraws. Only a current measured mismatch is sent; no keys or restart action are involved.
+  for (const observation of input.observations) {
+    const name = observation.name;
+    const entry = seats[name];
+    if (entry === undefined || !observation.running || observation.identity === 'gone' || observation.stopped || observation.parked) continue;
+    const prior = held[name]?.permissionMode;
+    const mode = observation.permissionMode;
+    if (mode === undefined || mode.recorded === null || mode.measured === null) {
+      if (prior !== undefined) entry.permissionMode = prior;
+      continue;
+    }
+    if (mode.recorded === mode.measured) {
+      delete entry.permissionMode;
+      continue;
+    }
+    const episode = prior ?? { since: input.now };
+    entry.permissionMode = episode;
+    if (episode.told === true || delayOf(name) === null) continue;
+    const due: Due = {
+      seat: name,
+      key: `permission-mode:${name}:${String(episode.since)}`,
+      line: `${name}: permission mode ${mode.measured}; recorded launch says ${mode.recorded}; fix: team restart ${name}`,
+      mark: (e) => { if (e.permissionMode !== undefined) e.permissionMode.told = true; },
+    };
+    if (name === input.lead) toMain.push(due);
+    else lines.push(due);
+  }
+
+  // Generic idle-with-unread-mail bound: a seat sitting idle with unread direct mail past
   // `IDLE_UNREAD_STUCK_MS` (EVENT_THRESHOLDS.held_threshold_seconds) is reported once per episode
   // to its lead (or directly to the entity coordinator when the seat is the lead, and escalated
   // to the entity coordinator when the lead is unreachable).
+  // Skips paused/test teams, parked/stopped/human/standby seats, and groups idle-by-design seats
+  // (tester, reviewer, assistant) into at most one daily digest per lead.
+  const suppressIdleUnread = input.skipIdleUnread === true
+    || isTestTeamName(input.project)
+    || isTestTeamName(input.entity)
+    || isTestTeamName(input.session);
   if (input.unreadOf !== undefined) {
+    const digestOverdue: Array<{ name: string; count: number; elapsed: number }> = [];
     for (const [name, entry] of Object.entries(seats)) {
+      if (suppressIdleUnread || input.isHuman?.(name) === true || isStandbyRole(input.seatRole?.(name))) {
+        delete entry.idleUnread;
+        continue;
+      }
       const reading = readings.get(name);
       if (reading?.kind === 'idle' && delayOf(name) !== null) {
         const unread = input.unreadOf(name);
@@ -489,8 +650,14 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
             ? prior.since
             : Math.min(input.now, Math.max(entry.idleSince ?? unread.oldestMs, unread.oldestMs));
           entry.idleUnread = prior !== undefined ? prior : { since };
-          if (entry.idleUnread.told !== true) {
-            const elapsed = input.now - entry.idleUnread.since;
+          const elapsed = input.now - entry.idleUnread.since;
+          if (isIdleByDesignRole(input.seatRole?.(name))) {
+            if (elapsed >= IDLE_UNREAD_STUCK_MS) {
+              digestOverdue.push({ name, count: unread.count, elapsed });
+            } else {
+              dueAt(entry.idleUnread.since + IDLE_UNREAD_STUCK_MS);
+            }
+          } else if (entry.idleUnread.told !== true) {
             if (elapsed >= IDLE_UNREAD_STUCK_MS) {
               const countWords = `${String(unread.count)} unread message${unread.count === 1 ? '' : 's'}`;
               const due: Due = {
@@ -512,6 +679,23 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
         delete entry.idleUnread;
       } else if (held[name]?.idleUnread !== undefined) {
         entry.idleUnread = held[name]!.idleUnread;
+      }
+    }
+    if (digestOverdue.length > 0) {
+      const todayUtc = new Date(input.now).toISOString().slice(0, 10);
+      if (ledger.digestDay?.[input.session] !== todayUtc) {
+        const summary = digestOverdue
+          .map((item) => `${item.name} (${String(item.count)} unread, ${formatElapsed(item.elapsed)})`)
+          .join('; ');
+        lines.push({
+          seat: digestOverdue[0]!.name,
+          key: `idle-unread-digest:${todayUtc}`,
+          line: `Daily idle-by-design unread digest (${todayUtc}): ${summary}`,
+          mark: () => {
+            ledger.digestDay ??= {};
+            ledger.digestDay[input.session] = todayUtc;
+          },
+        });
       }
     }
   }
@@ -554,7 +738,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
         continue;
       }
       // The older notice names no restart command, so an exited seat always gets this one.
-      const elsewhere = stuck.cause === 'exited' ? false : input.toldElsewhere?.(name, stuck.cause) ?? false;
+      const elsewhere = stuck.cause === 'exited' || one.dialogNotice !== undefined ? false : input.toldElsewhere?.(name, stuck.cause) ?? false;
       if (elsewhere === true) {
         stuck.told = true;
         if (stuck.cause === 'limit' && one.quota !== undefined) one.quota.told = true;
@@ -578,14 +762,17 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
         : stuck.cause === 'dead-connection'
           ? `To restart it, in team ${input.project}: team restart ${name}`
           : '';
+      const dialogNotice = one.dialogNotice;
+      const detail = dialogNotice === undefined ? '' : plainLine(` Pane ${dialogNotice.pane}; ${dialogNotice.prompt.kind}: ${dialogNotice.prompt.question}; options: ${dialogNotice.prompt.options.map(option => `${option.option}. ${option.label}`).join('; ') || 'unreadable'}; policy: ${dialogNotice.policy.verdict} (${dialogNotice.policy.reason}).${dialogNotice.policy.verdict === 'lead' ? ` Answer within 2 minutes with team answer ${name} <option> --notice ${dialogAnswerId(input.root, input.session, dialogNotice)}, or escalate.` : ' Escalate; do not press a choice.'}`).slice(0, 3400);
       const due: Due = {
         seat: name,
         key: `stuck:${name}:${stuck.cause}:${String(stuck.since)}`,
         line: stuck.cause === 'unsent' ? `${name} has had unsent text for ${Math.floor((input.now - stuck.since) / 60_000)} min.`
           : stuck.cause === 'machine-restart' ? `${name} ${stuck.text}.`
-            : `${name} is stuck since ${clock(stuck.since)}: ${stuck.text}.${restart === '' ? '' : ` ${restart}`}`,
+            : `${name} is stuck since ${clock(stuck.since)}: ${plainLine(stuck.text).slice(0, 256)}.${restart === '' ? '' : ` ${restart}`}${detail}`,
         mark: (entry) => {
           if (entry.stuck !== undefined) entry.stuck.told = true;
+          if (entry.dialogNotice !== undefined) entry.dialogNotice.told = true;
           if (stuck.cause === 'limit' && entry.quota !== undefined) entry.quota.told = true;
         },
       };
@@ -617,6 +804,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       entry.tries = (entry.tries ?? 0) + 1;
       if (entry.tries >= NOTICE_TRIES) {
         due.mark(entry);
+        if (entry.dialogNotice !== undefined) delete entry.dialogNotice.told;
         delete entry.tries;
         input.log(`${due.seat}: the seat notice was not delivered after ${String(NOTICE_TRIES)} tries (${why})`);
       }
@@ -706,13 +894,18 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       // orchestrator's own trouble has nobody above it.
       const outbox = keep(toMain, `Team ${input.project}, its lead: `);
       settle(toMain, outbox ?? true, 'the alarm outbox did not take it');
+      if (outbox === null) for (const due of toMain) {
+        const notice = seats[due.seat]?.dialogNotice;
+        if (notice !== undefined) delete notice.told;
+      }
     } else {
       settle(toMain, (await deliver(viaMain, toMain, `Team ${input.project}, its lead: `)) === 'delivered', 'no route took it');
     }
   }
 
   ledger.sessions[input.session] = seats;
-  if (JSON.stringify(seats) !== before && !writeLedger(input.dir, ledger)) {
+  const digestChanged = beforeDigestDay !== ledger.digestDay?.[input.session];
+  if ((JSON.stringify(seats) !== before || digestChanged) && !writeLedger(input.dir, ledger)) {
     input.log('the seat-notice ledger could not be written');
   }
   return nextDue;

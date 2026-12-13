@@ -15,8 +15,10 @@ import {
 } from '../caller.ts';
 import { auditClientRefusal, authorizeClientRun, clientActor, clientBanner, clientFormProblem, enterClientForm, type ClientRun } from '../client/client-form.ts';
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
+import { entityCoordinatorForTeam, projectGrandOrchestratorForTeam } from '../entity-coordinator.ts';
 import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
+import { leadsAuthorityOf } from '../leads-authority.ts';
 import { plainLine } from '../launch/plain.ts';
 import { logLine } from '../log.ts';
 import { hasJsonFlag, refuse, writeJson, writeJsonError } from '../output/index.ts';
@@ -213,6 +215,15 @@ export async function runResume(argv: string[], io: Io, sources: ResumeSources =
     const { caller, session } = judgeCallerIn(io, target.dir, target.team, (candidate, at) => mayPauseTeamVerdict(candidate, target.team, at));
     const verdict = mayPauseTeamVerdict(caller, target.team, standingOf(target.dir, session, caller));
     if (verdict.kind !== 'ok') {
+      const resumeHome = sources.home ?? homedir();
+      const coordinator = leadsAuthorityOf(resumeHome, target.root, now, target.team) === 'own-team'
+        ? (entityCoordinatorForTeam(io, { home: resumeHome, root: target.root, entity: target.team.entity })
+          ?? projectGrandOrchestratorForTeam(io, { home: resumeHome, root: target.root, entity: target.team.entity }))
+        : null;
+      if (coordinator !== null) {
+        judged.push({ target, by: describeCaller(coordinator), session });
+        continue;
+      }
       const message = refusalOf(verdict, caller);
       return callerRefuse(out, resolved.targets.length > 1 ? `${target.team.project}: ${message}` : message, verdict, json, notice);
     }

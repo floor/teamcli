@@ -7,6 +7,7 @@ import { readArgs } from '../args.ts';
 import { callerLabel, describeCaller, fileOwnerRefusal, isOwner, logTag, walkCaller } from '../caller.ts';
 import type { DelegateSources } from '../delegate.ts';
 import { devModeOwnerLiftAtCwd, type DevModeOwnerLift } from '../dev_mode.ts';
+import { isEntityLifecyclePolicyKey } from '../policy/lifecycle.ts';
 import { leadsOwnTeamAtCwd, policyNeedsOwner, policyWriteOwnTeam, type LeadsAdmission } from '../leads-authority.ts';
 import { currentTeam } from '../file/current.ts';
 import { readTeamConfig } from '../file/team-config.ts';
@@ -707,8 +708,10 @@ function executePolicySet(
   // A dry run prints the plan and writes nothing, so it never asks for Touch ID.
   if (!flags.has('dry-run') && !isOwner(caller) && leadSet === null) {
     const msg = `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
-    // The owner's dev-mode admission for exactly this gate.
-    const lift = devModeOwnerLiftAtCwd(rawIo, { command: 'policy', gate: 'set', refusal: msg, home: options.home ?? homedir(), admitsOperator: true });
+    // The owner's dev-mode admission for exactly this gate, skipped for owner-only lifecycle keys.
+    const lift = isEntityLifecyclePolicyKey(rest[1] ?? '')
+      ? null
+      : devModeOwnerLiftAtCwd(rawIo, { command: 'policy', gate: 'set', refusal: msg, home: options.home ?? homedir(), admitsOperator: true });
     // Without the owner terminal, the owner's device: once an owner seat exists, one Touch ID from it.
     const consent = (lift === null || !lift.lifted) && (flags.has('owner-device') || readOwnerSeat(options.home ?? homedir()) !== null)
       ? ownerDeviceConsent(options.home ?? homedir(), options.ownerSeatStore ?? systemOwnerSeatKeyStore(ownerSeatHelperPath(options.home ?? homedir())), { act: 'policy set', args: rest }, `TeamCLI: policy set ${rest.join(' ')}`)
@@ -948,8 +951,10 @@ function executePolicyUnset(
   // A dry run prints the plan and writes nothing, so it never asks for Touch ID.
   if (!flags.has('dry-run') && !isOwner(caller) && leadUnset === null) {
     const msg = `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
-    // The owner's dev-mode admission for exactly this gate.
-    const lift = devModeOwnerLiftAtCwd(rawIo, { command: 'policy', gate: 'unset', refusal: msg, home: options.home ?? homedir(), admitsOperator: true });
+    // The owner's dev-mode admission for exactly this gate, skipped for owner-only lifecycle keys.
+    const lift = isEntityLifecyclePolicyKey(rest[1] ?? '')
+      ? null
+      : devModeOwnerLiftAtCwd(rawIo, { command: 'policy', gate: 'unset', refusal: msg, home: options.home ?? homedir(), admitsOperator: true });
     // Without the owner terminal, the owner's device: once an owner seat exists, one Touch ID from it.
     const consent = (lift === null || !lift.lifted) && (flags.has('owner-device') || readOwnerSeat(options.home ?? homedir()) !== null)
       ? ownerDeviceConsent(options.home ?? homedir(), options.ownerSeatStore ?? systemOwnerSeatKeyStore(ownerSeatHelperPath(options.home ?? homedir())), { act: 'policy unset', args: rest }, `TeamCLI: policy unset ${rest.join(' ')}`)

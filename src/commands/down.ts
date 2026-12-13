@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { readArgs, type Args } from '../args.ts';
 import { charterTargetOf, ownerSeatRuleAdmits, ownerSeatRuleCovers, ownerSeatStep } from '../client/owner-action-step.ts';
 import { abandonGateOf, leadsAuthorityOf, leadsOwnTeamAdmits } from '../leads-authority.ts';
+import { entityLifecyclePolicyOf } from '../policy/lifecycle.ts';
 import { entityCoordinatorForTeam, projectGrandOrchestratorForTeam } from '../entity-coordinator.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { KEY_ISOLATION_LINE, activeClientUpGrant, withClientGrantLock, type ClientUpGrantRecord } from '../client/records.ts';
@@ -290,7 +291,7 @@ export function stateOf(status: string, seen: Screen, cli?: string): DownSeat['s
   // A framed exit question already on screen was left by an earlier stop. This run did not ask
   // it, so it is blocked: no key is sent, and `--abandon` closes it only as it closes every
   // other seat that cannot be asked.
-  if (screen.kind === 'permission' || screen.kind === 'plan approval' || screen.kind === 'confirmation' || screen.kind === 'login' || screen.kind === 'resume picker' || screen.kind === 'trust' || screen.kind === 'question' || screen.kind === 'exit question' || screen.kind === 'feedback survey' || screen.kind === 'vendor notice' || screen.kind === 'provider error' || screen.kind === 'rate limit') return 'blocked';
+  if (screen.kind === 'permission' || screen.kind === 'plan approval' || screen.kind === 'confirmation' || screen.kind === 'login' || screen.kind === 'resume picker' || screen.kind === 'trust' || screen.kind === 'question' || screen.kind === 'exit question' || screen.kind === 'feedback survey' || screen.kind === 'vendor notice' || screen.kind === 'provider error' || screen.kind === 'rate limit' || screen.kind === 'dead connection') return 'blocked';
   // A screen showing a running turn is working even when herdr's status has not caught up:
   // `--wait` waits for it, and it is never typed into.
   if (screen.kind === 'working') return 'working';
@@ -849,7 +850,8 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   let grantRefusal: DownRefusal | undefined;
   // The approval line a dev-mode grant fold owed: printed and logged with the placement fold.
   let grantApproval: string | null = null;
-  if (!branching() && rule.kind === 'ok' && caller.kind === 'seat' && caller.name === team.orchestrator && team.grant) {
+  if (!branching() && rule.kind === 'ok' && caller.kind === 'seat' && caller.name === team.orchestrator && team.grant
+    && entityLifecyclePolicyOf(downHome, root, downNow, team).downGrantRequired === 'when-declared') {
     const said = (sources.grantGate ?? grantGate)({ act: 'down', io: { ...io, cwd: root }, home: sources.home, dev });
     if (said.kind === 'passed') {
       grantSeat = said.grant.seat;

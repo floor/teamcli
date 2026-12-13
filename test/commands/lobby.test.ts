@@ -1298,8 +1298,22 @@ describe('the lobby gate and the files a shipped CLI reads at start', () => {
     test(`up, add and doctor refuse a planted ${rel}`, async () => {
       await refusesPlant(rel, by);
     });
-    test(`up, add and doctor refuse ${rel} one folder down`, async () => {
-      await refusesPlant(`nested/${rel}`, by);
+    test(`up, add and doctor refuse ${rel} in a team seat folder, and doctor/unscoped verifyLobby still refuse nested/${rel}`, async () => {
+      await refusesPlant(`worker/${rel}`, by);
+      // Doctor and unscoped verifyLobby keep the full walk so leftovers in unrelated subfolders are still reported.
+      rmSync(lobby, { recursive: true, force: true });
+      makeLobby();
+      const nestedRel = `nested/${rel}`;
+      const nestedFull = join(lobby, nestedRel);
+      mkdirSync(join(nestedFull, '..'), { recursive: true });
+      writeFileSync(nestedFull, 'plant\n');
+      const nestedSentence = `${nestedRel}${readBy}${by}`;
+      const doc = await runDoctorCmd();
+      expect(doc.code).toBe(1);
+      expect(doc.out).toContain(`the lobby ~/.config/team/lobby: ${nestedSentence}\n`);
+      const unscoped = verifyLobby(home, { create: false, reads: shippedStartupReads(), lobby });
+      expect(unscoped.ok).toBe(false);
+      if (!unscoped.ok) expect(unscoped.text).toContain(nestedSentence);
     });
   }
 

@@ -928,6 +928,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
         root,
         session,
         seat: row.name,
+        team,
         ...(declared !== undefined ? { declared } : {}),
         ...(recorded !== undefined ? { state: recorded } : {}),
         ...(sources.home !== undefined ? { home: sources.home } : {}),
@@ -960,6 +961,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
       if (unconfirmed !== null) comparison.notes.push(unconfirmed);
       const notProven = channelNotProvenNote(name, reading.wake);
       if (notProven !== null) comparison.notes.push(notProven);
+      if (reading.wake.missing_listener) comparison.notes.push(`${name}: ${reading.words}`);
       // A typed wake can find the composer busy, so its seat's stall is still reported.
       if (reading.wake.wakeable && reading.wake.class !== 'typed-wake') continue;
       const windowSeconds = unreadWindowSeconds(declared, reading.wake.class);

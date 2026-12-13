@@ -587,6 +587,7 @@ describe("the read sentences follow the seat's CLI", () => {
     '- Run a script with its interpreter; never chmod, chown, sudo or recursive rm.',
     '- Your signature in a commit message, as a trailer, in a last paragraph of its own that holds trailers only: Agent: GPT-6 Sol · implementer',
     '- Your signature in a pull request body, as its last line: **Agent:** GPT-6 Sol · implementer',
+    '- Your co-author trailer in a commit message, in the same final trailer paragraph as your Agent signature: Co-authored-by: Codex <noreply@openai.com>',
     '- Protected checkouts, relative to the project root: .',
     '- Work on the code in the worktree your brief names, never in the checkout you started in. Branches are named {kind}/{task}.',
     "- The owner's reserved scope: major releases, spending, credentials, the owner's machine (OS and system settings, accounts and logins, keychain, hardware). Checkouts, seats and team config belong to the teams. A reserved decision is made on the owner's own device; no relay carries it.",

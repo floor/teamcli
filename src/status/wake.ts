@@ -19,10 +19,16 @@ import { CHANNEL_OVERDUE_MS } from '../queue/resend.ts';
 import { channelWithdrawal } from '../queue/channel-liveness.ts';
 import { listenerKeyOf, offerAcks } from '../comms/offer.ts';
 import { messageKeyState } from '../store/keys.ts';
+import type { TeamFile } from '../file/types.ts';
+import { permittedEventLegs } from '../commands/send.ts';
+import { channelReconnectHint } from '../send/channel-health.ts';
 
 /** What one row says about reaching its seat while it is idle. */
 export type SeatWake = {
-  /** The class a send measures: `push`, `between-turns`, `typed-wake`, `pull-on-turn` or `none`. */
+  delivery?: 'drop only' | 'drop only: no listener';
+  missing_listener?: true;
+  walk?: readonly string[];
+  /** The launch/runtime capability, refined by the live delivery walk when present. */
   class: DeliveryClass;
   /** The seat's channel was withdrawn: its pushes went unanswered while it sat idle. */
   channel_not_proven?: true;
@@ -110,6 +116,7 @@ export function wakeHealthOf(
  *  caller that does not name it settles only the owner's clearances), and the instant the unread
  *  age is measured from. */
 export type SeatWakeInput = SeatDeliveryInput & {
+  team?: TeamFile;
   now: Date;
   lead?: string;
   /** The project's message history, read once by the caller: the row's last proven wake and
@@ -143,6 +150,10 @@ export type SeatWakeReading = {
 
 export function seatWakeReadingOf(input: SeatWakeInput): SeatWakeReading {
   const delivery = seatDeliveryClass(input);
+  const route = input.team !== undefined && input.home !== undefined && input.declared?.cli === 'claude-code'
+    ? permittedEventLegs({ ...input, team: input.team, home: input.home, now: () => input.now, inspectWalk: true }) : undefined;
+  const missing = route?.missingListener === true;
+  const dropOnly = route?.adapterRoot === true && route.walk?.length === 1 && route.walk[0] === 'drop';
   const dropDir = seatMailDirIn(input.dir, input.session, input.seat);
   const listening = inboxLive(dropDir, input.root, input.session, input.seat);
   const listener = listening.live;
@@ -187,7 +198,10 @@ export function seatWakeReadingOf(input: SeatWakeInput): SeatWakeReading {
   return {
     wake: {
       class: delivery.class,
-      wakeable: wakeableWhileIdle(delivery.class),
+      wakeable: !dropOnly && wakeableWhileIdle(delivery.class),
+      ...(route?.adapterRoot ? { walk: route.walk } : {}),
+      ...(dropOnly ? { delivery: missing ? 'drop only: no listener' as const : 'drop only' as const } : {}),
+      ...(missing ? { missing_listener: true as const } : {}),
       conversation: delivery.evidence.conversation,
       endpoint: delivery.evidence.endpointRecorded,
       listener,
@@ -197,7 +211,7 @@ export function seatWakeReadingOf(input: SeatWakeInput): SeatWakeReading {
       ...(withdrawn ? { channel_not_proven: true as const } : {}),
       ...(input.history === undefined ? {} : wakeHealthOf(input.history, input.seat, input.now)),
     },
-    words: delivery.words,
+    words: missing ? `drop only: no listener; ${channelReconnectHint(input.seat)}` : dropOnly ? 'drop only' : delivery.words,
     watchWake: delivery.evidence.watchWake,
   };
 }
@@ -218,6 +232,7 @@ export function wakeAge(seconds: number): string {
  * this line a push nobody acknowledged reads as a working route. Null when nothing is overdue.
  */
 export function unconfirmedPushNote(seat: string, wake: SeatWake): string | null {
+  if (wake.missing_listener) return null;
   const age = wake.oldest_unread_seconds;
   if (wake.class !== 'push' || age === null || age < CHANNEL_OVERDUE_MS / 1000) return null;
   const count = wake.unread === null ? '' : `${String(wake.unread)} unread; `;
@@ -247,6 +262,6 @@ export function wakeCell(wake: SeatWake): string {
   if (wake.legacy_unsigned !== undefined) notes.push(`${String(wake.legacy_unsigned)} unsigned old drop(s), not served`);
   if (wake.wake_failed_seconds !== undefined) notes.push(`last send not delivered ${wakeAge(wake.wake_failed_seconds)} ago`);
   if (wake.last_wake_seconds !== undefined) notes.push(`last reached ${wakeAge(wake.last_wake_seconds)} ago`);
-  const word = `${wake.wakeable ? '' : '!'}${wake.class}`;
+  const word = wake.delivery ?? `${wake.wakeable ? '' : '!'}${wake.class}`;
   return notes.length === 0 ? word : `${word} (${notes.join(', ')})`;
 }

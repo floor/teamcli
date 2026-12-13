@@ -179,6 +179,7 @@ question_answer:
     to: 'codex-cli 0.167.0'
 startup_reads:
   - AGENTS.md
+  - .agents/skills/
   - .codex/config.toml
 # The team inbox registers on the launch line and writes no file. A run in a scratch
 # CODEX_HOME: `codex mcp list --json` printed `[]`; the same command with
@@ -377,6 +378,7 @@ screen:
     patterns:
       - '■ Automatic reconnect timed out while connecting to the server\.'
       - '• Reconnect failed — check the endpoint, then relaunch'
+    footer: '^\s*\^c quit\s*$'
   # The question each answerable dialog carries, as the 0.161.0 captures draw it: the question
   # dialog's own text row under its `Question N/N (N unanswered)` header, and the plan approval's
   # one-line headline. Each reading is the dialog's words, not the transcript above it.

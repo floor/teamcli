@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "cli": "claude-code",
+  "version": "2.1.346",
+  "captures": [
+    {
+      "fixture": "permission-edit.txt",
+      "options": [
+        {
+          "option": "1",
+          "key": "1",
+          "effect": "edits note.txt once",
+          "oneTime": true
+        },
+        {
+          "option": "2",
+          "key": "2",
+          "effect": "edits note.txt and selects accept-edits mode",
+          "oneTime": false
+        },
+        {
+          "option": "3",
+          "key": "3",
+          "effect": "denies the edit; note.txt stays unchanged",
+          "oneTime": true
+        }
+      ]
+    },
+    {
+      "fixture": "permission-bash.txt",
+      "options": [
+        {
+          "option": "1",
+          "key": "1",
+          "effect": "runs touch permission-probe.txt once",
+          "oneTime": true
+        },
+        {
+          "option": "2",
+          "key": "2",
+          "effect": "denies the command; permission-probe.txt is absent",
+          "oneTime": true
+        }
+      ]
+    }
+  ]
+}

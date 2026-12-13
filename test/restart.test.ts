@@ -3274,6 +3274,58 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     };
   }
 
+  test.each([
+    ['claude-code', '--dangerously-skip-permissions'],
+    ['claude-code', '--permission-mode default'],
+    ['codex', '--sandbox read-only --ask-for-approval on-request'],
+  ] as const)('permission restore measurement: recorded %s %s reaches the dry-run plan', async (cli, mode) => {
+    const launch = `${cli === 'codex' ? 'codex -m gpt-6.1-sol' : 'claude --model claude-opus-5-5'} ${mode}`;
+    const { fixture, run } = seeded({
+      declaredCli: cli, registry: 'mode-restore-session', state: 'mode-restore-session',
+      launch, yaml: withoutChannel('worker', cli === 'codex' ? CODEX_TEAM_YAML : TEAM_YAML),
+    });
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker', '--dry-run', '--json'], io, run.sources), io.out + io.err).toBe(0);
+    const doc = JSON.parse(io.out);
+    if (process.env.PERMISSION_RESTORE_EVIDENCE) {
+      writeFileSync(join(process.env.PERMISSION_RESTORE_EVIDENCE, `plan-${cli}-${mode.includes('default') ? 'manual' : mode.includes('read-only') ? 'restricted' : 'bypass'}.json`), io.out);
+    }
+    expect(JSON.stringify(doc.plan)).toContain(mode);
+    expect(run.did.runs).toEqual([]);
+    expect(run.did.typed).toEqual([]);
+  });
+
+  test.each([
+    ['manual', false], ['manual', true], ['auto', false], ['auto', true],
+    ['bypass', false], ['bypass', true], ['unread', false], ['unread', true],
+  ] as const)('permission restore read-back reports captured %s after ready (json=%s)', async (mode, json) => {
+    const capture = readFileSync(new URL(`./fixtures/claude-code/2.1.346/permission-${mode === 'unread' ? 'manual' : mode}.txt`, import.meta.url), 'utf8');
+    const screen = mode === 'unread' ? capture.replace(/^  ⏸.*$/m, '  ? for shortcuts') : capture;
+    const { fixture, run } = seeded({
+      registry: 'mode-restore-session', state: 'mode-restore-session',
+      launch: 'claude --model claude-opus-5-5 --dangerously-skip-permissions',
+      yaml: withoutChannel('worker'), newPaneScreen: screen,
+    });
+    let newPaneReads = 0;
+    const before = run.sources.screenText;
+    run.sources.screenText = (session, pane, cli) => {
+      if (pane === 'pane-new') { newPaneReads++; return screen; }
+      return before(session, pane, cli);
+    };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker', ...(json ? ['--json'] : [])], io, run.sources), io.out + io.err).toBe(0);
+    const text = json ? JSON.parse(io.out).notes.join('\n') : io.out;
+    if (mode === 'manual' || mode === 'auto') {
+      expect(text).toContain(`worker: permission mode ${mode}; recorded launch says bypass; restart did not restore it`);
+      expect(readFileSync(join(fixture.dir, 'team.log'), 'utf8')).toContain(`permission mode ${mode}; recorded launch says bypass`);
+    } else expect(text).not.toContain('permission mode');
+    if (json) assertMatchesOutputSchema(io.out, RESTART_OUTPUT_SCHEMA);
+    expect(newPaneReads).toBe(1);
+    expect(run.did.runs).toHaveLength(1);
+    expect(run.did.typed).toEqual([]);
+    expect(findAgent(fixture.home, { team: teamIdOf(fixture.root), seat: 'worker' })?.launch).toContain('--dangerously-skip-permissions');
+  });
+
   test('both records agreeing on one id resume it on the new declaration', async () => {
     const { fixture, run } = seeded({ registry: 'ses_keep', state: 'ses_keep' });
     registerDefaultChannel(fixture);
@@ -4486,7 +4538,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(run.did.closed).toEqual([]);
     expect(run.did.created).toBe(0);
     expect(run.did.typed).toEqual([]);
-    expect(io.err).toContain('worker: its launch line itself names a conversation, so --abandon cannot start a fresh one; left as it is (clear the resume selection from its launch line for a fresh start)');
+    expect(io.err).toContain("worker: the agent record's recorded launch pins a conversation, so --abandon cannot start a fresh one; left as it is (try team restart worker --abandon --fresh; if the resume selection cannot be stripped, correct the agent record's recorded launch)");
   });
 
   test('--abandon refuses a launch line that itself names the recorded conversation, before the stop', async () => {
@@ -4507,7 +4559,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(code).toBe(1);
     expect(run.did.closed).toEqual([]);
     expect(run.did.created).toBe(0);
-    expect(io.err).toContain('worker: its launch line itself names a conversation, so --abandon cannot start a fresh one; left as it is (clear the resume selection from its launch line for a fresh start)');
+    expect(io.err).toContain("worker: the agent record's recorded launch pins a conversation, so --abandon cannot start a fresh one; left as it is (try team restart worker --abandon --fresh; if the resume selection cannot be stripped, correct the agent record's recorded launch)");
   });
 
   test('--abandon on a plain launch line starts the seat fresh: no recorded id is added', async () => {
@@ -4596,7 +4648,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
 
     const code = await runRestart(['worker', '--fresh'], io, run.sources);
     expect(code, io.err + io.out).toBe(1);
-    expect(io.err).toContain('worker: its launch line itself names a conversation, so --fresh cannot start a new one; left as it is (clear the resume selection from its launch line for a fresh start)');
+    expect(io.err).toContain("worker: the agent record's recorded launch pins a conversation, so --fresh cannot start a new one; left as it is (try team restart worker --abandon --fresh; if the resume selection cannot be stripped, correct the agent record's recorded launch)");
     expect(run.did.runs).toEqual([]);
     expect(run.did.closed).toEqual([]);
     expect(run.did.created).toBe(0);

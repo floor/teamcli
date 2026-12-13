@@ -11,6 +11,7 @@ import { readTeamText, writeTeamText } from '../file/team-text.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
 import type { Io } from '../io.ts';
 import { plainBodyOf } from '../launch/cli-scope.ts';
+import { refreshSeatRules } from '../launch/refresh-seat-rules.ts';
 import { loadTeamLaunchers, resolvedCommand } from '../launch/resolve-flag.ts';
 import { shellWords } from '../launch/shell-words.ts';
 import { shippedLauncher } from '../launchers/shipped.ts';
@@ -21,6 +22,7 @@ import { profileFor, seatEffortLine } from '../profiles/profile.ts';
 import { withNamingLock } from '../registry/names.ts';
 import { sha256 } from '../registry/team-config-store.ts';
 import { getTeam, teamIdOf, type TeamRecord } from '../registry/teams.ts';
+import { recordLedger, storePath } from '../store/store.ts';
 import { parseYaml, toValue } from '../yaml.ts';
 import { applyLiveEffort, liveEffortAnchor } from './live-effort.ts';
 import { modelCatalogueFor, readModelCatalogue } from './model-catalogue.ts';
@@ -365,10 +367,22 @@ export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io,
       }
       const wrote = writeTeamText(file, next, { home, env, command: 'config set', audit: actor, ...(sources.now === undefined ? {} : { now: sources.now }) });
       if (!wrote.ok) return wrote.errors.map((item) => item.message).join('; ');
+      try {
+        recordLedger(storePath(team.project, root, home), selected.flatMap(({ seat }) => [seat, final.team.seats.find(s => s.name === seat.name)!]));
+      } catch {
+        return 'settings saved; signature history could not be recorded';
+      }
       sync(final.team.seats);
       return null;
     });
     if (verdict !== null) return refused(verdict);
+  }
+  if (final.ok && !input.dry && !sources.planOnly && admitted) {
+    for (const { seat } of selected) {
+      const current = final.team.seats.find(s => s.name === seat.name)!;
+      const problem = refreshSeatRules(final.team, current, root, home, target.source === 'registry' ? 'registry' : 'file');
+      if (problem !== null) return refused(`${seat.name}: settings saved; ${problem}`);
+    }
   }
   const restarts: Array<{ seat: string; state: 'restarted' | 'later'; effort_note?: string }> = [];
   const applied: Array<{ seat: string; state: 'applied' | 'saved-not-applied'; reason?: string }> = [];

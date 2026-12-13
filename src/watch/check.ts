@@ -9,6 +9,7 @@ import type { Seen } from '../budgets/readings.ts';
 import type { TeamFile } from '../file/types.ts';
 import type { HerdrAgent } from '../herdr.ts';
 import type { ReplacedContinuity, SeatProcessVerdict } from '../launch/identity.ts';
+import type { PermissionMode } from '../profiles/profile.ts';
 import type { QuotaFigure } from '../profiles/quota.ts';
 import type { ModelRuleEntry } from '../policy/model-rule.ts';
 import type { LivenessThresholds } from '../settings/inherit.ts';
@@ -97,6 +98,8 @@ export type SeatObservation = {
   // Whether the session answered at all: false is every seat absent for the same reason.
   herdr: boolean;
   screen: Screen;
+  /** Captured footer against this seat's recorded launch; null is an unread half. */
+  permissionMode?: { recorded: PermissionMode | null; measured: PermissionMode | null };
   cli: string;
   // The model's maker: the file's seat vendor, or the one a temporary seat is like. For the
   // ceilings, and the model a seat was declared to run; the budget's account is `account` below.
@@ -148,6 +151,8 @@ export type SeatObservation = {
   // The dialog's own question, read off the pane when the profile places one: what the seat waits
   // to be asked about, quoted in the report. Null for every other screen.
   dialogText: string | null;
+  /** Bounded permission/trust/login reading; the watch never presses a choice. */
+  dialogPrompt?: import('../permissions/permission-dialog.ts').PermissionPrompt | null;
   // A box that reads as unsent and holds exactly a line TeamCLI typed (src/watch/own-box.ts): its
   // own leftover, never a person's draft. Absent for every other screen.
   ownBox?: 'exit' | 'wake' | 'rules';

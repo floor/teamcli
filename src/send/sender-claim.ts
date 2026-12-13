@@ -102,6 +102,8 @@ export function compactRule(rule: string): string {
       return 'operator';
     case 'a seat to a declared seat of its own team':
       return 'same team';
+    case 'a seat to any seat of its own entity':
+      return 'same entity';
     case "an assistant seat to its entity's coordinator":
       return 'assistant';
     case "the entity's main orchestrator to any seat of the entity's teams":

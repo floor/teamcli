@@ -4,10 +4,45 @@ export const DEFAULT_PR_TEMPLATE = '**Agent:** {display} · {role}';
 // Added to every file's `identity.forbidden`, never replaced by it.
 export const DEFAULT_FORBIDDEN: string[] = ['^Claude-Session:', 'https?://claude\\.ai/code/session'];
 
-export type Signer = { display: string; model: string; version: string; role: string };
+export type Signer = { display: string; model: string; version: string; role: string; effort?: string };
 
 export function renderSignature(template: string, seat: Signer): string {
-  return template.replace(/\{(display|model|version|role)\}/g, (_, name: keyof Signer) => seat[name]);
+  // Existing records keep their templates. Add the optional effort before the role there too,
+  // so a live seat change does not require an identity-config edit.
+  let pattern = template;
+  if (!pattern.includes('{effort}') && seat.effort) pattern = pattern.replace('{role}', '{effort} · {role}');
+  if (!seat.effort) pattern = pattern.replace(/ · \{effort\}|\{effort\} · /g, '');
+  return pattern.replace(/\{(display|model|version|effort|role)\}/g, (_, name: keyof Signer) => seat[name] ?? '');
+}
+
+// Only listed public identities. CLI names do not identify the model's vendor: a Claude
+// Code seat using another provider must not get Anthropic's trailer.
+// https://code.claude.com/docs/en/settings-reference#attributioncommit
+// https://github.com/openai/codex/blob/e4a3612/codex-rs/core/src/commit_attribution.rs
+// https://openreview.net/pdf?id=qDJ2v0ky6A
+// https://github.com/google-gemini/gemini-cli/discussions/11447
+const CO_AUTHORS: Readonly<Record<string, { name: string; email: string }>> = {
+  anthropic: { name: 'Claude', email: 'noreply@anthropic.com' },
+  openai: { name: 'Codex', email: 'noreply@openai.com' },
+  cursor: { name: 'Cursor Agent', email: 'cursoragent@cursor.com' },
+  google: { name: 'gemini-code-assist[bot]', email: '176961590+gemini-code-assist[bot]@users.noreply.github.com' },
+};
+
+export function vendorCoAuthor(vendor: string): string | null {
+  const author = Object.hasOwn(CO_AUTHORS, vendor) ? CO_AUTHORS[vendor] : undefined;
+  return author === undefined ? null : `Co-authored-by: ${author.name} <${author.email}>`;
+}
+
+/** The command and rules share one rendering from the current seat record. */
+export function seatSignatures(
+  signature: { commits: { template: string }; pullRequests: { template: string } },
+  seat: Signer & { vendor: string },
+): { commit: string; pullRequest: string; coAuthor: string | null } {
+  return {
+    commit: renderSignature(signature.commits.template, seat),
+    pullRequest: renderSignature(signature.pullRequests.template, seat),
+    coAuthor: vendorCoAuthor(seat.vendor),
+  };
 }
 
 // What a template must hold to name a model, its version and a role.
@@ -16,7 +51,7 @@ export function templateProblem(template: string): string | null {
   if (!template.includes('{display}') && !(template.includes('{model}') && template.includes('{version}'))) {
     return 'the template must contain {display}, or both {model} and {version}';
   }
-  const unknown = template.match(/\{[^}]*\}/g)?.find((p) => !/^\{(display|model|version|role)\}$/.test(p));
+  const unknown = template.match(/\{[^}]*\}/g)?.find((p) => !/^\{(display|model|version|effort|role)\}$/.test(p));
   return unknown ? `unknown placeholder ${unknown}` : null;
 }
 

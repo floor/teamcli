@@ -1,10 +1,12 @@
 import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
+import type { SendHost } from './send.ts';
 import { grokLaunchFrame, linuxGrokProcesses, proveGrokProcess } from '../launch/linux-grok.ts';
 import { proveCodexFolder } from '../launch/codex-folder.ts';
 import { freshFolderTrustChoice } from '../launch/fresh-folder-trust.ts';
 import { pretrustModeOf } from '../policy/first-minute.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
 import { leadsAuthorityOf } from '../leads-authority.ts';
+import { entityLifecyclePolicyOf } from '../policy/lifecycle.ts';
 import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
 import { evictHerdrAgentList, evictHerdrPaneProcessInfo, type PaneProcesses } from '../herdr.ts';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
@@ -143,6 +145,7 @@ import { ensureSeatLine, registerEnd, registerLaunch } from '../registry/sync.ts
 import { beginSession } from '../sessions/registry.ts';
 import { seatSocketDirs, liveSocketOf } from '../send/address.ts';
 import { livePlacement } from '../send/placement.ts';
+import { launchPermissionMode, runningPermissionMode } from '../status/permission-mode.ts';
 import { bannerModel, modelDiffers, seatModel, wrapperSeat } from '../status/statusline.ts';
 import { quotaSeat, accountQuotaHold, accountQuotaWords } from '../quota/account-hold.ts';
 import { approvalStanding, findStore, readApproval, type Ceilings, type Standing } from '../store/store.ts';
@@ -154,7 +157,7 @@ import { parseSpec } from '../send/resolve.ts';
 import { launchLimit, readMachine, readingsText, type Machine, type SwapSample } from '../watch/machine.ts';
 import { watchLabel } from '../watch/pane.ts';
 import { endedOnError, readSeatCause } from '../status/state-reading.ts';
-import { classifyComposer, readScreen } from '../watch/screen.ts';
+import { boxUnderDeadConnection, classifyComposer, readScreen } from '../watch/screen.ts';
 import { placedStartFolders, seatCwdRefusal, seatStart } from '../worktree/place.ts';
 import { blocksLaunch, doctorFindings, realSources as doctorSources, type DoctorSources } from './doctor.ts';
 import { freshAgents as agentsNow, paneStillRunning, realSources as downSources, stateOfPane } from './down.ts';
@@ -202,6 +205,8 @@ export type RestartSources = RemoveSources & {
   codexThreads?: (endpoint: string) => Promise<CodexLoadedThreadsRead>;
   /** The automatic order pass after a ready restart. Absent: the real one. */
   autoOrder?: typeof maybeAutoOrder;
+  /** Injected send host for general seat brief delivery walks in tests. */
+  briefSendHost?: SendHost;
 };
 
 function aim(session: string): string | undefined {
@@ -947,8 +952,8 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
         out,
         json,
         abandon
-          ? `${name}: its launch line itself names a conversation, so --abandon cannot start a fresh one; left as it is (clear the resume selection from its launch line for a fresh start)`
-          : `${name}: its launch line itself names a conversation, so --fresh cannot start a new one; left as it is (clear the resume selection from its launch line for a fresh start)`,
+          ? `${name}: the agent record's recorded launch pins a conversation, so --abandon cannot start a fresh one; left as it is (try team restart ${name} --abandon --fresh; if the resume selection cannot be stripped, correct the agent record's recorded launch)`
+          : `${name}: the agent record's recorded launch pins a conversation, so --fresh cannot start a new one; left as it is (try team restart ${name} --abandon --fresh; if the resume selection cannot be stripped, correct the agent record's recorded launch)`,
       );
     }
     if (listed?.session !== undefined && listed.session !== '' && listed.session !== resumeCandidate.id) {
@@ -1190,6 +1195,13 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
         notes.push(`team restart: ${orderNote}`);
       }
       if (performed.effortNote !== undefined) internal.onEffortReadBack?.(performed.effortNote);
+      if (performed.permissionModeNote !== undefined) {
+        const detail = `${name}: ${performed.permissionModeNote}`;
+        logLine(dir, 'restart', clientText ?? describeCaller(caller), detail, sources.now());
+        const line = `team restart: ${detail}`;
+        if (!json) out.stdout(`${plainLine(line)}\n`);
+        notes.push(line);
+      }
       return readyExit(
         out,
         json,
@@ -1341,6 +1353,7 @@ export type PerformResult =
       readBack: ReadBack;
       adopted?: true;
       effortNote?: string;
+      permissionModeNote?: string;
       /** The handover file the launch was actually given. Absent when no file was there to read,
        *  so a caller never reports a handover the launch did not get. */
       handover?: string;
@@ -1451,8 +1464,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   const teamLobby = lobbyOf(home, root, { ...runTeam, session });
   let verifiedLobby: string | undefined;
   let lobbySeen: LobbySeen | undefined;
+  const restartSeatFolders = [...new Set([...runTeam.seats.map((s) => s.name), next.name])];
   if (migrated) {
-    const gate = verifyLaunchLobby(home, { create: false, lobby: teamLobby, projectRoot: root, lite: liteMode, env: out.env });
+    const gate = verifyLaunchLobby(home, { create: false, lobby: teamLobby, projectRoot: root, lite: liteMode, env: out.env, seatFolders: restartSeatFolders });
     if (!gate.ok) return { kind: 'not-ready', message: gate.text };
     if ('path' in gate) {
       verifiedLobby = gate.path;
@@ -1464,7 +1478,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     return { kind: 'not-ready', message: start.problem };
   }
   if (start.lobby === true && migrated && !input.dry) {
-    const gate = verifyLaunchLobby(home, { create: true, lobby: teamLobby, projectRoot: root, lite: liteMode, env: out.env });
+    const gate = verifyLaunchLobby(home, { create: true, lobby: teamLobby, projectRoot: root, lite: liteMode, env: out.env, seatFolders: restartSeatFolders });
     if (!gate.ok) return { kind: 'not-ready', message: gate.text };
     if ('path' in gate) {
       verifiedLobby = gate.path;
@@ -1680,9 +1694,11 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       ? `${plainLine(name)}: will cancel a pending permission prompt (stopping CLI with SIGTERM, no keys sent)\n`
       : inspected.resumePicker === true
         ? `${plainLine(name)}: will cancel session-not-found resume picker (stopping CLI with SIGTERM, no keys sent)\n`
-        : inspected.liteUnknownIdle === true
-          ? `${plainLine(name)}: lite mode will stop resting seat with unrecognised screen (stopping CLI with SIGTERM, no keys sent)\n`
-          : '';
+        : inspected.deadConnection === true
+          ? `${plainLine(name)}: will stop seat on dead-connection screen (stopping CLI with SIGTERM, no keys sent)\n`
+          : inspected.liteUnknownIdle === true
+            ? `${plainLine(name)}: lite mode will stop resting seat with unrecognised screen (stopping CLI with SIGTERM, no keys sent)\n`
+            : '';
     // An unsent box the run would move: the dry answer names where its text waits and when it
     // goes back, so the plan never reads as a close that drops it.
     const draftStep = inspected.draftScreen === undefined
@@ -1690,7 +1706,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       : `${plainLine(name)}: input box: holds unsent text; it is copied to ${restartDraftPath(dir, session, name)} before the close and pasted back once the new pane is ready\n`;
     // The stop comes before the launch the plan prints; a seat that is not running is a skip.
     const stopPlan: PlanStep[] = inspected.agent
-      ? [{ step: 'stop', seat: name, detail: `stop ${name} in ${inspected.agent.pane} (${inspected.where})${inspected.permissionPrompt === true ? ' — will cancel a pending permission prompt with SIGTERM, no keys sent' : inspected.resumePicker === true ? ' — will cancel session-not-found resume picker with SIGTERM, no keys sent' : inspected.liteUnknownIdle === true ? ' — lite mode will stop resting seat with unrecognised screen via SIGTERM, no keys sent' : ''}`, prefix: '+' }]
+      ? [{ step: 'stop', seat: name, detail: `stop ${name} in ${inspected.agent.pane} (${inspected.where})${inspected.permissionPrompt === true ? ' — will cancel a pending permission prompt with SIGTERM, no keys sent' : inspected.resumePicker === true ? ' — will cancel session-not-found resume picker with SIGTERM, no keys sent' : inspected.deadConnection === true ? ' — will stop seat on dead-connection screen with SIGTERM, no keys sent' : inspected.liteUnknownIdle === true ? ' — lite mode will stop resting seat with unrecognised screen via SIGTERM, no keys sent' : ''}`, prefix: '+' }]
       : inspected.clearGoneRecord !== undefined
         ? [{ step: 'clear', seat: name, detail: `clear stale record for ${name} (pane ${inspected.clearGoneRecord} no longer listed by host); will launch fresh`, prefix: '+' }]
         : [{ step: 'stop', seat: name, detail: 'not currently running', prefix: 'skip' }];
@@ -2058,7 +2074,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
             cli: declared.cli,
             pane: stopObs.agent.pane,
             workspace: stopObs.agent.workspace,
-            state: closesDialog ? 'exited' : !abandon && (stopObs.brokenScreen || stopObs.permissionPrompt === true || stopObs.resumePicker === true || stopObs.liteUnknownIdle === true || draftCopy !== undefined) ? 'free' : stopObs.where,
+            state: closesDialog ? 'exited' : !abandon && (stopObs.brokenScreen || stopObs.permissionPrompt === true || stopObs.resumePicker === true || stopObs.deadConnection === true || stopObs.liteUnknownIdle === true || draftCopy !== undefined) ? 'free' : stopObs.where,
             ...(closesDialog ? { notStarted: true as const } : {}),
             ...(stopObs.exitInBox ? { exitInBox: true } : {}),
             ...(stopObs.atExitQuestion ? { atExitQuestion: true } : {}),
@@ -2085,6 +2101,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
           ...(draftText === undefined || draftCopy === undefined ? {} : { savedDraft: draftText }),
           ...(stopObs.permissionPrompt === true ? { allowPermissionPrompt: true as const } : {}),
           ...(stopObs.resumePicker === true ? { allowResumePicker: true as const } : {}),
+          ...(stopObs.deadConnection === true ? { allowDeadConnection: true as const } : {}),
           ...(stopObs.liteUnknownIdle === true ? { allowLiteUnknownIdle: true as const } : {}),
           unasked: `team ${input.command} ${name} --abandon closes it`,
         });
@@ -2241,7 +2258,19 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       onlyAttributed: true,
       ...(handoverSentence === undefined ? {} : { handover: handoverSentence }),
     });
-    await walkBriefDeliveries(briefs, { dir, home });
+    const briefWalkOpts = {
+      dir,
+      home,
+      ...(sources.briefSendHost === undefined ? {} : { sendHost: sources.briefSendHost }),
+    };
+    // Walk any peer seats now; defer the restarted seat's own brief walk until after executePlan
+    // brings the relaunched CLI to ready, so the stopped shell pane does not fail with "no CLI".
+    const allWalks = briefs.walks ?? [];
+    const peerWalks = allWalks.filter((walk) => walk.seat !== planSeat.name);
+    const targetWalks = allWalks.filter((walk) => walk.seat === planSeat.name);
+    if (peerWalks.length > 0) {
+      await walkBriefDeliveries({ deliveries: briefs.deliveries, walks: peerWalks }, briefWalkOpts);
+    }
     const briefLine = (said: string): void => {
       if (json) notes.push(said);
       else out.stderr(`team ${input.command}: ${plainText(said)}\n`);
@@ -2345,7 +2374,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       teamFile: path,
       startCwd: planSeat.cwd,
       inLobby: planSeat.lobby === true,
-      confirmLobby: () => (lobbySeen ? recheckLaunchLobby(home, lobbySeen, { lobby: teamLobby, projectRoot: root, lite: liteMode, env: out.env }) : null),
+      confirmLobby: () => (lobbySeen ? recheckLaunchLobby(home, lobbySeen, { lobby: teamLobby, projectRoot: root, lite: liteMode, env: out.env, seatFolders: [...new Set([...team.seats.map((s) => s.name), planSeat.name])] }) : null),
       records,
       bindings,
       allowCodexFolderTrust: input.allowCodexFolderTrust === true,
@@ -2404,8 +2433,19 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const launchedOk = !bindings.unfinished(name) && !report.held && !report.dropped.includes(name) && afterwards?.stage === 'ready' && !report.serverFailed;
     if (!launchedOk || !afterwards?.pane) {
       const naming = report.namingFailures?.[name];
-      logLine(dir, input.command, who, `${name}: ${naming === undefined ? 'launch did not reach ready' : `herdr refused its name (${naming})`}${draftCopy === undefined ? '' : `; its unsent text is copied at ${draftCopy}`}`, sources.now());
-      const message = naming === undefined ? `${name} did not reach a ready prompt` : `${name}: herdr refused its name (${naming})`;
+      const exited = report.exitedToShell?.includes(name) === true;
+      logLine(
+        dir,
+        input.command,
+        who,
+        `${name}: ${naming !== undefined ? `herdr refused its name (${naming})` : exited ? 'the CLI exited to the shell' : 'launch did not reach ready'}${draftCopy === undefined ? '' : `; its unsent text is copied at ${draftCopy}`}`,
+        sources.now(),
+      );
+      const message = naming !== undefined
+        ? `${name}: herdr refused its name (${naming})`
+        : exited
+          ? `${name}: the CLI exited to the shell`
+          : `${name} did not reach a ready prompt`;
       return { kind: 'not-ready', message: `${message}${keptAt(draftCopy)}`, folder: planSeat.cwd };
     }
     // The launch reached a ready prompt: the sign-off this run lifted stays off from here on,
@@ -2513,12 +2553,25 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const record = nativePushBindingFor(launching.cli) === 'conversation'
       ? recordedSeatSession(lookedUp)
       : recordedSeatRecord(lookedUp);
+    const pendingTargetWalks = targetWalks.filter((walk) => briefs.deliveries.some((d) => d.ok && d.seat === walk.seat));
+    if (pendingTargetWalks.length > 0) {
+      const targetReport = { deliveries: briefs.deliveries, walks: pendingTargetWalks };
+      await walkBriefDeliveries(targetReport, briefWalkOpts);
+      for (const delivery of targetReport.deliveries) {
+        if (delivery.seat !== planSeat.name || delivery.ok) continue;
+        briefLine(`${delivery.seat}: the general seat brief was not delivered (${delivery.reason})`);
+      }
+    }
     for (const note of await armManagedRestore({
       root, dir, session, team, only: new Set([name]),
       sources: { home, launch: sources.upLaunch, codexThreads: sources.codexThreads },
     })) logLine(dir, input.command, who, note, sources.now());
     const screen = sources.screenText(session, afterwards.pane, next.cli);
     const effortNote = restartEffortNote(launching, screen);
+    const expectedMode = launchPermissionMode(launching.cli, declaredLaunch);
+    const measuredMode = runningPermissionMode(launching.cli, screen);
+    const permissionModeNote = input.command === 'restart' && expectedMode !== null && measuredMode !== null && expectedMode !== measuredMode
+      ? `permission mode ${measuredMode}; recorded launch says ${expectedMode}; restart did not restore it` : undefined;
     if (deadShell !== undefined && next.cli === 'grok' && resumed === undefined) {
       const said = `${name}: retired its dead launch record and started Grok fresh`;
       noteIo.stdout(`${plainLine(said)}\n`);
@@ -2530,6 +2583,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       pane: afterwards.pane,
       readBack: readBackOf(launching, screen),
       ...(effortNote === undefined ? {} : { effortNote }),
+      ...(permissionModeNote === undefined ? {} : { permissionModeNote }),
       ...(handoverPath === undefined ? {} : { handover: handoverPath }),
       ...(handoverAsked === undefined ? {} : { handoverAsked }),
       ...(record.kind === 'bound' ? {} : { pullOnly: bindWhy ?? record.why }),
@@ -2937,6 +2991,8 @@ type InspectedSeat =
       resumePicker?: true;
       /** A lite-mode restart of a resting seat with an unrecognised screen (e.g. a Codex error above an idle prompt) is stopped with SIGTERM (never keys). */
       liteUnknownIdle?: true;
+      /** An explicit restart of a seat showing the profile's dead-connection screen copies any composer draft first, then stops with SIGTERM (never keys). */
+      deadConnection?: true;
       clearGoneRecord?: string;
       /** A proven settings dialog is closed directly, without typing an exit or a choice. */
       settingsDialog?: true;
@@ -3269,6 +3325,23 @@ export function inspectSeat(
   // Under dev mode, a seat stuck on its CLI's "No session found" resume picker is non-resumable:
   // stop via SIGTERM (never keys, never --abandon) and launch fresh.
   const resumePicker = draftCapture && devMode && screen.kind === 'resume picker';
+  // An explicit restart of a seat showing the profile's exact dead-connection screen copies any
+  // composer draft first, then stops via SIGTERM (never keys, never --abandon).
+  const deadConnection = draftCapture && screen.kind === 'dead connection';
+  let deadConnectionDraftScreen: string | undefined;
+  if (deadConnection && !abandon) {
+    const raw = sources.screenText(session, agent.pane, declared.cli);
+    const deadBox = boxUnderDeadConnection(declared.cli, raw, { cwd: liveCwd ?? undefined, home: sources.home });
+    if (deadBox.kind === 'uncapturable') {
+      return {
+        kind: 'busy',
+        message: `${name} holds unsent text in its input box ${deadBox.why}; left as it is (the owner clears it in its pane, or team restart ${name} --abandon closes it)`,
+      };
+    }
+    if (deadBox.kind === 'unsent') {
+      deadConnectionDraftScreen = raw;
+    }
+  }
   // Under lite mode, a resting seat whose screen is unrecognised (`unknown`, e.g. a Codex error
   // above an idle prompt) is stopped via SIGTERM (never keys, never --abandon) and relaunched,
   // provided herdr reports it resting (`idle`/`done`, never `working`) and the composer does not
@@ -3317,7 +3390,7 @@ export function inspectSeat(
     // old word stands below.
   }
 
-  if (where !== 'free' && where !== 'exited' && !abandon && !clearable && !brokenScreen && !permissionPrompt && !resumePicker && !liteUnknownIdle) {
+  if (where !== 'free' && where !== 'exited' && !abandon && !clearable && !brokenScreen && !permissionPrompt && !resumePicker && !deadConnection && !liteUnknownIdle) {
     const way = where !== 'unknown'
       ? ''
       : owner
@@ -3342,6 +3415,8 @@ export function inspectSeat(
     brokenScreen,
     ...(permissionPrompt ? { permissionPrompt: true as const } : {}),
     ...(resumePicker ? { resumePicker: true as const } : {}),
+    ...(deadConnection ? { deadConnection: true as const } : {}),
+    ...(deadConnectionDraftScreen !== undefined ? { draftScreen: deadConnectionDraftScreen } : {}),
     ...(liteUnknownIdle ? { liteUnknownIdle: true as const } : {}),
     taken: takeable,
   };
@@ -3495,7 +3570,7 @@ function hostOf(input: {
       ? {}
       : {
           managedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string }) => launch.codexEndpoint!.managed(endpoint),
-          stopManagedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.stop(endpoint),
+          stopManagedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string; expectedUrl?: string }) => launch.codexEndpoint!.stop(endpoint),
           ...(launch.codexEndpoint!.preflight === undefined ? {} : { codexEndpointProblem: (endpoint: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.preflight!(endpoint) }),
         }),
     ...(launch.registerInbox
@@ -4001,6 +4076,16 @@ function queueSelfRestart(out: Io, json: boolean, input: {
   home: string; dir: string; team: TeamFile; name: string; session: string; caller: Caller; shown: Caller; now: Date;
 }): number {
   const { name, session, caller } = input;
+  const lifecyclePolicy = entityLifecyclePolicyOf(input.home, dirname(input.dir), input.now, input.team);
+  if (lifecyclePolicy.seatSelfRestart !== 'on') {
+    refuse(out, json, 'restart', {
+      id: 'restart.self-policy',
+      message: `entity policy seat-self-restart is off; ${plainLine(name)} cannot restart its own pane`,
+      repair: null,
+    });
+    // exit: restart.self-policy
+    return 1;
+  }
   const own = caller.kind === 'seat' && callerVerdict(caller, name, standingOf(input.dir, session, caller)).kind === 'ok';
   if (!own) {
     refuse(out, json, 'restart', {
@@ -4211,7 +4296,7 @@ function deferredOf(why: string, request?: SelfRequest): { kind: 'deferred'; mes
 
 function selfStrictProblem(name: string, request: SelfRequest, seen: InspectedSeat): { kind: 'deferred'; message: string } | null {
   if (seen.kind === 'ok' && seen.agent?.pane === request.pane && seen.where === 'free' && seen.draftScreen === undefined
-    && seen.settingsDialog !== true && seen.permissionPrompt !== true && seen.resumePicker !== true && seen.liteUnknownIdle !== true && !seen.exitInBox && !seen.atExitQuestion && seen.taken !== true
+    && seen.settingsDialog !== true && seen.permissionPrompt !== true && seen.resumePicker !== true && seen.deadConnection !== true && seen.liteUnknownIdle !== true && !seen.exitInBox && !seen.atExitQuestion && seen.taken !== true
     && (!request.restoreChannel || (seen.agent.session === request.conversation && !seen.brokenScreen
       && (seen.agent.status === 'idle' || seen.agent.status === 'done')))) return null;
   const context = request.restoreChannel ? ' in its recorded conversation' : '';
