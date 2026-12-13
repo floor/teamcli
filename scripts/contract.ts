@@ -6,10 +6,10 @@
 // string `--help` prints). Its flags are the names passed to readArgs, or
 // check's VALUE_OPTIONS and FLAG_OPTIONS — the valued options and the switches
 // that take no value. A command that parses more than one branch calls readArgs
-// more than once: each call is then one form, and the command's own usage lines
-// declare exactly those forms — every option in a call and its value/switch
-// type must match one line, and every such line must match one call, so a form
-// and its parser cannot drift apart. A single call keeps the older rule: a
+// more than once: each call is then one form. One call may cover several usage
+// variants, each a typed subset of its options, whose union names every option
+// it parses. Every line must fit one call; options from different calls cannot
+// be combined into an invented form. A single call keeps the older rule: a
 // flag no usage text mentions is hidden — `--help` is in the program usage, so
 // a command keeps it visible, while `-h` and `-V` are not written anywhere and
 // stay hidden. Positionals are the <name> tokens
@@ -273,30 +273,33 @@ function piecesOf(line: string, rel: string): Piece[] {
   }
 
   const raw: Piece[] = [];
-  for (const chunk of chunks) {
-    const parts = chunk.text.split(/\s+/).filter((part) => part.length > 0);
-    if (parts.length > 2) {
-      // `team next [--mine | --release]` names two flags in one bracket. A pipe is the join, not a word.
-      if (!parts.every((part) => part === '|' || part.startsWith('--'))) throw new Error(`${rel}: cannot read "${chunk.text}" in ${line}`);
-      for (const part of parts) {
-        if (part !== '|') raw.push(piece(part, chunk.optional, rel, line));
-      }
-      continue;
-    }
-    for (const part of parts) raw.push(piece(part, chunk.optional, rel, line));
-  }
-
   const merged: Piece[] = [];
-  for (let i = 0; i < raw.length; i += 1) {
-    const current = raw[i] as Piece;
-    const next = raw[i + 1];
-    if (current.kind === 'flag' && next?.kind === 'positional') {
-      merged.push({ kind: 'flag', name: current.name, optional: current.optional, takesValue: true });
-      i += 1;
-    } else {
-      merged.push(current);
+  const flush = (): void => {
+    for (let i = 0; i < raw.length; i += 1) {
+      const current = raw[i] as Piece;
+      const next = raw[i + 1];
+      if (current.kind === 'flag' && next?.kind === 'positional') {
+        merged.push({ kind: 'flag', name: current.name, optional: current.optional, takesValue: true });
+        i += 1;
+      } else {
+        merged.push(current);
+      }
+    }
+    raw.length = 0;
+  };
+  for (const chunk of chunks) {
+    // A spaced pipe separates alternatives; a pipe inside <entity|project|team> is a value.
+    // Merge each alternative separately so --flag | <seat> cannot make --flag take a value.
+    const alternatives = chunk.text.split(/\s+\|\s+/);
+    if (alternatives.length > 1) flush();
+    for (const alternative of alternatives) {
+      for (const part of alternative.split(/\s+/).filter((part) => part.length > 0)) {
+        raw.push(piece(part, chunk.optional, rel, line));
+      }
+      if (alternatives.length > 1) flush();
     }
   }
+  flush();
   return merged;
 }
 
@@ -446,12 +449,11 @@ function formSignature(flags: readonly { name: string; takesValue: boolean }[]):
     .join(' ');
 }
 
-/** A command that parses more than one branch: its calls and its own usage lines must declare the
- *  same forms, both ways. A subcommand line may be the form a branch parses — `team swap queue`
- *  is the call that reads `--to` — and two subcommands may share one flag set, so a subcommand
- *  line is a form a call may match and is not required to be the only line of that shape. A
- *  parser shape no line declares, an own line no call parses, or two calls or two own lines with
- *  the same shape (which call a run takes would be unstated) is an error. */
+/** A command with several parser branches may show one branch as several mutually exclusive
+ *  usage variants. Each line must fit a single parser, with the same option types, and the union
+ *  of the lines that fit a parser must name all its options. A cross-parser option combination,
+ *  an unnamed parser option, or duplicate own usage/parser shapes is still an error. Subcommands
+ *  may share a shape, as before. Usage lines stay separate in both generated artifacts. */
 function checkOptionForms(sets: OptionSet[], ownLines: ParsedLine[], subLines: ParsedLine[], rel: string): void {
   if (sets.length < 2) return;
   const fromUsage = new Map<string, string>();
@@ -461,25 +463,32 @@ function checkOptionForms(sets: OptionSet[], ownLines: ParsedLine[], subLines: P
     if (prior !== undefined) throw new Error(`${rel}: usage lines "${prior}" and "${line.line}" declare the same form`);
     fromUsage.set(signature, line.line);
   }
-  const fromSub = new Map<string, string>();
-  for (const line of subLines) {
-    const signature = formSignature(line.flags);
-    if (fromUsage.has(signature) || fromSub.has(signature)) continue;
-    fromSub.set(signature, line.line);
-  }
-  const accepted = new Set<string>([...fromUsage.keys(), ...fromSub.keys()]);
   const fromParser = new Set<string>();
-  for (const set of sets) {
-    const signature = formSignature([
+  const parsers = sets.map((set) => {
+    const flags = [
       ...set.valued.map((name) => ({ name: `--${name}`, takesValue: true })),
       ...set.flags.map((name) => ({ name: `--${name}`, takesValue: false })),
-    ]);
+    ];
+    const signature = formSignature(flags);
     if (fromParser.has(signature)) throw new Error(`${rel}: two readArgs calls declare the same form: ${signature || 'no options'}`);
     fromParser.add(signature);
-    if (!accepted.has(signature)) throw new Error(`${rel}: a readArgs call (${signature || 'no options'}) has no usage line declaring that form`);
+    return { signature, flags: new Map(flags.map((flag) => [flag.name, flag.takesValue])) };
+  });
+  const lines = [...ownLines, ...subLines];
+  const fits = (line: ParsedLine, parser: (typeof parsers)[number]): boolean =>
+    line.flags.every((flag) => parser.flags.get(flag.name) === flag.takesValue);
+  for (const line of lines) {
+    if (!parsers.some((parser) => fits(line, parser))) {
+      throw new Error(`${rel}: usage line "${line.line}" declares a form no readArgs call parses (${formSignature(line.flags) || 'no options'})`);
+    }
   }
-  for (const [signature, line] of fromUsage) {
-    if (!fromParser.has(signature)) throw new Error(`${rel}: usage line "${line}" declares a form no readArgs call parses (${signature || 'no options'})`);
+  for (const parser of parsers) {
+    const variants = lines.filter((line) => fits(line, parser));
+    const named = new Set(variants.flatMap((line) => line.flags.map((flag) => flag.name)));
+    const missing = [...parser.flags.keys()].filter((name) => !named.has(name));
+    if (variants.length === 0 || missing.length > 0) {
+      throw new Error(`${rel}: a readArgs call (${parser.signature || 'no options'}) has no usage line declaring that form or complete variant coverage${missing.length === 0 ? '' : `; unnamed options: ${missing.join(', ')}`}`);
+    }
   }
 }
 
