@@ -690,6 +690,18 @@ function buildGates(): Record<string, Gate> {
       kind: 'any-caller',
       why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main or project grand orchestrator (--for within project, no owner flags); stops a team of the entity on this machine',
     },
+    'remote-main:team-pause': {
+      kind: 'any-caller',
+      why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); pauses a team or seat of the entity on this machine',
+    },
+    'remote-main:team-resume': {
+      kind: 'any-caller',
+      why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); resumes a team or seat of the entity on this machine',
+    },
+    'remote-main:seat-remove': {
+      kind: 'any-caller',
+      why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no --abandon or --keep, orchestrator and operator seats refused); removes an ordinary seat of a team of the entity on this machine',
+    },
     'remote-main:entity-config-set': {
       kind: 'any-caller',
       why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); sets the entity worktrees or root folder on this machine',
