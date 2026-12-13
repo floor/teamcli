@@ -46,7 +46,7 @@ export function runCheck(config: CheckConfig, options: CheckOptions): CheckRepor
   const commits = selection.commits.map((commit): CommitReport => {
     const lines = splitLines(commit.message);
     const exempt = exemption(commit, config, humans);
-    const findings = findForbidden(lines, patterns);
+    const findings = findForbidden(commit.message.split(/\r?\n/), patterns);
     if (!exempt) {
       findings.push(
         ...checkSignature({ lines, rule: config.commits, ledger: config.ledger, trailers: commit.trailers }),
@@ -65,7 +65,7 @@ export function runCheck(config: CheckConfig, options: CheckOptions): CheckRepor
  *  file writes for bodies (`pullRequests`). Pure over the config and the text, so the commit run
  *  and the body-only `team pr check` share one definition of what a body must pass. */
 export function checkBody(config: CheckConfig, body: string): Finding[] {
-  const lines = splitLines(body);
+  const lines = body.split(/\r?\n/);
   // Forbidden patterns still see the publication trailer. The signature is read
   // on the author's text: that trailer is not a line the author can remove.
   const signed = splitLines(withoutPublicationTrailer(body));
