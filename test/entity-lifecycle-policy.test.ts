@@ -191,7 +191,23 @@ describe('entity lifecycle policy defaults and narrow overrides', () => {
     expect(presetCode, `${presetIo.out}\n${presetIo.err}`).toBe(0);
 
     // Second half of the swap: coordinator starts the declared lead/operator seat again with plain `add`.
-    const addSources = { ...realAddSources, home: w.home, now: () => NOW };
+    const addSources = {
+      ...realAddSources,
+      home: w.home,
+      now: () => NOW,
+      sessionState: () => 'absent' as const,
+      agents: () => [],
+      workspaces: () => [],
+      machine: () => ({
+        loadPerCore: 0.1,
+        memoryFree: 50,
+        diskFree: 100e9,
+        swapTotal: null,
+        swapFree: null,
+        swapUsed: null,
+        cpuIdle: 90,
+      }),
+    };
     const addLeadIo = testIo(w.subRoot, w.coordCaller);
     const addLeadCode = await runAdd(['lead', '--dry-run'], addLeadIo, addSources);
     expect(addLeadCode, `${addLeadIo.out}\n${addLeadIo.err}`).toBe(0);
@@ -229,7 +245,23 @@ describe('entity lifecycle policy defaults and narrow overrides', () => {
     expect(await runPresetSwap(['op', 'claude-code', '--dry-run'], presetIo, { home: w.home, now: () => NOW })).toBe(1);
 
     const addIo = testIo(w.subRoot, w.coordCaller);
-    expect(await runAdd(['lead', '--dry-run'], addIo, { ...realAddSources, home: w.home, now: () => NOW })).toBe(1);
+    expect(await runAdd(['lead', '--dry-run'], addIo, {
+      ...realAddSources,
+      home: w.home,
+      now: () => NOW,
+      sessionState: () => 'absent' as const,
+      agents: () => [],
+      workspaces: () => [],
+      machine: () => ({
+        loadPerCore: 0.1,
+        memoryFree: 50,
+        diskFree: 100e9,
+        swapTotal: null,
+        swapFree: null,
+        swapUsed: null,
+        cpuIdle: 90,
+      }),
+    })).toBe(1);
   });
 
   test('default (unset): seat-self-restart=on admits --self; narrowed off refuses --self', async () => {
