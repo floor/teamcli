@@ -1197,6 +1197,7 @@ describe('team restart <seat>', () => {
   describe('restart recovers only the captured exact own pointer', () => {
     const pointer = 'team: 1 unread message waiting — read them all with: team drops --read --seat worker';
     const frame = readFileSync(new URL('./fixtures/codex/own-pointer-empty-row.txt', import.meta.url), 'utf8');
+    const oneRowFrame = frame.replace(`› ${pointer}\n\n`, `› ${pointer}\n`);
     for (const [name, text] of [
       ['exact pointer', frame],
       ['suffix', frame.replace(pointer, `${pointer}x`)],
@@ -1211,6 +1212,7 @@ describe('team restart <seat>', () => {
         const fixture = makeFixture(CODEX_TEAM_YAML);
         const run = makeHarness(fixture, { foregroundArgv0: 'codex', newPaneScreen: CODEX_NEW_IDLE });
         let shown = text;
+        let sawCtrlU = false;
         const keys: string[] = [];
         run.sources.screen = () => readScreen('codex', shown);
         run.sources.screenText = () => shown;
@@ -1218,7 +1220,13 @@ describe('team restart <seat>', () => {
         run.sources.launch!.sendKey = (_session, _pane, key) => {
           expect(existsSync(seatLockPath(fixture.dir, 'acme', 'worker'))).toBe(true);
           keys.push(key);
-          shown = CODEX_OLD_IDLE;
+          // Codex's measured clear contract (src/profiles/codex.yaml): one row per [ctrl+u, ctrl+k] pair.
+          if (key === 'ctrl+u') sawCtrlU = true;
+          else if (key === 'ctrl+k' && sawCtrlU) {
+            sawCtrlU = false;
+            if (shown === frame) shown = oneRowFrame;
+            else if (shown === oneRowFrame) shown = CODEX_OLD_IDLE;
+          }
           return true;
         };
         const io = testIo(fixture.root, { kind: 'owner' });
@@ -1231,7 +1239,7 @@ describe('team restart <seat>', () => {
         const code = await runRestart(['worker'], io, run.sources);
         if (name === 'exact pointer') {
           expect(code, io.out + io.err).toBe(0);
-          expect(keys).toEqual(['ctrl+u', 'ctrl+k']);
+          expect(keys).toEqual(['ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k']);
           expect(run.did.closed).toEqual(['ws-old']);
           expect(run.did.pasted).not.toContain(pointer);
           expect(existsSync(join(fixture.dir, 'restart-drafts', 'acme', 'worker.draft'))).toBe(false);
@@ -1253,6 +1261,27 @@ describe('team restart <seat>', () => {
       run.sources.screenText = () => frame;
       const keys: string[] = [];
       run.sources.launch!.sendKey = (_session, _pane, key) => { keys.push(key); return true; };
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, run.sources)).toBe(1);
+      expect(io.err).toContain('its own pointer was not cleared');
+      expect(keys).toEqual(['ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k']);
+      expect(run.did.closed).toEqual([]);
+      expect(run.did.signals).toEqual([]);
+      expect(run.did.created).toBe(0);
+    });
+
+    test('a box that changes after the first clear pair stops before a second pair and refuses restart', async () => {
+      const fixture = makeFixture(CODEX_TEAM_YAML);
+      const run = makeHarness(fixture, { foregroundArgv0: 'codex', newPaneScreen: CODEX_NEW_IDLE });
+      let shown = frame;
+      const keys: string[] = [];
+      run.sources.screen = () => readScreen('codex', shown);
+      run.sources.screenText = () => shown;
+      run.sources.launch!.sendKey = (_session, _pane, key) => {
+        keys.push(key);
+        if (keys.length === 2) shown = oneRowFrame.replace(pointer, `${pointer} user typed`);
+        return true;
+      };
       const io = testIo(fixture.root, { kind: 'owner' });
       expect(await runRestart(['worker'], io, run.sources)).toBe(1);
       expect(io.err).toContain('its own pointer was not cleared');

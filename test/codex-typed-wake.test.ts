@@ -33,7 +33,26 @@ const VENDOR_NOTICE = readFileSync(join(FIXTURES, 'startup.txt'), 'utf8');
 // The real operator composer region, with the seat renamed and transcript omitted.
 const OWN_FRAME = readFileSync(join(import.meta.dir, 'fixtures/codex/own-pointer-empty-row.txt'), 'utf8');
 const OWN_POINTER = 'team: 1 unread message waiting — read them all with: team drops --read --seat worker';
+const OWN_FRAME_ONE_ROW = OWN_FRAME.replace(`› ${OWN_POINTER}\n\n`, `› ${OWN_POINTER}\n`);
 const OWN_IDLE = OWN_FRAME.replace(OWN_POINTER, 'Ask Codex to do anything');
+
+/** Codex's measured clear contract (src/profiles/codex.yaml): each [ctrl+u, ctrl+k] pair clears
+ *  one row at a time — first the empty padding row, then the pointer row. */
+function codexRowByRowClear(initial: string): { read: () => string; press: (key: string) => void } {
+  let shown = initial;
+  let sawCtrlU = false;
+  return {
+    read: () => shown,
+    press: (key: string) => {
+      if (key === 'ctrl+u') { sawCtrlU = true; return; }
+      if (key === 'ctrl+k' && sawCtrlU) {
+        sawCtrlU = false;
+        if (shown === OWN_FRAME) shown = OWN_FRAME_ONE_ROW;
+        else if (shown === OWN_FRAME_ONE_ROW) shown = OWN_IDLE;
+      }
+    },
+  };
+}
 
 const LINE = 'Read /t/mail/abc and do that.';
 const FAST = { settleMs: 1, enterSettleMs: 1, pollMs: 1, verifyMs: 1 };
@@ -119,28 +138,59 @@ describe('the exact own pointer in the captured Codex frame', () => {
     ['a working screen', `• Working (0s • esc to interrupt)\n${OWN_FRAME}`],
   ] as const) {
     test(`${name}: clear only the exact pointer and verify empty`, async () => {
-      let shown = frame;
+      const box = codexRowByRowClear(frame);
       const keys: string[] = [];
       let proofs = 0;
       const out = await clearLeftoverWake({
-        read: () => shown,
+        read: () => box.read(),
         type: () => { throw new Error('clear must never type'); },
         enter: () => { throw new Error('clear must never submit'); },
-        key: (_pane, key) => { keys.push(key); shown = OWN_IDLE; return true; },
+        key: (_pane, key) => { keys.push(key); box.press(key); return true; },
         wait: async () => {},
       }, 'pane-1', 'codex', [OWN_POINTER], { emptyRows: true, settleMs: 1, beforeEachKey: () => { proofs++; return true; } });
       if (name === 'exact pointer') {
         expect(out?.removed).toBe(true);
-        expect(keys.length).toBeGreaterThan(0);
+        expect(keys).toEqual(['ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k']);
         expect(proofs).toBe(keys.length);
-        expect(readScreen('codex', shown).kind).toBe('idle');
+        expect(readScreen('codex', box.read()).kind).toBe('idle');
       } else {
         expect(out).toBeNull();
         expect(keys).toEqual([]);
-        expect(shown).toBe(frame);
+        expect(box.read()).toBe(frame);
       }
     });
   }
+
+  test('a box that changes after the first clear pair stops before the next round', async () => {
+    const keys: string[] = [];
+    let shown = OWN_FRAME;
+    const out = await clearLeftoverWake({
+      read: () => shown,
+      type: () => false, enter: () => false,
+      key: (_pane, key) => {
+        keys.push(key);
+        if (keys.length === 2) shown = OWN_FRAME_ONE_ROW.replace(OWN_POINTER, `${OWN_POINTER} draft`);
+        return true;
+      },
+      wait: async () => {},
+    }, 'pane-1', 'codex', [OWN_POINTER], { emptyRows: true, settleMs: 1, beforeEachKey: () => true });
+    expect(out?.removed).toBe(false);
+    expect(out?.pressed).toBe(true);
+    expect(keys).toEqual(['ctrl+u', 'ctrl+k']);
+  });
+
+  test('a pointer that never leaves the box stops after a bounded number of clear rounds', async () => {
+    const keys: string[] = [];
+    const out = await clearLeftoverWake({
+      read: () => OWN_FRAME,
+      type: () => false, enter: () => false,
+      key: (_pane, key) => { keys.push(key); return true; },
+      wait: async () => {},
+    }, 'pane-1', 'codex', [OWN_POINTER], { emptyRows: true, settleMs: 1, beforeEachKey: () => true });
+    expect(out?.removed).toBe(false);
+    expect(out?.pressed).toBe(true);
+    expect(keys).toEqual(['ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k']);
+  });
 
   test('a draft changed immediately before the clear key is left alone', async () => {
     let reads = 0;

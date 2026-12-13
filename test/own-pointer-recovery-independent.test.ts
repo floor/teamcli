@@ -73,20 +73,26 @@ describe('independent: exact own pointer plus padding is cleared and verified em
     ['plural with nonce, 1 empty padding row', POINTER_3_NONCE, ['']],
   ] as const) {
     test(`${label}: recognized, cleared, and verified empty`, async () => {
-      const frame = codexFrame([`› ${pointer}`, ...paddingRows]);
+      const rows = [`› ${pointer}`, ...paddingRows];
+      const frame = codexFrame(rows);
       expect(readScreen('codex', frame).kind).toBe('unsent');
       expect(ownPointerInBox('codex', 'worker', frame)).toBe(pointer);
       expect(holdsOwnPointer('codex', pointer, frame)).toBe(true);
 
-      let current = frame;
+      const remaining = [...rows];
+      let sawCtrlU = false;
       const keys: string[] = [];
       const host: TypedWakeHost = {
-        read: () => current,
+        read: () => (remaining.length === 0 ? CODEX_IDLE : codexFrame(remaining)),
         type: () => false,
         enter: () => false,
         key: (_pane, key) => {
           keys.push(key);
-          current = CODEX_IDLE;
+          if (key === 'ctrl+u') sawCtrlU = true;
+          else if (key === 'ctrl+k' && sawCtrlU) {
+            sawCtrlU = false;
+            remaining.pop();
+          }
           return true;
         },
         wait: async () => {},
@@ -96,18 +102,19 @@ describe('independent: exact own pointer plus padding is cleared and verified em
       expect(res).not.toBeNull();
       expect(res!.removed).toBe(true);
       expect(res!.pressed).toBe(true);
-      expect(keys).toEqual(['ctrl+u', 'ctrl+k']);
+      const expected = rows.flatMap(() => ['ctrl+u', 'ctrl+k']);
+      expect(keys).toEqual(expected);
     });
   }
 
-  test('if the box is not empty after clear keys, reports removed: false and does not press again', async () => {
+  test('if the box is not empty after bounded clear rounds, reports removed: false and stops', async () => {
     const frame = codexFrame([`› ${POINTER_1}`, '']);
-    const { host, keys } = makeWakeHost([frame, frame, frame, frame, frame]);
+    const { host, keys } = makeWakeHost([frame]);
     const res = await clearLeftoverWake(host, 'pane-1', 'codex', [POINTER_1], { settleMs: 0 });
     expect(res).not.toBeNull();
     expect(res!.removed).toBe(false);
     expect(res!.pressed).toBe(true);
-    expect(keys).toEqual(['ctrl+u', 'ctrl+k']);
+    expect(keys).toEqual(['ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k']);
   });
 });
 
@@ -402,13 +409,22 @@ seats:
   }
 
   test('restarts cleanly when pane holds only the exact own pointer plus padding, without restoring it as a draft', async () => {
-    const pointerFrame = codexFrame([`› ${POINTER_1}`, '']);
-    const w = makeRestartWorld(pointerFrame);
+    const remaining = [`› ${POINTER_1}`, ''];
+    let sawCtrlU = false;
+    const pointerFrame = codexFrame(remaining);
+    const w = makeRestartWorld(pointerFrame, (key) => {
+      if (key === 'ctrl+u') sawCtrlU = true;
+      else if (key === 'ctrl+k' && sawCtrlU) {
+        sawCtrlU = false;
+        remaining.pop();
+      }
+      return remaining.length === 0 ? CODEX_IDLE : codexFrame(remaining);
+    });
     const io = testIo(w.root, { kind: 'owner' });
 
     const code = await runRestart(['worker'], io, w.sources);
     expect(code, io.out + io.err).toBe(0);
-    expect(w.keys).toEqual(['ctrl+u', 'ctrl+k']);
+    expect(w.keys).toEqual(['ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k']);
     expect(w.seatLockSeenOnKey()).toBe(true);
     expect(w.closed).toContain('ws-old');
     expect(w.created).toHaveLength(1);
@@ -437,7 +453,7 @@ seats:
 
     const code = await runRestart(['worker'], io, w.sources);
     expect(code).toBe(1);
-    expect(w.keys).toEqual(['ctrl+u', 'ctrl+k']);
+    expect(w.keys).toEqual(['ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k']);
     expect(w.closed).toEqual([]);
     expect(w.created).toEqual([]);
   });
