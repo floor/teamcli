@@ -391,7 +391,7 @@ describe('dead-connection stop guard', () => {
       },
     }));
     expect(code, `${io.out}\n${io.err}`).toBe(0);
-    expect(draftAtSignal).toBe(NOTE);
+    expect(draftAtSignal as string | null).toBe(NOTE);
     expect(signals).toEqual(['200:SIGTERM']);
     expect(pasted.some((text) => text.includes(NOTE))).toBe(true);
   });
@@ -863,7 +863,7 @@ describe('styled placeholder and quit footer on a dead connection', () => {
       },
     }));
     expect(code, `${io.out}\n${io.err}`).toBe(0);
-    expect(draftAtSignal).toBe('Ask Codex to do anything');
+    expect(draftAtSignal as string | null).toBe('Ask Codex to do anything');
     expect(signals).toEqual(['200:SIGTERM']);
   });
 
