@@ -17,6 +17,7 @@ import { delegateGate, logDelegated } from '../delegate.ts';
 import { devModeCallerGate, devModeExpiryNote, devModeFileApproval, devModeOwnerLift, devModeOwnerRoleOf, logDevMode, logDevModeState, resolveDevMode } from '../dev_mode.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
 import { abandonGateOf, leadsAuthorityOf, leadsOwnTeamAdmits } from '../leads-authority.ts';
+import { entityLifecyclePolicyOf } from '../policy/lifecycle.ts';
 import { plainLine } from '../launch/plain.ts';
 import { entityGrantAdmits, grantGate, logGranted, readEntityCreateGrants } from '../grant.ts';
 import { readTeamConfig } from '../file/team-config.ts';
@@ -430,10 +431,16 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     && args.values.file === undefined && args.values.session === undefined
     && placedSeatGrantAdmits({ home: sources.home ?? homedir(), io, entity: team.entity, root, cwd: io.cwd, op: 'remove', now: sources.now() });
   const placedGranted = verdict.kind === 'refused' && placedGrant();
-  const coordinatorGranted = verdict.kind !== 'ok' && !lead && !args.flags.has('keep') && !args.flags.has('abandon')
+  const removeHome = sources.home ?? homedir();
+  const lifecyclePolicy = entityLifecyclePolicyOf(removeHome, root, sources.now(), team);
+  const targetIsHuman = team.seats.some((seat) => seat.name === name && seat.human);
+  const coordinatorLeadAllowed = lead && !targetIsHuman
+    && lifecyclePolicy.coordinatorLeadManagement === 'on'
+    && (name !== team.orchestrator || lifecyclePolicy.leadOrchestratorEdit === 'owner-or-coordinator');
+  const coordinatorGranted = verdict.kind !== 'ok' && ((!lead && !args.flags.has('keep')) || coordinatorLeadAllowed) && !args.flags.has('abandon')
     && args.values.file === undefined && args.values.session === undefined
-    && leadsAuthorityOf(sources.home ?? homedir(), root, sources.now(), team) === 'own-team'
-    && entityCoordinatorForTeam(io, { home: sources.home ?? homedir(), root, entity: team.entity }) !== null;
+    && leadsAuthorityOf(removeHome, root, sources.now(), team) === 'own-team'
+    && entityCoordinatorForTeam(io, { home: removeHome, root, entity: team.entity }) !== null;
   const createGranted = placedGranted || coordinatorGranted || clientRun !== null || charterAdmitted || (verdict.kind !== 'ok'
     && !(args.flags.has('keep') && !swap)
     && readEntityCreateGrants(sources.home).length > 0
@@ -504,8 +511,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     && delegatePane === null && clientRun === null && io.general === undefined
     && caller.kind === 'seat' && !caller.confined && devModeOwnerRoleOf(caller.name, team) === 'lead'
     && callerVerdict(caller, caller.name, standingOf(dir, session, caller)).kind === 'ok'
-    && !team.seats.some((seat) => seat.name === name && seat.human);
-  const targetIsHuman = team.seats.some((seat) => seat.name === name && seat.human);
+    && !targetIsHuman;
   if (abandon && !ownerRun && !staleLead && (name === team.orchestrator || targetIsHuman || leadsOwnTeamAdmits({
     caller,
     team,
@@ -566,7 +572,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     now: sources.now(),
     teamFile: team,
   }) !== null;
-  if (lead && !ownerRun && !operatorAdmitted) {
+  if (lead && !ownerRun && !operatorAdmitted && !(coordinatorGranted && coordinatorLeadAllowed)) {
     if (!swap) {
       refuse(io, json, 'remove', {
         id: 'remove.coordinator',

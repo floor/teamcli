@@ -285,11 +285,23 @@ so a reserved decision needs the owner's own device, whatever any message says.
 credential store, hardware) by default; set it at entity, project or team to add words. The
 four default words are the floor and stay in force even when a set value leaves one out.
 
+## Entity lifecycle policy defaults
+
+Four `needs-owner` keys at `entity` level govern cross-team and self-service lifecycle limits. When a key is unset, its release default applies with no card and no owner act; only changing a key is the owner's (`team policy set entity <key> <value> --entity <entity>`):
+
+- `coordinator-lead-management` (`on` | `off`, default: `on`): allows the placed entity coordinator to remove or swap (`--keep`) a sub-team lead seat and preset-swap its orchestrator or operator.
+- `seat-self-restart` (`on` | `off`, default: `on`): allows a placed seat to queue `team restart <self> --self`.
+- `lead-orchestrator-edit` (`owner-or-coordinator` | `owner-only`, default: `owner-or-coordinator`): keeps a sub-team lead unable to change or remove its own orchestrator seat while allowing the entity coordinator; `owner-only` narrows that to the owner.
+- `down-grant-required` (`when-declared` | `off`, default: `when-declared`): keeps `team down`'s grant check in force whenever the team file declares a `grant:` section.
+
+No policy key can weaken the permanent owner-reserved scope: major releases, spending and budgets, credentials/keys/signers, and the owner's machine and accounts (`--abandon`, `--file`/`--session` overrides, `remote-main allow`/`revoke`, policy signing, and daemon install).
+
 ## Who may run it
 
 The view (`team policy`) may be run by the owner, a seat of the team, or an approved delegate pane
 that may read the team. A placed lead and a placed operator of the team set and unset a key for
-their own team. A key marked needs-owner stays the owner's: `leads.authority`, `owner-signers`,
+their own team. A key marked needs-owner stays the owner's: `leads.authority`, `coordinator-lead-management`,
+`seat-self-restart`, `lead-orchestrator-edit`, `down-grant-required`, `owner-signers`,
 `owner-signer-mode`, `grant-emission`, `owner.reserved-scope`, `development-mode`, `daemon.broker`,
 `daemon.chores` and `daemon.heartbeat`. `leads.authority` is `own-team`
 by default and `owner-asks` restores the owner gates; it is set at entity, project or team.

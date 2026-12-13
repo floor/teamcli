@@ -27,6 +27,7 @@ import { isLite, noteLiteOnce } from '../lite.ts';
 import { hasJsonFlag, writeJson, writeJsonError } from '../output/index.ts';
 import { modelRuleAllows } from '../policy/model-rule.ts';
 import { loadAndResolvePolicyChain } from '../policy/sources.ts';
+import { entityLifecyclePolicyOf } from '../policy/lifecycle.ts';
 import { directConversationLaunch, profileFor, resolveModelOverride, shellQuote, namedResumeTarget, withLaunchOverrides } from '../profiles/profile.ts';
 import { shellWords } from '../launch/shell-words.ts';
 import { proveGrokProviderWrapper, proveOuterPassthroughWrapper } from '../mcp/launch-config.ts';
@@ -392,9 +393,16 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   }
   const declared = team.seats.find(s => s.name === name);
   if (!declared || declared.human || declared.stopped) return fail('swap.seat', 'the target must be a declared, active agent seat');
-  // A sub-team's own lead cannot swap its orchestrator or operator; the owner or entity coordinator may swap a non-human sub-team lead.
-  if (!owner && !lite && coordinator === null && (name === team.orchestrator || name === team.operator)) {
-    return fail('swap.caller', 'only the owner swaps the orchestrator or operator seat');
+  // A sub-team's own lead cannot swap its orchestrator or operator; the owner or entity coordinator
+  // (when entity lifecycle policy admits it) may swap a non-human sub-team lead.
+  const lifecyclePolicy = entityLifecyclePolicyOf(home, root, now, team);
+  const coordLeadAllowed = coordinator !== null
+    && lifecyclePolicy.coordinatorLeadManagement === 'on'
+    && (name !== team.orchestrator || lifecyclePolicy.leadOrchestratorEdit === 'owner-or-coordinator');
+  if (!owner && !lite && !coordLeadAllowed && (name === team.orchestrator || name === team.operator)) {
+    return fail('swap.caller', coordinator !== null
+      ? `entity policy forbids coordinator preset-swap of ${name === team.orchestrator ? 'the orchestrator' : 'the operator'} seat`
+      : 'only the owner swaps the orchestrator or operator seat');
   }
   // A launcher TeamCLI ships is its own recipe; its model options apply to it alone.
   const choice: ShippedChoice = {
