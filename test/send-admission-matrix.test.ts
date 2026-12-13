@@ -3,6 +3,7 @@ import {
   PROJECT_RULE_SUMMARY,
   REPLY_RULE,
   RULE_SUMMARY,
+  SAME_ENTITY_RULE,
   admitSend,
   type AdmitContext,
   type AdmitTeams,
@@ -363,8 +364,9 @@ describe('the final target: the declared-seat rule', () => {
       ok: true,
       rule: REPLY_RULE,
     });
-    // The rule never crosses a team.
-    expect(admitSend(architect, cliWriter, teams).ok).toBe(false);
+    // Same-entity cross-team uses the same-entity rule; cross-entity stays refused.
+    expect(admitSend(architect, cliWriter, teams)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
+    expect(admitSend(architect, radioWriter, teams).ok).toBe(false);
   });
 });
 
@@ -376,19 +378,21 @@ describe('team relations: what crosses an edge', () => {
     { id: 'other-entity-writer', side: radioWriter },
     { id: 'unregistered', side: stray },
   ];
-  // In the cross grid two crossing pairs are admitted: the lead pair of one entity, and the
-  // entity's main orchestrator to a worker seat of another of its teams. Every other role pair
-  // crossing a team edge is refused, same entity or not. The documented assistant reach is the
-  // one further exception, and it needs its own edge fixture below.
+  // In the cross grid, same-entity pairs are admitted: the lead pair and the entity's main
+  // orchestrator keep their own rules ahead of the same-entity rule, and every other declared
+  // same-entity pair is admitted by the same-entity rule. Cross-entity and unregistered pairs
+  // stay refused.
   const admittedCrossing: Record<string, Partial<Record<string, string>>> = {
     lead: { 'entity-lead': RULE.leads, 'entity-writer': RULE.mainOrchestrator },
   };
+  const sameEntityTargets = new Set(['entity-lead', 'entity-writer']);
 
-  test('a role crosses only as a lead of the entity, and only to the entity\'s lead', () => {
+  test('same-entity crossing pairs keep specific rules first and fall through to same-entity; cross-entity and unregistered stay refused', () => {
     for (const caller of grid) {
       for (const target of crossRows) {
         const pair = `${caller.id} -> ${target.id}`;
-        const rule = admittedCrossing[caller.id]?.[target.id];
+        const rule = admittedCrossing[caller.id]?.[target.id]
+          ?? (sameEntityTargets.has(target.id) ? SAME_ENTITY_RULE : undefined);
         const verdict = admitSend(caller.side, target.side, teams);
         const expected = rule === undefined
           ? ({ pair, ok: false, why: refusalWhy(at(caller.side), at(target.side)) } as const)
@@ -403,14 +407,14 @@ describe('team relations: what crosses an edge', () => {
     expect(admitSend(cliLead, floorLead, teams)).toEqual({ ok: true, rule: RULE.leads });
     expect(admitSend(cliLead, radioLead, teams).ok).toBe(false);
     expect(admitSend(radioLead, cliLead, teams).ok).toBe(false);
-    // A lead reaches no other team's plain seat, and a plain seat no other team's lead.
-    expect(admitSend(cliLead, architect, teams).ok).toBe(false);
-    expect(admitSend(cliLead, operatorPlace, teams).ok).toBe(false);
-    expect(admitSend(cliWriter, floorLead, teams).ok).toBe(false);
-    expect(admitSend(architect, cliLead, teams).ok).toBe(false);
+    // Non-lead same-entity cross-team pairs fall through to the same-entity rule.
+    expect(admitSend(cliLead, architect, teams)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
+    expect(admitSend(cliLead, operatorPlace, teams)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
+    expect(admitSend(cliWriter, floorLead, teams)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
+    expect(admitSend(architect, cliLead, teams)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
   });
 
-  test('the assistant reach crosses to the entity coordinator; arbitrary peers stay refused', () => {
+  test('the assistant reach crosses to the entity coordinator; other same-entity peers use the same-entity rule', () => {
     // The head team of the floor entity carries no assistant line, so the studio team's assistant
     // is the entity's assistant and the coordinator it reaches is the head team's lead — a
     // crossing pair the documented reach admits.
@@ -429,9 +433,9 @@ describe('team relations: what crosses an edge', () => {
     expect(admitSend(studioAssistant, floorLead, headWithoutAssistant)).toEqual({ ok: true, rule: RULE.assistant });
     // Inside its own team the assistant reaches its own lead and every declared seat.
     expect(admitSend(studioAssistant, studioLead, headWithoutAssistant)).toEqual({ ok: true, rule: RULE.seat });
-    // Any other same-entity peer stays refused, in both directions.
-    expect(admitSend(studioAssistant, cliWriter, headWithoutAssistant).ok).toBe(false);
-    expect(admitSend(cliWriter, studioAssistant, headWithoutAssistant).ok).toBe(false);
+    // Other same-entity peers fall through to the same-entity rule, in both directions.
+    expect(admitSend(studioAssistant, cliWriter, headWithoutAssistant)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
+    expect(admitSend(cliWriter, studioAssistant, headWithoutAssistant)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
   });
 
   test('a seat the registry does not place is refused either way', () => {
@@ -560,8 +564,8 @@ describe('role words that name no place', () => {
   test('the assistant capability, not its word, reaches the coordinator', () => {
     expect(admitSend(assistantCapability, floorLead, teams)).toEqual({ ok: true, rule: RULE.assistant });
     expect(admitSend(assistantWord, floorLead, teams)).toEqual({ ok: true, rule: RULE.seat });
-    expect(admitSend(assistantWord, cliLead, teams).ok).toBe(false);
-    expect(admitSend(assistantCapability, cliLead, teams).ok).toBe(false);
+    expect(admitSend(assistantWord, cliLead, teams)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
+    expect(admitSend(assistantCapability, cliLead, teams)).toEqual({ ok: true, rule: SAME_ENTITY_RULE });
     expect(admitSend(assistantCapability, writer06, teams)).toEqual({ ok: true, rule: RULE.declaredSeat });
   });
 });
@@ -639,10 +643,10 @@ describe('the context: the entity reach and the project summary', () => {
   test('an empty project registry changes no verdict and names the project rules in a refusal', () => {
     expect(admitSend(floorLead, cliLead, teams, undefined, { projects: {} })).toEqual({ ok: true, rule: RULE.leads });
     expect(admitSend(writer06, erato, teams, undefined, { projects: {} })).toEqual({ ok: true, rule: RULE.declaredSeat });
-    // A cross-team pair is refused, and the refusal lists the project rules ahead of the team rules.
-    expect(admitSend(writer06, cliWriter, teams, undefined, { projects: {} })).toEqual({
+    // A cross-entity pair is refused, and the refusal lists the project rules ahead of the team rules.
+    expect(admitSend(architect, radioLead, teams, undefined, { projects: {} })).toEqual({
       ok: false,
-      why: refusalWhy('writer-06@floor', 'writer-06@teamcli', { projects: {} }),
+      why: refusalWhy(at(architect), at(radioLead), { projects: {} }),
     });
   });
 

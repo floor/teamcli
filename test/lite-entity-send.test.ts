@@ -53,27 +53,23 @@ const TEAMS: AdmitTeams = {
   },
 };
 
-describe('same-entity cross-team send under lite', () => {
-  test('admits any seat to any seat of the same entity under lite, and refuses when lite is off', () => {
+describe('same-entity cross-team send under lite and non-lite', () => {
+  test('admits any declared seat to any declared seat of the same entity whether lite is on or off', () => {
     const op3 = { seat: 'operator-3', team: 'alpha' };
     const betaLead = { seat: 'orchestrator', team: 'beta' };
     const betaRev = { seat: 'reviewer-1', team: 'beta' };
 
     const offLead = withLiteEnv(undefined, () => admitSend(op3, betaLead, TEAMS));
-    expect(offLead.ok).toBe(false);
-    if (!offLead.ok) expect(offLead.why).toContain('no rule admits it');
+    expect(offLead).toEqual({ ok: true, rule: 'a seat to any seat of its own entity' });
 
     const offPeer = withLiteEnv(undefined, () => admitSend(betaRev, op3, TEAMS));
-    expect(offPeer.ok).toBe(false);
-    if (!offPeer.ok) expect(offPeer.why).toContain('no rule admits it');
+    expect(offPeer).toEqual({ ok: true, rule: 'a seat to any seat of its own entity' });
 
     const onLead = withLiteEnv('1', () => admitSend(op3, betaLead, TEAMS));
-    expect(onLead.ok).toBe(true);
-    if (onLead.ok) expect(onLead.rule).toBe('same-entity send under lite');
+    expect(onLead).toEqual({ ok: true, rule: 'a seat to any seat of its own entity' });
 
     const onPeer = withLiteEnv('1', () => admitSend(betaRev, op3, TEAMS));
-    expect(onPeer.ok).toBe(true);
-    if (onPeer.ok) expect(onPeer.rule).toBe('same-entity send under lite');
+    expect(onPeer).toEqual({ ok: true, rule: 'a seat to any seat of its own entity' });
   });
 
   test('still refuses cross-entity and entity-less sends under lite', () => {
