@@ -651,9 +651,14 @@ export function compare(
           });
         }
       }
+      const screenText = live.screens[agent.pane];
+      const reading = shell ? null : readSeatState({
+        cli: seat.cli, name: seat.name, status: agent.status, screenText, unsentSince: recorded?.unsent_since, now,
+        ...(live.limits === undefined ? {} : { limits: { ...live.limits(seat.name), vendor: seat.vendor } }),
+      });
       // A shell has no model to compare. Reading it would add an "unread" note beside the
       // repair that already says the pane runs no CLI.
-      const model = shell ? seat.display : modelOf(seat, agent, live, differences, notes, team, unidentified, registered, developmentDriftRepair);
+      const model = shell ? seat.display : modelOf(seat, agent, live, differences, notes, team, unidentified, registered, developmentDriftRepair, reading !== null && reading.state === 'working');
       if (seat.cli === 'codex' && agent.status !== 'working' && featureDialog(live.screens[agent.pane] ?? null)) {
         rows.push({ name: seat.name, ...idField, state: 'blocked: dialog (Codex settings)', reason: 'dialog', legacy: { state: 'Codex settings dialog' }, model, pane: agent.pane,
           ...(recorded?.start_cwd ? { start_cwd: recorded.start_cwd } : {}) });
@@ -709,11 +714,7 @@ export function compare(
         if (!paused) differences.push(found.difference);
         continue;
       }
-      const screenText = live.screens[agent.pane];
-      const reading = readSeatState({
-        cli: seat.cli, name: seat.name, status: agent.status, screenText, unsentSince: recorded?.unsent_since, now,
-        ...(live.limits === undefined ? {} : { limits: { ...live.limits(seat.name), vendor: seat.vendor } }),
-      });
+      if (reading === null) continue;
       const screen = reading.screen;
       const isUnsent = reading.draft !== undefined;
       // A person's draft is a difference only once it has sat past `unsent_after` while a drop
@@ -1320,6 +1321,7 @@ function modelOf(
   unidentified: boolean,
   record: { cli?: string; launch?: string } | undefined,
   developmentDriftRepair: boolean,
+  isWorking = false,
 ): string {
   const screen = live.screens[agent.pane];
   // A registered seat carries its record's signing as its model and version here, so the
@@ -1334,6 +1336,9 @@ function modelOf(
     if (launchModelWhenUnread(seat.cli)) {
       notes.push(`${seat.name}: its screen shows no model; the launch line's ${seat.display} stands`);
       return `${seat.display} (from launch)`;
+    }
+    if (isWorking) {
+      return `${seat.display} (declared)`;
     }
     // A screen that names no model is never shown as though it had been read: the column keeps
     // the seat's declared display and marks both halves — declared, and unread. A registry
