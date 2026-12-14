@@ -1,0 +1,123 @@
+// Real bus in a synthetic root, saved frames and a virtual agent-prompt host only.
+import { afterEach, expect, test } from 'bun:test';
+import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { startBus, type BusHandle } from '../src/bus/server.ts';
+import { loadTeamFile } from '../src/file/load.ts';
+import { arrivalWakes } from '../src/watch/arrival-wake.ts';
+import { wakeTryPath, wakeUnreadDrops } from '../src/watch/unread.ts';
+import type { RetryScene } from '../src/watch/retry.ts';
+import { dropMessage } from '../src/send/native.ts';
+import { signRecord } from '../src/send/record.ts';
+import { deliverTypedWake, type TypedWakeHost } from '../src/send/typed-wake.ts';
+import { wakeMarkAt, wakePath } from '../src/send/wake-marker.ts';
+import { world } from './send-native-fixtures.ts';
+
+const IDLE = readFileSync(new URL('./fixtures/antigravity/1.4.12/idle.txt', import.meta.url), 'utf8');
+const WORKING = readFileSync(new URL('./fixtures/antigravity/1.4.12/working-synthetic.txt', import.meta.url), 'utf8');
+const DRAFT = readFileSync(new URL('./fixtures/antigravity/1.4.12/exit-completion-unsent.txt', import.meta.url), 'utf8');
+const AT = Date.parse('2026-12-14T08:00:00Z');
+const ID = 'aaaaaaaa-0000-4000-8000-000000000001';
+const PANE = 'fixture-lead';
+const cleanups: (() => void)[] = [];
+const buses: BusHandle[] = [];
+afterEach(async () => {
+  for (const bus of buses.splice(0)) await bus.close();
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
+
+async function scene(busRunning: boolean, frame = IDLE) {
+  const w = world(null);
+  cleanups.push(w.cleanup);
+  const file = join(w.dir, 'team.yaml');
+  writeFileSync(file, readFileSync(file, 'utf8').replace('cli: claude-code', 'cli: antigravity').replace('launch: claude', 'launch: agy'));
+  const loaded = loadTeamFile(w.root, { home: w.home });
+  if (!loaded.ok) throw new Error('synthetic team did not load');
+  const team = loaded.team;
+  const lead = team.orchestrator;
+  const dropDir = join(w.dir, 'send-drops', team.session, lead);
+  const record = signRecord({ kind: 'message', id: ID, to: lead, to_id: null,
+    root: w.root, session: team.session, at: new Date(AT).toISOString(), body: 'Synthetic work',
+    from: 'owner', from_id: null, rule: 'the owner', thread: ID }, w.home);
+  dropMessage(dropDir, ID, JSON.stringify(record));
+  utimesSync(join(dropDir, ID), new Date(AT), new Date(AT));
+  if (busRunning) {
+    const started = await startBus({ root: w.root, home: w.home, team, stderr: () => {}, reconcileIntervalMs: 0 });
+    expect(started.kind).toBe('serving');
+    if (started.kind !== 'serving') throw new Error('synthetic bus did not start');
+    buses.push(started.handle); // No channel server or CLI subscribes to this bus.
+  }
+  let working = false;
+  let accepts = true;
+  const prompts: string[] = [];
+  const said: string[] = [];
+  let clock = AT + team.watch.leadUnreadAfter * 1000;
+  const host: TypedWakeHost = {
+    read: () => working ? WORKING : frame,
+    prompt: (_pane, line) => { prompts.push(line); working = accepts; return accepts; },
+    type: () => { throw new Error('Antigravity must use agent-prompt'); },
+    enter: () => { throw new Error('Antigravity must not press Enter'); },
+    wait: async ms => { clock += ms; },
+  };
+  const retry: RetryScene = { dir: w.dir, root: w.root, home: w.home, team, session: team.session,
+    ownPane: null, now: new Date(clock), say: line => { said.push(line); },
+    live: { running: true, agents: [{ name: lead, pane: PANE, workspace: 'fixture-room', agent: 'agy', status: 'idle', cwd: null }],
+      workspaces: [], screens: { [PANE]: frame } },
+    sources: { screen: () => working ? WORKING : frame, status: () => 'idle',
+      typeText: () => { throw new Error('raw writer must stay refused'); },
+      pressEnter: () => { throw new Error('raw Enter must stay refused'); }, sleep: async () => {},
+      processes: () => ({ shell: 11, foreground: [22] }),
+      typedWake: (pane, line, cli, _session, options) => deliverTypedWake(host, pane, line, cli, { ...options, now: () => clock }),
+    },
+  };
+  return { w, team, lead, dropDir, prompts, said, retry,
+    refuse: () => { accepts = false; },
+    accept: () => { accepts = true; },
+    advance: (at: number) => { clock = at; },
+    wake: async () => { retry.now = new Date(clock); await wakeUnreadDrops(retry, { unreadAfter: 60 }); },
+  };
+}
+
+test('a bus announcement without any consumer cannot replace the lead agent prompt', async () => {
+  const s = await scene(true);
+  await s.wake();
+  expect(s.prompts).toHaveLength(1);
+  expect(wakeMarkAt(wakePath(s.dropDir, ID))).toMatchObject({ state: 'sent', evidence: 'typed-wake' });
+});
+
+test('a lead gets the same guarded agent prompt without a bus', async () => {
+  const s = await scene(false);
+  await s.wake();
+  expect(s.prompts).toHaveLength(1);
+  expect(wakeMarkAt(wakePath(s.dropDir, ID))).toMatchObject({ evidence: 'typed-wake' });
+});
+
+test('an announced message whose agent prompt refuses remains eligible for a later wake', async () => {
+  const s = await scene(true);
+  s.refuse();
+  await s.wake();
+  expect(s.prompts).toHaveLength(1);
+  expect(wakeMarkAt(wakePath(s.dropDir, ID))).toBeNull();
+  const ledger = JSON.parse(readFileSync(wakeTryPath(s.dropDir, ID), 'utf8')) as { next_at: string };
+  await s.wake();
+  expect(s.prompts).toHaveLength(1); // before the retry ledger's own deadline
+  s.advance(Date.parse(ledger.next_at));
+  s.accept();
+  await s.wake();
+  expect(s.prompts).toHaveLength(2);
+  expect(wakeMarkAt(wakePath(s.dropDir, ID))).toMatchObject({ evidence: 'typed-wake' });
+});
+
+for (const [label, frame] of [['busy', WORKING], ['draft', DRAFT]] as const) {
+  test(`a ${label} lead is not prompted`, async () => {
+    const s = await scene(true, frame);
+    await s.wake();
+    expect(s.prompts).toEqual([]);
+    expect(wakeMarkAt(wakePath(s.dropDir, ID))).toBeNull();
+  });
+}
+
+test('an Antigravity lead is eligible for the stamped arrival nudge', async () => {
+  const s = await scene(false);
+  expect(arrivalWakes(s.w.root, s.team.session, s.w.home, s.lead, AT)).toBe(true);
+});

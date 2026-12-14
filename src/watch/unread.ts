@@ -2016,12 +2016,12 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         scene.say(`${seat.name}: ${words} is reached; no wake line was typed this pass, ${String(freshNow.length)} unread message${freshNow.length === 1 ? ' waits' : 's wait'}`, false);
         return true;
       };
-      // A lead is woken by a socket nudge first (the bus fans `message.arrived` to the seat and
-      // to a channel server). No bus, and the typed wake: a box that holds other text is cleared
-      // and that text is put back, or the wake line is not typed.
+      // Only a legacy event lead uses the bus-first fallback. A lead on the guarded typed seam
+      // takes the ordinary retry below: an announcement acknowledged by the bus, even with no
+      // CLI consumer, cannot replace its agent prompt or spend the message's one wake.
       // The Claude adapter's pointer, a lead's included, takes the guarded typed seam below (its
       // gate, attempt record and hourly cap), never the lead's legacy fallback.
-      if (leadSeat && !adapterPointer) {
+      if (leadSeat && !adapterPointer && !leadSeam) {
         let pushed = false;
         // The Claude adapter §1: no lead socket nudge on an E7b-active root.
         if (!adapterPointer && !socketSuppressed(scene.root, home)) try {
@@ -2033,7 +2033,6 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         } catch {
           pushed = false;
         }
-        if (!pushed && leadSeam && heldByLimit()) continue;
         // The lead's legacy typed fallback is under the same wake-attempt fence (rfc-event-comms
         // §5, E6): the gate first, then `emitted` before its first key of any kind.
         const leadScope = { root: scene.root, session: scene.session, seat: seat.name, incarnation: seatIncarnation(scene.dir, scene.session, seat.name, pane) };
@@ -2049,16 +2048,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         const leadLine = leadHandle !== null && leadGate.kind === 'open' && leadGate.create === 'enforce' ? `${line} ${tokenText(leadHandle.attempt.token)}` : line;
         const typed = pushed || leadBlocked
           ? null
-          : leadSeam
-            ? await scene.sources.typedWake!(pane, leadLine, seat.cli, scene.session, {
-                beforeEachKey: () => ownsWakePane(),
-                beforeFirstKey: () => spendLimitWake() && (leadHandle === null || leadHandle.emit()),
-                reportLine: true,
-                emptyBoxOnly: true,
-                ...(linuxGrok ? { grokPaneKeys: true } : {}),
-                ...(past === undefined ? {} : { past }),
-              })
-            : await deliverLeadTypedWake(leadWakeHost(scene, pane), pane, leadLine, seat.cli, {
+          : await deliverLeadTypedWake(leadWakeHost(scene, pane), pane, leadLine, seat.cli, {
               now: () => scene.now.getTime(),
               dropPath: liveRecordPath(dropDir, message.id),
               seatDir: join(scene.dir, 'seats', seat.name),
@@ -2071,10 +2061,6 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
               ...(past === undefined ? {} : { past }),
             });
         if (typed !== null) leadHandle?.settle(typed);
-        if (leadSeam && typed?.typed === true) {
-          noteTypedLine(dropDir, nowMs, false, freshNow.map((one) => one.id));
-          settleLineClear(dropDir);
-        }
         settleTypedRequest(pointerIds, typed, leadLine !== line, at);
         // Every lead wake outcome is one line with its reason: a typed wake the module could not
         // confirm is told here, and only a confirmed one is told as delivered below.
