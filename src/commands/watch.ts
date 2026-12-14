@@ -3420,9 +3420,13 @@ export async function sendHostedBlockedEpisodes(
     if (/model-drift|model drift|the watch stopped|notice delivery deadline passed/i.test(trimmed)) return false;
     return /no cli|no live route|not delivered|not running|no pane|cannot be reached|not woken|no route|gone|exited|stopped|kept in inbox/i.test(trimmed);
   };
-  const escalateToEntityCoordinator = async (seat: string, body: string, id: string): Promise<boolean> => {
+  const escalateToEntityCoordinator = async (seat: string, body: string, id: string, deliveryText: string): Promise<boolean> => {
     const main = deps?.main !== undefined ? deps.main() : readEntityOrchestrator(home, teamIdOf(root));
-    const heading = `Team ${team.project}: its lead ${lead} cannot be reached, so this comes to you.\n`;
+    // A durable inbox copy is not evidence that the lead is unreachable. Use the same
+    // distinction as seat notices, on both the direct and the remote alarm outbox routes.
+    const heading = keptInInbox(deliveryText)
+      ? `Team ${team.project}: its lead ${lead} has this waiting in its inbox and has not taken it, so this comes to you.\n`
+      : `Team ${team.project}: its lead ${lead} cannot be reached, so this comes to you.\n`;
     if (main !== null && !(main.root === root && main.session === session && main.seat === lead)) {
       const climbed = await sendTarget(main, `${heading}${body}`, `${id}-main`);
       if (!climbed.ok) {
@@ -3457,7 +3461,7 @@ export async function sendHostedBlockedEpisodes(
     if (!sent.ok) {
       logLine(dir, 'watch', 'watch', `${seat}: the prompt notice was not sent — ${sent.text}`, now());
       if (isLeadDownReason(sent.text) && !alreadyEscalated) {
-        escalated = await escalateToEntityCoordinator(seat, body, id);
+        escalated = await escalateToEntityCoordinator(seat, body, id, sent.text);
       }
     }
     prompts[seat] = {
@@ -3489,7 +3493,7 @@ export async function sendHostedBlockedEpisodes(
         logLine(dir, 'watch', 'watch', `${seat}: the blocked episode was not sent — ${sent.text}`, now());
         let escalated = alreadyEscalated;
         if (isLeadDownReason(sent.text) && !alreadyEscalated) {
-          escalated = await escalateToEntityCoordinator(seat, body, id);
+          escalated = await escalateToEntityCoordinator(seat, body, id, sent.text);
         }
         pending[seat] = {
           body, id, sent: false,
