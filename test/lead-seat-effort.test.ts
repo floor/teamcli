@@ -132,7 +132,8 @@ test('a live effort with a different recorded CLI still saves the registry edit'
   expect(w.text()).toContain('effort: medium');
   const path = rulesFilePath(before.team.project, w.root, w.home, worker.name)!;
   const refreshed = readFileSync(path, 'utf8');
-  expect(refreshed).toContain('Agent: GPT Sol 6.1 · medium · builder');
+  expect(refreshed).toContain('Agent: GPT Sol 6.1 · builder');
+  expect(refreshed).not.toContain('Agent: GPT Sol 6.1 · medium · builder');
   expect(refreshed).not.toContain('Agent: GPT Sol 6.1 · high · builder');
   expect(readLedger(storePath(before.team.project, w.root, w.home))).toEqual(expect.arrayContaining([
     expect.objectContaining({ display: 'GPT Sol 6.1', effort: 'high' }),

@@ -1,4 +1,4 @@
-import { renderSignature } from '../file/signature.ts';
+import { renderSignature, signatureForms } from '../file/signature.ts';
 import type { SeatIdentity } from './config.ts';
 
 const PLACEHOLDER = /\{(display|role|model|version|effort)\}/g;
@@ -10,7 +10,10 @@ export function render(template: string, seat: SeatIdentity): string {
 
 /** Every accepted signature line. */
 export function renderings(template: string, ledger: readonly SeatIdentity[]): Set<string> {
-  return new Set(ledger.map((seat) => render(template, seat)));
+  return new Set(ledger.flatMap((seat) => {
+    const forms = signatureForms(template, seat);
+    return [forms.current, ...forms.historical].map(line => line.trimEnd());
+  }));
 }
 
 /**

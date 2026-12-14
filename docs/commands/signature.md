@@ -10,15 +10,17 @@ trailer. The command and the rules renderer use the same team record and renderi
 For a seat whose record declares Claude Opus, version 5.5, high effort and the builder role:
 
 ```text
-Agent: Claude Opus 5.5 · high · builder
-**Agent:** Claude Opus 5.5 · high · builder
+Agent: Claude Opus 5.5 · builder
+**Agent:** Claude Opus 5.5 · builder
 Co-authored-by: Claude <noreply@anthropic.com>
 ```
 
-No recorded effort means no effort field or extra separator. Existing signature templates gain
-effort before the role; templates may also place `{effort}` explicitly. The standard middle-dot
-separator next to an empty `{effort}` is omitted. Model, version and effort appear only in the
-Agent lines. The co-author name is the vendor identity alone.
+The default signature names the model, version and role. A change to the launch effort does
+not change that signature. A template may include `{effort}` explicitly; the standard middle-dot
+separator next to an empty `{effort}` is omitted. The checker uses the same signature forms as
+the rules renderer and still accepts historical effort signatures when the ledger records that
+effort for that identity. Unrecorded effort forms stay refused. The co-author name is the vendor
+identity alone.
 
 Commit trailers share the final paragraph, which holds trailers only. The pull request Agent
 signature remains the body's last line. The co-author trailer is for commits.

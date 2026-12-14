@@ -6,13 +6,22 @@ export const DEFAULT_FORBIDDEN: string[] = ['^Claude-Session:', 'https?://claude
 
 export type Signer = { display: string; model: string; version: string; role: string; effort?: string };
 
+/** One definition for generated instructions and accepted ledger signatures. Effort is launch
+ * metadata unless the template explicitly names it. A ledger entry that records effort also
+ * retains the old automatically expanded form, so historical commits need no rewrite. */
+export function signatureForms(template: string, seat: Signer): { current: string; historical: string[] } {
+  const fill = (pattern: string): string => {
+    if (!seat.effort) pattern = pattern.replace(/ · \{effort\}|\{effort\} · /g, '');
+    return pattern.replace(/\{(display|model|version|effort|role)\}/g, (_, name: keyof Signer) => seat[name] ?? '');
+  };
+  const current = fill(template);
+  const old = !template.includes('{effort}') && seat.effort
+    ? fill(template.replace('{role}', '{effort} · {role}')) : current;
+  return { current, historical: old === current ? [] : [old] };
+}
+
 export function renderSignature(template: string, seat: Signer): string {
-  // Existing records keep their templates. Add the optional effort before the role there too,
-  // so a live seat change does not require an identity-config edit.
-  let pattern = template;
-  if (!pattern.includes('{effort}') && seat.effort) pattern = pattern.replace('{role}', '{effort} · {role}');
-  if (!seat.effort) pattern = pattern.replace(/ · \{effort\}|\{effort\} · /g, '');
-  return pattern.replace(/\{(display|model|version|effort|role)\}/g, (_, name: keyof Signer) => seat[name] ?? '');
+  return signatureForms(template, seat).current;
 }
 
 // Only listed public identities. CLI names do not identify the model's vendor: a Claude

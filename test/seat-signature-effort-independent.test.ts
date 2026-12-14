@@ -71,15 +71,11 @@ function rules(team: TeamFile, seat: Seat, root: string, home: string): string {
 }
 
 function agentLine(seat: { display: string; role: string; effort?: string }): string {
-  return seat.effort === undefined
-    ? `Agent: ${seat.display} · ${seat.role}`
-    : `Agent: ${seat.display} · ${seat.effort} · ${seat.role}`;
+  return `Agent: ${seat.display} · ${seat.role}`;
 }
 
 function prLine(seat: { display: string; role: string; effort?: string }): string {
-  return seat.effort === undefined
-    ? `**Agent:** ${seat.display} · ${seat.role}`
-    : `**Agent:** ${seat.display} · ${seat.effort} · ${seat.role}`;
+  return `**Agent:** ${seat.display} · ${seat.role}`;
 }
 
 describe('seat signature effort', () => {
@@ -99,7 +95,7 @@ describe('seat signature effort', () => {
     expect(text).toContain(rendered.coAuthor!);
   });
 
-  test('an effort change and a swap each re-render the signature lines', () => {
+  test('an effort change keeps the signature stable and a model swap re-renders it', () => {
     const w = world({ vendor: 'anthropic', effort: 'high' });
     const before = rules(w.team, w.seat, w.root, w.home);
     expect(before).toContain(agentLine(w.seat));
@@ -113,7 +109,7 @@ describe('seat signature effort', () => {
     expect(afterEffort).toContain(agentLine(effortSeat));
     expect(afterEffort).toContain(prLine(effortSeat));
     expect(afterEffort).toContain('Co-authored-by: Claude <noreply@anthropic.com>');
-    expect(afterEffort).not.toContain(agentLine(w.seat));
+    expect(afterEffort).toContain(agentLine(w.seat));
 
     const swapped = shippedRecipe('codex', { effort: 'low' }, w.seat);
     if ('why' in swapped) throw new Error(swapped.why);
@@ -240,14 +236,14 @@ describe('seat signature effort', () => {
     expect(vendorCoAuthor('synthetic-lab')).toBeNull();
   });
 
-  test('a forged Agent line that drops the effort is signature-unknown', () => {
+  test('an explicit effort template still refuses a line that drops its recorded effort', () => {
     const current = world({ vendor: 'anthropic', effort: 'high' });
     const config = fromTeamFile(current.team);
     expect(config.ledger).toHaveLength(1);
-    const rule = config.commits;
+    const rule = { ...config.commits, template: 'Agent: {display} · {effort} · {role}' };
     const message = (line: string) => ['record the seat', '', line];
     expect(checkSignature({
-      lines: message(agentLine(current.seat)),
+      lines: message(`Agent: ${current.seat.display} · ${current.seat.effort} · ${current.seat.role}`),
       rule,
       ledger: config.ledger,
     })).toEqual([]);
