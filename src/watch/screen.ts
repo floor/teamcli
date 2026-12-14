@@ -350,11 +350,18 @@ export function readScreen(cli: string | ScreenData, screen: string | undefined,
   if (cli === 'antigravity' && resolved.kind === 'working'
     && hasBackgroundWork(cli, screen)) return { kind: 'working', background: true };
   if (resolved.kind === 'idle' && data?.backgroundTasks !== undefined) {
-    // Only the last drawn footer of a proven empty composer counts; transcript task mentions,
-    // drafts and foreground turns never become background waiting.
-    const footer = lines.map(stripSgr).filter(row => row.trim() !== '').at(-1);
-    const count = Number(footer === undefined ? undefined : data.backgroundTasks.exec(footer)?.[1]);
-    if (Number.isSafeInteger(count) && count > 0) return { ...resolved, backgroundTasks: count };
+    // The total includes recurring jobs. Require visible one-shot rows below the proven empty
+    // prompt: a footer alone, transcript mentions and cron/timer rows must not hide a stall.
+    const rows = windowOf(lines.map(stripSgr)).filter(row => row.trim() !== '');
+    const tasks = data.backgroundTasks;
+    const total = Number(tasks.footer.exec(rows.at(-1) ?? '')?.[1]);
+    if (Number.isSafeInteger(total) && total > 0) {
+      const input = rows.findLastIndex(row => data.composer.prompt.test(row));
+      const commands = input < 0 ? [] : rows.slice(input + 1, -1)
+        .map(row => tasks.running.exec(row)?.[1]).filter((command): command is string => command !== undefined);
+      const count = commands.filter(command => !tasks.recurring.some(pattern => pattern.test(command))).length;
+      if (count > 0 && commands.length <= total) return { ...resolved, backgroundTasks: count };
+    }
   }
   return resolved;
 }

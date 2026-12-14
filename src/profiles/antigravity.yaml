@@ -224,9 +224,16 @@ status_model:
     version_like: '^[0-9]+(?:\.[0-9]+)*$'
 screen:
   # Coordinator's 2026-12-14 remote frames and briefs/teamcli-notes/agy-1530-frames.txt:
-  # shortcuts + an empty prompt takes wakes even while /tasks runs. A positive count means
-  # waiting on background work for status and stall alarms, not a running foreground turn.
-  background_tasks: '^\s*\? for shortcuts\s+.*·\s+([0-9]+) task\(s\)(?:\s+·\s+/tasks)?\s*$'
+  # shortcuts + an empty prompt takes wakes even while /tasks runs. The footer total includes
+  # crons and timers, so it alone proves no one-shot work. Only visible running command rows
+  # below that prompt, excluding recurring jobs, mean waiting for status and stall alarms.
+  background_tasks:
+    footer: '^\s*\? for shortcuts\s+.*·\s+([0-9]+) task\(s\)(?:\s+·\s+/tasks)?\s*$'
+    running: '^ {2}● \[[0-9]{2}:[0-9]{2}:[0-9]{2}\] (.+) running\s*$'
+    recurring:
+      - '^cron(?: .*)?$'
+      - '^.*\(every [^)]+\)$'
+      - '^[0-9]+[smhd] timer$'
   chrome:
     - '^\s*↑/↓ Navigate.*$'
     - '^esc to cancel\s+Gemini\s+[0-9].*$'

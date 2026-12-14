@@ -106,7 +106,8 @@ function engineOf(at: { root: string; home: string }, clock: { now: number }, op
 const idleNotices = (climbs: StatusClimb[]): StatusClimb[] => climbs.filter((one) => one.id.startsWith('evt-team-idle-'));
 
 for (const [sample, alarms] of [
-  ['idle-cron', false], ['idle-timer', false], ['idle-high', true],
+  ['idle-cron', true], ['idle-timer', true], ['idle-high', true],
+  ['idle-one-shot', false], ['idle-mixed-tasks', false], ['idle-tasks-footer-only', true],
   ['zero-tasks', true], ['working-task', false], ['working-spinner', false],
 ] as const) {
   test(`open work with an agy lead at ${sample}: idle-team alarm ${alarms ? 'fires' : 'waits'}`, async () => {

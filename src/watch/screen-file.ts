@@ -151,11 +151,23 @@ function screenOf(node: YamlNode, topScreenModule?: YamlEntry, baseDir?: string,
   }
   const backgroundTasks = optional(entries, 'background_tasks');
   if (backgroundTasks) {
-    const text = stringOf(backgroundTasks.value);
+    const tasks = mapping(backgroundTasks.value, 'background_tasks');
+    only(tasks, ['footer', 'running', 'recurring']);
+    const footer = required(tasks, 'footer', backgroundTasks.line);
+    const text = stringOf(footer.value);
     if (text === null || !anchored(text)) {
-      fail(backgroundTasks.line, '"background_tasks" must match the whole footer: "^…$" (capture 1 is the task count)');
+      fail(footer.line, '"background_tasks.footer" must match the whole footer: "^…$" (capture 1 is the total task count)');
     }
-    data.backgroundTasks = patternOf(text, false, backgroundTasks.line);
+    const running = required(tasks, 'running', backgroundTasks.line);
+    const row = stringOf(running.value);
+    if (row === null || !anchored(row)) {
+      fail(running.line, '"background_tasks.running" must match the whole row: "^…$" (capture 1 is the command)');
+    }
+    data.backgroundTasks = {
+      footer: patternOf(text, false, footer.line),
+      running: patternOf(row, false, running.line),
+      recurring: footersOf(required(tasks, 'recurring', backgroundTasks.line), false),
+    };
   }
   if (profile) {
     data.profile = profile;

@@ -216,9 +216,10 @@ export type DeadConnectionSpec = {
 
 export type ScreenData = {
   chrome: RegExp[];
-  /** Last-row idle footer with the task count in capture 1. It labels background waiting, never
-   *  changes composer or wake eligibility, and is read only after the screen proves idle. */
-  backgroundTasks?: RegExp;
+  /** Proven idle footer (total count in capture 1) and running rows (command in capture 1).
+   *  Recurring rows are excluded: only visible one-shot work labels background waiting.
+   *  Never changes composer or wake eligibility. */
+  backgroundTasks?: { footer: RegExp; running: RegExp; recurring: RegExp[] };
   /** Captured drafts whose input mode or folded text cannot be copied safely. Read only after
    *  every caution stage and a failed composer; never used by composeLines/composerBox. */
   draft?: Stage;
