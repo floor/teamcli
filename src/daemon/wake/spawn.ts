@@ -9,19 +9,25 @@
 // The daemon does not wait for the walk: this spawner returns as soon as the process exists, and
 // the child writes its own outcome (history, trace, log). The child's streams are ignored, so
 // nothing it prints can hold the daemon's loop, and the handle is unref'd so the daemon is never
-// kept alive by a wake it handed off. The kill budget is this spawner's own, sized above the
-// walk's verify bound rather than the chores beat clock: a healthy wake is legitimately silent
-// for seconds.
+// kept alive by a wake it handed off. Its kill budget adds the placement reads and the default
+// walk's bounded calls and waits, rather than cutting off a healthy but slow host operation.
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { discardWakeInherit, writeWakeInherit, type WakeChildRequest } from './token.ts';
 import { hostedCommit } from '../../host/request-scope.ts';
+import { CLIS } from '../../clis.ts';
+import { SYNC_READ_LIMIT_MS } from '../../herdr.ts';
+import { typedWakeBudgetMs } from '../../send/typed-wake.ts';
 
-/** How long one wake may run before it is ended. Above the walk's own 10 s verify bound: a child
- *  still walking at this point is not going to deliver, and its reservation stays as it was. */
-export const WAKE_KILL_MS = 15_000;
+/** The child's two live-placement reads (agent list, then process table) precede the walk. */
+export function wakeChildBudgetMs(cli: string): number {
+  return SYNC_READ_LIMIT_MS + SYNC_READ_LIMIT_MS + typedWakeBudgetMs(cli);
+}
+
+/** The widest shipped-profile allowance. Each spawned child uses its own profile's bound. */
+export const WAKE_KILL_MS = Math.max(...CLIS.map(wakeChildBudgetMs));
 
 /** How long a terminated child gets before it is forced. */
 const KILL_GRACE_MS = 2_000;
@@ -95,7 +101,7 @@ export function spawnWakeChild(input: SpawnWakeInput): number | null {
       }
     }, KILL_GRACE_MS);
     forced.unref();
-  }, input.killMs ?? WAKE_KILL_MS);
+  }, input.killMs ?? wakeChildBudgetMs(input.request.cli));
   budget.unref();
   child.on('exit', () => clearTimeout(budget));
   // The daemon hands the walk off and keeps its loop: the child is its own process, and the

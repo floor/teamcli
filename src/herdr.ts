@@ -115,7 +115,7 @@ function run(args: string[], session?: string): unknown {
 }
 
 /** The one limit a synchronous read has, socket and CLI fallback together. */
-const SYNC_READ_LIMIT_MS = 10_000;
+export const SYNC_READ_LIMIT_MS = 10_000;
 let syncReadLimitMs = SYNC_READ_LIMIT_MS;
 
 const syncReadBudget = new AsyncLocalStorage<{ remaining: () => number | null; charge?: (ms: number, timedOut: boolean) => void }>();

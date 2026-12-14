@@ -52,6 +52,48 @@ export const MAX_WAKE_ENTERS = 3;
 /** The visible lines one read covers: the composer and the working line drawn above it. */
 const WAKE_LINES = 40;
 
+/** The existing deadline for each terminal-host operation in the real wake host. */
+export const TYPED_WAKE_CALL_MS = 10_000;
+
+/** Upper bound for the default walk used by the daemon child, in host calls and explicit waits.
+ * Optional opening branches are added conservatively: unknown reread, held-line reread,
+ * navigation, busy wait and the second idle read. An elapsed verification window can overrun
+ * by its last poll wait and in-flight host call. No per-key proof retry is used by that child:
+ * it calls deliverTypedWake with the default options. */
+export function typedWakeBudgetMs(cli: string): number {
+  const profile = profileFor(cli);
+  const call = TYPED_WAKE_CALL_MS;
+  const poll = WAKE_VERIFY_MS + POLL_MS + call;
+  const idleSettle = Math.max(WAKE_IDLE_SETTLE_FLOOR_MS, profile?.typedWakeSettleMs ?? WAKE_IDLE_SETTLE_MS);
+  const opening = call // first read
+    + WAKE_FIRST_REREAD_MS + call // one unknown/unreadable reread
+    + WAKE_ENTER_SETTLE_MS + call // a line already held
+    + call + WAKE_ENTER_SETTLE_MS + call // one return/skip key and its read
+    + poll // working wait has the same elapsed bound and possible final overrun
+    + idleSettle + call; // second idle read
+  const prompt = call + POLL_MS + call + poll; // prompt, ack settle/read, confirmation
+  // A typed line, its echo and bounded settle looks; each Enter may need a fresh retry read,
+  // an ack read, a full confirmation and a following read. The final max-Enter branch can
+  // make one last confirmation pass without sending another Enter.
+  const keyed = call + WAKE_ENTER_SETTLE_MS + call
+    + LINE_SETTLE_LOOKS * (WAKE_ENTER_SETTLE_MS + call)
+    + MAX_WAKE_ENTERS * (call + POLL_MS + call + poll + call + call)
+    + poll;
+  let withdrawal = 0;
+  if (profile?.input != null) {
+    const keys = Math.max(profile.input.clear.length, profile.input.clearWorking?.length ?? 0);
+    // Generic take-back reads once more after its last allowed clear press.
+    const ordinary = (MAX_WITHDRAW_PRESSES + 1) * call
+      + MAX_WITHDRAW_PRESSES * (keys * call + WAKE_ENTER_SETTLE_MS);
+    // An exact own pointer has two initial reads, then a read before each clear key and one
+    // after each round. Only Codex enters this branch; other lines use ordinary take-back.
+    const pointer = call + WAKE_ENTER_SETTLE_MS + call
+      + MAX_OWN_POINTER_CLEAR_ROUNDS * (keys * (call + call) + WAKE_ENTER_SETTLE_MS + call);
+    withdrawal = cli === 'codex' ? Math.max(ordinary, pointer) : ordinary;
+  }
+  return opening + (profile?.wake === 'agent-prompt' ? prompt : keyed) + withdrawal;
+}
+
 /** What the wake needs from the pane. Bound to one session by `herdrTypedWakeHost`; a scene
  *  hands in its own. */
 export type TypedWakeHost = {
@@ -75,11 +117,11 @@ export type TypedWakeHost = {
  *  type and Enter are not `refuseTyping`: the typed wake is the single grant of that rule. */
 export function herdrTypedWakeHost(session: string): TypedWakeHost {
   return {
-    read: (pane) => paneReadAsync(pane, WAKE_LINES, session, { timeoutMs: 10_000 }),
-    type: (pane, text) => typeTextAsync(pane, text, session, { timeoutMs: 10_000 }),
-    enter: (pane) => pressEnterAsync(pane, session, { timeoutMs: 10_000 }),
-    prompt: (pane, line) => agentPromptAsync(pane, line, session, { timeoutMs: 10_000 }),
-    key: (pane, key) => sendKeyAsync(pane, key, session, { timeoutMs: 10_000 }),
+    read: (pane) => paneReadAsync(pane, WAKE_LINES, session, { timeoutMs: TYPED_WAKE_CALL_MS }),
+    type: (pane, text) => typeTextAsync(pane, text, session, { timeoutMs: TYPED_WAKE_CALL_MS }),
+    enter: (pane) => pressEnterAsync(pane, session, { timeoutMs: TYPED_WAKE_CALL_MS }),
+    prompt: (pane, line) => agentPromptAsync(pane, line, session, { timeoutMs: TYPED_WAKE_CALL_MS }),
+    key: (pane, key) => sendKeyAsync(pane, key, session, { timeoutMs: TYPED_WAKE_CALL_MS }),
     wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   };
 }
@@ -196,7 +238,9 @@ type WakeAck = 'submitted' | 'held' | 'absent' | 'receipt';
 
 /** The working screen, polled for `verifyMs` at `pollMs`. A working screen that still holds the
  *  wake's line is not a submission: the poll keeps looking until the box empties or the bound
- *  runs out. A read that cannot be taken is not a working screen. */
+ *  runs out. The elapsed bound includes host-call time; a final in-flight read may finish past
+ *  it. The poll count also bounds a non-advancing test clock. A read that cannot be taken is
+ *  not a working screen. */
 async function pollSubmitted(
   host: TypedWakeHost,
   pane: string,
@@ -204,6 +248,7 @@ async function pollSubmitted(
   line: string,
   pollMs: number,
   verifyMs: number,
+  clock: () => number,
   /** Called for every read taken, so the caller's marks see a line that leaves the box before
    *  the working screen is drawn. */
   seen?: (read: string) => void,
@@ -211,10 +256,13 @@ async function pollSubmitted(
   receipt?: () => boolean,
 ): Promise<WakeAck> {
   const polls = Math.max(1, Math.ceil(verifyMs / pollMs));
+  const started = clock();
   let sawWorkingWhileHeld = false;
   let lastHolds = false;
   for (let i = 0; i < polls; i += 1) {
     if (receipt?.()) return 'receipt';
+    // Keep the first look, as before, even when its settle consumes a short test window.
+    if (i > 0 && clock() - started >= verifyMs) break;
     await host.wait(pollMs);
     const screen = await host.read(pane);
     if (screen === null) continue;
@@ -293,7 +341,7 @@ async function submitByAgentPrompt(
   if (after !== null && readScreen(cli, after).kind === 'working' && !holdsWakeLine(cli, line, after)) {
     return { delivered: true, typed: true, tries, reason: 'the working screen showed after the agent prompt' };
   }
-  const ack = await pollSubmitted(host, pane, cli, line, pollMs, verifyMs, observe, receipt);
+  const ack = await pollSubmitted(host, pane, cli, line, pollMs, verifyMs, clock, observe, receipt);
   if (ack === 'receipt') {
     return { delivered: true, typed: true, tries, reason: 'the drop read receipt is there' };
   }
@@ -1000,7 +1048,7 @@ async function walkTypedWake(
       return { delivered: false, typed: putKeys(), tries, reason: heldReason(kind, tries > 0) };
     }
     if (tries >= MAX_WAKE_ENTERS) {
-      const ack = await pollSubmitted(host, pane, cli, line, pollMs, verifyMs, observe, options.receipt);
+      const ack = await pollSubmitted(host, pane, cli, line, pollMs, verifyMs, clock, observe, options.receipt);
       if (ack === 'receipt') {
         return { delivered: true, typed: putKeys(), tries, reason: 'the drop read receipt is there' };
       }
@@ -1066,7 +1114,7 @@ async function walkTypedWake(
       // out the receipt bound before another Enter or a give-up: a receipt while the line
       // stays held is delivered, and no Enter is counted as delivered without that wait.
       if (!working && holds) {
-        const ack = await pollSubmitted(host, pane, cli, line, pollMs, verifyMs, observe, options.receipt);
+        const ack = await pollSubmitted(host, pane, cli, line, pollMs, verifyMs, clock, observe, options.receipt);
         if (ack === 'receipt') {
           return { delivered: true, typed: putKeys(), tries, reason: 'the drop read receipt is there' };
         }
@@ -1080,7 +1128,7 @@ async function walkTypedWake(
         continue;
       }
     }
-    const ack = await pollSubmitted(host, pane, cli, line, pollMs, verifyMs, observe, options.receipt);
+    const ack = await pollSubmitted(host, pane, cli, line, pollMs, verifyMs, clock, observe, options.receipt);
     if (ack === 'receipt') {
       return { delivered: true, typed: putKeys(), tries, reason: 'the drop read receipt is there' };
     }
