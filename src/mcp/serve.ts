@@ -1,5 +1,5 @@
 import { isMailTool, MAIL_TOOL_SCHEMAS, runInboxMail, type MailContext } from './mail-tools.ts';
-import { realHost as realSendHost, type SendHost } from '../commands/send.ts';
+import { permittedEventLegs, realHost as realSendHost, type SendHost } from '../commands/send.ts';
 import { carriedPointer, carrierDeliveryOf, recordDeliveredBody } from '../send/readable-wake.ts';
 // `team mcp serve`: one seat's inbox, spoken to its CLI as MCP over stdio.
 //
@@ -34,6 +34,8 @@ import { isLeadSeat } from '../file/sections/lead.ts';
 import type { Io } from '../io.ts';
 import { isBriefEpoch } from '../launch/brief-id.ts';
 import { currentBriefClaim, isGeneralBriefRecord } from '../launch/general-brief.ts';
+import { briefTransportOf } from '../policy/brief-transport.ts';
+import { readPending } from '../send/pending.ts';
 import { queueChannelSelfRestart } from '../launch/self-restart.ts';
 import { logLine } from '../log.ts';
 import { registeredRootOf, teamIdOf, teamsFile } from '../registry/teams.ts';
@@ -104,6 +106,7 @@ import {
   messageNameOk,
   receiptHeld,
   readMessage,
+  peekMessage,
   removeListener,
   writeListener,
   type BriefRead,
@@ -312,7 +315,7 @@ function negotiate(params: unknown): string {
 /** One channel notification: the message-display header, the signed body whole, then the reader
  *  line. The record's complete raw payload must carry this key's signature before any field is
  *  read: a tampered or unsupported record is shown nowhere, not even as a header. */
-function channelPushOf(serving: Serving, id: string): { content: string; meta: Record<string, string>; sender: CopySender } | null {
+function channelPushOf(serving: Serving, id: string): { content: string; meta: Record<string, string>; sender: CopySender; brief?: true } | null {
   const dropDir = seatFolderOf(serving.dropDir, id);
   const looked = readSealedRecord(join(dropDir, id));
   if (!looked.ok || looked.sealed === null) return null;
@@ -322,9 +325,7 @@ function channelPushOf(serving: Serving, id: string): { content: string; meta: R
   if (auth.kind !== 'ok' || auth.value.payload.id !== id) return null;
   const payload = auth.value.payload;
   if (payload.to !== serving.seat || payload.session !== serving.session || !sameFolder(payload.root, serving.root)) return null;
-  // The seat's own general brief is never a channel message: it is served at the turn start under
-  // its claim, and an ack here would hold the receipt name that reader needs.
-  if (isGeneralBriefRecord(payload)) return null;
+  const brief = isGeneralBriefRecord(payload);
   const team = serving.loadTeam();
   if (team === null) return null;
   // A client's record was judged under its grant when it was signed; the push asks only that the
@@ -339,6 +340,18 @@ function channelPushOf(serving: Serving, id: string): { content: string; meta: R
     team,
   }) : { ok: origin.ok && origin.grant.clientId === payload.from_client?.client_id, rule: payload.rule };
   if (!admitted.ok) return null;
+  if (brief) {
+    // Only the launch's requested message walk can carry its current brief. Its consumer ack
+    // retains the claim/epoch-specific reader, rather than writing an ordinary mail receipt.
+    const claim = serving.brief?.claim();
+    if (claim === null || claim === undefined || serving.brief?.epoch !== claim.epoch
+      || !readPending(dropDir).some(one => one.id === id && one.leg === 'channel')
+      || briefTransportOf({ home: serving.home, root: serving.root, entity: team.entity }).transport !== 'message'
+      || !permittedEventLegs({ dir: serving.stateDir, root: serving.root, home: serving.home,
+        session: serving.session, seat: serving.seat, team, now: () => new Date() }).channel
+      || !peekMessage({ dropDir, root: serving.root, session: serving.session, seat: serving.seat }, id,
+        serving.home, team.seats.map(one => one.name), serving.brief).ok) return null;
+  }
   // Render authority independently of content. Only one known stored envelope may be folded:
   // nested headers are literal message text, including a worker quoting the owner's header.
   // The sender's one identity (src/comms/identity.ts): the record's signed one, else the
@@ -366,13 +379,15 @@ function channelPushOf(serving: Serving, id: string): { content: string; meta: R
   // take it. The meta carries the id too, but a client may show only the content, and a seat
   // that cannot see the id cannot answer on the thread.
   return {
+    ...(brief ? { brief: true as const } : {}),
     // A stamped copy this listener offers with a token ends with the ack tool's line
     // (`channelAckLine`), so its reader line names only the reply: one ack instruction, the one
     // that can prove the channel.
-    content: !takesReaderLine(payload, false) ? content
+    content: brief ? content
+      : !takesReaderLine(payload, false) ? content
       : payload.lvl === DELIVERY_LEVEL && serving.listenerKey !== undefined ? `${content}\n\n${replyLine(id, existingRecordIdsIn(dropDir))}`
         : bodyWithReaderLine(content, id, existingRecordIdsIn(dropDir)),
-    meta: { id, from: payload.from, seat: serving.seat, team: serving.project },
+    meta: { id, from: payload.from, seat: serving.seat, team: serving.project, ...(brief ? { kind: 'general-brief' } : {}) },
     sender: copySenderOf(identity),
   };
 }
@@ -569,15 +584,19 @@ function watchChannel(
         // without the channel flag cannot take this line, so no notified marker is written for it.
         if (channelFlagDropped(serving.root, serving.session, serving.seat)) return 'skip' as const;
         if ((accountHeld() !== undefined || wakeHeld() !== undefined) && (probe === undefined || !probe())) return 'held' as const;
+        if (push.brief && channelPushOf(serving, id)?.brief !== true) return 'skip' as const;
         // The exposure claim (rfc-event-comms §3, E6), immediately before the frame can carry the
         // body: on an active root only its creator pushes the body; any other push carries a pointer.
-        const exposure = exposeBody({ dropDir: dropDir, root: serving.root, session: serving.session, seat: serving.seat, msgId: id }, 'channel', serving.home);
+        // A brief's own channel marker fences its full body. Only its explicit consumer read
+        // seals the launch-bound receipt; the ordinary carrier must never seal it here.
+        const exposure = push.brief ? { kind: 'legacy' as const }
+          : exposeBody({ dropDir: dropDir, root: serving.root, session: serving.session, seat: serving.seat, msgId: id }, 'channel', serving.home);
         heldExposure = exposure;
         if (exposure.kind === 'pointer') push.content = exposurePointer(id, queuePlaceOf(dropDir, id)?.seq ?? null);
         // A legacy body another carrier already handed over (a socket frame that won the race with
         // this arrival) is not pushed again: the notification is the ID-only wake asking the seat to
         // read the drop before acknowledging it. Stamped copies and owned exposures keep their paths.
-        const carriedBefore = exposure.kind === 'legacy'
+        const carriedBefore = !push.brief && exposure.kind === 'legacy'
           && carrierDeliveryOf(dropDir, id, { to: serving.seat, root: serving.root, session: serving.session }, serving.home) !== null;
         if (carriedBefore) push.content = carriedPointer(id, serving.seat);
         // E7b: a stamped record's copy is numbered immediately before the line leaves; a history
@@ -588,7 +607,7 @@ function watchChannel(
         // copy's number with this listener's key. The token is the only thing an ack can prove by.
         let offer: string | null = null;
         if (channelAborted(dropDir, id)) return 'skip' as const;
-        if (recordStampAt(dropDir, id) === true) {
+        if (!push.brief && recordStampAt(dropDir, id) === true) {
           offer = serving.listenerKey === undefined ? null : newOfferToken();
           const n = takeCopyNumber(dropDir, id, 'channel', Date.now(), offer === null || serving.listenerKey === undefined ? undefined : { token: offer, listener: serving.listenerKey });
           if (n === null) return 'skip' as const;
@@ -602,8 +621,8 @@ function watchChannel(
         if (!marked) return 'uncertain' as const;
         // E3: the frame was written; the read is sealed through this hand-over's own claim only.
         const delivered = { dropDir: dropDir, id, root: serving.root, session: serving.session, seat: serving.seat, home: serving.home, via: 'channel' };
-        if (exposure.kind === 'expose') exposure.settle('yes', (owner) => recordDeliveredBody({ ...delivered, owner }));
-        else if (exposure.kind === 'legacy' && !carriedBefore) recordDeliveredBody(delivered);
+        if (!push.brief && exposure.kind === 'expose') exposure.settle('yes', (owner) => recordDeliveredBody({ ...delivered, owner }));
+        else if (!push.brief && exposure.kind === 'legacy' && !carriedBefore) recordDeliveredBody(delivered);
         return 'pushed' as const;
       });
       // A commit that returned before the frame was written exposed nothing: give the claim back.
@@ -745,6 +764,11 @@ function watchChannel(
   /** One named file from the folder watch. It is parsed only when it is new or its mtime
    *  changed. A rejected name and mtime is not read again. The rest of the inbox is not listed. */
   const noteFile = (name: string): void => {
+    if (name.endsWith('.pending')) {
+      const id = name.slice(0, -'.pending'.length);
+      if (!halted() && primed && messageNameOk(id) && serving.brief?.claim()?.id === id) pushOne(id);
+      return;
+    }
     if (halted() || !messageNameOk(name)) return;
     let mtime = 0;
     try {
@@ -800,6 +824,7 @@ function watchChannel(
     }
     let queuedAny = false;
     for (const name of names) {
+      if (name.endsWith('.pending')) noteFile(name);
       if (known.has(name)) continue;
       queuedAny = true;
       if (waiting.has(name)) continue;
@@ -913,6 +938,10 @@ function watchChannel(
   // parsed once the prime finishes. The prime itself pushes nothing that was already there.
   armFolder();
   tick();
+  // The launch wrote its record before this server started. Its later channel request is the
+  // one exception to priming old mail: only the current claim's requested brief is offered.
+  const startupBrief = serving.brief?.claim();
+  if (startupBrief !== null && startupBrief !== undefined) noteFile(`${startupBrief.id}.pending`);
   const arrived = queued.splice(0);
   for (const name of arrived) noteFile(name);
   console.error('team mcp serve: channel primed');
@@ -1117,7 +1146,22 @@ function ackTool(args: unknown, serving: Serving): unknown {
       bundle = gate;
     }
   }
-  if (isGeneralBriefRecord(payload)) return toolError(`message ${id} is the general seat brief; it is read by the seat's own turn-start reader`);
+  if (isGeneralBriefRecord(payload)) {
+    if (!channelNotified(dropDir, id)) return toolError(`message ${id} is the general seat brief; use inbox_read unless its channel notification was delivered`);
+    const stale = serving.alive?.();
+    if (stale !== undefined && stale !== null) return toolError(stale);
+    const claim = serving.brief?.claim();
+    if (claim === null || claim === undefined || serving.brief?.epoch !== claim.epoch
+      || claim.id !== id || claim.incarnation !== payload.incarnation || claim.sha256 !== payload.brief_sha256) {
+      return toolError('the general seat brief has been superseded by a later delivery');
+    }
+    // The consumer explicitly acknowledged the body this channel carried. Read under exactly
+    // this launch's claim and epoch, including the reader's final recheck before its receipt.
+    const read = readMessage({ dropDir, root: serving.root, session: serving.session, seat: serving.seat },
+      id, serving.home, serving.brief);
+    if (!read.ok && read.served !== 'already-served') return toolError(read.reason);
+    return toolText(JSON.stringify({ acknowledged: id, written: true }));
+  }
   // The record is verified now; the declaration is looked at again immediately before the receipt
   // is written, so a seat stopped while its record was being read acknowledges nothing.
   const staleNow = serving.alive?.();

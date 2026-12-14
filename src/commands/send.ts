@@ -121,7 +121,7 @@ import { clearEndpointBlocked, endpointBlockedLine, writeEndpointBlockedNotice, 
 import { dropMessage, readTriggerLine, TRIGGER_MAX, type NativePane } from '../send/native.ts';
 import { deliverTypedWake, herdrTypedWakeHost, pointerLine, type TypedWakeHost, type TypedWakeOptions } from '../send/typed-wake.ts';
 import { isMainOrchestrator, SEAT_BLOCKED_RULE, SEAT_STATUS_RULE, STUCK_CHILD_RULE, typedPaneRefusal } from '../send/main-pane-fallback.ts';
-import { claimBindingIn, inboxLive, INBOX_POLL_MS, receiptHeld, type InboxLiveness } from '../mcp/inbox.ts';
+import { claimBindingIn, currentClaimIn, inboxLive, INBOX_POLL_MS, receiptHeld, type InboxLiveness } from '../mcp/inbox.ts';
 import { channelLaunchEnabled, channelNotified, recordChannelHeld, reserveChannelFallback, CHANNEL_HELD_RECEIPT, CHANNEL_LOOK_MS, CHANNEL_PUSH_GRACE_MS, CHANNEL_UNCONFIRMED_REASON } from '../mcp/channel.ts';
 import { beginFallbackWalk, type FallbackWalk, type WalkAttempt } from '../send/fallback-walk.ts';
 import type { AttemptOutcome, RelayReceipt } from '../send/fallback-events.ts';
@@ -545,6 +545,8 @@ export type SendHost = {
    *  host leaves it at `CHANNEL_PUSH_GRACE_MS`; a test sets 0 to see the ending without waiting,
    *  with the marker it also writes already in place. */
   channelGraceMs?: number;
+  /** A launch brief's bounded wait for its new, epoch-bound channel listener (10 s by default). */
+  briefChannelReadyMs?: number;
   /** Deadline for a watch notice. Only its bounded channel route and durable store are used. */
   noticeTimeLeft?: () => number;
   /** How long `--wait` polls for a reply record on the thread, in milliseconds. Left out on the
@@ -6123,15 +6125,17 @@ export async function walkBriefDelivery(input: {
   // A project word the reader cannot see is not "no word": it may keep legs out, and the
   // fallback behind it could travel where the project forbids. No leg is walked on it.
   let order: readonly DeliveryLeg[];
+  let briefChain: DeliveryChain;
   try {
-    order = deliveryOrder(deliveryChainOf({
+    briefChain = deliveryChainOf({
       root: input.root,
       seat: seatName,
       home: input.host.home,
       ...(file === undefined ? {} : { file }),
       projectOfTeam: (id: string) => (input.host.projects ? input.host.projects.ofTeam(id) : projectRegistry.ofTeam(input.host.home, id)),
       overrides: read.overrides,
-    }));
+    });
+    order = deliveryOrder(briefChain);
   } catch (error) {
     if (!(error instanceof DeliveryChainUnreadable)) throw error;
     return { via: null, walked: false, exit: 0, failures: [error.message] };
@@ -6164,6 +6168,64 @@ export async function walkBriefDelivery(input: {
   if (!human) {
     const blocked = workBlock(input.host, input.dir, input.session, seatName, input.cli, declared?.vendor, undefined, quotaSeat(input.root, input.session, declared));
     if (blocked !== null) return { via: null, walked: false, exit: 1, failures: [blocked.line] };
+  }
+  if (!human && file !== undefined && declared !== undefined && input.cli === 'claude-code') {
+    const planned = resolveWalkOrder({ dir: input.dir, root: input.root, home: input.host.home,
+      session: input.session, seat: seatName, cli: input.cli, declared, team: file,
+      rawChain: briefChain, overrides: read.overrides, now: input.host.now,
+      ...(input.host.build === undefined ? {} : { build: input.host.build }) });
+    // Reuse the normal channel eligibility. An explicit drop-only order never waits or gains a
+    // channel. Fresh restarts may reach the idle prompt before their own listener is initialized.
+    const mayStartChannel = planned.channelProbe !== null
+      && !channelFlagDropped(input.root, input.session, seatName)
+      && (!planned.declaredOrder || order.includes('typed') || chainNamesInboxFirst(briefChain));
+    if (mayStartChannel) {
+      const readBySeat = (): boolean => {
+        const binding = claimBindingIn(input.root, input.session, seatName, input.payload.id);
+        return binding !== undefined && receiptHeld(dropDir, input.payload.id,
+          { root: input.root, session: input.session, to: seatName }, input.host.home, binding);
+      };
+      const channelDelivered = (): BriefWalkResult => {
+        appendHistory(project, input.root, input.host.home, { ts: input.host.now().toISOString(), from,
+          to: seatName, id: input.payload.id, thread: input.payload.thread, body: input.payload.body,
+          outcome: 'sent (channel)', via: 'channel', ms: input.host.now().getTime() - startedAt, rule: input.payload.rule });
+        return { via: 'channel', walked: true, exit: 0, failures };
+      };
+      const readyMs = Math.max(0, input.host.briefChannelReadyMs ?? 10_000);
+      const deadline = performance.now() + readyMs;
+      const polls = Math.max(1, Math.ceil(readyMs / 100) + 1);
+      for (let at = 0; at < polls; at++) {
+        const current = readTeamConfigForMail(input.root, { home: input.host.home });
+        const claim = currentClaimIn(input.root, input.session, seatName);
+        if (!current.ok || !sameFolder(current.root, input.root) || current.team.session !== input.session
+          || claim === null || claim.id !== input.payload.id || claim.incarnation !== input.payload.incarnation
+          || claim.sha256 !== input.payload.brief_sha256) {
+          return { via: null, walked: false, exit: 1, failures: ['channel: the launch brief or its declaration changed before delivery'] };
+        }
+        if (readBySeat()) return { via: 'drop', walked: true, exit: 0, failures };
+        const live = inboxLive(dropDir, input.root, input.session, seatName, input.host.build?.());
+        const permitted = permittedEventLegs({ dir: input.dir, root: input.root, home: input.host.home,
+          session: input.session, seat: seatName, team: current.team, now: input.host.now,
+          ...(input.host.build === undefined ? {} : { build: input.host.build }) });
+        if (live.live && live.listener.channel === true && live.listener.epoch === claim.epoch && permitted.channel) {
+          const staged = await stageChannelRecord(input.dir, input.session, seatName, dropDir, input.payload,
+            from, input.host, report, null, project);
+          if (staged !== null) return { via: null, walked: true, exit: 1, failures: [`channel: ${staged}`] };
+          await announceArrival(input.payload);
+          if (await awaitChannelPush(dropDir, input.payload.id, input.host.channelGraceMs ?? CHANNEL_PUSH_GRACE_MS, input.host)) {
+            return channelDelivered();
+          }
+          if (readBySeat()) return { via: 'drop', walked: true, exit: 0, failures };
+          const ending = reserveChannelFallback(dropDir, { v: 1, kind: CHANNEL_HELD_RECEIPT,
+            id: input.payload.id, at: input.host.now().toISOString(), reason: 'the launch brief channel notification was not confirmed' });
+          if (ending === 'notified') return channelDelivered();
+          return { via: null, walked: true, exit: 1, failures: ['channel: the launch brief notification was not confirmed; the signed brief remains for its own reader'] };
+        }
+        if (at + 1 >= polls || performance.now() >= deadline) break;
+        await input.host.native.wait(Math.min(100, Math.max(0, deadline - performance.now())));
+      }
+      failures.push('channel: the fresh launch listener did not become ready for this brief epoch within its startup bound');
+    }
   }
   for (const leg of walk) {
     if (leg === 'native') {
