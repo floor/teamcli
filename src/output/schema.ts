@@ -1969,11 +1969,13 @@ export const UP_OUTPUT_SCHEMA: CommandSchemaSpec = buildActionSchemaSpec({
           restore_summary: {
             type: 'object',
             additionalProperties: false,
-            required: ['repaired', 'skipped_working', 'refused', 'repaired_seats', 'skipped_working_seats', 'refused_seats', 'line'],
+            required: ['started', 'repaired', 'skipped_working', 'refused', 'started_seats', 'repaired_seats', 'skipped_working_seats', 'refused_seats', 'line'],
             properties: {
+              started: { type: 'integer', minimum: 0 },
               repaired: { type: 'integer', minimum: 0 },
               skipped_working: { type: 'integer', minimum: 0 },
               refused: { type: 'integer', minimum: 0 },
+              started_seats: { type: 'array', items: { type: 'string', minLength: 1 } },
               repaired_seats: { type: 'array', items: { type: 'string', minLength: 1 } },
               skipped_working_seats: { type: 'array', items: { type: 'string', minLength: 1 } },
               refused_seats: {
@@ -1997,11 +1999,13 @@ export const UP_OUTPUT_SCHEMA: CommandSchemaSpec = buildActionSchemaSpec({
     restore_summary: {
       type: 'object',
       additionalProperties: false,
-      required: ['repaired', 'skipped_working', 'refused', 'repaired_seats', 'skipped_working_seats', 'refused_seats', 'line'],
+      required: ['started', 'repaired', 'skipped_working', 'refused', 'started_seats', 'repaired_seats', 'skipped_working_seats', 'refused_seats', 'line'],
       properties: {
+        started: { type: 'integer', minimum: 0 },
         repaired: { type: 'integer', minimum: 0 },
         skipped_working: { type: 'integer', minimum: 0 },
         refused: { type: 'integer', minimum: 0 },
+        started_seats: { type: 'array', items: { type: 'string', minLength: 1 } },
         repaired_seats: { type: 'array', items: { type: 'string', minLength: 1 } },
         skipped_working_seats: { type: 'array', items: { type: 'string', minLength: 1 } },
         refused_seats: {

@@ -1281,7 +1281,7 @@ describe('team up, a restored session: boundaries', () => {
       restore_summary: { repaired: number; skipped_working: number; refused: number; line: string };
     }>(io.out, UP_OUTPUT_SCHEMA);
     expect(doc.status).toBe('ready');
-    expect(doc.action_summary).toBe('0 seats repaired, 1 skipped (working), 0 refused');
+    expect(doc.action_summary).toBe('0 seats started, 0 seats repaired, 1 skipped (working), 0 refused');
     expect(doc.restore_summary).toMatchObject({ repaired: 0, skipped_working: 1, refused: 0 });
     expect(doc.notes).toContain('deepseek-acme: ready');
     expect(made.closes).toEqual([]);

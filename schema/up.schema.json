@@ -172,15 +172,21 @@
             "type": "object",
             "additionalProperties": false,
             "required": [
+              "started",
               "repaired",
               "skipped_working",
               "refused",
+              "started_seats",
               "repaired_seats",
               "skipped_working_seats",
               "refused_seats",
               "line"
             ],
             "properties": {
+              "started": {
+                "type": "integer",
+                "minimum": 0
+              },
               "repaired": {
                 "type": "integer",
                 "minimum": 0
@@ -192,6 +198,13 @@
               "refused": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "started_seats": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
               },
               "repaired_seats": {
                 "type": "array",
@@ -241,15 +254,21 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "started",
         "repaired",
         "skipped_working",
         "refused",
+        "started_seats",
         "repaired_seats",
         "skipped_working_seats",
         "refused_seats",
         "line"
       ],
       "properties": {
+        "started": {
+          "type": "integer",
+          "minimum": 0
+        },
         "repaired": {
           "type": "integer",
           "minimum": 0
@@ -261,6 +280,13 @@
         "refused": {
           "type": "integer",
           "minimum": 0
+        },
+        "started_seats": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         },
         "repaired_seats": {
           "type": "array",

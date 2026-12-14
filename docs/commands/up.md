@@ -151,8 +151,8 @@ seats the host restored, launches again the seats whose process did not come bac
 working seats alone. A team whose session is not running is skipped, never started cold; a stopped
 or archived team is skipped too. The run reports one line per team, then the totals:
 
-    <project> (session <session>): <N> seats repaired, <M> skipped (working), <K> refused
-    all teams: <T> teams swept (<R> seats repaired, <W> skipped, <F> refused)[; <S> inactive skipped]
+    <project> (session <session>): <S> seats started, <N> seats repaired, <M> skipped (working), <K> refused
+    all teams: <T> teams swept (<S> seats started, <R> seats repaired, <W> skipped, <F> refused)[; <I> inactive skipped]
 
 A team whose file cannot be read, whose session lock is held, or whose pass is refused is named
 with its reason — `team up: <project> (session <session>): <reason>` — and does not stop the teams
@@ -430,9 +430,11 @@ for an operator bundle.
 
 ## Output and exit codes
 
-Each pass ends with one restore summary, written even when all three counts are zero: `N seats
-repaired, M skipped (working), K refused`, with ` (seat: why; …)` appended for the seats the pass
-would not repair.
+Each pass ends with one restore summary, written even when all four counts are zero: `S seats
+started, N seats repaired, M skipped (working), K refused`, with ` (seat: why; …)` appended for
+the seats the pass would not start or repair. A fresh start counts only when its launch line ran
+and the seat reached ready. A repair counts separately; an already ready seat counts nowhere.
+Named-seat and whole-team runs use the same counts.
 
 | Outcome | What is printed | Exit |
 | --- | --- | --- |
@@ -450,8 +452,9 @@ would not repair.
 
 `--json` prints one `team.up` document instead: `project`, `session`, the seat names the file
 declares as `seats`, `notes` — the run's other lines in order — `action_summary`, the restore
-summary line, and `restore_summary`, which carries that line's `repaired`, `skipped_working` and
-`refused` counts, its `repaired_seats` and `skipped_working_seats`, and its `refused_seats` with
+summary line, and `restore_summary`, which carries that line's `started`, `repaired`,
+`skipped_working` and `refused` counts, its `started_seats`, `repaired_seats` and
+`skipped_working_seats`, and its `refused_seats` with
 each seat's `seat` and `reason`, beside the same `line`, with `dry_run` `false` and `status`
 `ready`. With `--all` it carries `all` `true`, the per-team entries as `teams` — each with its
 `project`, `session`, `status`, `failed` and `summary`, and a real pass's `restore_summary` —

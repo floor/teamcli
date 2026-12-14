@@ -279,7 +279,7 @@ describe('the daemon restore sweep for one route', () => {
     expect(result.kind).toBe('ran');
     if (result.kind !== 'ran') return;
     // The summary includes the route's daemon watch and bus availability.
-    expect(result.summary.line).toBe("0 seats repaired, 0 skipped (working), 0 refused; watch: the daemon does not host this session's watch; bus: the daemon does not host this session's bus root");
+    expect(result.summary.line).toBe("0 seats started, 0 seats repaired, 0 skipped (working), 0 refused; watch: the daemon does not host this session's watch; bus: the daemon does not host this session's bus root");
     expect(result.failed).toBe(false);
     expect(made.lockDuring).not.toBeNull();
     expect(made.lockDuring !== null && 'held' in made.lockDuring ? made.lockDuring.held : null).toBe(process.pid);
@@ -307,7 +307,7 @@ describe('the daemon restore sweep for one route', () => {
     expect(result.kind).toBe('ran');
     if (result.kind !== 'ran') return;
     // The summary includes the route's daemon watch and bus availability.
-    expect(result.summary.line).toBe("0 seats repaired, 0 skipped (working), 0 refused; watch: the daemon does not host this session's watch; bus: the daemon does not host this session's bus root");
+    expect(result.summary.line).toBe("0 seats started, 0 seats repaired, 0 skipped (working), 0 refused; watch: the daemon does not host this session's watch; bus: the daemon does not host this session's bus root");
     expect(readFileSync(settings, 'utf8')).toBe('{"hooks":{},"crossSessionInbound":"accept"}\n');
     expect(statSync(settings).mtimeMs).toBe(before);
   });
@@ -571,7 +571,7 @@ describe('a route whose team lives in the registry', () => {
     expect(result.kind).toBe('ran');
     if (result.kind !== 'ran') return;
     // The summary includes the route's daemon watch and bus availability.
-    expect(result.summary.line).toBe("0 seats repaired, 0 skipped (working), 0 refused; watch: the daemon does not host this session's watch; bus: the daemon does not host this session's bus root");
+    expect(result.summary.line).toBe("0 seats started, 0 seats repaired, 0 skipped (working), 0 refused; watch: the daemon does not host this session's watch; bus: the daemon does not host this session's bus root");
     expect(result.failed).toBe(false);
     expect(made.starts).toBe(0);
     expect(made.closes).toEqual([]);

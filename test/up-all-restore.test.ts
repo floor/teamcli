@@ -385,7 +385,7 @@ describe('team up --all single-command multi-team restore', () => {
     expect(io.err).toContain('main-team (session main-team):');
     expect(io.err).toContain('alpha (session alpha):');
     expect(io.err).toContain('beta (session beta):');
-    expect(io.err).toContain('all teams: 3 teams swept');
+    expect(io.err).toContain('all teams: 3 teams swept (0 seats started,');
   });
 
   test('the first restore launch uses a newly saved effort', async () => {
@@ -628,6 +628,8 @@ describe('team up --all single-command multi-team restore', () => {
         return {
           kind: 'ran',
           summary: {
+            started: 0,
+            started_seats: [],
             repaired: 1,
             skipped_working: 0,
             refused: 0,
