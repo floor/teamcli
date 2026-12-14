@@ -61,19 +61,30 @@ ${extra}`);
   return { home, root, dir, options: { home, env, now }, text: () => storedTeam(root, home)?.text };
 }
 
+const reviewerSeat = `  - role: reviewer
+    name: reviewer
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    launch: claude --effort=high
+`;
+
 test('dry run previews both edits and one registry write survives a fresh read', async () => {
-  const w = fixture();
+  // Placed leads edit non-protected seats only; the orchestrator/operator seat stays owner-reserved (P1.6 / lead-orchestrator-edit).
+  const w = fixture(reviewerSeat);
   const io = testIo(w.root, lead);
   const before = w.text();
-  const args = ['set', 'seats.worker.effort=medium', 'seats.lead.effort=low'];
+  const args = ['set', 'seats.worker.effort=medium', 'seats.reviewer.effort=low'];
   expect(await runConfig([...args, '--dry-run'], io, w.options), io.err).toBe(0);
   expect(io.out).toContain('launch high → medium');
   expect(w.text()).toBe(before);
   expect(await runConfig(args, io, w.options), io.err).toBe(0);
   const stored = readTeamConfig(w.root, { home: w.home, env });
-  expect(stored.ok && stored.team.seats.map(({ effort, launch }) => ({ effort, launch }))).toEqual([
-    { effort: 'low', launch: 'claude --effort=low' },
-    { effort: 'medium', launch: 'codex -m gpt-6.1-sol -c \'model_reasoning_effort="medium"\' --no-alt-screen' },
+  expect(stored.ok && stored.team.seats.map(({ name, effort, launch }) => ({ name, effort, launch }))).toEqual([
+    { name: 'lead', effort: undefined, launch: 'claude --effort=high' },
+    { name: 'worker', effort: 'medium', launch: 'codex -m gpt-6.1-sol -c \'model_reasoning_effort="medium"\' --no-alt-screen' },
+    { name: 'reviewer', effort: 'low', launch: 'claude --effort=low' },
   ]);
   expect(w.text()).toContain('# keep');
   const audit = readFileSync(join(w.dir, LOG_FILE), 'utf8');
@@ -142,7 +153,7 @@ test('a live effort with a different recorded CLI still saves the registry edit'
 });
 
 test('a wrong pane or another team cannot set effort, and a role cap refuses the whole batch', async () => {
-  const w = fixture();
+  const w = fixture(reviewerSeat);
   const policy = writePolicySet(w.home, { level: 'team', target: teamIdOf(w.root), teamRoot: w.root, name: 'seat-effort-max', value: 'builder=low' }, { now: now() });
   expect(policy.ok).toBe(true);
   const before = w.text();
@@ -152,8 +163,12 @@ test('a wrong pane or another team cannot set effort, and a role cap refuses the
     expect(io.err).toContain('only this team');
   }
   const io = testIo(w.root, lead);
-  expect(await runConfig(['set', 'seats.lead.effort=low', 'seats.worker.effort=medium'], io, w.options)).toBe(1);
+  expect(await runConfig(['set', 'seats.reviewer.effort=low', 'seats.worker.effort=medium'], io, w.options)).toBe(1);
   expect(io.err).toContain('seat-effort-max of low for builder');
+  // A lead cannot change its own orchestrator/operator seat's effort (P1.6 / lead-orchestrator-edit).
+  const selfIo = testIo(w.root, lead);
+  expect(await runConfig(['set', 'seats.lead.effort=low'], selfIo, w.options)).toBe(1);
+  expect(selfIo.err).toContain("only the owner changes the orchestrator's or a human seat");
   expect(w.text()).toBe(before);
 });
 
@@ -398,7 +413,7 @@ test('a wrapper rewrite is limited to one effort word after the CLI program and 
 });
 
 test('dry run reports every named seat and refuses the batch without publishing any changes', async () => {
-  const w = fixture(`  - role: builder
+  const w = fixture(`${reviewerSeat}  - role: builder
     name: opaque
     cli: claude-code
     vendor: anthropic
@@ -409,7 +424,7 @@ test('dry run reports every named seat and refuses the batch without publishing 
   const policy = writePolicySet(w.home, { level: 'team', target: teamIdOf(w.root), teamRoot: w.root, name: 'seat-effort-max', value: 'builder=low' }, { now: now() });
   expect(policy.ok).toBe(true);
   const before = w.text();
-  const args = ['set', 'seats.missing.effort=low', 'seats.worker.effort=medium', 'seats.lead.effort=low', 'seats.opaque.effort=low'];
+  const args = ['set', 'seats.missing.effort=low', 'seats.worker.effort=medium', 'seats.reviewer.effort=low', 'seats.opaque.effort=low'];
   const dry = testIo(w.root, lead);
   expect(await runConfig([...args, '--dry-run', '--json'], dry, w.options)).toBe(1);
   const doc = JSON.parse(dry.out);
@@ -417,13 +432,13 @@ test('dry run reports every named seat and refuses the batch without publishing 
   expect(doc.effort).toEqual([
     { seat: 'missing', level: 'low', refused: 'not a declared CLI seat of this team' },
     { seat: 'worker', level: 'medium', refused: expect.stringContaining('seat-effort-max of low') },
-    expect.objectContaining({ seat: 'lead', level: 'low', launch_changed: true }),
+    expect.objectContaining({ seat: 'reviewer', level: 'low', launch_changed: true }),
     { seat: 'opaque', level: 'low', refused: expect.stringContaining('opaque launch script') },
   ]);
   const badLevel = testIo(w.root, lead);
-  expect(await runConfig(['set', 'seats.worker.effort=unlisted', 'seats.lead.effort=low', '--dry-run'], badLevel, w.options)).toBe(1);
+  expect(await runConfig(['set', 'seats.worker.effort=unlisted', 'seats.reviewer.effort=low', '--dry-run'], badLevel, w.options)).toBe(1);
   expect(badLevel.err).toContain('worker: the value must be a known effort level');
-  expect(badLevel.out).toContain('would set lead');
+  expect(badLevel.out).toContain('would set reviewer');
   expect(await runConfig(args, testIo(w.root, lead), w.options)).toBe(1);
   expect(w.text()).toBe(before);
 });
