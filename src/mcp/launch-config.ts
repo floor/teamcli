@@ -29,10 +29,10 @@ import { installSeatProgram, seatRunner } from '../launch/seat-program.ts';
 import { seatTokenPath, talkySeatAddress } from '../send/talky-carrier.ts';
 import { isTalkyCarrierEnabled } from '../send/talky-route.ts';
 import { namesRuntimeCopy } from '../daemon/runtime-entry.ts';
-import { addJsonName, setJsonValue } from './json-text.ts';
+import { addJsonName, assertNoDuplicateJsonKeys, setJsonValue } from './json-text.ts';
 import { ownersPrivateGroup, systemAccountRecords, type AccountRecords } from './private-group.ts';
 
-type ChannelSeat = { name?: string; cli: string; cwd?: string; launch?: string; launcher?: string; channelOff?: boolean; human?: boolean; stopped?: boolean };
+type ChannelSeat = { name?: string; cli: string; cwd?: string; cwdDefaulted?: true; launch?: string; launcher?: string; channelOff?: boolean; human?: boolean; stopped?: boolean };
 
 /** Every claude-code seat, unless its record says `channel: off` or the pane is a person's. */
 export function claudeChannelSeat(seat: ChannelSeat): boolean {
@@ -103,18 +103,45 @@ export function channelPairPinsEpoch(dir: string): boolean {
 
 export type ChannelStart = { cwd: string; lobby: boolean };
 
+/** Read-only admission even when a wrapper or project fallback would omit the channel flag. */
+export function foreignChannelPairProblem(cwd: string, seat: string): string | null {
+  try {
+    const doc = channelDocument(join(cwd, '.mcp.json'));
+    if (doc.before !== undefined) assertNoDuplicateJsonKeys(doc.before);
+    return foreignChannelEntryProblem(doc.value, cwd, seat);
+  } catch (error) {
+    return `the channel configuration in start folder ${cwd} cannot be verified (${error instanceof Error ? error.message : String(error)}); restore an owned regular channel file and retry`;
+  }
+}
+
+function foreignChannelEntryProblem(value: ObjectMap, cwd: string, seat: string): string | null {
+  const servers = value.mcpServers;
+  if (servers === undefined) return null;
+  if (!object(servers)) return `the channel configuration in start folder ${cwd} has invalid mcpServers; repair it before launching`;
+  if (!Object.hasOwn(servers, CHANNEL_SERVER)) return null;
+  const entry = servers[CHANNEL_SERVER];
+  const args = object(entry) && Array.isArray(entry.args) ? entry.args : null;
+  const names = args?.flatMap((word, i) => word === '--seat' ? [args[i + 1]] : []) ?? [];
+  if (names.length !== 1 || typeof names[0] !== 'string' || !SEAT_NAME.test(names[0])) {
+    return `the team-inbox channel in start folder ${cwd} does not name one verifiable seat; repair it before launching`;
+  }
+  if (names[0] === seat) return null;
+  return `the start folder ${cwd} has a team-inbox channel for ${names[0]}; set this seat's cwd to its own trusted lobby folder or worktree and retry; nothing was launched`;
+}
+
 /**
- * Where a Claude seat reads its channel pair. A lead keeps its project cwd, with or without a
- * pair; other seats keep that checkout only when their own pair is already there. A seat with
- * its own worktree uses that worktree. Every other seat uses its folder inside the lobby.
+ * Where a Claude seat reads its channel pair. An omitted cwd always means its private lobby
+ * folder. An explicit project cwd stays for a lead, or when that seat's own pair is there;
+ * an explicit worktree stays that worktree. Every other seat uses its private lobby folder.
  * Null when the seat is not a channel seat.
  */
 export function channelStart(seat: ChannelSeat & { name: string; cwd: string }, root: string, lobby: string, keepProjectCwd = false): ChannelStart | null {
   if (!claudeChannelSeat(seat)) return null;
+  const lobbyRoot = resolve(lobby);
+  if (seat.cwdDefaulted === true) return { cwd: join(lobbyRoot, seat.name), lobby: true };
   const declared = isAbsolute(seat.cwd) ? resolve(seat.cwd) : resolve(root, seat.cwd);
   const checkout = resolve(root);
   if (samePlace(declared, checkout) && (keepProjectCwd || channelPairPresent(checkout, seat.name))) return { cwd: checkout, lobby: false };
-  const lobbyRoot = resolve(lobby);
   if (seat.cwd === '.' || samePlace(declared, checkout) || samePlace(declared, lobbyRoot)) {
     return { cwd: join(lobbyRoot, seat.name), lobby: true };
   }
@@ -555,7 +582,7 @@ export function channelLaunchFallback(
   if (!liteCreate && isLegacyTrust(team.trust)) {
     return `its channel needs the current trust form. Launching without the channel; ${fallback}. Move trust to the current absolute-path form, or set channel: off to silence this warning.`;
   }
-  if (!liteCreate && isLeadSeat(team, seat.name) && samePlace(resolve(root, seat.cwd), root) && !channelPairPresent(root, seat.name)) {
+  if (!liteCreate && seat.cwdDefaulted !== true && isLeadSeat(team, seat.name) && samePlace(resolve(root, seat.cwd), root) && !channelPairPresent(root, seat.name)) {
     return `its project folder has no channel pair for this seat. Launching without the channel; ${fallback}. Add the seat's channel pair in this folder, or move the lead's cwd to opt in.`;
   }
   return undefined;
@@ -857,6 +884,9 @@ export function planChannelPair(input: ChannelPairScope, privateFolder = true): 
     throw new ConfigRefusal('a leftover channel lock is in the seat folder; remove .team-channel.lock by hand and launch again');
   }
   const mcp = channelDocument(join(input.cwd, '.mcp.json'));
+  if (mcp.before !== undefined) assertNoDuplicateJsonKeys(mcp.before);
+  const foreign = foreignChannelEntryProblem(mcp.value, input.cwd, input.seat);
+  if (foreign !== null) throw new ConfigRefusal(foreign);
   const servers = mcp.value.mcpServers === undefined ? {} : mcp.value.mcpServers;
   if (!object(servers)) throw new ConfigRefusal('the channel project config has invalid mcpServers');
   if (privateFolder && mcp.before !== undefined) {

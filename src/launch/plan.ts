@@ -6,7 +6,7 @@ import { ownStartFolderProblem, type StartFolder, type OwnStartFolderInput } fro
 import { DISPLAY_AGENT_SOURCE, type PaneProcesses } from '../herdr.ts';
 import { MAIL_FIRST_TURN } from './rules-file.ts';
 import { seatRunner } from './seat-program.ts';
-import { channelLaunchFallback, channelStart, claudeChannelSeat, provenVendorWrapperRoute, type ChannelLaunchScope } from '../mcp/launch-config.ts';
+import { channelLaunchFallback, channelStart, claudeChannelSeat, foreignChannelPairProblem, provenVendorWrapperRoute, type ChannelLaunchScope } from '../mcp/launch-config.ts';
 import { channelLaunchEnabled, withoutChannel } from '../mcp/channel.ts';
 import { isMigratedTrust } from '../file/paths.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
@@ -503,7 +503,7 @@ export interface UpSeat {
   cwd: string;
   /** The seat's recorded worktree, relative to the root or absolute. */
   worktree?: string;
-  /** The seat's cwd is the team's seat folder because the file names none (`Seat.cwdDefaulted`). */
+  /** The file names no cwd, so placement supplies a private seat folder (`Seat.cwdDefaulted`). */
   cwdDefaulted?: true;
   /** A dry-run add creates its verified worktree before any launch steps run. */
   worktreeToCreate?: true;
@@ -1563,7 +1563,7 @@ export function upPlan(input: UpInput): Step[] {
     const declaredChannelSeat = input.team?.seats.find((one) => one.name === seat.name);
     const declinesChannel = declaredChannelSeat?.channelOff === true;
     const asChannel = { ...seat, ...(declinesChannel ? { channelOff: true as const } : {}) };
-    const bootstrapProject = input.bootstrapLead === seat.name && declaredChannelSeat !== undefined
+    const bootstrapProject = input.bootstrapLead === seat.name && declaredChannelSeat !== undefined && declaredChannelSeat.cwdDefaulted !== true
       && claudeChannelSeat(declaredChannelSeat) && samePlace(resolve(input.root, declaredChannelSeat.cwd), input.root);
     const channelFallback = input.team === undefined ? undefined : channelLaunchFallback(
       input.team, { ...asChannel, cwd: declaredChannelSeat?.cwd ?? seat.cwd }, input.root, input.home, bootstrapProject,
@@ -1606,6 +1606,17 @@ export function upPlan(input: UpInput): Step[] {
     // The same condition as the launch step below. A seat already running keeps
     // its idle wait, rename and rules, and hears the reading as a notice.
     const wouldLaunch = launchWillRun(seat);
+    const inPlace = reuse !== undefined || ownLine !== undefined || (!fresh && seat.pane !== undefined);
+    const actualChannelCwd = inPlace ? (seat.startCwd === undefined ? undefined : resolve(input.root, seat.startCwd)) : cwd;
+    const foreignChannel = !wouldLaunch || !claudeChannelSeat(asChannel) ? null
+      : actualChannelCwd === undefined ? 'its reused pane has no proven start folder; restart it in a new workspace before launching its channel'
+      : foreignChannelPairProblem(actualChannelCwd, seat.name)
+        ?? (samePlace(actualChannelCwd, cwd) ? null : `its reused pane starts in ${actualChannelCwd}, not its channel folder ${cwd}; restart it in a new workspace`);
+    if (foreignChannel !== null) {
+      steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${foreignChannel}`,
+        do: { do: 'refuse', seat: seat.name, why: foreignChannel } });
+      continue;
+    }
     const grokModel = seat.model ?? input.team?.seats.find(one => one.name === seat.name)?.model ?? '';
     const denySeat = profile.cli === 'grok' || (profile.cli === 'cursor' && /^grok(?:\b|[-_])/i.test(grokModel));
     const denyPolicy = wouldLaunch && denySeat && input.home !== undefined && input.team !== undefined
@@ -1623,7 +1634,6 @@ export function upPlan(input: UpInput): Step[] {
         do: { do: 'refuse', seat: seat.name, why } });
       continue;
     }
-    const inPlace = reuse !== undefined || ownLine !== undefined || (!fresh && seat.pane !== undefined);
     const resolvedSeatWorktree = resolveSeatWorktreePath(input.root, seat.worktree);
     if (inPlace && (profile.cli === 'grok' || profile.cli === 'cursor') && (seat.cwd === '.' || seat.cwdDefaulted === true) && resolvedSeatWorktree !== undefined) {
       cwd = resolvedSeatWorktree;

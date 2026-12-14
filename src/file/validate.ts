@@ -100,7 +100,6 @@ function readTeam(root: YamlNode, check: Check, home?: string, fs?: FsReader, ro
       && seat.cli === 'claude-code' && seat.launcher === 'claude-code' && seat.cwdDefaulted
       && !seat.human && !seat.channelOff) {
       seat.cwd = '.';
-      delete seat.cwdDefaulted;
     }
   }
   const policies = valueOf<TeamFile['policies'] | null>(ctx, 'policies');
