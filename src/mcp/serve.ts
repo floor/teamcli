@@ -111,6 +111,7 @@ import {
   writeListener,
   type BriefRead,
   type InboxListener,
+  type InboxMessage,
 } from './inbox.ts';
 import { ACTOR_LEVEL } from '../queue/floor.ts';
 import { exposeBody, exposurePointer } from '../queue/exposure.ts';
@@ -1377,9 +1378,31 @@ function callTool(params: unknown, serving: Serving): unknown {
   return toolError(`unknown tool ${JSON.stringify(String(name))}`);
 }
 
+type InboxListing = {
+  unread: InboxMessage[];
+  unserved?: { reason: string; count: number }[];
+  registration?: 'unrecorded' | 'unreadable';
+  scope?: { seat: string; session: string; root: string; epoch: string | null };
+  notice?: string;
+};
+
+/** This is an observation of the native registration, never proof that the vendor has no
+ * entry. A running, admitted server still serves its own mail when that observation is absent. */
+function nativeInboxObservation(serving: Serving): 'unrecorded' | 'unreadable' | undefined {
+  const seat = serving.team.seats.find(one => one.name === serving.seat);
+  const inbox = seat === undefined ? undefined : profileFor(seat.cli)?.mcpInbox;
+  if (!inbox?.add || inbox.target !== null || inbox.file !== null) return undefined;
+  try {
+    const registered = readState(serving.stateDir).sessions[serving.session]?.registered_inboxes?.[serving.seat];
+    if (!registered || typeof registered.command !== 'string' || registered.command === ''
+      || !Array.isArray(registered.args) || registered.args.length === 0) return 'unrecorded';
+  } catch { return 'unreadable'; }
+  return undefined;
+}
+
 /** Only metadata about omitted files is reported. Their bodies, ids and foreign scope values
  * remain withheld, and neither a receipt nor a wake is produced by this diagnostic. */
-function inboxListing(serving: Serving, exclude?: string) {
+function inboxListing(serving: Serving, exclude?: string): InboxListing {
   const counts = new Map<string, number>();
   const note = (reason: string): void => { counts.set(reason, (counts.get(reason) ?? 0) + 1); };
   const unread = inQueueOrder(listUnread(
@@ -1399,11 +1422,19 @@ function inboxListing(serving: Serving, exclude?: string) {
     note('legacy unsigned text');
     return false;
   }));
-  if (counts.size === 0) return { unread };
+  const registration = nativeInboxObservation(serving);
+  if (counts.size === 0 && registration === undefined) return { unread };
+  const notices: string[] = [];
+  if (counts.size > 0) notices.push('Inbox is not clear: files remain unserved. Ask the team lead to check the channel launch scope and repair it; no withheld message was read or acknowledged.');
+  if (registration !== undefined) notices.push(registration === 'unrecorded'
+    ? 'The native inbox registration is not recorded for this seat. This running server checked the bound scope shown here; ask the team lead to run team reload for the seat to refresh its registration.'
+    : 'The native inbox registration record could not be read; ask the team lead to check the team state.');
   return {
     unread,
-    unserved: [...counts].map(([reason, count]) => ({ reason, count })),
-    notice: 'Inbox is not clear: files remain unserved. Ask the team lead to check the channel launch scope and repair it; no withheld message was read or acknowledged.',
+    ...(counts.size === 0 ? {} : { unserved: [...counts].map(([reason, count]) => ({ reason, count })) }),
+    ...(registration === undefined ? {} : { registration }),
+    scope: { seat: serving.seat, session: serving.session, root: serving.root, epoch: serving.brief?.epoch ?? null },
+    notice: notices.join(' '),
   };
 }
 
@@ -1411,10 +1442,11 @@ function inboxListing(serving: Serving, exclude?: string) {
  *  after it. A listing that fails says nothing about the inbox, and asks for the check. */
 function inboxTail(serving: Serving, readId: string): string {
   try {
-    const { unread: others, unserved } = inboxListing(serving, readId);
+    const { unread: others, unserved, registration } = inboxListing(serving, readId);
     if (unserved !== undefined) {
       return `[inbox: not clear; ${String(others.length)} readable; unserved: ${unserved.map(one => `${String(one.count)} ${one.reason}`).join('; ')}; call inbox_check and ask the team lead to repair]`;
     }
+    if (registration !== undefined) return `[inbox: ${String(others.length)} waiting; native inbox registration ${registration}; call inbox_check and ask the team lead to refresh the registration]`;
     if (others.length === 0) return '[inbox: nothing else waits]';
     return `[inbox: ${String(others.length)} more waiting: ${others.map((message) => message.id).join(', ')}]`;
   } catch {

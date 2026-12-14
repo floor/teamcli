@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listDrops } from '../src/commands/drops.ts';
+import { registerInbox } from '../src/mcp/register.ts';
 import { runMcpServe } from '../src/mcp/serve.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { signRecord, type RecordPayload } from '../src/send/record.ts';
@@ -44,7 +45,8 @@ seats:
     launch: agy
 `);
   writeFileSync(join(root, '.agents', 'team.state.json'), JSON.stringify({
-    format: 1, sessions: { [SESSION]: { seats: { worker: { stage: 'ready', pane: 'synthetic-pane' } }, worktrees: {} } },
+    format: 1, sessions: { [SESSION]: { seats: { worker: { stage: 'ready', pane: 'synthetic-pane' } }, worktrees: {},
+      registered_inboxes: { worker: { command: '/synthetic/runner', args: ['mcp', 'serve', '--seat', 'worker', '--session', SESSION] } } } },
   }));
   upsertTeam(home, teamIdOf(root), { project: 'synthetic', session: SESSION, root, roster: [
     { agent: 'agt_000000000001', seat: 'lead', role: 'coordinator' },
@@ -57,10 +59,11 @@ seats:
       at: '2026-12-14T08:00:00.000Z', body: BODY, from: 'lead', from_id: null, rule: 'the owner', thread: id, ...changes }, home);
     writeFileSync(join(dropDir, id), JSON.stringify(record), { mode: 0o600 });
   }
-  async function calls(names: { name: string; arguments?: Record<string, unknown> }[]) {
+  async function calls(names: { name: string; arguments?: Record<string, unknown> }[], launch: { cwd?: string; epoch?: string } = {}) {
     const replies: any[] = [];
-    const io = testIo(root, { kind: 'seat', name: 'worker', session: SESSION, pane: 'synthetic-pane' });
-    const code = await runMcpServe({ seat: 'worker', session: SESSION }, io, {
+    const io = testIo(launch.cwd ?? root, { kind: 'seat', name: 'worker', session: SESSION, pane: 'synthetic-pane' });
+    expect(io.env.TEAMCLI_CHANNEL_SCOPE).toBeUndefined();
+    const code = await runMcpServe({ seat: 'worker', session: SESSION, ...(launch.epoch === undefined ? {} : { epoch: launch.epoch }) }, io, {
       lines: (async function* () {
         for (const [id, params] of names.entries()) yield JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params });
       })(), write: line => { replies.push(JSON.parse(line)); },
@@ -71,6 +74,73 @@ seats:
   }
   return { root, home, dropDir, signed, calls, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
+
+test('a lobby-started agy inbox resolves the project registry without scope env or a registration observation', async () => {
+  const at = scene();
+  try {
+    const cwd = join(at.home, 'lobbies', SESSION, 'worker');
+    mkdirSync(cwd, { recursive: true });
+    const path = join(at.root, '.agents', 'team.state.json');
+    const state = JSON.parse(readFileSync(path, 'utf8'));
+    state.sessions[SESSION].registered_inboxes = {};
+    state.sessions[SESSION].briefs = { worker: { id: OTHER_ID, at: '2026-12-12T08:00:00.000Z',
+      epoch: 'run_0123456789ab', incarnation: 'inc_0123456789ab', sha256: 'a'.repeat(64), stage: 'claimed' } };
+    writeFileSync(path, JSON.stringify(state));
+    at.signed(ID, { to_id: 'agt_000000000002' });
+    const [check, read] = await at.calls([{ name: 'inbox_check' }, { name: 'inbox_read', arguments: { id: ID } }],
+      { cwd, epoch: 'run_0123456789ab' });
+    expect(JSON.parse(check.content[0].text).unread.map((message: { id: string }) => message.id)).toEqual([ID]);
+    expect(read.isError).not.toBe(true);
+    expect(read.content[0].text).toContain(BODY);
+    expect(existsSync(join(at.dropDir, `${ID}.read.json`))).toBe(true);
+    const checked = JSON.parse(check.content[0].text);
+    expect(checked.scope).toEqual({ seat: 'worker', session: SESSION, root: at.root, epoch: 'run_0123456789ab' });
+    expect(checked.registration).toBe('unrecorded');
+    expect(checked.notice).toContain('registration is not recorded');
+    // Missing registration metadata does not make an already running, admitted server deaf.
+    const mail = new MailPass({ dir: join(at.root, '.agents'), root: at.root, session: SESSION, home: at.home });
+    expect(mail.unread('worker')).toEqual([]);
+  } finally { at.cleanup(); }
+});
+
+test('an empty native registration observation is named instead of an unexplained empty check', async () => {
+  const at = scene();
+  try {
+    const path = join(at.root, '.agents', 'team.state.json');
+    const state = JSON.parse(readFileSync(path, 'utf8'));
+    state.sessions[SESSION].registered_inboxes = {};
+    writeFileSync(path, JSON.stringify(state));
+    const [check] = await at.calls([{ name: 'inbox_check' }]);
+    const checked = JSON.parse(check.content[0].text);
+    expect(checked.unread).toEqual([]);
+    expect(checked.registration).toBe('unrecorded');
+    expect(checked.scope.root).toBe(at.root);
+    expect(checked.notice).toContain('registration is not recorded');
+  } finally { at.cleanup(); }
+});
+
+test('agy registration from a lobby uses the project session and epoch and records its runner', async () => {
+  const at = scene();
+  try {
+    const cwd = join(at.home, 'lobbies', SESSION, 'worker');
+    mkdirSync(cwd, { recursive: true });
+    const invocations: { command: string; args: readonly string[]; cwd: string }[] = [];
+    const registered = registerInbox({ cli: 'antigravity', seat: 'worker', cwd, session: SESSION, home: at.home,
+      epoch: 'run_0123456789ab', env: {}, run: (command, args, folder) => {
+        invocations.push({ command, args, cwd: folder });
+        return { code: 0 };
+      } });
+    expect(registered).toEqual({ ok: true });
+    expect(invocations).toHaveLength(1);
+    expect(invocations[0]?.command).toBe('agy');
+    expect(invocations[0]?.cwd).toBe(cwd);
+    const state = JSON.parse(readFileSync(join(at.root, '.agents', 'team.state.json'), 'utf8'));
+    const inbox = state.sessions[SESSION].registered_inboxes.worker;
+    expect(inbox.command).toBeDefined();
+    expect(inbox.args.slice(-6)).toEqual(['--seat', 'worker', '--session', SESSION, '--epoch', 'run_0123456789ab']);
+    expect(invocations[0]?.args).toContain(inbox.command);
+  } finally { at.cleanup(); }
+});
 
 for (const field of ['root', 'session', 'recipient'] as const) {
   test(`inbox_check names a signed ${field} mismatch instead of claiming an empty inbox`, async () => {
