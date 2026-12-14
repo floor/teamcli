@@ -16,6 +16,7 @@ import type { WatchSources } from '../src/commands/watch.ts';
 import { createHostedWatch } from '../src/daemon/watch.ts';
 import { hostedWatchRun } from '../src/daemon/watch-run.ts';
 import { routeOf } from '../src/daemon/routes.ts';
+import { typedPaneProof } from '../src/launch/identity.ts';
 import { fake, world } from './send-native-fixtures.ts';
 
 const MEMBER = 'member';
@@ -27,7 +28,7 @@ const WORKING = readFileSync(new URL('./fixtures/antigravity/1.5.30/working-spin
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const clean of cleanups.splice(0)) clean(); });
 
-function scene(oldCount = 39, oldStamped = false) {
+function scene(oldCount = 39, oldStamped = false, shape: { foreground?: number[]; frame?: string } = {}) {
   const w = world(['typed', 'drop'], [{ name: MEMBER, role: 'operator', cli: 'antigravity', launch: 'agy' }]);
   cleanups.push(w.cleanup);
   const loaded = loadTeamFile(w.root, { home: w.home });
@@ -39,6 +40,14 @@ function scene(oldCount = 39, oldStamped = false) {
   const at = Date.now();
   let now = at;
   let working = false;
+  const initial = shape.frame ?? IDLE;
+  const foreground = shape.foreground ?? [222];
+  const parents = new Map([
+    [222, { pid: 222, ppid: 111, birth: 1_700_000_000_500 }],
+    [333, { pid: 333, ppid: 222, birth: 1_700_000_000_600 }],
+    [444, { pid: 444, ppid: 333, birth: 1_700_000_000_700 }],
+    [555, { pid: 555, ppid: 111, birth: 1_700_000_000_800 }],
+  ]);
   const lines: string[] = [];
   const said: string[] = [];
   const dropDir = seatMailDirIn(w.dir, team.session, MEMBER);
@@ -60,7 +69,7 @@ function scene(oldCount = 39, oldStamped = false) {
     [MEMBER]: { stage: 'ready', pane: PANE, agent_session: 'fixture-conversation', pane_shell: 111,
       pane_shell_start: 1_700_000_000_000, launched: { shell: 111, cli: [222], cli_start: [1_700_000_000_500] } },
   }, worktrees: {} } } }));
-  const typedHost: TypedWakeHost = { read: () => working ? WORKING : IDLE,
+  const typedHost: TypedWakeHost = { read: () => working ? WORKING : initial,
     prompt: (_pane, line) => { lines.push(line); working = true; return true; },
     type: () => { throw new Error('no raw typing'); }, enter: () => { throw new Error('no raw Enter'); },
     wait: async ms => { now += ms; },
@@ -71,10 +80,11 @@ function scene(oldCount = 39, oldStamped = false) {
   const retry: RetryScene = { dir: w.dir, root: w.root, home: w.home, session: team.session, team,
     ownPane: null, now: new Date(now), say: text => { said.push(text); },
     live: { running: true, agents: [{ name: MEMBER, pane: PANE, agent: 'agy', workspace: 'fixture-workspace', status: 'idle', cwd: null }],
-      workspaces: [], screens: { [PANE]: IDLE } },
-    sources: { screen: () => working ? WORKING : IDLE, status: () => 'idle', processes: () => ({ shell: 111, foreground: [222] }),
-      keyOwner: { agents: () => [{ name: MEMBER, pane: PANE }], processes: () => ({ shell: 111, foreground: [222] }),
-        processStart: pid => pid === 111 ? 1_700_000_000_000 : 1_700_000_000_500 },
+      workspaces: [], screens: { [PANE]: initial } },
+    sources: { screen: () => working ? WORKING : initial, status: () => 'idle', processes: () => ({ shell: 111, foreground }),
+      keyOwner: { agents: () => [{ name: MEMBER, pane: PANE }], processes: () => ({ shell: 111, foreground }),
+        processStart: pid => pid === 111 ? 1_700_000_000_000 : parents.get(pid)?.birth ?? null,
+        processParent: pid => parents.get(pid) ?? null },
       typeText: () => { throw new Error('no raw writer'); }, pressEnter: () => { throw new Error('no raw Enter'); }, sleep: async () => {},
       typedWake: (pane, line, cli, _session, options) => deliverTypedWake(typedHost, pane, line, cli, { ...options, now: () => now }),
     },
@@ -84,7 +94,7 @@ function scene(oldCount = 39, oldStamped = false) {
       dropDir: folder, id, team, typedRequest, ...(startAfter === undefined ? {} : { startAfter }),
     }),
   };
-  return { w, team, dropDir, stampedDir, at, lines, said, retry,
+  return { w, team, dropDir, stampedDir, at, lines, said, retry, parents,
     setTime: (value: number) => { now = value; retry.now = new Date(now); },
   };
 }
@@ -100,6 +110,40 @@ test('a fresh unmarked stamped reply reaches the guarded member wake with 39 uns
   await wakeUnreadDrops(s.retry, { unreadAfter: 60 });
   expect(s.lines, s.said.join('\n')).toHaveLength(1);
   expect(wakeMarkAt(wakePath(s.dropDir, ID))).toMatchObject({ state: 'sent', evidence: 'typed-wake' });
+});
+
+test('an idle task footer with recorded CLI children and grandchildren takes the guarded wake', async () => {
+  const cron = readFileSync(new URL('./fixtures/antigravity/1.5.30/idle-cron.txt', import.meta.url), 'utf8');
+  const s = scene(39, false, { foreground: [222, 333, 444], frame: cron });
+  s.setTime(s.at + 60_000);
+  await wakeUnreadDrops(s.retry, { unreadAfter: 60 });
+  expect(s.lines, s.said.join('\n')).toHaveLength(1);
+  expect(wakeMarkAt(wakePath(s.dropDir, ID))).toMatchObject({ state: 'sent', evidence: 'typed-wake' });
+});
+
+for (const shape of [
+  { name: 'busy footer with CLI task children', foreground: [222, 333, 444], frame: WORKING },
+  { name: 'draft with CLI task children', foreground: [222, 333, 444], frame: IDLE.replace('\n>\n', '\n> Unsaved draft\n') },
+  { name: 'foreign foreground sibling beside the CLI', foreground: [222, 555], frame: IDLE },
+  { name: 'foreign foreground command replacing the CLI', foreground: [555], frame: IDLE },
+]) test(`${shape.name} still refuses the wake`, async () => {
+  const s = scene(39, false, shape);
+  s.setTime(s.at + 60_000);
+  await wakeUnreadDrops(s.retry, { unreadAfter: 60 });
+  expect(s.lines, s.said.join('\n')).toHaveLength(0);
+  expect(existsSync(wakePath(s.dropDir, ID))).toBe(false);
+});
+
+test('anchored descendant proof requires recorded births and leaves ordinary typing strict', () => {
+  const s = scene(0, false, { foreground: [222, 333, 444] });
+  const held = { pane: PANE, pane_shell: 111, pane_shell_start: 1_700_000_000_000,
+    launched: { shell: 111, cli: [222], cli_start: [1_700_000_000_500] } };
+  const owner = s.retry.sources.keyOwner!;
+  expect(typedPaneProof(held, MEMBER, PANE, s.team.session, owner, 'anchored')).toEqual({ ok: true });
+  expect(typedPaneProof(held, MEMBER, PANE, s.team.session, owner).ok).toBe(false);
+  expect(typedPaneProof({ ...held, launched: { shell: 111, cli: [222] } }, MEMBER, PANE, s.team.session, owner, 'anchored').ok).toBe(false);
+  expect(typedPaneProof(held, MEMBER, PANE, s.team.session, { ...owner, processParent: undefined }, 'anchored').ok).toBe(false);
+  expect(typedPaneProof(held, MEMBER, PANE, s.team.session, { ...owner, processStart: () => null }, 'anchored').ok).toBe(false);
 });
 
 test('the same fresh stamped reply wakes without old unsigned mail too', async () => {
