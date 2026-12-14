@@ -1490,19 +1490,6 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   if ('problem' in start) {
     return { kind: 'not-ready', message: start.problem };
   }
-  if (start.lobby === true && migrated && !input.dry) {
-    const gate = verifyLaunchLobby(home, { create: true, lobby: teamLobby, projectRoot: root, lite: liteMode, env: out.env, seatFolders: restartSeatFolders });
-    if (!gate.ok) return { kind: 'not-ready', message: gate.text };
-    if ('path' in gate) {
-      verifiedLobby = gate.path;
-      lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
-      start = { cwd: channelLobbyFolder(gate.path, next), lobby: true };
-      const folderError = verifySeatLobbyFolder(gate.path, start.cwd, next.name, { allowMissing: true });
-      if (folderError !== null) {
-        return { kind: 'not-ready', message: `${next.name}: ${folderError}` };
-      }
-    }
-  }
   const doctorTeam = { ...team, seats: [next] };
   if (sources.doctor !== undefined) {
     const doctorSources = out.env === undefined ? sources.doctor : { ...sources.doctor, env: out.env };
@@ -1682,32 +1669,72 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     ...(sources.upLaunch?.secretStore === undefined ? {} : { secretStore: sources.upLaunch.secretStore }),
     ...(resolveLaunch ? { resolveLaunch: true as const, launcherDiscovery } : {}),
   });
-  // A launch the plan refuses is refused here, before the seat is stopped: a restart never stops
-  // a seat it then cannot start (iris, 2026-11-14). The running seat keeps running.
-  const held = preview.find((step) => step.do?.do === 'refuse' && step.do.seat === name);
-  if ((!dry || input.command === 'swap') && held?.do?.do === 'refuse') {
-    return input.selfRequest !== undefined
-      ? { kind: 'continuity', message: `${name}: ${held.do.why}; its self-restart does not run, nothing was stopped` }
-      : { kind: 'not-ready', message: `${name}: ${held.do.why}; left as it is` };
-  }
-  // Check existing channel files while the old CLI still runs. This is read-only: the
-  // actual pair publication binds the new claim later and checks again immediately at spawn.
-  const channelLaunch = preview.find((step) => step.do?.do === 'launch' && step.do.seat === name)?.do;
-  if ((!dry || input.command === 'swap') && channelLaunch?.do === 'launch' && channelLaunch.channel !== undefined && channelLaunch.cwd !== undefined) {
-    try {
-      // A caller-supplied settings source is checked without reading arbitrary files. Generated
-      // hook settings are installed later; only a line already setting its own source enters here.
-      const customMcp = cliWordList('claude-code', planSeat.launch)?.some((word) => word === '--mcp-config' || word.startsWith('--mcp-config=') || word === '--strict-mcp-config') === true;
-      if (setsSettings('claude-code', planSeat.launch) || customMcp) channelApprovalCommand(channelLaunch.command, root, session, name, join(channelLaunch.cwd, '.mcp.json')).check();
-      let present = true;
-      try { lstatSync(channelLaunch.cwd); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') present = false; else throw error; }
-      if (present) planChannelPair({ ...channelLaunch.channel, seat: name, session, cwd: channelLaunch.cwd,
-        ...(recordedSession.renamed_from === undefined ? {} : { previousSession: recordedSession.renamed_from }) }, planSeat.lobby === true);
-    } catch (error) {
-      return { kind: 'not-ready', message: `${name}: its channel could not be prepared: ${error instanceof Error ? error.message : String(error)}; nothing was stopped or launched` };
+  // One read-only eligibility inspection for the preview and the locked live recheck.
+  const restartEndpointProblem = (): string | null => {
+    const preflight = sources.upLaunch?.codexEndpoint?.preflight;
+    if (preflight === undefined) return null;
+    for (const step of preview) {
+      const op = step.do;
+      if (op !== undefined && op.do === 'launch' && op.seat === name && op.codexEndpoint !== undefined) {
+        return preflight({ dir: op.codexEndpoint.dir, session, seat: name });
+      }
     }
-  }
+    return null;
+  };
+  const inspectRestartLaunch = (seen: Extract<InspectedSeat, { kind: 'ok' }>, record: SeatState | undefined): PerformResult | undefined => {
+    if (planSeat.lobby === true && verifiedLobby !== undefined) {
+      const folderError = verifySeatLobbyFolder(verifiedLobby, planSeat.cwd, next.name, { allowMissing: true });
+      if (folderError !== null) return { kind: 'not-ready', message: `${next.name}: ${folderError}` };
+    }
+    const held = preview.find((step) => step.do?.do === 'refuse' && step.do.seat === name);
+    if (held?.do?.do === 'refuse') {
+      return input.selfRequest !== undefined
+        ? { kind: 'continuity', message: `${name}: ${held.do.why}; its self-restart does not run, nothing was stopped` }
+        : { kind: 'not-ready', message: `${name}: ${held.do.why}; left as it is` };
+    }
+    // Check existing channel files while the old CLI still runs. This is read-only: the
+    // actual pair publication binds the new claim later and checks again immediately at spawn.
+    const channelLaunch = preview.find((step) => step.do?.do === 'launch' && step.do.seat === name)?.do;
+    if (channelLaunch?.do === 'launch' && channelLaunch.channel !== undefined && channelLaunch.cwd !== undefined) {
+      try {
+        // A caller-supplied settings source is checked without reading arbitrary files. Generated
+        // hook settings are installed later; only a line already setting its own source enters here.
+        const customMcp = cliWordList('claude-code', planSeat.launch)?.some((word) => word === '--mcp-config' || word.startsWith('--mcp-config=') || word === '--strict-mcp-config') === true;
+        if (setsSettings('claude-code', planSeat.launch) || customMcp) channelApprovalCommand(channelLaunch.command, root, session, name, join(channelLaunch.cwd, '.mcp.json')).check();
+        let present = true;
+        try { lstatSync(channelLaunch.cwd); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') present = false; else throw error; }
+        if (present) planChannelPair({ ...channelLaunch.channel, seat: name, session, cwd: channelLaunch.cwd,
+          ...(recordedSession.renamed_from === undefined ? {} : { previousSession: recordedSession.renamed_from }) }, planSeat.lobby === true);
+      } catch (error) {
+        return { kind: 'not-ready', message: `${name}: its channel could not be prepared: ${error instanceof Error ? error.message : String(error)}; nothing was stopped or launched` };
+      }
+    }
+    if (input.command === 'restart' && seen.agent !== undefined) {
+      const login = relaunchLoginProblem({ seat: next, team, root, home }, sources.authCommand);
+      if (login !== null) return { kind: 'not-ready', message: `${name}: ${login}; nothing stopped` };
+    }
+    if (seen.deadShell !== undefined) {
+      const oldStart = recordedStartFolder(record);
+      if (oldStart === undefined || !sameFolderOnDisk(root, oldStart, planSeat.cwd)) {
+        return { kind: 'busy', message: `${name}: its empty launch shell is in another start folder; nothing launched` };
+      }
+    }
+    if (seen.agent !== undefined) {
+      const endpointProblem = restartEndpointProblem();
+      if (endpointProblem) return { kind: 'not-ready', message: `${name}: ${endpointProblem}; left running, nothing typed` };
+      if (!abandon && seen.restoredPane?.closeOnly !== true) {
+        const binding = bindPane({ name, pane: seen.agent.pane, workspace: seen.agent.workspace,
+          stop: sources.launch?.stopIo?.(session, seen.agent.pane, name),
+          records: readState(dir).sessions[session]?.seats ?? {}, planned: record,
+          agents: () => agentsNow(sources, session) });
+        if (binding.kind === 'no') return { kind: 'busy', message: `${name}: ${binding.why}; left as it is (team restart ${name} --abandon closes it)` };
+      }
+    }
+    return undefined;
+  };
+  const launchProblem = inspectRestartLaunch(inspected, recordedSeat);
+  if (launchProblem !== undefined) return launchProblem;
   // The final line, launcher resolution included, must target the requested conversation.
   if (!dry && input.selfRequest !== undefined) {
     const problem = selfResumeProblem(name, next.cli, preview, input.selfRequest.conversation);
@@ -1755,13 +1782,6 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     };
   }
 
-  // Re-prove the seat's lobby folder immediately before taking the run lock and stopping the seat.
-  if (start.lobby === true && verifiedLobby !== undefined) {
-    const folderError = verifySeatLobbyFolder(verifiedLobby, start.cwd, next.name, { allowMissing: true });
-    if (folderError !== null) {
-      return { kind: 'not-ready', message: `${next.name}: ${folderError}` };
-    }
-  }
   // Clearing an own pointer or stopping the seat is this run's first effect, so take the lock —
   // standing aside while another run (the watch's restore, a launch) holds it, and refusing with
   // the holder named and nothing stopped once the wait is spent.
@@ -1826,10 +1846,6 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         logLine(dir, 'restart', callerText, said, sources.now());
       }
     }
-    if (input.command === 'restart' && inspected.agent !== undefined) {
-      const login = relaunchLoginProblem({ seat: next, team, root, home }, sources.authCommand);
-      if (login !== null) return { kind: 'not-ready', message: `${name}: ${login}; nothing stopped` };
-    }
     let rechecked = inspect(freshRecorded, freshAgents, readState(dir).sessions[session]?.seats ?? {});
     if (rechecked.kind === 'replaced') return { kind: 'replaced', takeable: rechecked.takeable };
     if (rechecked.kind === 'abandon-working') return { kind: 'abandon-working' };
@@ -1846,6 +1862,22 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       if (strict !== null) return strict;
     }
 
+    const eligibility = inspectRestartLaunch(rechecked, freshRecorded);
+    if (eligibility !== undefined) return eligibility;
+
+    if (start.lobby === true && migrated && !input.dry) {
+      const gate = verifyLaunchLobby(home, { create: true, lobby: teamLobby, projectRoot: root, lite: liteMode, env: out.env, seatFolders: restartSeatFolders });
+      if (!gate.ok) return { kind: 'not-ready', message: gate.text };
+      if ('path' in gate) {
+        verifiedLobby = gate.path;
+        lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
+        start = { cwd: channelLobbyFolder(gate.path, next), lobby: true };
+        const folderError = verifySeatLobbyFolder(gate.path, start.cwd, next.name, { allowMissing: true });
+        if (folderError !== null) {
+          return { kind: 'not-ready', message: `${next.name}: ${folderError}` };
+        }
+      }
+    }
     if (input.command === 'restart' && !abandon && rechecked.ownPointer !== undefined && rechecked.agent !== undefined) {
       const pointer = rechecked.ownPointer;
       const pane = rechecked.agent.pane;
@@ -1925,17 +1957,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     };
     // The managed endpoint the relaunch will start, as the preview plan decided it (the same
     // launcher resolution and policy the launch below plans with), and what would stop it.
-    const restartEndpointProblem = (): string | null => {
-      const preflight = sources.upLaunch.codexEndpoint?.preflight;
-      if (preflight === undefined) return null;
-      for (const step of preview) {
-        const op = step.do;
-        if (op !== undefined && op.do === 'launch' && op.seat === name && op.codexEndpoint !== undefined) {
-          return preflight({ dir: op.codexEndpoint.dir, session, seat: name });
-        }
-      }
-      return null;
-    };
+
     const oldPane = rechecked.agent?.pane ?? freshRecorded?.pane ?? 'none';
     const deadShell = rechecked.deadShell;
     if (deadShell !== undefined) {

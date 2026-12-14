@@ -4630,8 +4630,19 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     }
   }
 
+  let dryPlan: ReturnType<typeof buildPlan> | undefined;
   if (dry) {
     stampLobbyTrust(false);
+    // The executor treats planned refusals and holds as failed steps. Read the same plan's
+    // verdict in the preview; live up still rebuilds it under the lock and starts eligible peers.
+    // An earlier JSON refusal does not inspect a launch plan or its provider settings.
+    if (!json || refusals.length === 0) dryPlan = buildPlan();
+    if (refusals.length === 0) {
+      const held = (dryPlan ?? []).flatMap((step) => step.do?.do === 'refuse'
+        ? [`${step.do.seat}: ${step.do.why}`]
+        : step.do?.do === 'hold' ? [step.do.text] : []);
+      if (held.length > 0) refusals.push({ id: 'up.pending', message: held.join('; ') });
+    }
     for (const seat of team.seats) {
       const proof = proveSeatRebind({ root, dir, session, seat, sources });
       if (proof.ok && proof.conversation !== proof.agent.reach.agent_session) {
@@ -4660,7 +4671,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
           );
         }
       }
-      out.stdout(plainText(formatPlan(buildPlan())));
+      out.stdout(plainText(formatPlan(dryPlan ?? buildPlan())));
     }
   }
   if (refusals.length) {
@@ -4700,7 +4711,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       const plan: PlanStep[] = [
         ...warnings.map((line) => ({ step: 'warning' as const, detail: line, prefix: '!' as const })),
         ...deliveryWarnings().map((line) => ({ step: 'warning' as const, detail: line, prefix: '!' as const })),
-        ...planStepsOf(buildPlan()),
+        ...planStepsOf(dryPlan ?? buildPlan()),
       ];
       writeJson(io, 'team.up', {
         format: 1,

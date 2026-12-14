@@ -3775,7 +3775,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
 
   // A managed Codex seat whose endpoint could not start must not be stopped first: the preflight
   // is read before the stop, and a refusal leaves the old CLI running with nothing typed.
-  test('a restart whose managed Codex endpoint could not start stops nothing', async () => {
+  test.each([false, true])('dry parity: a managed Codex endpoint refusal stops nothing (dry=%s)', async (dry) => {
     const { fixture, run, agentId } = seeded({ registry: 'ses_old', declaredCli: 'codex' });
     updateAgent(fixture.home, agentId!, { seat_handle: 'seat_fedcba987654' });
     const asked: string[] = [];
@@ -3789,7 +3789,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     const before = readState(fixture.dir).sessions.acme?.seats.worker;
     const io = testIo(fixture.root, { kind: 'owner' });
 
-    expect(await runRestart(['worker'], io, run.sources)).not.toBe(0);
+    expect(await runRestart(['worker', ...(dry ? ['--dry-run'] : [])], io, run.sources)).not.toBe(0);
     expect(asked).toEqual(['worker']);
     expect(run.did.typed).toEqual([]);
     expect(io.err).toContain('no socket path this build can bind; left running, nothing typed');
@@ -4004,7 +4004,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(run.did.runs).toEqual([]);
   });
 
-  test('a live Grok survives restart when the replacement model probe reports signed out', async () => {
+  test.each([false, true])('dry parity: a signed-out replacement leaves the live Grok untouched (dry=%s)', async (dry) => {
     const { fixture, run } = seeded({
       registry: GROK_SESSION, cli: 'grok', model: 'Grok', version: '4.7', yaml: GROK_TEAM_YAML,
       launch: 'grok', workerSession: GROK_SESSION, launched: true, foregroundArgv0: 'grok', newPaneScreen: GROK_IDLE,
@@ -4018,9 +4018,32 @@ describe('team restart resumes the seat\'s own recorded session', () => {
       return { status: 0, stdout: 'Error: Not authenticated. Please run grok login.\n', stderr: '' };
     };
     const io = testIo(fixture.root, { kind: 'owner' });
-    expect(await runRestart(['worker', '--json'], io, run.sources)).toBe(1);
+    expect(await runRestart(['worker', '--json', ...(dry ? ['--dry-run'] : [])], io, run.sources)).toBe(1);
     expect(io.out).toContain('signed out: the relaunch would stop at sign-in; owner signs in first');
     expect(calls).toEqual([['grok', 'models']]);
+    expect(run.did.closed).toEqual([]);
+    expect(run.did.signals).toEqual([]);
+    expect(run.did.typed).toEqual([]);
+    expect(run.did.runs).toEqual([]);
+  });
+
+  test('dry parity: live restart rechecks login before its first effect', async () => {
+    const { fixture, run } = seeded({
+      registry: GROK_SESSION, cli: 'grok', model: 'Grok', version: '4.7', yaml: GROK_TEAM_YAML,
+      launch: 'grok', workerSession: GROK_SESSION, launched: true, foregroundArgv0: 'grok', newPaneScreen: GROK_IDLE,
+    });
+    run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
+    run.sources.doctor = { ...run.sources.doctor, version: () => '1.0.52' };
+    run.sources.screenText = () => GROK_IDLE;
+    const calls: string[][] = [];
+    run.sources.authCommand = (binary, args) => {
+      calls.push([binary, ...args]);
+      return { status: 0, stdout: calls.length === 1 ? 'Authenticated' : 'Not authenticated', stderr: '' };
+    };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker', '--json'], io, run.sources)).toBe(1);
+    expect(io.out).toContain('signed out: the relaunch would stop at sign-in; owner signs in first');
+    expect(calls).toEqual([['grok', 'models'], ['grok', 'models']]);
     expect(run.did.closed).toEqual([]);
     expect(run.did.signals).toEqual([]);
     expect(run.did.typed).toEqual([]);
@@ -6105,7 +6128,7 @@ test('the relaunch login probe reads the launch words through the launch readers
   expect(probe('grok --api-key=k')).toEqual([]);
 });
 
-test('a foreign private approval refuses restart before stopping the running seat, with its cause', async () => {
+test.each([false, true])('dry parity: a foreign channel approval leaves the seat untouched (dry=%s)', async (dry) => {
   const fixture = makeFixture();
   const cwd = join(fixture.home, '.config/team/lobby/worker');
   mkdirSync(join(cwd, '.claude'), { recursive: true, mode: 0o700 });
@@ -6116,7 +6139,7 @@ test('a foreign private approval refuses restart before stopping the running sea
   });
   const { sources, did } = makeHarness(fixture);
   const io = testIo(fixture.root, { kind: 'owner' });
-  expect(await runRestart(['worker'], io, sources)).toBe(1);
+  expect(await runRestart(['worker', ...(dry ? ['--dry-run'] : [])], io, sources)).toBe(1);
   expect(did.signals).toEqual([]);
   expect(did.runs).toEqual([]);
   expect(did.created).toBe(0);
@@ -6158,4 +6181,80 @@ test.each(['--settings', '--mcp-config'])('a foreign %s source refuses before re
   expect(did.signals).toEqual([]);
   expect(did.runs).toEqual([]);
   expect(io.err).toContain('channel could not be prepared');
+});
+
+
+test.each([false, true])('dry parity: a refused launch plan leaves the seat untouched (dry=%s)', async (dry) => {
+  const yaml = TEAM_YAML.replace(/(name: worker[\s\S]*?launch:) claude --model claude-opus-5-5/, '$1 claude --model {secret:synthetic-missing}');
+  const fixture = makeFixture(yaml);
+  updateState(fixture.dir, state => {
+    (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old',
+      launched: { shell: 300, cli: [301] } };
+  });
+  const { sources, did } = makeHarness(fixture);
+  sources.upLaunch.secretStore = null;
+  const io = testIo(fixture.root, { kind: 'owner' });
+  expect(await runRestart(['worker', '--json', ...(dry ? ['--dry-run'] : [])], io, sources), io.out + io.err).toBe(1);
+  expect(io.out).toContain('only a leading variable may hold one');
+  expect(did.signals).toEqual([]);
+  expect(did.typed).toEqual([]);
+  expect(did.runs).toEqual([]);
+  expect(did.created).toBe(0);
+});
+
+
+test.each([false, true])('dry parity: a reusable shell in another planned start folder is refused (dry=%s)', async (dry) => {
+  const fixture = makeFixture();
+  updateState(fixture.dir, state => {
+    (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'launched', pane: 'fixture-shell-pane', workspace: 'fixture-shell-space',
+      pane_shell: 400, pane_shell_start: 7, start_cwd: fixture.root };
+  });
+  const { sources, did } = makeHarness(fixture);
+  sources.agents = () => [];
+  sources.upLaunch.agents = sources.agents;
+  sources.upLaunch.workspacePanes = () => ['fixture-shell-pane'];
+  sources.upLaunch.processInfo = () => ({ shell: 400, foreground: [400] });
+  sources.upLaunch.processStartOf = () => 7;
+  sources.upLaunch.paneCwd = () => fixture.root;
+  sources.upLaunch.paneText = () => '~/acme\n❯ ';
+  const io = testIo(fixture.root, { kind: 'owner' });
+  expect(await runRestart(['worker', '--json', ...(dry ? ['--dry-run'] : [])], io, sources), io.out + io.err).toBe(1);
+  expect(io.out).toContain('its empty launch shell is in another start folder');
+  expect(did.signals).toEqual([]);
+  expect(did.runs).toEqual([]);
+  expect(did.created).toBe(0);
+});
+
+test.each([false, true])('dry parity: an unproven pane differing from the record is refused (dry=%s)', async (dry) => {
+  const fixture = makeFixture();
+  updateState(fixture.dir, state => {
+    (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'fixture-other-pane', workspace: 'fixture-other-space' };
+  });
+  const { sources, did } = makeHarness(fixture);
+  const io = testIo(fixture.root, { kind: 'owner' });
+  expect(await runRestart(['worker', '--json', ...(dry ? ['--dry-run'] : [])], io, sources), io.out + io.err).toBe(1);
+  expect(io.out).toContain('nothing proves');
+  expect(did.signals).toEqual([]);
+  expect(did.typed).toEqual([]);
+  expect(did.runs).toEqual([]);
+  expect(did.created).toBe(0);
+});
+
+
+test.each([false, true])('dry parity: a non-directory seat lobby is refused (dry=%s)', async (dry) => {
+  const fixture = makeFixture();
+  const cwd = join(fixture.home, '.config/team/lobby/worker');
+  writeFileSync(cwd, 'not a directory');
+  updateState(fixture.dir, state => {
+    (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old',
+      launched: { shell: 300, cli: [301] } };
+  });
+  const { sources, did } = makeHarness(fixture);
+  const io = testIo(fixture.root, { kind: 'owner' });
+  expect(await runRestart(['worker', '--json', ...(dry ? ['--dry-run'] : [])], io, sources), io.out + io.err).toBe(1);
+  expect(io.out).toContain('lobby folder is not a real directory');
+  expect(did.signals).toEqual([]);
+  expect(did.typed).toEqual([]);
+  expect(did.runs).toEqual([]);
+  expect(did.created).toBe(0);
 });
