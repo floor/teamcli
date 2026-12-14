@@ -182,10 +182,10 @@ budgets:                      # the owner's: reserve or floor per account, marks
   entity's own team first, then its other teams by team id, rosters in the order the record writes
   them — so an entity whose records mark none has no assistant.
 - `identity.signature` is the rule `check` enforces: a template, where it must stand, and which
-  commits are exempt. Commit signatures read `Agent: {display} · {effort} · {role}`, pull request bodies
-  `**Agent:** {display} · {effort} · {role}`. Effort comes from the seat's record and is omitted,
-  along with its separator, when unset. Existing templates gain effort before the role; an
-  explicit `{effort}` places it in the template. `team signature <seat>` prints the same lines
+  commits are exempt. Default commit signatures read `Agent: {display} · {role}`, pull request bodies
+  `**Agent:** {display} · {role}`. Effort appears only in a template that explicitly names `{effort}`;
+  its standard middle-dot separator is omitted when effort is unset. Recorded historical effort
+  forms remain accepted by the checker. `team signature <seat>` prints the same lines
   as the rules, plus a documented vendor co-author trailer when one is known (see
   [team signature](commands/signature.md)). Without `display`, the signature reads "model version"; with it,
   the lab's own spelling. `identity.since` skips an older history, `identity.humans` lists commit

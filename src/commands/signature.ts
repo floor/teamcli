@@ -15,8 +15,9 @@ export const USAGE = `Usage: team signature <seat> [--json]
 
 Prints the seat's commit signature, pull request signature and, for a vendor with a listed
 public identity, its co-author trailer, one line each. Values come from the current team record,
-the same record the rules renderer reads. Model, version, effort and role appear in the Agent
-lines; the co-author line names only the vendor identity. An unset effort adds no field.
+the same record the rules renderer reads. The default Agent lines name the model, version and
+role; effort appears only when the signature template explicitly includes {effort}.
+The co-author line names only the vendor identity. An unset effort adds no field.
 JSON gives the seat, vendor, model, version, display, optional effort, role, commit, pullRequest
 and coAuthor (null for a vendor without a listed address).
 

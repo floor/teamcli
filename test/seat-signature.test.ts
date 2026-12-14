@@ -43,7 +43,7 @@ function fixture(text = source) {
   return { root, home, team: parsed.team, seat: parsed.team.seats[0]! };
 }
 
-test('a rules file carries model, version, effort, role and the verified vendor trailer', () => {
+test('a rules file carries the stable model, version, role and the verified vendor trailer', () => {
   const w = fixture();
   const text = rulesOf(w.team, w.seat, w.root, null, 'file', w.home);
   mkdirSync(join(w.home, '.config/team'), { recursive: true });
@@ -51,8 +51,8 @@ test('a rules file carries model, version, effort, role and the verified vendor 
   expect(wrote.ok).toBe(true);
   if (!wrote.ok) return;
   const actual = readFileSync(rulesFilePath(w.team.project, w.root, w.home, w.seat.name)!, 'utf8');
-  expect(actual).toContain('Agent: Claude Opus 5.5 · high · builder');
-  expect(actual).toContain('**Agent:** Claude Opus 5.5 · high · builder');
+  expect(actual).toContain('Agent: Claude Opus 5.5 · builder');
+  expect(actual).toContain('**Agent:** Claude Opus 5.5 · builder');
   expect(actual).toContain('Co-authored-by: Claude <noreply@anthropic.com>');
   expect(actual).not.toContain('Co-authored-by: Claude Opus');
 });
@@ -82,9 +82,9 @@ test('the repository policy accepts a high-effort Grok tester Agent trailer', ()
   expect(checkSignature({ lines: [credit], rule: read.config.commits, ledger: read.config.ledger })).toEqual([]);
 });
 
-test('existing templates gain effort and explicit effort templates render once', () => {
+test('default templates stay stable and explicit effort templates render once', () => {
   const { seat } = fixture();
-  expect(renderSignature('Agent: {display} · {role}', seat)).toBe('Agent: Claude Opus 5.5 · high · builder');
+  expect(renderSignature('Agent: {display} · {role}', seat)).toBe('Agent: Claude Opus 5.5 · builder');
   expect(renderSignature('Agent: {model} {version} · {effort} · {role}', seat)).toBe('Agent: Claude Opus 5.5 · high · builder');
   expect(renderSignature('Agent: {display} · {effort} · {role}', { ...seat, effort: undefined })).toBe('Agent: Claude Opus 5.5 · builder');
 });
@@ -101,7 +101,7 @@ test('team signature text and JSON match the rules from the registry record', as
   const { runSignature } = await import('../src/commands/signature.ts');
   const io = testIo(w.root, { kind: 'owner' });
   expect(await runSignature(['lead'], io, { home: w.home })).toBe(0);
-  expect(io.out).toBe('Agent: Claude Opus 5.5 · high · builder\n**Agent:** Claude Opus 5.5 · high · builder\nCo-authored-by: Claude <noreply@anthropic.com>\n');
+  expect(io.out).toBe('Agent: Claude Opus 5.5 · builder\n**Agent:** Claude Opus 5.5 · builder\nCo-authored-by: Claude <noreply@anthropic.com>\n');
   const json = testIo(w.root, { kind: 'owner' });
   expect(await runSignature(['lead', '--json'], json, { home: w.home })).toBe(0);
   expect(JSON.parse(json.out)).toMatchObject({ model: 'Claude Opus', version: '5.5', effort: 'high', role: 'builder', coAuthor: 'Co-authored-by: Claude <noreply@anthropic.com>' });

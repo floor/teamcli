@@ -1086,7 +1086,7 @@ describe('team swap now and --run', () => {
     expect(world.did.typed.join('\n')).not.toContain('write a handover');
   });
 
-  test('an effort change followed by a swap renders the new model and effort in the delivery file', async () => {
+  test('an effort change followed by a swap renders the new model signature in the delivery file', async () => {
     place();
     setRule('*=!anthropic');
     const configIo = testIo(root, OWNER);
@@ -1097,10 +1097,10 @@ describe('team swap now and --run', () => {
     const ran = await swap(['--run'], OWNER, { sources: world.sources });
     expect(ran.code, `${ran.err}${ran.out}`).toBe(0);
     const rules = readFileSync(rulesFilePath('acme', root, home, 'helper')!, 'utf8');
-    expect(rules).toContain('Agent: GPT Luna 6 · low · reviewer');
-    expect(rules).toContain('**Agent:** GPT Luna 6 · low · reviewer');
+    expect(rules).toContain('Agent: GPT Luna 6 · reviewer');
+    expect(rules).toContain('**Agent:** GPT Luna 6 · reviewer');
     expect(rules).toContain('Co-authored-by: Codex <noreply@openai.com>');
-    expect(rules).not.toContain('Agent: GPT Sol 5.0 · medium · reviewer');
+    expect(rules).not.toContain('Agent: GPT Sol 5.0 · reviewer');
   });
 
   test('a recorded Codex session on an unchanged CLI resumes with the resume subcommand', async () => {
