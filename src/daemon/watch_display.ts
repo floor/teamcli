@@ -9,6 +9,7 @@ import type { DaemonHealth } from './health.ts';
 import type { HostedWatchState } from '../watch/hosted.ts';
 import type { WatchSitting } from '../watch/liveness.ts';
 import { formatRelativeTime } from '../output/text.ts';
+import { watchCycleStalled, watchStalledLine } from '../watch/cycle-health.ts';
 import type { Difference } from '../status/compare.ts';
 
 type Watched = { root: string; watch: HostedWatchState };
@@ -46,11 +47,12 @@ export function watchRepairOf(health: DaemonHealth | null | undefined): string {
  *  The root match is the same canonical checkout `watchSitting` uses, and the phase is the one
  *  `watch: running in the daemon` is printed for. A starting, standing-by, stopped or failed
  *  watch is not that note. */
-export function hostedWatchRunning(health: DaemonHealth, root: string, session: string): boolean {
+export function hostedWatchRunning(health: DaemonHealth, root: string, session: string, now = new Date(health.probe.at)): boolean {
   const canonical = canonicalRoot(root);
   if (canonical === null) return false;
   const watch = health.roots.find((entry) => entry.root === canonical)?.watch;
-  return watch !== undefined && watch.session === session && watch.phase === 'running';
+  return health.state === 'running' && watch !== undefined && watch.session === session
+    && watch.phase === 'running' && !watchCycleStalled(watch, now);
 }
 
 /**
@@ -61,7 +63,7 @@ export function hostedWatchRunning(health: DaemonHealth, root: string, session: 
 export function hostedWatchNotes(health: DaemonHealth, now: Date): string[] {
   const entries = watched(health);
   return entries.flatMap((entry) => [
-    qualify(watchPhaseLine(entry.watch, health.version), entry, entries.length),
+    qualify(watchCycleStalled(entry.watch, now) ? watchStalledLine(entry.watch, now) : watchPhaseLine(entry.watch, health.version), entry, entries.length),
     ...(entry.watch.effects === 'blocked' ? [qualify(BLOCKED_LINE, entry, entries.length)] : []),
   ]);
 }

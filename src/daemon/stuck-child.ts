@@ -1,5 +1,5 @@
-// One root's stuck child: a hosted watch that never leaves `starting`, or a chores child that
-// has missed more heartbeats than this root allows. The daemon stops and starts only the child
+// One root's stuck child: a hosted watch that never leaves `starting` or stops completing passes,
+// or a chores child that has missed more heartbeats than this root allows. It restarts only the child
 // it started for that root. Three restarts in an hour is the cap; the next one is left for a
 // person, and a child under the limit is never restarted.
 
@@ -13,6 +13,9 @@ export type StuckFacts = {
   /** When the current startup began or last made progress, if known. */
   watchProgressAtMs: number | null;
   cycles: number;
+  /** Running-watch deadline, separate from startup progress and process heartbeats. */
+  watchLastCycleAtMs?: number;
+  watchCycleLimitMs?: number;
   /** Heartbeats this daemon has not heard from the chores child. A count at or under the
    *  limit stays up, including one that is briefly late. */
   missed: number;
@@ -75,6 +78,10 @@ export function createStuckBook(): {
  *  A heartbeat count at the limit is still under it: only more than the limit is late. */
 function reasonOf(facts: StuckFacts): string | null {
   const parts: string[] = [];
+  if (facts.watchPhase === 'running' && facts.watchLastCycleAtMs !== undefined && facts.watchCycleLimitMs !== undefined
+    && facts.nowMs - facts.watchLastCycleAtMs >= facts.watchCycleLimitMs) {
+    parts.push(`no completed watch pass for ${Math.floor((facts.nowMs - facts.watchLastCycleAtMs) / 1000)}s, limit ${Math.floor(facts.watchCycleLimitMs / 1000)}s, ${facts.cycles} cycles`);
+  }
   if (facts.watchPhase === 'starting' && facts.watchProgressAtMs !== null) {
     const elapsed = facts.nowMs - facts.watchProgressAtMs;
     if (elapsed >= facts.watchStartLimitMs) {

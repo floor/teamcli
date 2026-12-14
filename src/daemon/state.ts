@@ -448,6 +448,8 @@ function watchOf(raw: unknown): HostedWatchState | null {
     phase: entry.phase as HostedWatchState['phase'],
     startedAt: entry.startedAt,
     lastCycleAt: entry.lastCycleAt as string | null,
+    ...(typeof entry.intervalSeconds === 'number' && Number.isFinite(entry.intervalSeconds) && entry.intervalSeconds > 0
+      ? { intervalSeconds: entry.intervalSeconds } : {}),
     lastCycleOutcome: entry.lastCycleOutcome as HostedWatchState['lastCycleOutcome'],
     cycles: entry.cycles as number,
     failures: entry.failures as number,

@@ -24,6 +24,7 @@ import { runChecksOf, runChecksOfAsync, type CheckOutcome } from '../budgets/run
 import type { ChildOptions } from '../child.ts';
 import { daemonHealth } from '../daemon/health.ts';
 import { canonicalRoot } from '../daemon/routes.ts';
+import { watchCycleStalled, watchStalledLine, type WatchCycleReading } from '../watch/cycle-health.ts';
 import { currentTeam, rememberCurrent } from '../file/current.ts';
 import { isParseError, launchTeamFile, loadTeamFile } from '../file/load.ts';
 import { saveMachineReadings } from '../information/machine-readings.ts';
@@ -265,7 +266,7 @@ export type WatchSources = {
   /** The home whose store holds the override file. Absent in a test that does not set one. */
   home?: string;
   /** The daemon health a pane's `team watch` reads. Absent, a pane still writes nothing. */
-  daemonHealth?: (home: string) => Promise<{ roots: readonly { root: string; watch?: { session: string; phase: string } }[] }>;
+  daemonHealth?: (home: string) => Promise<{ roots: readonly { root: string; watch?: WatchCycleReading & { session: string } }[] }>;
   /** The unacked-record read this pass rings and reports from: a scan of every drop and legacy
    *  record. Read before the fold, never inside it — the scan is unbounded, and the fold holds
    *  the state lock. Absent, the shipped reader. `mail` is the pass's shared reading: the same
@@ -976,13 +977,15 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       const health = await sources.daemonHealth(home);
       const canonical = canonicalRoot(io.cwd);
       const entry = canonical === null ? undefined : health.roots.find((item) => item.root === canonical);
-      const phase = entry?.watch?.phase;
-      const runs = entry?.watch !== undefined
-        && entry.watch.session === sessionName
-        && phase !== 'standby'
-        && phase !== 'stopped'
-        && phase !== 'failed';
-      line = runs
+      const watch = entry?.watch;
+      const own = watch !== undefined && watch.session === sessionName;
+      const stalled = own && watchCycleStalled(watch, sources.now());
+      const runs = own && watch.phase === 'running';
+      line = stalled
+        ? `team ${watchStalledLine(watch, sources.now())} for session ${sessionName}\n`
+        : own && watch.phase === 'starting'
+        ? `team watch: starting in the daemon for session ${sessionName}, not yet cycled\n`
+        : runs
         ? `team watch: running in the daemon for session ${sessionName}\n`
         : `team watch: the daemon does not host session ${sessionName}\n`;
     } else if (sessionName !== undefined) {
@@ -1255,6 +1258,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       const watchPace = watchPaceOf({ team, root, home: sources.home, standing, now: sources.now() });
       const paceVerified = watchPace.unknown === undefined;
       const inForce = watchInForceWithPace(standing, team, watchPace);
+      hosted?.paced?.(inForce.interval);
       for (const line of watchPaceNotes(watchPace)) {
         tellOnce(told, `watch-pace:${line}`, line, tell);
       }
