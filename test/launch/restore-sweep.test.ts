@@ -371,8 +371,12 @@ describe('the daemon restore sweep for one route', () => {
     const result = await runRestoreSweepForRoute({ home, root, teamFile, sources: sources(made) });
     expect(result.kind).toBe('ran');
     if (result.kind !== 'ran') return;
-    // The seat is a refusal the owner reads, not a silent survivor, and the run itself failed.
-    expect(result.summary.refused_seats).toEqual([{ seat: 'worker', reason: 'trust' }]);
+    // b01758ba8: "Keep dialog names separate from stored classifications and answer policy."
+    // The report names the folder drawn in the captured dialog; the waiting record below
+    // keeps the trust classification and its existing owner-only handling.
+    const folder = TRUST_SCREEN.match(/^\s*(\/\S+)\s*$/m)?.[1];
+    expect(folder).toBeDefined();
+    expect(result.summary.refused_seats).toEqual([{ seat: 'worker', reason: `folder trust for ${folder}` }]);
     expect(result.failed).toBe(true);
     // Nothing is closed and no key or text is sent: the wait is recorded for a lead to finish,
     // exactly as `team add` and `team restart` leave a seat found at a dialog.
