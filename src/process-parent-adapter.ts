@@ -8,6 +8,18 @@ import { createRequire } from 'node:module';
 
 export type ProcessParent = { pid: number; ppid: number; birth: number };
 
+/** Only ESRCH proves an exit. Permission or other probe failures never declare a pid gone.
+ * The injected probe keeps synthetic launch scenes off the real process table. */
+export function processHasExited(pid: number, probe: (pid: number) => unknown = pid => process.kill(pid, 0)): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    probe(pid);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+}
+
 function valid(pid: number, ppid: number, birth: number): boolean {
   return Number.isSafeInteger(pid) && pid > 0 && Number.isSafeInteger(ppid) && ppid >= 0
     && Number.isSafeInteger(birth) && birth > 0;

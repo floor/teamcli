@@ -52,7 +52,8 @@ import { GROK_SANDBOX_UNAPPLIED, grokSandboxUnapplied, grokStartFolderProblem, s
 import { writeCursorCommandDeny } from './grok-command-deny.ts';
 import { writeGrokDontAskSettings } from './grok-settings.ts';
 import { readWithPs } from '../caller.ts';
-import { launchedIdentity, paneHoldsOnlyShell, replacedSeat, seatProcessVerdict, type LaunchedIdentity } from './identity.ts';
+import { freshLaunchedIdentity, launchedIdentity, paneHoldsOnlyShell, replacedSeat, seatProcessVerdict, type LaunchedIdentity } from './identity.ts';
+import { processHasExited } from '../process-parent-adapter.ts';
 import type { StopOutcome } from './stop-signal.ts';
 import { paneInOwnWorktree, restoreProof, type RestoreWorktree } from './restore-proof.ts';
 import type { CliWatcher } from './cli-hook.ts';
@@ -312,6 +313,8 @@ export type Host = {
    * told from the same shell. Absent: the run reads the process table itself.
    */
   processStartOf?(pid: number): number | null;
+  /** Confirms an exited helper during this run's fresh CLI capture; permission failure is not an exit. */
+  processGone?(pid: number): boolean;
   /** One process's parent and command name (`ps -o ppid=,comm=`), read at the idle prompt to
    *  verify which recorded pid is the CLI itself (`cli_anchor`). Absent: the run reads `ps`. */
   readProcess?(pid: number): { ppid: number; name: string } | null;
@@ -2757,7 +2760,21 @@ export async function executePlan(
           // The seat's own process, read now that its idle prompt is on the screen: the pane's
           // shell and the pids in front of it that are not the shell. Nothing is recorded when
           // herdr can't tell: a seat without the record keeps today's behaviour.
-          const identity = grok ?? launchedIdentity(host.processInfo?.(session, here.pane, true) ?? null, host.processStartOf ?? processStartOf, { processNames, read: host.readProcess ?? readWithPs });
+          const processInfo = host.processInfo?.(session, here.pane, true) ?? null;
+          const birthReader = host.processStartOf ?? processStartOf;
+          const anchorReader = { processNames, read: host.readProcess ?? readWithPs };
+          // Only a CLI actually started by this run may gain fresh births. Existing panes keep
+          // their recorded proof; a helper exiting during launch does not erase the CLI anchor.
+          const fresh = op.cli === 'antigravity' && ranLines.has(op.seat)
+            ? freshLaunchedIdentity(processInfo, birthReader, anchorReader, host.processGone ?? processHasExited)
+            : undefined;
+          if (fresh !== undefined) {
+            identities.delete(op.seat);
+            if (fresh.exited.length > 0) host.log(op.seat, 'a helper exited before its birth was recorded; kept the verified CLI births');
+            if (fresh.unreadable.length > 0) host.log(op.seat, 'a helper birth could not be read; left that helper for the descendant proof');
+            if (fresh.identity === null) host.log(op.seat, 'the fresh CLI anchor or its birth could not be proven; no process identity was recorded');
+          }
+          const identity = grok ?? (fresh === undefined ? launchedIdentity(processInfo, birthReader, anchorReader) : fresh.identity);
           if (identity) {
             identities.set(op.seat, identity);
             // A same-pane relaunch skips workspace creation. Refresh its shell anchor beside
