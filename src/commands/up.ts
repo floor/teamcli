@@ -2458,6 +2458,7 @@ async function runUpAll(
   let nullStateCount = 0;
   let inactiveSkipped = 0;
   let swept = 0;
+  let totalStarted = 0;
   let totalRepaired = 0;
   let totalSkipped = 0;
   let totalRefused = 0;
@@ -2628,6 +2629,7 @@ async function runUpAll(
 
       const summary = restoreSummaryOf(seen.report.restoreBuckets);
       const line = plainText(lastSaidFrom(subErr, []) ?? summary.line);
+      totalStarted += summary.started;
       totalRepaired += summary.repaired;
       totalSkipped += summary.skipped_working;
       totalRefused += summary.refused;
@@ -2687,7 +2689,7 @@ async function runUpAll(
   const inactiveClause = inactiveSkipped > 0 ? `; ${inactiveSkipped} inactive skipped` : '';
   const aggregateLine = dry
     ? `all teams: ${swept} team${swept === 1 ? '' : 's'} planned${inactiveClause}`
-    : `all teams: ${swept} team${swept === 1 ? '' : 's'} swept (${totalRepaired} seat${totalRepaired === 1 ? '' : 's'} repaired, ${totalSkipped} skipped, ${totalRefused} refused)${inactiveClause}`;
+    : `all teams: ${swept} team${swept === 1 ? '' : 's'} swept (${totalStarted} seat${totalStarted === 1 ? '' : 's'} started, ${totalRepaired} seat${totalRepaired === 1 ? '' : 's'} repaired, ${totalSkipped} skipped, ${totalRefused} refused)${inactiveClause}`;
 
   if (!dry) {
     stderrLine(`${aggregateLine}\n`);
@@ -6017,8 +6019,8 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       if (seats.some((planned) => planned.name === seat.name && planned.retieSkip !== undefined)) return false;
       return bindings.unfinished(seat.name) || afterwards[seat.name]?.stage !== 'ready';
     });
-    // The sweep's outcome summary: ready-confirmed repairs, working skips, and refusals with
-    // per-seat reasons, emitted once per pass even on 0/0/0.
+    // The sweep's outcome summary: ready-confirmed starts and repairs, working skips, and
+    // refusals with per-seat reasons, emitted once per pass even on 0/0/0/0.
     const restoreSummary = restoreSummaryOf(report.restoreBuckets);
     // A ready Codex seat whose records name no conversation is bound to the one thread its own
     // managed endpoint holds — the same bind a restart makes, under the same proofs: the endpoint

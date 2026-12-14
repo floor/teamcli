@@ -341,6 +341,28 @@ afterEach(() => {
   rmSync(base, { recursive: true, force: true });
 });
 
+test.each([[true, false], [true, true], [false, false], [false, true]])('a stopped seat started by up is counted, in named and whole-team reports (named=%s,json=%s)', async (named, json) => {
+  // The definition is active, but the seat has no live pane or current launch record.
+  const made = sources({ absent: true });
+  const io = testIo(root, { kind: 'owner' });
+  expect(await runUp([...(named ? [SEAT] : []), ...(json ? ['--json'] : [])], io, made.sources), io.out + io.err).toBe(0);
+  expect(seatState()?.stage).toBe('ready');
+  expect(made.trace.runs.some(run => run.command.includes(DECLARED_LAUNCH))).toBe(true);
+  const line = '1 seat started, 0 seats repaired, 0 skipped (working), 0 refused';
+  if (json) {
+    expect(io.err).toBe('');
+    const report = JSON.parse(io.out);
+    expect(report.action_summary).toContain(line);
+    expect(report.restore_summary).toMatchObject({
+      started: 1, started_seats: [SEAT], repaired: 0, repaired_seats: [],
+      skipped_working: 0, refused: 0,
+    });
+  } else {
+    expect(io.err).toContain(line);
+    expect(readFileSync(join(dir, 'team.log'), 'utf8')).toContain(line);
+  }
+});
+
 test('a replacement whose rename fails leaves the prior seat and agent binding', async () => {
   const id = registry();
   state({ stage: 'ready', pane: OLD_PANE, workspace: OLD_WORKSPACE, launched: OLD_LAUNCHED, agent_session: OLD_SESSION });

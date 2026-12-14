@@ -95,7 +95,7 @@ describe('restoreSummaryOf', () => {
 
   test('a sweep with nothing to do still says so', () => {
     const summary = restoreSummaryOf([]);
-    expect(summary.line).toBe('0 seats repaired, 0 skipped (working), 0 refused');
+    expect(summary.line).toBe('0 seats started, 0 seats repaired, 0 skipped (working), 0 refused');
     expect(summary.repaired).toBe(0);
     expect(summary.skipped_working).toBe(0);
     expect(summary.refused).toBe(0);
@@ -105,8 +105,20 @@ describe('restoreSummaryOf', () => {
 
   test('counts one seat in the singular', () => {
     const summary = restoreSummaryOf([bucket('repaired', 'a')]);
-    expect(summary.line).toBe('1 seat repaired, 0 skipped (working), 0 refused');
+    expect(summary.line).toBe('0 seats started, 1 seat repaired, 0 skipped (working), 0 refused');
     expect(summary.repaired_seats).toEqual(['a']);
+  });
+
+  test('starts and repairs stay distinct in the text and structured counts', () => {
+    const summary = restoreSummaryOf([
+      bucket('started', 'a'), bucket('started', 'b'), bucket('repaired', 'c'),
+      bucket('skipped_working', 'd'), bucket('refused', 'e'),
+    ]);
+    expect(summary.line).toStartWith('2 seats started, 1 seat repaired, 1 skipped (working), 1 refused');
+    expect(summary).toMatchObject({
+      started: 2, started_seats: ['a', 'b'], repaired: 1, repaired_seats: ['c'],
+      skipped_working: 1, refused: 1,
+    });
   });
 
   test('names every refused seat with the reason it was refused in', () => {
@@ -116,7 +128,7 @@ describe('restoreSummaryOf', () => {
       bucket('refused', 'orchestrator'),
     ]);
     expect(summary.line).toBe(
-      '1 seat repaired, 1 skipped (working), 1 refused (orchestrator: its model drifted; lead seat is not cycled in place (team down, then team up))',
+      '0 seats started, 1 seat repaired, 1 skipped (working), 1 refused (orchestrator: its model drifted; lead seat is not cycled in place (team down, then team up))',
     );
     expect(summary.refused_seats).toEqual([
       { seat: 'orchestrator', reason: 'its model drifted; lead seat is not cycled in place (team down, then team up)' },

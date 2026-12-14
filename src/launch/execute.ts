@@ -450,37 +450,43 @@ export type Report = {
   unrecordedNote?: string;
 };
 
-/** One seat's outcome in a restore pass. The bucket is decided from what the run actually
- *  finished: a repair counts only once the seat reached ready through `finishReady`. */
+/** One seat's outcome in a restore pass. A start needs a submitted launch line and readiness;
+ *  a repair counts only once the seat reached ready through `finishReady`. */
 export type SeatRestoreBucket =
+  | { seat: string; outcome: 'started' }
   | { seat: string; outcome: 'repaired' }
   | { seat: string; outcome: 'skipped_working'; detail: string }
   | { seat: string; outcome: 'refused'; reason: string };
 
 export type RestoreSweepSummary = {
+  started: number;
   repaired: number;
   skipped_working: number;
   refused: number;
+  started_seats: string[];
   repaired_seats: string[];
   skipped_working_seats: string[];
   refused_seats: Array<{ seat: string; reason: string }>;
-  /** Canonical one-line owner summary: "N seats repaired, M skipped (working), K refused
+  /** Canonical one-line owner summary: "N seats started, M seats repaired, K skipped (working), L refused
    *  [ (seat: why; ...)]". */
   line: string;
 };
 
 /** Folds the per-seat buckets into the one line the owner reads once per sweep, even when it
- *  is 0/0/0. A refused seat's own words follow in parentheses, `seat: why` pairs. */
+ *  is 0/0/0/0. A refused seat's own words follow in parentheses, `seat: why` pairs. */
 export function restoreSummaryOf(buckets: readonly SeatRestoreBucket[]): RestoreSweepSummary {
+  const started_seats: string[] = [];
   const repaired_seats: string[] = [];
   const skipped_working_seats: string[] = [];
   const refused_seats: Array<{ seat: string; reason: string }> = [];
   for (const bucket of buckets) {
-    if (bucket.outcome === 'repaired') repaired_seats.push(bucket.seat);
+    if (bucket.outcome === 'started') started_seats.push(bucket.seat);
+    else if (bucket.outcome === 'repaired') repaired_seats.push(bucket.seat);
     else if (bucket.outcome === 'skipped_working') skipped_working_seats.push(bucket.seat);
     else refused_seats.push({ seat: bucket.seat, reason: bucket.reason });
   }
   const base =
+    `${started_seats.length} ${started_seats.length === 1 ? 'seat' : 'seats'} started, ` +
     `${repaired_seats.length} ${repaired_seats.length === 1 ? 'seat' : 'seats'} repaired, ` +
     `${skipped_working_seats.length} skipped (working), ${refused_seats.length} refused`;
   const line =
@@ -488,9 +494,11 @@ export function restoreSummaryOf(buckets: readonly SeatRestoreBucket[]): Restore
       ? base
       : `${base} (${refused_seats.map((entry) => `${entry.seat}: ${entry.reason}`).join('; ')})`;
   return {
+    started: started_seats.length,
     repaired: repaired_seats.length,
     skipped_working: skipped_working_seats.length,
     refused: refused_seats.length,
+    started_seats,
     repaired_seats,
     skipped_working_seats,
     refused_seats,
@@ -501,6 +509,8 @@ export function restoreSummaryOf(buckets: readonly SeatRestoreBucket[]): Restore
 /** What the run recorded about the seats it passed through. Every set is filled where the
  *  outcome was decided, so a bucket never has to be inferred from an attempted launch. */
 type RestoreEvidence = {
+  /** Seats whose launch line actually ran in this invocation. */
+  launched: ReadonlySet<string>;
   /** Seats that reached ready through `finishReady`. */
   ready: ReadonlySet<string>;
   /** Seats the pre-close re-read found working: nothing was closed, and the run does not fail. */
@@ -514,9 +524,9 @@ type RestoreEvidence = {
 };
 
 /** One restore bucket per configured, non-stopped, non-human seat. The classification is the
- *  run's actual outcome: `repaired` only where a repair plan met `finishReady`; `skipped_working`
- *  where the seat was left to finish its turn; `refused` with the reason the record names. A
- *  seat that was already the seat is a survivor and counts nowhere. */
+ *  run's actual outcome: `started` where a fresh line ran and reached ready; `repaired` where a
+ *  repair plan met `finishReady`; `skipped_working` where the seat was left to finish its turn;
+ *  `refused` with the reason the record names. An existing ready seat counts nowhere. */
 function restoreBucketsOf(seats: readonly UpSeat[], evidence: RestoreEvidence): SeatRestoreBucket[] {
   const buckets: SeatRestoreBucket[] = [];
   for (const seat of seats) {
@@ -568,6 +578,10 @@ function restoreBucketsOf(seats: readonly UpSeat[], evidence: RestoreEvidence): 
         outcome: 'refused',
         reason: evidence.reasons.get(name) ?? planned ?? 'left out',
       });
+      continue;
+    }
+    if (evidence.launched.has(name) && evidence.ready.has(name)) {
+      buckets.push({ seat: name, outcome: 'started' });
       continue;
     }
     // A seat the plan kept or found ready: a survivor, counted nowhere.
@@ -4886,6 +4900,7 @@ export async function executePlan(
   }
 
   const restoreBuckets = restoreBucketsOf(options?.restoreSeats ?? [], {
+    launched: ranLines,
     ready,
     working: skippedWorking,
     restored: provedRestored,

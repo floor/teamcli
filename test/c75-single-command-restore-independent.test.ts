@@ -485,6 +485,8 @@ function askDaemon(socketPath: string, request: { v: number; id: string; op: str
 }
 
 const ZERO_SUMMARY = {
+  started: 0,
+  started_seats: [] as string[],
   repaired: 0,
   skipped_working: 0,
   refused: 0,
@@ -562,10 +564,10 @@ describe('team up --all: the single-command multi-team restore', () => {
       expect(lead?.launched).toEqual({ shell: RESTORED.shell, cli: RESTORED.foreground });
     }
 
-    expect(io.err).toContain('main-team (session main-team): 0 seats repaired, 0 skipped (working), 0 refused');
-    expect(io.err).toContain('alpha (session alpha): 0 seats repaired, 0 skipped (working), 0 refused');
-    expect(io.err).toContain('beta (session beta): 0 seats repaired, 0 skipped (working), 0 refused');
-    expect(io.err).toContain('all teams: 3 teams swept (0 seats repaired, 0 skipped, 0 refused); 1 inactive skipped');
+    expect(io.err).toContain('main-team (session main-team): 0 seats started, 0 seats repaired, 0 skipped (working), 0 refused');
+    expect(io.err).toContain('alpha (session alpha): 0 seats started, 0 seats repaired, 0 skipped (working), 0 refused');
+    expect(io.err).toContain('beta (session beta): 0 seats started, 0 seats repaired, 0 skipped (working), 0 refused');
+    expect(io.err).toContain('all teams: 3 teams swept (0 seats started, 0 seats repaired, 0 skipped, 0 refused); 1 inactive skipped');
     expect(io.err).toContain('; 1 inactive skipped');
     expect(io.err).not.toContain('parked');
     expect(io.err).not.toContain('nothing restored');
@@ -641,7 +643,7 @@ describe('team up --all: the single-command multi-team restore', () => {
       expect(io.err).toContain('team up: alpha (session alpha): ');
       expect(io.err).toContain('team up: beta (session beta): ');
       expect(io.err).toContain('main-team (session main-team):');
-      expect(io.err).toContain('all teams: 3 teams swept (0 seats repaired, 0 skipped, 0 refused); 1 inactive skipped');
+      expect(io.err).toContain('all teams: 3 teams swept (0 seats started, 0 seats repaired, 0 skipped, 0 refused); 1 inactive skipped');
       const mainLead = readState(mainTeam.dir).sessions[mainTeam.session]?.seats[mainTeam.lead];
       expect(mainLead?.launched).toEqual({ shell: RESTORED.shell, cli: RESTORED.foreground });
 

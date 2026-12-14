@@ -33,7 +33,7 @@ const NOW = new Date('2026-10-21T18:00:00Z');
 const DAEMON_GAPS =
   "; watch: the daemon does not host this session's watch; bus: the daemon does not host this session's bus root";
 const SUMMARY_RE =
-  /^(\d+) seats? repaired, (\d+) skipped \(working\), (\d+) refused(?: \((.+)\))?(?:; watch: the daemon does not host this session's watch; bus: the daemon does not host this session's bus root)$/m;
+  /^\d+ seats? started, (\d+) seats? repaired, (\d+) skipped \(working\), (\d+) refused(?: \((.+)\))?(?:; watch: the daemon does not host this session's watch; bus: the daemon does not host this session's bus root)$/m;
 
 const OPUS_IDLE = CLAUDE_IDLE;
 const SONNET_IDLE = CLAUDE_IDLE.replaceAll('Opus 5.5', 'Sonnet 5.5');
@@ -400,7 +400,7 @@ describe('canonical restore-summary line in plain, --json, and team.log', () => 
     expect(ioPlain.out).toContain('orchestrator: ready\n');
     expect(ioPlain.out).toContain('builder-1: ready\n');
     expect(ioPlain.err).toContain(`0 seats repaired, 0 skipped (working), 0 refused${DAEMON_GAPS}\n`);
-    expect(SUMMARY_RE.exec(ioPlain.err)?.[0]).toBe(`0 seats repaired, 0 skipped (working), 0 refused${DAEMON_GAPS}`);
+    expect(SUMMARY_RE.exec(ioPlain.err)?.[0]).toBe(`0 seats started, 0 seats repaired, 0 skipped (working), 0 refused${DAEMON_GAPS}`);
 
     const logText = readFileSync(join(place.dir, 'team.log'), 'utf8');
     expect(logText).toContain(`0 seats repaired, 0 skipped (working), 0 refused${DAEMON_GAPS}`);
@@ -415,6 +415,8 @@ describe('canonical restore-summary line in plain, --json, and team.log', () => 
       action_summary: string;
       notes: string[];
       restore_summary: {
+        started: number;
+        started_seats: string[];
         repaired: number;
         skipped_working: number;
         refused: number;
@@ -424,15 +426,17 @@ describe('canonical restore-summary line in plain, --json, and team.log', () => 
         line: string;
       };
     }>(ioJson.out, UP_OUTPUT_SCHEMA);
-    expect(doc.action_summary).toBe(`0 seats repaired, 0 skipped (working), 0 refused${DAEMON_GAPS}`);
+    expect(doc.action_summary).toBe(`0 seats started, 0 seats repaired, 0 skipped (working), 0 refused${DAEMON_GAPS}`);
     expect(doc.restore_summary).toEqual({
+      started: 0,
+      started_seats: [],
       repaired: 0,
       skipped_working: 0,
       refused: 0,
       repaired_seats: [],
       skipped_working_seats: [],
       refused_seats: [],
-      line: `0 seats repaired, 0 skipped (working), 0 refused${DAEMON_GAPS}`,
+      line: `0 seats started, 0 seats repaired, 0 skipped (working), 0 refused${DAEMON_GAPS}`,
     });
     expect(doc.notes).toContain('orchestrator: ready');
     expect(doc.notes).toContain('operator-1: ready');
@@ -472,6 +476,8 @@ describe('canonical restore-summary line in plain, --json, and team.log', () => 
     const doc = assertMatchesOutputSchema<{
       action_summary: string;
       restore_summary: {
+        started: number;
+        started_seats: string[];
         repaired: number;
         skipped_working: number;
         refused: number;
@@ -481,15 +487,17 @@ describe('canonical restore-summary line in plain, --json, and team.log', () => 
         line: string;
       };
     }>(ioTwo.out, UP_OUTPUT_SCHEMA);
-    expect(doc.action_summary).toBe(`2 seats repaired, 0 skipped (working), 0 refused${DAEMON_GAPS}`);
+    expect(doc.action_summary).toBe(`0 seats started, 2 seats repaired, 0 skipped (working), 0 refused${DAEMON_GAPS}`);
     expect(doc.restore_summary).toEqual({
+      started: 0,
+      started_seats: [],
       repaired: 2,
       skipped_working: 0,
       refused: 0,
       repaired_seats: ['builder-1', 'builder-2'],
       skipped_working_seats: [],
       refused_seats: [],
-      line: `2 seats repaired, 0 skipped (working), 0 refused${DAEMON_GAPS}`,
+      line: `0 seats started, 2 seats repaired, 0 skipped (working), 0 refused${DAEMON_GAPS}`,
     });
   });
 
