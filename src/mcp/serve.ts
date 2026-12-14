@@ -1382,6 +1382,7 @@ type InboxListing = {
   unread: InboxMessage[];
   unserved?: { reason: string; count: number }[];
   registration?: 'unrecorded' | 'unreadable';
+  retired_launch_briefs?: number;
   scope?: { seat: string; session: string; root: string; epoch: string | null };
   notice?: string;
 };
@@ -1404,6 +1405,7 @@ function nativeInboxObservation(serving: Serving): 'unrecorded' | 'unreadable' |
  * remain withheld, and neither a receipt nor a wake is produced by this diagnostic. */
 function inboxListing(serving: Serving, exclude?: string): InboxListing {
   const counts = new Map<string, number>();
+  let retired = 0;
   const note = (reason: string): void => { counts.set(reason, (counts.get(reason) ?? 0) + 1); };
   const unread = inQueueOrder(listUnread(
     serving.dropDir,
@@ -1413,9 +1415,12 @@ function inboxListing(serving: Serving, exclude?: string): InboxListing {
     undefined,
     {
       includes: id => id !== exclude,
-      unserved: finding => note(finding.kind === 'scope-mismatch'
-        ? `scope mismatch (${finding.fields.join(', ')})`
-        : finding.kind === 'legacy' ? 'legacy unsigned text' : 'inbox could not be fully read'),
+      unserved: finding => {
+        if (finding.kind === 'retired-brief') { retired++; return; }
+        note(finding.kind === 'scope-mismatch'
+          ? `scope mismatch (${finding.fields.join(', ')})`
+          : finding.kind === 'legacy' ? 'legacy unsigned text' : 'inbox could not be fully read');
+      },
     },
   ).filter(message => {
     if (!legacyDropAt(join(seatFolderOf(serving.dropDir, message.id), message.id))) return true;
@@ -1423,16 +1428,18 @@ function inboxListing(serving: Serving, exclude?: string): InboxListing {
     return false;
   }));
   const registration = nativeInboxObservation(serving);
-  if (counts.size === 0 && registration === undefined) return { unread };
+  if (counts.size === 0 && registration === undefined && retired === 0) return { unread };
   const notices: string[] = [];
   if (counts.size > 0) notices.push('Inbox is not clear: files remain unserved. Ask the team lead to check the channel launch scope and repair it; no withheld message was read or acknowledged.');
   if (registration !== undefined) notices.push(registration === 'unrecorded'
     ? 'The native inbox registration is not recorded for this seat. This running server checked the bound scope shown here; ask the team lead to run team reload for the seat to refresh its registration.'
     : 'The native inbox registration record could not be read; ask the team lead to check the team state.');
+  if (retired > 0) notices.push('Old launch briefs are retired, retained records, not unread work. They must not be read or woken; no receipt or wake marker was changed.');
   return {
     unread,
     ...(counts.size === 0 ? {} : { unserved: [...counts].map(([reason, count]) => ({ reason, count })) }),
     ...(registration === undefined ? {} : { registration }),
+    ...(retired === 0 ? {} : { retired_launch_briefs: retired }),
     scope: { seat: serving.seat, session: serving.session, root: serving.root, epoch: serving.brief?.epoch ?? null },
     notice: notices.join(' '),
   };
@@ -1442,11 +1449,16 @@ function inboxListing(serving: Serving, exclude?: string): InboxListing {
  *  after it. A listing that fails says nothing about the inbox, and asks for the check. */
 function inboxTail(serving: Serving, readId: string): string {
   try {
-    const { unread: others, unserved, registration } = inboxListing(serving, readId);
+    const { unread: others, unserved, registration, retired_launch_briefs: retired } = inboxListing(serving, readId);
     if (unserved !== undefined) {
       return `[inbox: not clear; ${String(others.length)} readable; unserved: ${unserved.map(one => `${String(one.count)} ${one.reason}`).join('; ')}; call inbox_check and ask the team lead to repair]`;
     }
     if (registration !== undefined) return `[inbox: ${String(others.length)} waiting; native inbox registration ${registration}; call inbox_check and ask the team lead to refresh the registration]`;
+    if (retired !== undefined) {
+      const waiting = others.length === 0 ? 'no active unread messages'
+        : `${String(others.length)} more waiting: ${others.map(message => message.id).join(', ')}`;
+      return `[inbox: ${waiting}; ${String(retired)} retired launch brief${retired === 1 ? '' : 's'} retained]`;
+    }
     if (others.length === 0) return '[inbox: nothing else waits]';
     return `[inbox: ${String(others.length)} more waiting: ${others.map((message) => message.id).join(', ')}]`;
   } catch {

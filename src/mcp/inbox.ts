@@ -171,7 +171,7 @@ export type InboxMessage = {
 /** A file in the bound inbox that a listing cannot offer. Reporting it never admits its body. */
 export type InboxUnserved =
   | { kind: 'scope-mismatch'; fields: ('recipient' | 'session' | 'root')[] }
-  | { kind: 'legacy' | 'unreadable' };
+  | { kind: 'legacy' | 'unreadable' | 'retired-brief' };
 
 type UnreadOptions = {
   legacy?: 'include';
@@ -605,7 +605,10 @@ export function* listUnreadSteps(
     for (const name of folderNames) {
       yield;
       if (!messageNameOk(name) || options.includes?.(name) === false) continue;
-      if (superseded.has(name)) continue;
+      if (superseded.has(name)) {
+        options.unserved?.({ kind: 'retired-brief' });
+        continue;
+      }
       // The launch gave the seat this brief in its standing instructions: nothing waits.
       if (claim?.carried === true && name === claim.id) continue;
       const at = join(folder, name);
@@ -622,7 +625,10 @@ export function* listUnreadSteps(
       // A message a lead cleared is settled exactly as one the seat read: it is not waiting mail.
       if (key.kind === 'key' && hasReceiptFile && isReadOrCleared(folder, name, context, key.key, binding)) continue;
       const payload = readRecordAt === null ? null : readRecordAt(at, name);
-      if (payload !== null && supersededBrief(payload, name, context, claim)) continue;
+      if (payload !== null && supersededBrief(payload, name, context, claim)) {
+        options.unserved?.({ kind: 'retired-brief' });
+        continue;
+      }
       if (payload !== null) {
         const fields: ('recipient' | 'session' | 'root')[] = [];
         if (payload.to !== context.to) fields.push('recipient');

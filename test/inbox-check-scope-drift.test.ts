@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listDrops } from '../src/commands/drops.ts';
+import { generalBriefRecord, GENERAL_BRIEF_FROM, GENERAL_BRIEF_RULE } from '../src/launch/general-brief.ts';
 import { registerInbox } from '../src/mcp/register.ts';
 import { runMcpServe } from '../src/mcp/serve.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
@@ -240,5 +241,62 @@ test('a stamped inbox that cannot be listed is not an empty inbox', async () => 
     expect(checked.unread).toEqual([]);
     expect(checked.notice).toContain('not clear');
     expect(checked.unserved).toEqual([{ reason: 'inbox could not be fully read', count: 1 }]);
+  } finally { at.cleanup(); }
+});
+
+function currentBrief(at: ReturnType<typeof scene>) {
+  const payload = generalBriefRecord({ to: 'worker', toId: 'agt_000000000002', root: at.root,
+    session: SESSION, at: '2026-12-12T08:00:00.000Z', incarnation: 'inc_0123456789ab' });
+  const path = join(at.root, '.agents', 'team.state.json');
+  const state = JSON.parse(readFileSync(path, 'utf8'));
+  state.sessions[SESSION].briefs = { worker: { id: payload.id, at: payload.at,
+    epoch: 'run_0123456789ab', incarnation: payload.incarnation, sha256: payload.brief_sha256, stage: 'claimed' } };
+  writeFileSync(path, JSON.stringify(state));
+  return payload;
+}
+
+test('four old launch preambles without epoch are reported as retired, not revived or silently hidden', async () => {
+  const at = scene();
+  try {
+    currentBrief(at);
+    const ids = [ID, OTHER_ID, '8e546423-f1f9-4c45-8dfd-6dca9169bebc', 'e98becc3-12da-4a0f-9f2d-c54c28648e67'];
+    for (const id of ids) at.signed(id, { from: GENERAL_BRIEF_FROM, rule: GENERAL_BRIEF_RULE, to_id: 'agt_000000000002' });
+    const marker = JSON.stringify({ state: 'blocked', outcome: 'delivered-but-blocked', screen: 'unknown', at: '2026-12-04T01:35:00.000Z' });
+    writeFileSync(join(at.dropDir, `${ID}.wake`), marker);
+    writeFileSync(join(at.dropDir, `${OTHER_ID}.reported`), JSON.stringify({ to: [], at: '2026-12-08T04:19:00.000Z' }));
+    const mail = new MailPass({ dir: join(at.root, '.agents'), root: at.root, session: SESSION, home: at.home });
+    expect(mail.unread('worker')).toEqual([]);
+    const [check, read] = await at.calls([{ name: 'inbox_check' }, { name: 'inbox_read', arguments: { id: ID } }],
+      { epoch: 'run_0123456789ab' });
+    const checked = JSON.parse(check.content[0].text);
+    expect(checked.unread).toEqual([]);
+    expect(checked.retired_launch_briefs).toBe(4);
+    expect(checked.notice).toContain('retired');
+    expect(read.isError).toBe(true);
+    expect(check.content[0].text).not.toContain(BODY);
+    expect(read.content[0].text).not.toContain(BODY);
+    for (const id of ids) {
+      expect(existsSync(join(at.dropDir, id))).toBe(true);
+      expect(existsSync(join(at.dropDir, `${id}.read.json`))).toBe(false);
+    }
+    expect(readFileSync(join(at.dropDir, `${ID}.wake`), 'utf8')).toBe(marker);
+  } finally { at.cleanup(); }
+});
+
+test('the current launch brief stays readable and its tail names retained retired preambles', async () => {
+  const at = scene();
+  try {
+    const current = currentBrief(at);
+    writeFileSync(join(at.dropDir, current.id), JSON.stringify(signRecord(current, at.home)), { mode: 0o600 });
+    at.signed(ID, { from: GENERAL_BRIEF_FROM, rule: GENERAL_BRIEF_RULE });
+    const [check, read] = await at.calls([{ name: 'inbox_check' }, { name: 'inbox_read', arguments: { id: current.id } }],
+      { epoch: 'run_0123456789ab' });
+    const checked = JSON.parse(check.content[0].text);
+    expect(checked.unread.map((message: { id: string }) => message.id)).toEqual([current.id]);
+    expect(checked.retired_launch_briefs).toBe(1);
+    expect(read.isError).not.toBe(true);
+    expect(read.content[0].text).toContain('1 retired launch brief');
+    expect(existsSync(join(at.dropDir, `${current.id}.read.json`))).toBe(true);
+    expect(existsSync(join(at.dropDir, `${ID}.read.json`))).toBe(false);
   } finally { at.cleanup(); }
 });
