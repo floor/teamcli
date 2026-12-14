@@ -32,6 +32,7 @@ import { UP_OUTPUT_SCHEMA } from '../../src/output/schema.ts';
 import { CLAUDE_IDLE, testIo, recordRenames } from '../helpers.ts';
 import { assertJsonErrorShape, assertMatchesOutputSchema } from '../helpers/output.ts';
 import { stopIoFor } from '../helpers/stop-io.ts';
+import { shellWordTexts } from '../../src/launch/shell-words.ts';
 
 const EXAMPLE = readFileSync(join(import.meta.dir, '../fixtures/example.yaml'), 'utf8').replace('parked: true', 'stopped: true');
 const FILE = ['--file', '.agents/team.yaml'];
@@ -739,9 +740,16 @@ describe('team up, a restored session: boundaries', () => {
     expect(made.closes).toEqual(['worker-pane']);
     const seatLaunches = made.runs.filter((run) => run.command.includes('team-deepseek'));
     expect(seatLaunches).toHaveLength(1);
-    // The record's launcher, then the id the live pane proved next to it.
-    // Removing the runtime channel words preserves both surrounding separators.
-    expect(seatLaunches[0]?.command).toContain('team-deepseek  --resume kept');
+    // a099e29bc: "Restore managed seats through their recorded launch." Runtime channel
+    // words may stand between the launcher and resume selection when preparation succeeds.
+    // a2ecbb1cb fixes approval ordering after directory writes, so that channel can stay on.
+    // Pin the executable and the proven conversation as argv, independently of those words.
+    const words = shellWordTexts(seatLaunches[0]?.command ?? '') ?? [];
+    const launcher = words.findIndex((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word));
+    expect(words[launcher]).toBe('team-deepseek');
+    const resume = words.indexOf('--resume', launcher + 1);
+    expect(resume).toBeGreaterThan(launcher);
+    expect(words[resume + 1]).toBe('kept');
     expect(keys).toEqual([]);
     expect(seatsOf()['deepseek-acme']).toMatchObject({ stage: 'ready', agent_session: 'kept' });
     expect(findAgent(home, { team: teamIdOf(root), seat: 'deepseek-acme' })?.signing).toMatchObject({
