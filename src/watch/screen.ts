@@ -116,8 +116,8 @@ const GEMINI_BACKGROUND_FOOTER = [
 const CLAUDE_TASK_PANEL_FOOTER = /^\s*↑\/↓ to navigate · x to stop · enter to view · esc to close\s*$/;
 
 /** Whether the bottom footer shows background work (or, by default, resident Claude agents).
- *  An empty foreground composer stays idle for typed wakes; a running task inspection panel
- *  reads working. Status excludes resident-agent counts, which alone prove no active work. */
+ *  An empty foreground composer can remain idle for typed wakes; agy's running tasks also make
+ *  its wake reading working. Status excludes resident-agent counts, which prove no active work. */
 export function hasBackgroundWork(cli: string, rawScreen: string | undefined, options: { agentCounts?: boolean } = {}): boolean {
   if (rawScreen === undefined || rawScreen === '') return false;
   const footerLines = rawScreen
@@ -344,6 +344,10 @@ export function readScreen(cli: string | ScreenData, screen: string | undefined,
     const last = lines.map((row) => stripSgr(row).trim()).filter(Boolean).at(-1);
     if (last !== undefined && CLAUDE_TASK_PANEL_FOOTER.test(last)) return { kind: 'working', background: true };
   }
+  // An agy task footer keeps the seat busy even when its foreground composer is empty.
+  // Preserve drafts, unreadable frames and real dialogs; only a proven prompt/turn is promoted.
+  if (cli === 'antigravity' && (resolved.kind === 'idle' || resolved.kind === 'working')
+    && hasBackgroundWork(cli, screen)) return { kind: 'working', background: true };
   return resolved;
 }
 
