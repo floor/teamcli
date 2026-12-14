@@ -130,7 +130,7 @@ test('a later swap to foreign server data is refused at the launch recheck', () 
   if (gate.ok && 'path' in gate) expect(recheckLobby(s.home, gate, s.options)).not.toBeNull();
 });
 
-test.each([false, true])('up of another seat with other-session=%s keeps the verified pair non-blocking and says it once', async otherSession => {
+test.each([false, true])('up of another CLI with other-session=%s ignores the sibling pair outside its startup reads', async otherSession => {
   const s = scene(!otherSession); const now = new Date('2026-12-13T18:24:00Z');
   if (otherSession) {
     const entry = s.mcp.mcpServers['team-inbox'];
@@ -141,7 +141,7 @@ test.each([false, true])('up of another seat with other-session=%s keeps the ver
   mkdirSync(join(s.root, '.agents'));
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: s.root, env: gitEnv() });
   execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '--allow-empty', '-m', 'Initial'], { cwd: s.root, env: gitEnv() });
-  const seats = ['lead', 'worker', 'reviewer'].map((name, i) => `  - name: ${name}\n    role: ${i === 0 ? 'coordinator' : 'implementer'}\n    cli: ${name === 'worker' ? 'antigravity' : 'claude-code'}\n    vendor: ${name === 'worker' ? 'google' : 'anthropic'}\n    model: ${name === 'worker' ? 'Gemini Argon' : 'Claude Opus'}\n    version: "${name === 'worker' ? '4' : '5.5'}"\n    launch: ${name === 'worker' ? 'agy --model gemini-4-argon' : 'claude --model claude-opus-5-5'}\n${i === 0 ? '    mode: shared\n' : ''}`).join('');
+  const seats = ['lead', 'worker', 'reviewer'].map((name, i) => `  - name: ${name}\n    role: ${i === 0 ? 'coordinator' : 'implementer'}\n    cli: ${name === 'worker' ? 'antigravity' : 'claude-code'}\n    vendor: ${name === 'worker' ? 'google' : 'anthropic'}\n    model: ${name === 'worker' ? 'Gemini Neon' : 'Claude Opus'}\n    version: "${name === 'worker' ? '4' : '5.5'}"\n    launch: ${name === 'worker' ? 'agy --model gemini-4-neon' : 'claude --model claude-opus-5-5'}\n${i === 0 ? '    mode: shared\n' : ''}`).join('');
   const yaml = `format: 1\nproject: demo\nentity: acme\nsession: demo\ncoordinator: lead\noperator: lead\ntrust:\n  - ${s.root}\n  - ${s.lobby}\n  - ${join(s.base, 'worktrees')}\nworkspace:\n  mode: worktree\n  path: ../worktrees/{repo}/{task}\n  branch: "{kind}/{task}"\n  base: main\nseats:\n${seats}`;
   writeFileSync(join(s.root, '.agents/team.yaml'), yaml);
   const read = readTeamConfig(s.root, { home: s.home }); expect(read.ok, JSON.stringify(read)).toBe(true); if (!read.ok) return;
@@ -154,6 +154,7 @@ test.each([false, true])('up of another seat with other-session=%s keeps the ver
     standing: () => standing, doctor, now: () => now, alive: () => false, sockets: join(s.base, 'sockets'), ownerSeatStore: seatOwner(s.home) };
   const io = testIo(s.root, { kind: 'owner' }); io.env = { TEAMCLI_LITE: '0' };
   expect(await runUp(['worker', '--dry-run', '--json'], io, sources), io.out + io.err).toBe(0);
-  expect(io.err.match(/skipped the stored team-inbox pair for reviewer/g)).toHaveLength(1);
+  // The actual Antigravity start does not read a sibling's MCP pair, so no exception is needed.
+  expect(io.err).not.toContain('skipped the stored team-inbox pair for reviewer');
   expect(io.out).toContain('worker');
 });

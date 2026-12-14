@@ -3355,9 +3355,8 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   // verified names no account at all, not even for a dry run's plan.
   const budgets = budgetsInForceOf(standing, team);
 
-  // A file a CLI reads at start refuses only a launch into the lobby. `doctor` reports it
-  // as a miss, and that miss is applied once `launchingIntoLobby` is known, below.
-  const startupReadRefusals: string[] = [];
+  // Doctor describes the whole team's lobby. Actual startup-read refusals come from the
+  // fresh launch folders and CLIs below, including the final live recheck.
   const cliLookupWarnings: string[] = [];
   if (sources.doctor) {
     const findings = doctorFindings(team, root, dir, session, sources.doctor, loaded.warnings, standing, team, [], [], rulesOriginOf(loaded.source));
@@ -3379,8 +3378,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       }
       if (!blocksLaunch(finding)) continue;
       if (!dev.on && (finding.text.includes('team approve') || finding.text.includes('never approved'))) continue;
-      if (finding.text.includes(' is read at start by ')) startupReadRefusals.push(finding.text);
-      else refusals.push({ id: 'up.doctor', message: finding.text });
+      if (!finding.text.includes(' is read at start by ')) refusals.push({ id: 'up.doctor', message: finding.text });
     }
   }
   const samples: SwapSample[] = [];
@@ -4153,8 +4151,9 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     io.stderr(`team up: skipped the stored team-inbox pair for ${detail.seat} (not being launched); left for that seat’s next channel regeneration\n`);
   };
   const launchingSeats: string[] = [];
-  // Paths a shipped CLI reads at start. The set does not depend on which seats this run
-  // starts: another team's CLI may read a file this team does not launch.
+  const lobbyStarts: { cli: string; cwd: string }[] = [];
+  // The shipped profiles supply the names; only each actual start's own CLI and folder
+  // consume them. Keep this same scope for the creating pass and final launch recheck.
   const startupReads = shippedStartupReads();
   if (isMigratedTrust(team.trust)) {
     // Only a fresh seat whose start is the lobby. A lead starts in the project and does not
@@ -4166,6 +4165,8 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       if (!fresh) return false;
       return seat.budget?.kind !== 'refuse';
     }).map(seat => seat.name));
+    lobbyStarts.push(...seats.filter(seat => seat.lobby && launchingSeats.includes(seat.name))
+      .map(seat => ({ cli: seat.cli, cwd: channelLobbyFolder(teamLobby, seat) })));
     const launchingIntoLobby = seats.some(seat => seat.lobby && launchingSeats.includes(seat.name));
     // Every migrated run checks links and ownership. A file a CLI reads at start is refused
     // only when a seat is about to start in the lobby.
@@ -4179,7 +4180,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       create: false, getuid: sources.getuid, fs: sources.fs,
       reads: launchingIntoLobby ? startupReads : [], lobby: teamLobby,
       projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team }), env: io.env,
-      seatFolders: team.seats.map((s) => s.name), launchingSeats, onSkippedChannelPair,
+      seatFolders: team.seats.map((s) => s.name), launchingSeats, starts: lobbyStarts, onSkippedChannelPair,
     });
     if (!gate.ok) refusals.push({ id: 'up.lobby', message: gate.text });
     else if ('path' in gate) {
@@ -4187,9 +4188,6 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
       for (const seat of seats) if (seat.lobby) seat.cwd = channelLobbyFolder(gate.path, seat);
     } else if (launchingIntoLobby) createLobby = !dry;
-    if (launchingIntoLobby) {
-      for (const text of startupReadRefusals) if (!skippedChannelFindings.has(text)) refusals.push({ id: 'up.doctor', message: text });
-    }
   }
   // The team's event bus: started beside the watch unless the file sets `bus.autostart: false`,
   // and only when the bus does not already answer. A world that cannot probe it plans none.
@@ -5031,7 +5029,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       // The run's first write, under the lock: the lobby the read-only pass above found absent.
       // Serialised here, no competing mkdir can turn into this run's refusal, and this run's own
       // make cannot land on another run's — which is what the read-only pass exists for.
-      const gate = verifyLobby(sources.home, { create: true, getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby: teamLobby, projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team }), env: io.env, seatFolders: team.seats.map((s) => s.name), launchingSeats, onSkippedChannelPair });
+      const gate = verifyLobby(sources.home, { create: true, getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby: teamLobby, projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team }), env: io.env, seatFolders: team.seats.map((s) => s.name), launchingSeats, starts: lobbyStarts, onSkippedChannelPair });
       if (!gate.ok) {
         refuse(io, json, 'up', { id: 'up.lobby', message: plainText(gate.text), repair: null });
         // exit: up.lobby
@@ -5306,7 +5304,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       // it allowed still the file it read. The declared files travel with it, so the recheck
       // walks the same closed tree the gate did.
       confirmLobby() {
-        return lobbySeen ? recheckLobby(sources.home, lobbySeen, { getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby: teamLobby, projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team }), env: io.env, seatFolders: team.seats.map((s) => s.name), launchingSeats, onSkippedChannelPair }) : null;
+        return lobbySeen ? recheckLobby(sources.home, lobbySeen, { getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby: teamLobby, projectRoot: root, lite: isLite({ home: sources.home, root, env: io.env, team }), env: io.env, seatFolders: team.seats.map((s) => s.name), launchingSeats, starts: lobbyStarts, onSkippedChannelPair }) : null;
       },
       paneRun: launch.paneRun,
       home: sources.home ?? homedir(),
