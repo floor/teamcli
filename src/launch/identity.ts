@@ -22,7 +22,7 @@ export type LaunchedIdentity = {
   cli_start?: number[];
   /** The one pid of `cli` verified at launch as the CLI itself (`cliAnchorOf`): a direct child of
    *  the shell under one of the CLI's process names. Absent when the launch could not tell. Only
-   *  a Claude pointer's partial match (`typedPaneProof`) asks it. */
+   *  an anchored wake or Claude pointer's partial match (`typedPaneProof`) asks it. */
   cli_anchor?: number;
   /** Linux Grok can run one level below the foreground list in bubblewrap. This proof binds
    *  its exact PID and birth to the pane's foreground group for a later stop or wake. */
@@ -225,8 +225,8 @@ function descendantProof(recorded: number[], extra: number[], shell: number, own
 }
 
 /** The typed ownership proof. The anchored watch mode tolerates exited helpers only when the
- *  original shell and CLI anchor can still prove the entire foreground. Claude pointers also
- *  accept birth-checked descendants and legacy conversation continuity. */
+ *  original shell and CLI anchor can still prove the entire foreground. Anchored wakes and
+ *  Claude pointers accept birth-checked descendants; only Claude accepts legacy conversation continuity. */
 export function typedPaneProof(held: TypedPaneRecord | undefined, seat: string, pane: string, session: string, owner: TypedPaneSources, mode: boolean | 'anchored' = false): PaneProof {
   const claudePointer = mode === true;
   const no = (why: string) => ({ ok: false as const, why });
@@ -253,7 +253,7 @@ export function typedPaneProof(held: TypedPaneRecord | undefined, seat: string, 
     const starts = held.launched.cli_start;
     const extra = processes.foreground.filter(pid => pid !== processes.shell && !held.launched!.cli.includes(pid));
     if (starts === undefined) {
-      if (claudePointer && extra.length > 0) return no('descendant proof requires recorded CLI starts');
+      if ((claudePointer || mode === 'anchored') && extra.length > 0) return no('descendant proof requires recorded CLI starts');
       return { ok: true };
     }
     if (starts.length !== held.launched.cli.length) return no('the recorded CLI starts are incomplete');
@@ -288,7 +288,12 @@ export function typedPaneProof(held: TypedPaneRecord | undefined, seat: string, 
       return { ok: true };
     }
     if (extra.length > 0) {
-      if (!claudePointer) return no('an unrecorded process is in front of the shell');
+      // Anchored Antigravity watch rule (coordinator brief 2026-12-14; idle+task captures in
+      // test/fixtures/antigravity/1.5.30): tasks below the recorded CLI do not change ownership.
+      // The terminal host's foreground_processes list is a set to prove, not a tty process-group
+      // proof. As for Claude pointers, every extra pid must have birth-checked ancestry to the
+      // verified recorded CLI; a shell command or editor beside it remains foreign.
+      if (!claudePointer && mode !== 'anchored') return no('an unrecorded process is in front of the shell');
       const descendants = descendantProof(held.launched.cli, extra, processes.shell, owner);
       if (!descendants.ok) return descendants;
       // The longer proof must not outlive its starting pane or recorded process generation.
