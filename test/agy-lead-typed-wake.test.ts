@@ -4,14 +4,16 @@ import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startBus, type BusHandle } from '../src/bus/server.ts';
 import { loadTeamFile } from '../src/file/load.ts';
+import { runSend } from '../src/commands/send.ts';
 import { arrivalWakes } from '../src/watch/arrival-wake.ts';
 import { wakeTryPath, wakeUnreadDrops } from '../src/watch/unread.ts';
 import type { RetryScene } from '../src/watch/retry.ts';
 import { dropMessage } from '../src/send/native.ts';
 import { signRecord } from '../src/send/record.ts';
+import { writeRuntimeNotice } from '../src/send/endpoint-notice.ts';
 import { deliverTypedWake, type TypedWakeHost } from '../src/send/typed-wake.ts';
-import { wakeMarkAt, wakePath } from '../src/send/wake-marker.ts';
-import { world } from './send-native-fixtures.ts';
+import { markWake, wakeMarkAt, wakePath } from '../src/send/wake-marker.ts';
+import { fake, owner, world } from './send-native-fixtures.ts';
 
 const IDLE = readFileSync(new URL('./fixtures/antigravity/1.4.12/idle.txt', import.meta.url), 'utf8');
 const WORKING = readFileSync(new URL('./fixtures/antigravity/1.4.12/working-synthetic.txt', import.meta.url), 'utf8');
@@ -26,7 +28,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
-async function scene(busRunning: boolean, frame = IDLE) {
+async function scene(busRunning: boolean, frame = IDLE, runtimeReport = false) {
   const w = world(null);
   cleanups.push(w.cleanup);
   const file = join(w.dir, 'team.yaml');
@@ -36,10 +38,16 @@ async function scene(busRunning: boolean, frame = IDLE) {
   const team = loaded.team;
   const lead = team.orchestrator;
   const dropDir = join(w.dir, 'send-drops', team.session, lead);
-  const record = signRecord({ kind: 'message', id: ID, to: lead, to_id: null,
-    root: w.root, session: team.session, at: new Date(AT).toISOString(), body: 'Synthetic work',
-    from: 'owner', from_id: null, rule: 'the owner', thread: ID }, w.home);
-  dropMessage(dropDir, ID, JSON.stringify(record));
+  if (runtimeReport) {
+    const written = writeRuntimeNotice({ home: w.home, root: w.root, session: team.session,
+      lead, id: ID, at: new Date(AT).toISOString(), body: '1 message has been unread past the report window: synthetic work' });
+    if (!written.ok) throw new Error(written.reason);
+  } else {
+    const record = signRecord({ kind: 'message', id: ID, to: lead, to_id: null,
+      root: w.root, session: team.session, at: new Date(AT).toISOString(), body: 'Synthetic work',
+      from: 'owner', from_id: null, rule: 'the owner', thread: ID }, w.home);
+    dropMessage(dropDir, ID, JSON.stringify(record));
+  }
   utimesSync(join(dropDir, ID), new Date(AT), new Date(AT));
   if (busRunning) {
     const started = await startBus({ root: w.root, home: w.home, team, stderr: () => {}, reconcileIntervalMs: 0 });
@@ -70,7 +78,7 @@ async function scene(busRunning: boolean, frame = IDLE) {
       typedWake: (pane, line, cli, _session, options) => deliverTypedWake(host, pane, line, cli, { ...options, now: () => clock }),
     },
   };
-  return { w, team, lead, dropDir, prompts, said, retry,
+  return { w, team, lead, dropDir, prompts, said, retry, host,
     refuse: () => { accepts = false; },
     accept: () => { accepts = true; },
     advance: (at: number) => { clock = at; },
@@ -121,3 +129,114 @@ test('an Antigravity lead is eligible for the stamped arrival nudge', async () =
   const s = await scene(false);
   expect(arrivalWakes(s.w.root, s.team.session, s.w.home, s.lead, AT)).toBe(true);
 });
+
+test('a false socket announcement left by the old lead path gets a real guarded wake', async () => {
+  const s = await scene(true);
+  markWake(wakePath(s.dropDir, ID), { at: new Date(AT).toISOString(), state: 'sent', evidence: 'socket' });
+  // The old reporter may already have said the message is unread. That report is not a wake.
+  writeFileSync(join(s.dropDir, `${ID}.reported`), JSON.stringify({ at: new Date(AT).toISOString(), to: [] }));
+  await s.wake();
+  expect(s.prompts).toHaveLength(1);
+  expect(wakeMarkAt(wakePath(s.dropDir, ID))).toMatchObject({ evidence: 'typed-wake' });
+});
+
+test('recovery of an old announcement that fails still retries after its actual attempt deadline', async () => {
+  const s = await scene(true);
+  markWake(wakePath(s.dropDir, ID), { at: new Date(AT).toISOString(), state: 'sent', evidence: 'socket' });
+  writeFileSync(join(s.dropDir, `${ID}.reported`), JSON.stringify({ at: new Date(AT).toISOString(), to: [] }));
+  s.refuse();
+  await s.wake();
+  expect(s.prompts).toHaveLength(1);
+  expect(wakeMarkAt(wakePath(s.dropDir, ID))).toBeNull();
+  const ledger = JSON.parse(readFileSync(wakeTryPath(s.dropDir, ID), 'utf8')) as { next_at: string };
+  s.advance(Date.parse(ledger.next_at));
+  s.accept();
+  await s.wake();
+  expect(s.prompts).toHaveLength(2);
+});
+
+for (const state of ['reserved', 'read'] as const) {
+  test(`an old socket marker with state ${state} is not replaced`, async () => {
+    const s = await scene(false);
+    markWake(wakePath(s.dropDir, ID), { at: new Date(AT).toISOString(), state, evidence: 'socket' });
+    await s.wake();
+    expect(s.prompts).toEqual([]);
+    expect(wakeMarkAt(wakePath(s.dropDir, ID))).toMatchObject({ state, evidence: 'socket' });
+  });
+}
+
+test('a proven typed wake is not repeated by announcement recovery', async () => {
+  const s = await scene(true);
+  markWake(wakePath(s.dropDir, ID), { at: new Date(AT).toISOString(), state: 'sent', evidence: 'typed-wake' });
+  await s.wake();
+  expect(s.prompts).toEqual([]);
+});
+
+for (const [label, frame] of [['busy', WORKING], ['draft', DRAFT]] as const) {
+  test(`a ${label} lead keeps an old announcement marker untouched`, async () => {
+    const s = await scene(true, frame);
+    markWake(wakePath(s.dropDir, ID), { at: new Date(AT).toISOString(), state: 'sent', evidence: 'socket' });
+    await s.wake();
+    expect(s.prompts).toEqual([]);
+    expect(wakeMarkAt(wakePath(s.dropDir, ID))).toMatchObject({ state: 'sent', evidence: 'socket' });
+  });
+}
+
+test('a member socket marker is outside lead announcement recovery', async () => {
+  const s = await scene(false);
+  s.team.orchestrator = 'helper';
+  s.team.operator = 'helper';
+  const file = join(s.w.dir, 'team.yaml');
+  writeFileSync(file, readFileSync(file, 'utf8').replace('coordinator: lead', 'coordinator: helper').replace('operator: lead', 'operator: helper'));
+  markWake(wakePath(s.dropDir, ID), { at: new Date(AT).toISOString(), state: 'sent', evidence: 'socket' });
+  await s.wake();
+  expect(s.prompts).toEqual([]);
+  expect(wakeMarkAt(wakePath(s.dropDir, ID))).toMatchObject({ state: 'sent', evidence: 'socket' });
+});
+
+test('an explicit typed retry opt-out is preserved', async () => {
+  const s = await scene(false);
+  s.team.seats.find(one => one.name === s.lead)!.watchWake = false;
+  markWake(wakePath(s.dropDir, ID), { at: new Date(AT).toISOString(), state: 'sent', evidence: 'socket' });
+  await s.wake();
+  expect(s.prompts).toEqual([]);
+  expect(wakeMarkAt(wakePath(s.dropDir, ID))).toMatchObject({ state: 'sent', evidence: 'socket' });
+});
+
+test('a recovered lead announcement keeps the empty-box-only seam', async () => {
+  const s = await scene(true);
+  markWake(wakePath(s.dropDir, ID), { at: new Date(AT).toISOString(), state: 'sent', evidence: 'socket' });
+  const wake = s.retry.sources.typedWake!;
+  s.retry.sources.typedWake = (pane, line, cli, session, options) => {
+    expect(options?.emptyBoxOnly).toBe(true);
+    // Eligibility must survive an attempt gate or cap that returns before this seam next time.
+    // Zero means no actual wake attempt, not an invented key or a consumed retry.
+    expect(JSON.parse(readFileSync(wakeTryPath(s.dropDir, ID), 'utf8'))).toMatchObject({ tries: 0, typed: false });
+    return wake(pane, line, cli, session, options);
+  };
+  await s.wake();
+  expect(s.prompts).toHaveLength(1);
+});
+
+test('send preview and live send both select the Antigravity lead typed route', async () => {
+  const s = await scene(false);
+  const host = fake(s.w, { agents: () => [{ name: s.lead, pane: PANE, cli: 'agy' }],
+    processInfo: () => ({ shell: 11, foreground: [22] }), typedWake: () => s.host });
+  const preview = owner(s.w.root);
+  expect(await runSend([s.lead, 'Synthetic new work', '--dry-run'], preview, host), preview.err + preview.out).toBe(0);
+  expect(preview.out).toContain('one trigger line');
+  expect(s.prompts).toEqual([]);
+  const live = owner(s.w.root);
+  expect(await runSend([s.lead, 'Synthetic new work'], live, host), live.err + live.out).toBe(0);
+  expect(s.prompts).toHaveLength(1);
+});
+
+for (const oldAnnouncement of [false, true]) {
+  test(`a runtime report ${oldAnnouncement ? 'with an old socket marker' : 'without a prior wake'} reaches an Antigravity lead`, async () => {
+    const s = await scene(true, IDLE, true);
+    if (oldAnnouncement) markWake(wakePath(s.dropDir, ID), { at: new Date(AT).toISOString(), state: 'sent', evidence: 'socket' });
+    await s.wake();
+    expect(s.prompts).toHaveLength(1);
+    expect(wakeMarkAt(wakePath(s.dropDir, ID))).toMatchObject({ state: 'sent', evidence: 'typed-wake' });
+  });
+}
