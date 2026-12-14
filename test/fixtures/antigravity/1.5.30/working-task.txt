@@ -1,0 +1,4 @@
+○ Running (synthetic-check --mode verify) (ctrl+o to expand)
+>
+  ● [00:00:00] synthetic check running
+? for shortcuts                                                             Gemini 4 Neon · medium · 1 task(s) · /tasks

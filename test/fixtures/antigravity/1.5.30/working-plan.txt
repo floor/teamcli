@@ -1,0 +1,5 @@
+     ● Check the synthetic layout
+     ○ Verify the fixture
+     ○ Report the result
+>
+esc to cancel                                                                          auto · Gemini 4 Neon · medium

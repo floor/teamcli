@@ -116,8 +116,8 @@ const GEMINI_BACKGROUND_FOOTER = [
 const CLAUDE_TASK_PANEL_FOOTER = /^\s*↑\/↓ to navigate · x to stop · enter to view · esc to close\s*$/;
 
 /** Whether the bottom footer shows background work (or, by default, resident Claude agents).
- *  An empty foreground composer can remain idle for typed wakes; agy's running tasks also make
- *  its wake reading working. Status excludes resident-agent counts, which prove no active work. */
+ *  Antigravity's recurring tasks do not prove a running turn: its own foreground markers must
+ *  also read working. Status excludes resident-agent counts, which prove no active work. */
 export function hasBackgroundWork(cli: string, rawScreen: string | undefined, options: { agentCounts?: boolean } = {}): boolean {
   if (rawScreen === undefined || rawScreen === '') return false;
   const footerLines = rawScreen
@@ -139,6 +139,7 @@ export function hasBackgroundWork(cli: string, rawScreen: string | undefined, op
     const screen = readScreen(cli, rawScreen);
     return screen.kind === 'idle' || screen.kind === 'unsent';
   }
+  if (cli === 'antigravity' && classify(cli, rawScreen.split('\n')).kind !== 'working') return false;
   const patterns =
     cli === 'claude-code'
       ? CLAUDE_BACKGROUND_FOOTER
@@ -344,9 +345,9 @@ export function readScreen(cli: string | ScreenData, screen: string | undefined,
     const last = lines.map((row) => stripSgr(row).trim()).filter(Boolean).at(-1);
     if (last !== undefined && CLAUDE_TASK_PANEL_FOOTER.test(last)) return { kind: 'working', background: true };
   }
-  // An agy task footer keeps the seat busy even when its foreground composer is empty.
-  // Preserve drafts, unreadable frames and real dialogs; only a proven prompt/turn is promoted.
-  if (cli === 'antigravity' && (resolved.kind === 'idle' || resolved.kind === 'working')
+  // The 1.5.30 captures show idle recurring tasks. A task count labels proven foreground work;
+  // it never promotes an idle prompt, a draft or an unreadable screen to a running turn.
+  if (cli === 'antigravity' && resolved.kind === 'working'
     && hasBackgroundWork(cli, screen)) return { kind: 'working', background: true };
   return resolved;
 }

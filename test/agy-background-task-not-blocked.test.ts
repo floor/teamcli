@@ -20,7 +20,8 @@ import { wakeTryPath, wakeUnreadDrops } from '../src/watch/unread.ts';
 import { fake, owner, quietNative, world } from './send-native-fixtures.ts';
 
 const frame = (path: string) => readFileSync(new URL(`./fixtures/antigravity/${path}`, import.meta.url), 'utf8');
-const BACKGROUND = frame('background-task-neon-synthetic.txt');
+// The task count does not prove a running turn. The 1.5.30 cancel footer does.
+const BACKGROUND = frame('background-task-neon-synthetic.txt').replace('? for shortcuts', 'esc to cancel');
 const IDLE = frame('1.4.12/idle.txt');
 const WORKING = frame('1.4.12/working-synthetic.txt');
 const NOW = new Date('2026-12-14T03:47:00Z');
@@ -45,14 +46,14 @@ function pane(read: (prompted: boolean, waits: number) => string) {
   return { host, keys, now: () => clock, waits: () => waits };
 }
 
-test('a positive agy task footer reads working for status and the wake, with the composer still intact', () => {
+test('an agy cancel footer with a task reads working for status and the wake', () => {
   expect(readScreen('antigravity', BACKGROUND)).toMatchObject({ kind: 'working', background: true });
   expect(readSeatState({ cli: 'antigravity', name: 'agy', status: 'idle', screenText: BACKGROUND,
     unsentSince: undefined, now: NOW }).state).toBe('working: background');
   const noTasks = BACKGROUND.replace('1 task(s)', '0 task(s)').replace(/^  ● .*\n/m, '').replace(/─+\n\?/, '?');
   expect(readScreen('antigravity', IDLE).kind).toBe('idle');
   expect(readScreen('antigravity', `${BACKGROUND}\n${IDLE}`).kind).toBe('idle');
-  expect(readScreen('antigravity', noTasks).kind).not.toBe('working');
+  expect(readScreen('antigravity', noTasks).kind).toBe('working');
 });
 
 test('a busy background task defers without keys or a claimed delivery, then a later idle turn can take the wake', async () => {
