@@ -382,7 +382,8 @@ function readSeats(
         ...(launcherName !== undefined ? { launcher: launcherName } : {}),
         ...(gitIdentity === undefined ? {} : { gitIdentity }),
         ...(permissionMode === undefined ? {} : { permissionMode }),
-        ...(ownFolder ? { cwdDefaulted: true as const } : {}),
+        ...(ownFolder || (fields.get('cwd') === undefined && cli === 'claude-code' && !channelOff && !human && !stopped)
+          ? { cwdDefaulted: true as const } : {}),
         ...(access !== undefined ? { access } : {}),
         ...(brief !== undefined ? { brief } : {}),
         name: name + suffix,

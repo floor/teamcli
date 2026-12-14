@@ -354,7 +354,11 @@ function sameRecordedPlace(root: string, cwd: string, recorded: string): boolean
 export function seatStart(
   team: Pick<TeamFile, 'project' | 'session' | 'workspace' | 'trust' | 'seats' | 'entity' | 'lobby' | 'orchestrator' | 'operator'>, seat: Seat, root: string, home: string = homedir(), verifiedLobby?: string, worktree?: string, recorded?: Pick<SessionState, 'seats' | 'worktrees'>, preview = false,
 ): SeatStart {
-  const placed = placedSeatStart(team, seat, root, home, verifiedLobby, worktree, recorded, preview);
+  // An omitted Claude channel cwd means the private lobby, including a lead or operator.
+  // Check that actual placement instead of a default worktree or implicit project root.
+  const placement = claudeChannelSeat(seat) && seat.cwdDefaulted === true && isMigratedTrust(team.trust)
+    ? { ...seat, cwd: relative(root, verifiedLobby ?? lobbyOf(home, root, team)) || '.' } : seat;
+  const placed = placedSeatStart(team, placement, root, home, verifiedLobby, worktree, recorded, preview);
   if ('problem' in placed || !claudeChannelSeat(seat)) return placed;
   if (!isMigratedTrust(team.trust)) return placed;
   const start = channelStart(seat, root, verifiedLobby ?? lobbyOf(home, root, team), isLeadSeat(team, seat.name));

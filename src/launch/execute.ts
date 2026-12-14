@@ -90,7 +90,7 @@ import { channelLaunchEnabled, withoutChannel } from '../mcp/channel.ts';
 import { freshFolderTrustChoice } from './fresh-folder-trust.ts';
 import { channelDialogAnswerLine, channelDialogFor, teamInboxChannel } from './channel-dialog.ts';
 import { channelApprovalCommand } from '../mcp/channel-approval.ts';
-import { prepareChannelConfig, type FreshChannelFolder } from '../mcp/launch-config.ts';
+import { foreignChannelPairProblem, prepareChannelConfig, type FreshChannelFolder } from '../mcp/launch-config.ts';
 import { featureDialog, featureDialogClose } from './reboot.ts';
 import type { SeatState, WaitingRecord } from '../state.ts';
 import { continuitySessionOf } from '../registry/resume.ts';
@@ -898,6 +898,10 @@ export async function executePlan(
   const invalidStart = new Set<string>();
   const launches = new Map(steps.flatMap(step => step.do?.do === 'launch' ? [[step.do.seat, step.do] as const] : []));
   const startProblem = (op: Extract<Op, { do: 'launch' }>): string | null => {
+    if (op.cli === 'claude-code' && op.cwd !== undefined && (op.channel !== undefined || op.channelNotice !== undefined)) {
+      const foreign = foreignChannelPairProblem(op.cwd, op.seat);
+      if (foreign !== null) return foreign;
+    }
     const problem = op.ownStartFolder === undefined ? null : ownStartFolderProblem(op.ownStartFolder);
     return problem ?? (op.grokSandbox === undefined ? null :
       grokStartFolderProblem(op.cwd ?? '', op.grokSandbox, op.ownStartFolder?.lobby));
@@ -1293,6 +1297,10 @@ export async function executePlan(
       const grokSettingsProblem = grokSettingsChecks.get(seat)?.() ?? null;
       if (grokSettingsProblem !== null) return { why: grokSettingsProblem };
       try { checkLease?.(); } catch { return { why: 'its channel lease was no longer current' }; }
+      if (launch?.cli === 'claude-code' && launch.cwd !== undefined && (launch.channel !== undefined || launch.channelNotice !== undefined)) {
+        const foreign = foreignChannelPairProblem(launch.cwd, seat);
+        if (foreign !== null) return { why: foreign };
+      }
       return null;
     };
     if (host.seatLaunch === undefined) {

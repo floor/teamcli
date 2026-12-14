@@ -325,7 +325,16 @@ user, with no symbolic link on the way, and the lobby itself has mode exactly `0
 ancestor's mode is not tested; only the lobby's is. The seat's
 CLI trust record is written in the lobby before the seat's workspace exists, so the launch meets
 no folder-trust dialog there. A lobby the gate refuses ends the launch for every seat with
-`up.lobby`. A Claude channel seat starts in its own folder under the lobby; Cursor and Grok start in the seat's configured cwd (a recorded worktree when that cwd is `.`); any other seat whose cwd is not `.` starts in that folder, resolved against the project root, once it is outside every protected checkout; a lead whose cwd is `.` starts in the project root; every other seat whose cwd is `.` starts in the lobby.
+`up.lobby`. A Claude channel seat with no `cwd` starts in its own folder under the lobby,
+including an orchestrator or operator. A wrapper launch and `inbound: accept` do not change that
+choice. An explicit Claude cwd may keep its own worktree or, for a lead, the project root;
+`up` and `restart`, including dry-run, refuse a folder whose team-inbox channel names a different
+seat. The refusal names that folder and seat and asks for the seat's own trusted lobby folder
+or worktree. A reused pane is checked in its recorded start folder; a missing or different
+recorded folder requires a new workspace. Cursor and Grok start in the seat's configured cwd
+(a recorded worktree when that cwd is `.`); any other seat whose cwd is not `.` starts in that
+folder, resolved against the project root, once it is outside every protected checkout; a lead
+whose cwd is `.` starts in the project root; every other seat whose cwd is `.` starts in the lobby.
 
 *Source:* `src/file/sections/lobby.ts` (the `lobby:` entry), `src/lobby/recorded.ts` (the recorded
 map), `src/lobby/gate.ts` (the gate), `src/launch/pretrust.ts` (the trust record written first).
