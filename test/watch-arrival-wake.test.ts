@@ -1,14 +1,14 @@
 // The hosted watch's arrival wake (src/watch/arrival-wake.ts, src/daemon/watch.ts `nudge`).
 //
-// A stamped message for a Claude Code seat whose channel is not proven starts the hosted watch's
-// next pass at once instead of at the end of its interval; the pass keeps every typed-key check.
-// A proven seat, another CLI's seat, and anything that is not a record name wake nothing, and a
-// burst is one wake. Fixtures only: a synthetic root and home, a scripted folder watch.
+// A stamped message for Antigravity or an unproven Claude Code channel starts the hosted watch's
+// next pass at once; the pass keeps every typed-key check. A proven channel, other CLIs, and
+// anything that is not a record name wake nothing, and a burst is one wake. Synthetic roots only.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listenerKeyOf, proveOffer } from '../src/comms/offer.ts';
+import { loadTeamFile } from '../src/file/load.ts';
 import { createHostedWatch } from '../src/daemon/watch.ts';
 import { writeListener, type InboxListener } from '../src/mcp/inbox.ts';
 import { takeCopyNumber } from '../src/queue/handover.ts';
@@ -48,6 +48,13 @@ seats:
     model: GPT Sol
     version: "6.1"
     launch: codex
+  - role: builder
+    name: prompter
+    cli: antigravity
+    vendor: google
+    model: Gemini Neon
+    version: "4"
+    launch: agy
 `;
 const ID = '7a0b1c2d-0000-4000-8000-0000000aa001';
 
@@ -87,6 +94,16 @@ function prove(at: { root: string; home: string }, seat: string, listener: Inbox
 }
 
 describe('which arrivals wake the hosted watch', () => {
+  test('an Antigravity arrival wakes the guarded unread pass without enabling other CLIs', () => {
+    const at = place();
+    expect(arrivalWakes(at.root, SESSION, at.home, 'prompter', Date.now())).toBe(true);
+    expect(arrivalWakes(at.root, SESSION, at.home, 'coder', Date.now())).toBe(false);
+    for (const extra of ['    stopped: true', '    human: true', '    webhook:\n      url_file: /synthetic/hook-url\n      secret_file: /synthetic/hook-secret']) {
+      writeFileSync(join(at.root, '.agents/team.yaml'), TEAM.replace('    launch: agy', `    launch: agy\n${extra}`));
+      expect(loadTeamFile(at.root, { home: at.home }).ok).toBe(true);
+      expect(arrivalWakes(at.root, SESSION, at.home, 'prompter', Date.now())).toBe(false);
+    }
+  });
   test('an unproven Claude seat wakes it; a proven one and another CLI\'s seat do not', () => {
     const at = place();
     expect(arrivalWakes(at.root, SESSION, at.home, 'tester', Date.now())).toBe(true);
@@ -97,7 +114,7 @@ describe('which arrivals wake the hosted watch', () => {
     expect(arrivalWakes(at.root, SESSION, at.home, 'nobody', Date.now())).toBe(false);
   });
 
-  test('a record name under a seat wakes once per window; sidecars and markers never', async () => {
+  test('Antigravity record arrivals wake once per window; sidecars and markers never', async () => {
     const at = place();
     let onName: (name: string) => void = () => {};
     let clock = 1_000_000;
@@ -106,15 +123,15 @@ describe('which arrivals wake the hosted watch', () => {
       root: at.root, session: SESSION, home: at.home, nudge: () => { nudges += 1; }, now: () => clock,
       watchFolder: (_folder, handler) => { onName = handler; return { close: () => {} }; },
     });
-    onName(`tester/${ID}.ack.json`);
-    onName(`tester/.exposures/${ID}/1`);
-    onName('tester/.inbox-listener');
+    onName(`prompter/${ID}.ack.json`);
+    onName(`prompter/.exposures/${ID}/1`);
+    onName('prompter/.inbox-listener');
     expect(nudges).toBe(0);
-    onName(`tester/${ID}`);
+    onName(`prompter/${ID}`);
     expect(nudges).toBe(1);
     // A burst inside the window is carried to its end as one wake.
-    onName('tester/7a0b1c2d-0000-4000-8000-0000000aa002');
-    onName('tester/7a0b1c2d-0000-4000-8000-0000000aa003');
+    onName('prompter/7a0b1c2d-0000-4000-8000-0000000aa002');
+    onName('prompter/7a0b1c2d-0000-4000-8000-0000000aa003');
     expect(nudges).toBe(1);
     clock += ARRIVAL_WAKE_MIN_MS;
     await new Promise((resolve) => setTimeout(resolve, ARRIVAL_WAKE_MIN_MS + 50));

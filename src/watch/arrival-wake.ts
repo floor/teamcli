@@ -1,5 +1,5 @@
-// The hosted watch's arrival wake: a stamped message landing for a Claude Code seat whose channel
-// is not proven starts the watch's next pass now, not at the end of its interval.
+// The hosted watch's arrival wake: a stamped message for an Antigravity seat or a Claude Code
+// seat whose channel is not proven starts the next pass now, not at the end of its interval.
 //
 // On an active root an unproven Claude seat is reached by the adapter's typed pointer, which the
 // watch's unread pass types (src/watch/unread.ts). That pass ran only on the watch's interval
@@ -7,8 +7,9 @@
 // an event: one recursive folder watch on the root's stamped tree for the session. It only ends
 // the current wait early; the pass it starts runs every typed-key check it always runs (the pane
 // proof before every key, the idle screen, protected panes, the wake gate and its one pointer per
-// attempt). Nothing is typed here. A seat whose channel is proven is left to its channel push,
-// and a seat of any other CLI keeps its own window: neither wakes the watch.
+// attempt). Antigravity has the same guarded unread wake and no channel push; an arrival need
+// not wait for the interval after a failed child. Nothing is typed here. A proven Claude channel
+// and other CLIs keep their existing windows.
 import { lstatSync, readdirSync, watch, type FSWatcher } from 'node:fs';
 import { join, sep } from 'node:path';
 import { readTeamConfigForMail } from '../file/team-config.ts';
@@ -53,16 +54,17 @@ function realWatchFolder(folder: string, onName: (name: string) => void, onError
   return { close: () => { try { watcher.close(); } catch { /* already closed */ } } };
 }
 
-/** Whether a stamped arrival for `seat` should wake the watch: a running Claude Code seat whose
- *  channel is not proven now. Every unknown reads as no wake: the interval pass still runs. */
+/** Whether a stamped arrival should wake the watch: Antigravity, or an unproven Claude Code
+ *  channel. Every unknown reads as no wake: the interval pass still runs. */
 export function arrivalWakes(root: string, session: string, home: string, seat: string, nowMs: number): boolean {
   try {
     const loaded = readTeamConfigForMail(root, { home });
     if (!loaded.ok || loaded.team.session !== session) return false;
     const declared = loaded.team.seats.find((one) => one.name === seat);
-    if (declared === undefined || declared.cli !== 'claude-code' || declared.stopped || declared.human === true || declared.webhook !== undefined) return false;
+    if (declared === undefined || (declared.cli !== 'claude-code' && declared.cli !== 'antigravity') || declared.stopped || declared.human === true || declared.webhook !== undefined) return false;
     const key = messageKeyState(home);
     if (key.kind !== 'key') return false;
+    if (declared.cli === 'antigravity') return true;
     const lead = loaded.team.orchestrator;
     return channelUnproven({
       dropDir: seatDropDir(loaded.root, session, seat), root: loaded.root, session, seat,
