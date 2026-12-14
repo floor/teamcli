@@ -20,7 +20,7 @@ export type { Box, Fold, ReadClock, ScreenOptions };
 export type Reset = { kind: 'at' | 'in'; value: string };
 
 export type Screen =
-  | { kind: 'idle' }                 // the idle prompt, with an empty input box
+  | { kind: 'idle'; backgroundTasks?: number } // empty prompt; task waiting does not block wakes
   | { kind: 'home' }                 // idle CLI landing screen with no composer; never accepts a wake
   | { kind: 'working'; background?: true } // a turn or a task under its inspection panel is running
   | { kind: 'unsent' }               // text left in the input box
@@ -349,6 +349,13 @@ export function readScreen(cli: string | ScreenData, screen: string | undefined,
   // it never promotes an idle prompt, a draft or an unreadable screen to a running turn.
   if (cli === 'antigravity' && resolved.kind === 'working'
     && hasBackgroundWork(cli, screen)) return { kind: 'working', background: true };
+  if (resolved.kind === 'idle' && data?.backgroundTasks !== undefined) {
+    // Only the last drawn footer of a proven empty composer counts; transcript task mentions,
+    // drafts and foreground turns never become background waiting.
+    const footer = lines.map(stripSgr).filter(row => row.trim() !== '').at(-1);
+    const count = Number(footer === undefined ? undefined : data.backgroundTasks.exec(footer)?.[1]);
+    if (Number.isSafeInteger(count) && count > 0) return { ...resolved, backgroundTasks: count };
+  }
   return resolved;
 }
 

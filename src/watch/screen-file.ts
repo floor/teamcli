@@ -116,7 +116,7 @@ function loadScreenModule(specifier: string, baseDir: string | undefined, line: 
 
 function screenOf(node: YamlNode, topScreenModule?: YamlEntry, baseDir?: string, profileFile?: string): ScreenData {
   const entries = mapping(node, 'screen');
-  only(entries, ['chrome', 'turn_end', 'composer', 'screen_module', 'question_text', 'scroll_back', 'feedback_survey', 'dead_connection', ...STAGES]);
+  only(entries, ['chrome', 'turn_end', 'background_tasks', 'composer', 'screen_module', 'question_text', 'scroll_back', 'feedback_survey', 'dead_connection', ...STAGES]);
   const chrome = optional(entries, 'chrome');
   const screenScreenModule = optional(entries, 'screen_module');
   const moduleEntry = screenScreenModule ?? topScreenModule;
@@ -148,6 +148,14 @@ function screenOf(node: YamlNode, topScreenModule?: YamlEntry, baseDir?: string,
     if (text === null) fail(turnEnd.line, '"turn_end" must be a string');
     if (!anchored(text)) fail(turnEnd.line, 'a turn_end pattern must match the whole line: "^…$"');
     data.turnEnd = patternOf(text, false, turnEnd.line);
+  }
+  const backgroundTasks = optional(entries, 'background_tasks');
+  if (backgroundTasks) {
+    const text = stringOf(backgroundTasks.value);
+    if (text === null || !anchored(text)) {
+      fail(backgroundTasks.line, '"background_tasks" must match the whole footer: "^…$" (capture 1 is the task count)');
+    }
+    data.backgroundTasks = patternOf(text, false, backgroundTasks.line);
   }
   if (profile) {
     data.profile = profile;

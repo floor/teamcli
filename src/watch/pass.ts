@@ -605,7 +605,8 @@ export function pass({
     const blockedUnsent = draftSince !== undefined
       && queued?.has(name) === true
       && now - draftSince >= watch.unsentAfter * 1000;
-    if (!lead && !parked) workers.push({ idle: quiet && !working && !prompt && !blockedUnsent });
+    if (!lead && !parked) workers.push({ idle: quiet && !working && !prompt && !blockedUnsent
+      && !(screen.kind === 'idle' && screen.backgroundTasks !== undefined) });
 
     // The history the idle clock counts from. A seat seen working starts it again; a seat quiet
     // with no work behind it was already idle when the watch started, and counts from then. A

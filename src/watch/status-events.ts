@@ -64,7 +64,7 @@ import { messageKeyState } from '../store/keys.ts';
 import { minutes } from './check.ts';
 import { DIALOG_RENOTIFY_MS, dialogEpisodeId } from './checks/prompt-escalation.ts';
 import { notify as defaultNotify } from './notify.ts';
-import { questionText, readScreen, screenWord, type Screen, type ScreenOptions } from './screen.ts';
+import { questionText, readScreen, screenData, screenWord, type Screen, type ScreenOptions } from './screen.ts';
 import { seatListingDirs, seatMailDirIn } from '../queue/mail-tree.ts';
 
 export {
@@ -438,6 +438,7 @@ type IdleStretch = {
 
 type SeatTrackerState = {
   status?: HerdrAgentStatus;
+  backgroundTasks?: number;
   rawStatus?: HerdrAgentStatus;
   promptSpell?: PromptSpell;
   idleStretch?: IdleStretch;
@@ -967,6 +968,10 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     const quota = new Set<string>();
     for (const seat of members) {
       const state = states.get(seat.name)!;
+      if (state.backgroundTasks !== undefined) {
+        teamIdleEpisode = null;
+        return;
+      }
       const quiet = quietSince.get(seat.name);
       const prompt = state.status === 'blocked' ? state.promptSpell : undefined;
       const block = shownBlocks?.get(seat.name)
@@ -1231,9 +1236,13 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
   function applyStatusTransition(...args: Parameters<typeof applyStatusTransitionCore>): SeatStatusStep {
     const step = applyStatusTransitionCore(...args);
     const [seatName, , at] = args;
-    const now = states.get(seatName)?.status;
+    const state = states.get(seatName);
+    const now = state?.status;
     if (step.skipped !== undefined || now === undefined) return step;
-    if (now === 'idle' || now === 'done') {
+    if (state?.backgroundTasks !== undefined) {
+      // Background waiting is not a stalled idle stretch, but keeps all wake/nudge rules idle.
+      quietSince.delete(seatName);
+    } else if (now === 'idle' || now === 'done') {
       if (!quietSince.has(seatName)) quietSince.set(seatName, at);
     } else if (step.status !== 'unknown') {
       quietSince.delete(seatName);
@@ -1264,6 +1273,8 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
       return { seat: seatName, status: rawStatus, events: [], nudgeDue: false, skipped: 'unreliable' };
     }
 
+    let observedScreen = preRead?.screen ?? (rawScreen === undefined || screenData(seat.cli)?.backgroundTasks === undefined
+      ? undefined : readScreen(seat.cli, rawScreen));
     // Reconcile status with screen only for CLIs whose herdr status can report `idle` while working
     // (`antigravity`/`gemini`), `done` while running (`cursor`), or unreliable status (`jules`).
     let status: HerdrAgentStatus = isScreenVerifiedStatusCli(seat.cli)
@@ -1278,6 +1289,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     ) {
       const target = seatTargetOf(seatName, pane)!;
       const screen = preRead?.screen ?? source.readUnreliableScreen!(target);
+      observedScreen = screen;
       if (
         screen.kind === 'permission'
         || screen.kind === 'trust'
@@ -1306,6 +1318,11 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
       states.set(seatName, state);
     }
     state.rawStatus = rawStatus;
+    if (observedScreen !== undefined) {
+      state.backgroundTasks = observedScreen.kind === 'idle' ? observedScreen.backgroundTasks : undefined;
+    } else if (status !== 'idle' && status !== 'done') {
+      delete state.backgroundTasks;
+    }
 
     const isLead = leads.has(seatName);
     const events: EmittedStatusEvent[] = [];

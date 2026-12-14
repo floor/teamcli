@@ -17,6 +17,7 @@ import { wakeAge } from './wake.ts';
  * - `working`, `ready`: the CLI is busy, or idle at its prompt — herdr's word, or the screen's
  *   for a profile herdr cannot report. herdr's `done` is `ready`: a finished turn nobody looked
  *   at is as free as an idle one, and delivery, wakes and swaps already read it so.
+ * - `waiting (N tasks)`: an empty prompt with profile-proven background tasks; it takes wakes.
  * - `blocked: <reason>`: a usage wall, a model error, an API error that ends every turn, a full
  *   context, a dialog, or a recorded wait for the owner.
  *   A wall whose own reset is past reads `ready: limit reset, unproven` until a turn proves it.
@@ -30,7 +31,7 @@ import { wakeAge } from './wake.ts';
  * A row may add `, parked`, `, temporary` or `, paused` after the word. A seat the file stops
  * reads `stopped` and is shown only under `--all`.
  */
-export const STATE_WORDS = ['working', 'ready', 'blocked', 'draft', 'exited', 'not running', 'elsewhere', 'unknown'] as const;
+export const STATE_WORDS = ['working', 'ready', 'waiting', 'blocked', 'draft', 'exited', 'not running', 'elsewhere', 'unknown'] as const;
 export type StateWord = (typeof STATE_WORDS)[number];
 
 /** The closed-set word a row's state starts with, `stopped` for a seat the file stops, or null
@@ -210,6 +211,10 @@ export function readSeatState(input: {
       return { state: `draft ${age === null ? '?' : wakeAge(age)}`, screen, draft: age, ownBox: null, ...(Number.isNaN(since) ? {} : { since: new Date(since).toISOString() }) };
     }
     if (past) return { state: `ready: limit reset, unproven${reading.contextFull ? '; context full' : ''}`, screen, ownBox };
+    if (screen.kind === 'idle' && screen.backgroundTasks !== undefined) {
+      const count = screen.backgroundTasks;
+      return { state: `waiting (${count} ${count === 1 ? 'task' : 'tasks'})`, screen, ownBox };
+    }
     // herdr's word stands over a screen no profile reads, and the row says so.
     const unread = screen.kind === 'unknown' && input.screenText !== undefined && input.screenText.trim() !== '';
     // Only a box read empty (or holding TeamCLI's own line) is proof; the word stands either way.

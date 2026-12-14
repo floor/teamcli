@@ -223,6 +223,10 @@ status_model:
     yields: [Gemini Flash, Gemini Pro, Gemini Argon, Gemini Neon, Gemini Hydrogen, Gemini Carbon]
     version_like: '^[0-9]+(?:\.[0-9]+)*$'
 screen:
+  # Coordinator's 2026-12-14 remote frames and briefs/teamcli-notes/agy-1530-frames.txt:
+  # shortcuts + an empty prompt takes wakes even while /tasks runs. A positive count means
+  # waiting on background work for status and stall alarms, not a running foreground turn.
+  background_tasks: '^\s*\? for shortcuts\s+.*·\s+([0-9]+) task\(s\)(?:\s+·\s+/tasks)?\s*$'
   chrome:
     - '^\s*↑/↓ Navigate.*$'
     - '^esc to cancel\s+Gemini\s+[0-9].*$'
