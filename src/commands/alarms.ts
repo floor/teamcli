@@ -18,10 +18,11 @@ import { readArgs } from '../args.ts';
 import { callerOf, describeCaller } from '../caller.ts';
 import { ackAlarms, ALARM_PIN_STANDING, alarmPublicKeyPem, isSignedAlarm, noteFetched, verifyAlarm, type SignedAlarm } from '../alarms/outbox.ts';
 import { alarmsForExport } from '../alarms/export.ts';
+import { readAlarmPin as readPin, writeAlarmPin as writePin } from '../alarms/pin.ts';
 import { entityOrchestratorOf } from '../bus/seats.ts';
 import { writeRuntimeNotice } from '../send/endpoint-notice.ts';
 import { machineConfigDir } from '../daemon/paths.ts';
-import { appendFileSync, mkdirSync, renameSync, writeFileSync } from '../host/guarded-fs.ts';
+import { appendFileSync, mkdirSync } from '../host/guarded-fs.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import type { Command, Io } from '../io.ts';
 import { cleanedIo } from '../io.ts';
@@ -195,33 +196,6 @@ export function configuredMachines(home: string, now: Date): { node: string; tar
 }
 
 export type PullResult = { node: string; imported: number; already: number; refused: string[]; acked: number; pin: 'pinned' | 'matched' | 'mismatch' | null; error: string | null };
-
-type Pin = { public_key: string; pinned_at: string; owner_signed: false };
-
-function pinPath(home: string, node: string): string {
-  return join(machineConfigDir(home), 'alarm-pins', `${node}.json`);
-}
-
-function readPin(home: string, node: string): Pin | null {
-  try {
-    const parsed = JSON.parse(readFileSync(pinPath(home, node), 'utf8')) as Partial<Pin>;
-    return typeof parsed.public_key === 'string' && typeof parsed.pinned_at === 'string' ? { public_key: parsed.public_key, pinned_at: parsed.pinned_at, owner_signed: false } : null;
-  } catch {
-    return null;
-  }
-}
-
-function writePin(home: string, node: string, pin: Pin): boolean {
-  const path = pinPath(home, node);
-  try {
-    mkdirSync(join(machineConfigDir(home), 'alarm-pins'), { recursive: true, mode: 0o700 });
-    writeFileSync(`${path}.tmp`, `${JSON.stringify(pin, null, 2)}\n`, { mode: 0o600 });
-    renameSync(`${path}.tmp`, path);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /** One machine's pull: read, check, write, acknowledge. Nothing is acknowledged that was not
  *  written or already present in the orchestrator's mailbox. */

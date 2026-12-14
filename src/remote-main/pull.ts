@@ -6,6 +6,7 @@
 // ack`. A message already in the mailbox is acknowledged and not written twice. The pull also
 // keeps the names of the machine's teams of the entity, which is how a send finds the machine.
 import { createHash, createPublicKey, type KeyObject } from 'node:crypto';
+import { readAlarmPin } from '../alarms/pin.ts';
 import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { entityOrchestratorOf } from '../bus/seats.ts';
@@ -16,9 +17,11 @@ import { appendDeliverySync } from '../queue/append.ts';
 import { queueLog } from '../queue/log.ts';
 import { seatDropDir, seatMailDirIn } from '../queue/mail-tree.ts';
 import { readTeamConfigForMail } from '../file/team-config.ts';
+import type { TeamFile } from '../file/types.ts';
 import { cycleBuildRefusalMessage, cycleSendBlockedKind, logCycleRefusal } from '../policy/cycle-gate.ts';
 import { teamCyclePhase } from '../policy/cycle.ts';
 import { projectIdOf } from '../registry/projects.ts';
+import { findAgent } from '../registry/agents.ts';
 import { readTeams, teamIdOf, type TeamRecord } from '../registry/teams.ts';
 import { ensureFoldersBelow } from '../send/history.ts';
 import { dropMessage } from '../send/native.ts';
@@ -104,12 +107,13 @@ export function writePulledMessage(input: { home: string; node: string; main: { 
     }
     const what = p.in_reply_to === undefined ? `message ${p.id}` : `reply ${p.id} to your message ${p.in_reply_to}`;
     const payload: RecordPayload = {
-      kind: 'message', id, to: main.seat, to_id: null, root, session: main.session, at: p.at,
+      kind: 'message', id, to: main.seat, to_id: findAgent(home, { team: teamIdOf(root), seat: main.seat })?.id ?? null, root, session: main.session, at: p.at,
       body: `from ${from} — ${what}; answer it with team reply ${id}\n\n${p.body}`,
       from, from_id: null, rule: REMOTE_PULL_RULE, thread: id,
       ...(p.subject === undefined ? {} : { subject: p.subject }),
       ...(p.in_reply_to === undefined ? {} : { in_reply_to: p.in_reply_to }),
     };
+    payload.remote_import = { node, message, body_sha256: createHash('sha256').update(payload.body).digest('hex') };
     const dir = seatDropDir(main.root, main.session, main.seat);
     const problem = ensureFoldersBelow(root, [seatMailDirIn('.agents', main.session, main.seat)]);
     if (problem !== null) return { ok: false, reason: problem };
@@ -168,6 +172,45 @@ function localOriginRecipient(
   if (matches.length !== 1) return null;
   const hit = matches[0]!;
   return { root: hit.root, session: hit.session, seat: toSeat };
+}
+
+/** A channel rechecks the original import's evidence, never trusting its display name or rule.
+ * The remote signature is bound to the existing public-key pin, then projected onto the exact
+ * local mailbox again. An older record without this signed proof remains pull-only. */
+export function pulledChannelAdmits(input: {
+  home: string; root: string; session: string; seat: string; team: TeamFile;
+  payload: Partial<RecordPayload>;
+}): boolean {
+  try {
+    const { home, root, session, seat, team, payload } = input;
+    const id = payload.id;
+    if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) return false;
+    const proof = payload.remote_import;
+    if (proof === undefined || !/^[a-z0-9][a-z0-9-]{0,40}$/.test(proof.node)
+      || !isSignedMainMessage(proof.message)) return false;
+    const pin = readAlarmPin(home, proof.node);
+    if (pin === null || !verifyMainMessage(proof.message, createPublicKey(pin.public_key))) return false;
+    const p = proof.message.payload;
+    if (p.entity !== team.entity || pulledMessageId(proof.node, p.id) !== id) return false;
+    const teams = readTeams(home);
+    const target = p.to_seat !== undefined && p.to_team !== undefined
+      ? localOriginRecipient(teams, p.entity, p.to_seat, p.to_team) : localMain(teams, p.entity);
+    if (target === null || !sameFolder(target.root, root) || target.session !== session || target.seat !== seat
+      || team.session !== session || team.orchestrator !== seat || !team.seats.some(one => one.name === seat && !one.stopped && !one.human)) return false;
+    const from = pulledSender(p.seat, p.project, proof.node);
+    const what = p.in_reply_to === undefined ? `message ${p.id}` : `reply ${p.id} to your message ${p.in_reply_to}`;
+    const recipient = findAgent(home, { team: teamIdOf(root), seat });
+    if (recipient === null || payload.kind !== 'message' || payload.to !== seat || payload.to_id !== recipient.id
+      || payload.root === undefined || !sameFolder(payload.root, root) || payload.session !== session
+      || payload.at !== p.at || payload.from !== from || payload.from_id !== null
+      || payload.rule !== REMOTE_PULL_RULE || payload.thread !== id
+      || payload.subject !== p.subject || payload.in_reply_to !== p.in_reply_to
+      || payload.body !== `from ${from} — ${what}; answer it with team reply ${id}\n\n${p.body}`) return false;
+    if (createHash('sha256').update(payload.body).digest('hex') !== proof.body_sha256) return false;
+    const role = teams[teamIdOf(root)]?.roster.find(one => one.seat === seat)?.role;
+    const kind = cycleSendBlockedKind(role, p.body);
+    return kind === null || teamCyclePhase(home, root, new Date(), team) !== 'build';
+  } catch { return false; }
 }
 
 /** One machine's main orchestrator outbox for one entity: read, check, write, acknowledge. */
