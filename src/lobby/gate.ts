@@ -181,9 +181,14 @@ export interface VerifyLobbyOptions {
   create?: boolean;
   getuid?: () => number;
   fs?: FsReader;
-  /** Paths a shipped CLI reads at start. A `directory` entry matches itself and everything
-   *  under it, at any depth. Absent, nothing in the tree is refused for being read. */
+  /** Paths a shipped CLI reads at start. A `directory` entry includes its descendants.
+   * Without `starts`, names match at any depth; with it, they are relative to each start.
+   * Absent, nothing in the tree is refused for being read. */
   reads?: readonly LobbyRead[];
+  /** Actual lobby starts. When supplied, only each CLI's startup paths relative to its
+   * own cwd are startup reads; sibling folders and other CLIs' settings do not match.
+   * An empty list still checks links and ownership but has no startup reads. */
+  starts?: readonly { cli: string; cwd: string }[];
   /** Confirms a separate Git checkout whose startup instructions belong to that checkout. */
   checkout?: (path: string, stat: FsStats) => boolean;
   /** The resolved lobby the team operates on (`resolveLobby`). Absent, the machine-global lobby
@@ -397,12 +402,14 @@ function cliList(clis: readonly string[]): string {
   return `${clis.slice(0, -1).join(', ')} and ${clis[clis.length - 1]}`;
 }
 
-function readBy(rel: string, reads: readonly LobbyRead[]): readonly string[] {
+function readBy(rel: string, reads: readonly LobbyRead[], anchored = false): readonly string[] {
   const clis: string[] = [];
   for (const read of reads) {
+    const actual = anchored ? rel.normalize('NFC').toLowerCase() : rel;
+    const wanted = anchored ? read.path.normalize('NFC').toLowerCase() : read.path;
     const hit = read.directory
-      ? rel === read.path || rel.startsWith(`${read.path}/`) || rel.endsWith(`/${read.path}`) || rel.includes(`/${read.path}/`)
-      : rel === read.path || rel.endsWith(`/${read.path}`);
+      ? actual === wanted || actual.startsWith(`${wanted}/`) || (!anchored && (actual.endsWith(`/${wanted}`) || actual.includes(`/${wanted}/`)))
+      : actual === wanted || (!anchored && actual.endsWith(`/${wanted}`));
     if (!hit) continue;
     for (const cli of read.clis) if (!clis.includes(cli)) clis.push(cli);
   }
@@ -410,10 +417,26 @@ function readBy(rel: string, reads: readonly LobbyRead[]): readonly string[] {
 }
 
 /** The lobby's whole tree. A symbolic link or a file owned by someone else is refused
- *  wherever it sits. A path a shipped CLI reads at start is refused at any depth, naming
- *  the file and those CLIs. Everything else passes. The gate only ever lists and stats:
- *  it opens none of these files, and never follows a name that might be a link. */
+ *  wherever it sits in the closed walk. Startup reads are anchored to actual starts when
+ *  supplied; legacy callers keep their whole-tree read policy. Collect every refusal without
+ *  following unsafe entries. Only the generated-channel exception opens its named JSON pair. */
 function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReader, myUid: number, checkout?: VerifyLobbyOptions['checkout'], home: string = homedir(), options?: VerifyLobbyOptions): TreeCheck {
+  const anchored = options?.starts !== undefined;
+  if (options?.starts !== undefined) {
+    const scoped: LobbyRead[] = [];
+    for (const start of options.starts) {
+      const rel = relative(resolve(lobby), resolve(start.cwd)).split(sep).join('/');
+      if (rel === '..' || rel.startsWith('../') || isAbsolute(rel)) {
+        return { ok: false, problem: 'startup-read', text: `the lobby ${lobby}: a startup folder is outside it`,
+          words: 'the lobby: a startup folder is outside it' };
+      }
+      for (const read of reads.filter((one) => one.clis.includes(start.cli))) {
+        scoped.push({ ...read, path: rel === '' ? read.path : `${rel}/${read.path}`, clis: [start.cli] });
+      }
+    }
+    reads = scoped;
+  }
+  const findings: Extract<TreeCheck, { ok: false }>[] = [];
   const refuseRead = (rel: string, clis: readonly string[]): Extract<TreeCheck, { ok: false }> => ({
     ok: false, problem: 'startup-read',
     text: `the lobby ${lobby}: ${rel} is read at start by ${cliList(clis)}`,
@@ -435,16 +458,17 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
           .filter((prefix) => prefix !== ''),
       );
 
-  const walk = (rel: string, checkReads: boolean): TreeCheck | null => {
+  const walk = (rel: string, checkReads: boolean): void => {
     let entries: string[];
     try {
       entries = fs.readdir(rel === '' ? lobby : join(lobby, rel));
     } catch (err) {
-      return {
+      findings.push({
         ok: false, problem: 'read-error',
-        text: `the lobby ${lobby}: cannot read directory: ${codeOf(err)}`,
-        words: 'the lobby: it cannot be listed',
-      };
+        text: `the lobby ${lobby}: ${rel || '.'} cannot be listed: ${codeOf(err)}`,
+        words: `the lobby: ${rel || '.'} cannot be listed`,
+      });
+      return;
     }
     for (const name of entries) {
       const childRel = rel === '' ? name : `${rel}/${name}`;
@@ -453,38 +477,42 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
       try {
         stat = fs.lstat(full);
       } catch (err) {
-        return {
+        findings.push({
           ok: false, problem: 'read-error',
           text: `the lobby ${lobby}: cannot read ${full}: ${codeOf(err)}`,
           words: `the lobby: ${childRel} cannot be read`,
-        };
+        });
+        continue;
       }
       if (stat.isSymbolicLink()) {
         if (isOwnClaudeSettingsSymlink(childRel, full, home, fs, options)) continue;
-        return {
+        findings.push({
           ok: false, problem: 'symlink',
           text: `the lobby ${lobby}: ${full} is a symbolic link`,
           words: `the lobby: ${childRel} is a symbolic link`,
-        };
+        });
+        continue;
       }
       if (stat.uid !== myUid) {
-        return {
+        findings.push({
           ok: false, problem: 'owner',
           text: `the lobby ${lobby}: ${full} is not owned by you`,
           words: `the lobby: ${childRel} is not owned by you`,
-        };
+        });
+        continue;
       }
       // A directory is walked first, so a file under a read directory is named itself.
       // An empty directory that is itself a read is named after the walk finds nothing.
       const ownCheckout = checkReads && stat.isDirectory() && checkout?.(full, stat) === true;
       const foldedName = foldName(name);
       const isReadPrefix = foldedReadPrefixes !== null && foldedReadPrefixes.has(foldedName);
-      const inScope = rel !== '' || scopedSeats === null || scopedSeats.has(foldedName) || isReadPrefix || readBy(childRel, reads).length > 0;
+      const inScope = rel !== '' || scopedSeats === null || scopedSeats.has(foldedName) || isReadPrefix || readBy(childRel, reads, anchored).length > 0;
+      const before = findings.length;
       if (stat.isDirectory() && inScope) {
-        const down = walk(childRel, checkReads && !ownCheckout);
-        if (down !== null) return down;
+        walk(childRel, checkReads && !ownCheckout);
       }
-      const clis = checkReads && !ownCheckout ? readBy(childRel, reads) : [];
+      // Name the refusing children; an empty startup-read directory is named itself.
+      const clis = checkReads && !ownCheckout && findings.length === before ? readBy(childRel, reads, anchored) : [];
       if (clis.length) {
         const seat = childRel.split('/')[0]!;
         if (options?.launchingSeats !== undefined
@@ -497,14 +525,16 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
           && isOwnGeneratedChannelPair(lobby, childRel, full, myUid, home, fs, scopedSeats, foldName, options)) {
           continue;
         }
-        return refuseRead(childRel, clis);
+        findings.push(refuseRead(childRel, clis));
       }
     }
-    return null;
   };
 
-  const refused = walk('', reads.length > 0);
-  if (refused !== null) return refused;
+  walk('', reads.length > 0);
+  if (findings.length > 0) {
+    return { ...findings[0]!, text: findings.map((one) => one.text).join('\n'),
+      words: findings.map((one) => one.words).join('; ') };
+  }
   return { ok: true, files: [] };
 }
 
@@ -520,9 +550,10 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
  * the lobby returned. A read-only check of a lobby that is simply absent — including when
  * `~/.config` or `team` is not there yet — is `{ missing: true }`, not a failure.
  *
- * With `reads`, a path a shipped CLI reads at start is refused at any depth. A link or a
- * wrong owner is refused anywhere in the tree. Every other file and directory passes.
- * The gate never opens a file.
+ * With `reads`, startup paths refuse at any depth unless `starts` anchors them to the
+ * actual launch folders and CLIs. Links and wrong owners still refuse in the closed tree.
+ * All readable findings are collected; a refused directory is never followed. The only
+ * opened files are the named JSON pair checked by the generated-channel exception.
  */
 export function verifyLobby(home: string, options?: VerifyLobbyOptions): LobbyGateResult {
   const lobby = options?.lobby ?? lobbyDir(home);
