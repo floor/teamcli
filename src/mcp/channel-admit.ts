@@ -28,6 +28,7 @@ import { SEAT_STATUS_RULE } from '../send/main-pane-fallback.ts';
 import { remoteMainPath } from '../remote-main/record.ts';
 import { readLeadMachineConfig } from '../remote-main/lead-config.ts';
 import { readLeadOrigin, REMOTE_LEAD_RULE } from '../remote-main/lead-origin.ts';
+import { pulledChannelAdmits, REMOTE_PULL_RULE } from '../remote-main/pull.ts';
 
 export type ChannelAdmission = { ok: true; rule: string } | { ok: false; why: string };
 
@@ -137,6 +138,11 @@ export function admitChannelDelivery(input: {
       return { ok: false, why: 'the lead message does not verify for this channel' };
     }
     return { ok: true, rule: REMOTE_LEAD_RULE };
+  }
+  if (input.payload.rule === REMOTE_PULL_RULE && input.payload.from_id === null) {
+    return pulledChannelAdmits(input)
+      ? { ok: true, rule: REMOTE_PULL_RULE }
+      : { ok: false, why: 'the pulled message does not verify for this channel' };
   }
   if (input.payload.from_id === null) {
     return { ok: false, why: `the signed record names no agent id for ${JSON.stringify(input.payload.from)}` };

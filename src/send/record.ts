@@ -28,6 +28,7 @@ import { isBriefEpoch, isBriefIncarnation, type BriefBinding } from '../launch/b
 import { heldAt } from '../launch/rules-file.ts';
 import { messageKeyOf, messageKeyState, MESSAGE_DOMAIN, RECEIPT_DOMAIN, signDomain, verifyDomain, type Json } from '../store/keys.ts';
 import { version } from '../version.ts';
+import { isSignedMainMessage, type SignedMainMessage } from '../remote-main/outbox.ts';
 import { folderOfDrop, seatFolderOf } from './drop-folder.ts';
 import { readNoFollow, type MessageStatus } from './history.ts';
 import { dropMessage } from './native.ts';
@@ -106,6 +107,9 @@ export type RecordPayload = {
   /** On a cross-machine send from a project grand orchestrator over the entity's ssh route,
    *  the `<seat>@<team>` on the source machine that replies go back to. */
   remote_reply_to?: string;
+  /** Original peer signature retained by an admitted alarm pull. The outer record signs the
+   * recipient binding and content hash; channel admission also verifies the pinned peer key. */
+  remote_import?: { node: string; message: SignedMainMessage; body_sha256: string };
   /** A general seat brief's delivery: the delivered body's sha256 and the lifetime it belongs
    *  to. Ordinary messages carry neither; a brief's record carries both. */
   brief_sha256?: string;
@@ -445,7 +449,7 @@ export type Sealed = { payload: RawPayload; signature: string };
 const RECORD_FIELDS: readonly string[] = [
   'kind', 'id', 'to', 'to_id', 'root', 'session', 'at', 'body', 'from', 'from_id', 'rule',
   'thread', 'subject', 'message_kind', 'work', 'in_reply_to', 'remote_reply_to', 'brief_sha256', 'incarnation',
-  'from_client', 'to_client', 'lvl', 'from_identity',
+  'from_client', 'to_client', 'lvl', 'from_identity', 'remote_import',
 ];
 
 /** The signed fields this version reads on a receipt. The last is the writer's signed
@@ -638,6 +642,14 @@ export function projectRecord(value: unknown): RecordProjection | null {
   };
   if (value.in_reply_to !== undefined) payload.in_reply_to = value.in_reply_to as string;
   if (value.remote_reply_to !== undefined) payload.remote_reply_to = value.remote_reply_to as string;
+  if (value.remote_import !== undefined) {
+    if (value.remote_import === null || typeof value.remote_import !== 'object' || Array.isArray(value.remote_import)) return null;
+    const proof = value.remote_import as Record<string, unknown>;
+    if (typeof proof.node !== 'string' || !/^[a-z0-9][a-z0-9-]{0,40}$/.test(proof.node)
+      || typeof proof.body_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(proof.body_sha256)
+      || !isSignedMainMessage(proof.message)) return null;
+    payload.remote_import = { node: proof.node, message: proof.message, body_sha256: proof.body_sha256 };
+  }
   if (value.subject !== undefined) payload.subject = value.subject as string;
   // A known field carrying a value this version does not know is read as the plain message it
   // is: the kind is dropped, never interpreted, so a newer writer's kind cannot make an older
@@ -1177,6 +1189,7 @@ export function recordHolds(path: string, expected: RecordPayload, home: string,
   }
   if (JSON.stringify(held.from_client) !== JSON.stringify(expected.from_client)) return false;
   if (JSON.stringify(held.to_client) !== JSON.stringify(expected.to_client)) return false;
+  if (JSON.stringify(held.remote_import) !== JSON.stringify(expected.remote_import)) return false;
   if (!sameFolder(held.root, expected.root)) return false;
   return true;
 }
