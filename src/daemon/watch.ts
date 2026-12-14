@@ -20,6 +20,7 @@
 
 import { routeId, type HostedRoute } from './routes.ts';
 import type { HostedLoop, HostedWatchHandle, HostedWatchState } from '../watch/hosted.ts';
+import { defaultWatch } from '../file/sections/watch.ts';
 
 export type HostedWatchInput = {
   route: HostedRoute;
@@ -86,6 +87,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
   let phase: HostedWatchState['phase'] = input.standby === undefined ? 'starting' : 'standby';
   let why: string | null = input.standby ?? null;
   let lastCycleAt: string | null = null;
+  let intervalSeconds = defaultWatch().interval;
   let lastCycleOutcome: HostedWatchState['lastCycleOutcome'] = null;
   let cycles = 0;
   let failures = 0;
@@ -130,6 +132,9 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
   let nudged = false;
   const loop: HostedLoop = {
     signal: controller.signal,
+    paced(seconds) {
+      if (Number.isFinite(seconds) && seconds > 0) intervalSeconds = seconds;
+    },
     wait(ms, options) {
       const between = options?.between === true;
       // A wait registered after the stop resolves false at once: a loop that slept through its
@@ -343,6 +348,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
       phase,
       startedAt,
       lastCycleAt,
+      intervalSeconds,
       lastCycleOutcome,
       cycles,
       failures,

@@ -785,7 +785,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
     { dir, root, home },
     watchDaemon,
     queuedDropsOf(dir, root, session, home, team),
-    health !== null && hostedWatchRunning(health, root, session),
+    health !== null && hostedWatchRunning(health, root, session, now),
     watchRepairOf(health),
     developmentDriftRepair,
     new Set(Object.keys(whole.seat_pauses ?? {})),

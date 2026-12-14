@@ -566,6 +566,7 @@ async function runAuthoritativeHost(
       cycled(at) {
         loop.cycled(at);
       },
+      ...(loop.paced === undefined ? {} : { paced: (seconds: number) => loop.paced?.(seconds) }),
       // A nudge ends the wait early; the wait above still asks the authority before the pass.
       ...(loop.nudge === undefined ? {} : { nudge: () => loop.nudge?.() }),
       standby(why) {

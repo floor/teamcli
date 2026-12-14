@@ -270,6 +270,8 @@ export function readWatchState(raw: unknown): HostedWatchState | null {
   }
   if (typeof entry.phase !== 'string' || !WATCH_PHASES.has(entry.phase)) return null;
   if (!(entry.lastCycleAt === null || (typeof entry.lastCycleAt === 'string' && entry.lastCycleAt !== ''))) return null;
+  if (entry.intervalSeconds !== undefined && !(typeof entry.intervalSeconds === 'number'
+    && Number.isFinite(entry.intervalSeconds) && entry.intervalSeconds > 0)) return null;
   if (!(entry.lastCycleOutcome === null || entry.lastCycleOutcome === 'pass' || entry.lastCycleOutcome === 'failed')) return null;
   if (!Number.isInteger(entry.cycles) || (entry.cycles as number) < 0) return null;
   if (!Number.isInteger(entry.failures) || (entry.failures as number) < 0) return null;
@@ -284,6 +286,8 @@ export function readWatchState(raw: unknown): HostedWatchState | null {
     phase: entry.phase as HostedWatchState['phase'],
     startedAt: entry.startedAt as string,
     lastCycleAt: entry.lastCycleAt as string | null,
+    ...(typeof entry.intervalSeconds === 'number' && Number.isFinite(entry.intervalSeconds) && entry.intervalSeconds > 0
+      ? { intervalSeconds: entry.intervalSeconds } : {}),
     lastCycleOutcome: entry.lastCycleOutcome as HostedWatchState['lastCycleOutcome'],
     cycles: entry.cycles as number,
     failures: entry.failures as number,

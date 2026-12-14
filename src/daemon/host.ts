@@ -85,6 +85,7 @@ import { realHost } from '../commands/send.ts';
 import { logLine as teamLogLine } from '../log.ts';
 import { createStuckBook, type StuckFacts } from './stuck-child.ts';
 import type { HostedLoop } from '../watch/hosted.ts';
+import { watchCycleLimitMs, watchCycleStalled } from '../watch/cycle-health.ts';
 import { reminderTick, type ReminderSend, type ReminderSpec } from '../reminder/run.ts';
 import { ciWaitTick } from '../ci/wait.ts';
 import {
@@ -2831,7 +2832,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       });
   };
   /**
-   * One root at a time. A watch that makes no startup progress within this team's limit, or a
+   * One root at a time. A watch that makes no startup progress, stops completing passes, or a
    * dedicated chores child that misses too many heartbeats, is stopped and started again.
    * Three such restarts in an hour is the cap, and the one past it is left for a person.
    */
@@ -2842,12 +2843,13 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       const root = hosted.watch.route.root;
       const team = teams.get(root);
       if (team === undefined) continue;
-      const { phase, cycles } = hosted.watch.state();
+      const watchState = hosted.watch.state();
+      const { phase, cycles } = watchState;
       const stuck = choresFleet?.stuckOf(root) ?? null;
       const missed = stuck?.missed ?? 0;
       const childLateLimit = team.watch.childLateLimit ?? 30;
       const late = missed > childLateLimit;
-      if (phase !== 'starting' && !late) continue;
+      if (phase !== 'starting' && !late && !watchCycleStalled(watchState, at)) continue;
       // A shared child's watch is faulted through its own handle, leaving its siblings alive.
       const child: StuckFacts['child'] = stuck?.hostsWatch === true || late ? 'chores' : 'watch';
       const facts: StuckFacts = {
@@ -2855,6 +2857,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         watchPhase: phase,
         watchProgressAtMs: hosted.watch.startupProgressAt(),
         cycles,
+        watchLastCycleAtMs: Date.parse(watchState.lastCycleAt ?? watchState.startedAt),
+        watchCycleLimitMs: watchCycleLimitMs(watchState),
         missed,
         watchStartLimitMs: (team.watch.watchStartLimit ?? 120) * 1000,
         childLateLimit,
@@ -3013,8 +3017,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     // The chores fleet is a nudge and a check, never a wait: a stuck child is signalled here and
     // its replacement starts on a later beat, so this tick returns at once whatever it is doing.
     traceBeatWork('chores tick (sync)', () => choresFleet?.tick(now()));
-    // After the fleet has judged this beat: a watch still starting, or a chores child past its
-    // late limit, is stopped and started for that root alone.
+    // After the fleet has judged this beat: a starting or stalled watch, or a chores child past
+    // its late limit, is stopped and started for that root alone.
     traceBeatWork('stuck-child handling (sync)', () => restartStuckChildren(now()));
     traceBeatWork('mail child tick (sync)', () => mailboxRouter?.tick(now()));
     void traceBeatWork('endpoint refresh (wall)', () => refreshHostedEndpoints());
