@@ -46,7 +46,7 @@ import { reportedAgentIsCli, reportedLiveAgent } from './agent.ts';
 import { boxHoldsText, refusalReport, type Refusal } from './deliver.ts';
 import { profileFor, shellQuote, versionVerdict, withLaunchSession, namedResumeTarget, directConversationLaunch, withResume, withoutResume, conversationMissingOnScreen, herdrUnreliable } from '../profiles/profile.ts';
 import { launchContainment, type LaunchContainment } from './containment-preview.ts';
-import { canShowModel, modelDiffers, runningModel, seatModel, type Running } from '../status/statusline.ts';
+import { canShowModel, modelDiffers, runningModel, signedSeatModel, type Running } from '../status/statusline.ts';
 import { ownStartFolderProblem } from '../worktree/place.ts';
 import { GROK_SANDBOX_UNAPPLIED, grokSandboxUnapplied, grokStartFolderProblem, settleGrokSandbox, writeGrokSandbox } from './grok-sandbox.ts';
 import { writeCursorCommandDeny } from './grok-command-deny.ts';
@@ -2762,7 +2762,10 @@ export async function executePlan(
           // After the idle wait, before the rename and the rules: the same "differs" the watch uses.
           // Unread is not a difference, and the seat continues. A different model is left unnamed.
           if (model !== undefined && version !== undefined) {
-            const running = screen === null ? null : seatModel({ cli: op.cli, model }, screen);
+            // Read the same launch provenance as status. A provider wrapper cannot be proved
+            // from cli/model alone; use the actual submitted command where one is recorded.
+            const launch = launchedCommands.get(op.seat) ?? launches.get(op.seat)?.command;
+            const running = screen === null ? null : signedSeatModel({ cli: op.cli, model, version, launch }, screen);
             const declared = { model, version };
             // `init` writes version "0" — the placeholder before the owner fills the release
             // number in — and the release before this one left whole teams carrying it. Exactly

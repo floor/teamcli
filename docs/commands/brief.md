@@ -38,6 +38,13 @@ runtime in this build proves zero-persistence for: a `memory` policy delivers no
 every seat and every `team send --brief`, and falls back to neither of the other two transports.
 A launch reads the same policy and delivers the same way.
 
+A freshly started Claude seat may reach its prompt before its inbox channel is ready. The
+message walk waits up to ten seconds for a listener bound to that launch's epoch, then uses
+the normal channel delivery bound. The channel carries the whole general brief. Its explicit
+acknowledgement uses the brief's own claim-bound reader, so the receipt names the correct
+incarnation, digest and epoch. A notification alone is not a read, and a previous runtime's
+listener cannot take the new brief. A drop-only order still sends no channel notification.
+
 `team brief prune` is the other verb: it retires the calling seat's own launch-brief retry
 sidecars — the `<id>.pending` markers a held delivery leaves beside its record for `team watch` to
 retry. A marker's retry can no longer be right when the seat's claim has moved past that delivery,
