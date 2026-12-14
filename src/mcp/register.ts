@@ -31,7 +31,7 @@ import { currentBriefClaim } from '../launch/general-brief.ts';
 import { fillInboxPlace, inboxEntryName, profileFor, type InboxPlace } from '../profiles/profile.ts';
 import { installSeatProgram, seatRunner } from '../launch/seat-program.ts';
 import { registeredRootOf, type RegisteredRoot } from '../registry/teams.ts';
-import { readState, updateState } from '../state.ts';
+import { emptySession, readState, updateState } from '../state.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { seatTokenPath, talkySeatAddress } from '../send/talky-carrier.ts';
 import { isTalkyCarrierEnabled } from '../send/talky-route.ts';
@@ -187,13 +187,16 @@ export function registerInbox(input: {
     if (result.code !== 0) return { ok: false, reason: addRefusal(profile.binary, result.code) };
     try {
       updateState(dirname(loaded.path), (state) => {
-        const held = state.sessions[place.session];
-        if (held !== undefined) (held.registered_inboxes ??= {})[place.seat] = {
+        const held = (state.sessions[place.session] ??= emptySession());
+        (held.registered_inboxes ??= {})[place.seat] = {
           command: place.command,
           args: [place.entry, ...inboxServeArgs(place.seat, place.session, place.file, place.epoch)],
         };
       });
-    } catch { /* The registration succeeded. A missing observation cannot undo it. */ }
+    } catch {
+      // The vendor accepted the entry. Keep that success, but do not silently lose its record.
+      return { ok: true, note: 'the native inbox was registered, but its registration was not recorded in the team state; ask the team lead to refresh it with team reload' };
+    }
     return { ok: true };
   }
   const refused = ignoreProblem(folder, target);

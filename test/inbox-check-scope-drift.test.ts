@@ -143,6 +143,37 @@ test('agy registration from a lobby uses the project session and epoch and recor
   } finally { at.cleanup(); }
 });
 
+test('native registration records its observation even before the runtime session exists', () => {
+  const at = scene();
+  try {
+    writeFileSync(join(at.root, '.agents', 'team.state.json'), JSON.stringify({ format: 1, sessions: {} }));
+    const outcome = registerInbox({ cli: 'antigravity', seat: 'worker', cwd: at.root, session: SESSION,
+      home: at.home, env: {}, run: () => ({ code: 0 }) });
+    expect(outcome).toEqual({ ok: true });
+    const state = JSON.parse(readFileSync(join(at.root, '.agents', 'team.state.json'), 'utf8'));
+    expect(state.sessions[SESSION]?.registered_inboxes?.worker?.command).toBeDefined();
+    expect(state.sessions[SESSION]?.registered_inboxes?.worker?.args).toContain(SESSION);
+  } finally { at.cleanup(); }
+});
+
+test('a successful native registration reports a state-write failure instead of silently losing its observation', () => {
+  const at = scene();
+  try {
+    const path = join(at.root, '.agents', 'team.state.json');
+    const outcome = registerInbox({ cli: 'antigravity', seat: 'worker', cwd: at.root, session: SESSION,
+      home: at.home, env: {}, run: () => {
+        // The vendor accepted the entry, but the observation cannot be saved.
+        rmSync(path);
+        mkdirSync(path);
+        return { code: 0 };
+      } });
+    if (outcome === null) throw new Error('the synthetic profile must register an inbox');
+    expect(outcome.ok).toBe(true);
+    expect(outcome).toHaveProperty('note');
+    if (outcome.ok) expect(outcome.note).toContain('registration was not recorded');
+  } finally { at.cleanup(); }
+});
+
 for (const field of ['root', 'session', 'recipient'] as const) {
   test(`inbox_check names a signed ${field} mismatch instead of claiming an empty inbox`, async () => {
     const at = scene();
