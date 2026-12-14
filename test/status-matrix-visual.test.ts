@@ -65,9 +65,9 @@ describe('status matrix background work', () => {
     ['cursor', 'cursor/2026.10.01/task-idle.txt'],
     ['cursor', 'cursor/2026.10.01/tasks-idle.txt'],
     ['antigravity', 'antigravity/background-tasks-idle.txt'],
-  ])('%s %s keeps an idle wake composer but status reports background work', (cli, path) => {
+  ])('%s %s keeps its composer and reports background work', (cli, path) => {
     const raw = fixture(path);
-    expect(readScreen(cli, raw).kind).toBe('idle');
+    expect(readScreen(cli, raw).kind).toBe(cli === 'antigravity' ? 'working' : 'idle');
     expect(classifyComposer(cli, raw.split('\n')).kind).toBe('idle');
     expect(hasBackgroundWork(cli, raw)).toBe(true);
     expect(state(cli, raw).state).toBe('working: background');

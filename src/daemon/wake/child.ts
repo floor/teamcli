@@ -44,6 +44,7 @@ export type WakeChildDeps = {
 
 export type WakeChildOutcome =
   | { outcome: 'delivered'; reason: string }
+  | { outcome: 'queued'; reason: string }
   | { outcome: 'failed'; reason: string }
   | { outcome: 'coalesced' };
 
@@ -77,10 +78,11 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
 
   const record = (reason: string, delivered: boolean, ms: number, walked?: TypedWakeResult): void => {
     const at = deps.now().toISOString();
-    const outcome = delivered ? 'delivered (typed wake)' : 'unreachable';
+    const queued = !delivered && walked?.deferred === true && !walked.typed;
+    const outcome = delivered ? 'delivered (typed wake)' : queued ? 'queued, not woken' : 'unreachable';
     const submitMs = sinceStaged(walked?.submittedAt);
     const workingMs = sinceStaged(walked?.workingAt);
-    const noted = noteTypedWake({
+    const noted = queued ? { ok: true as const } : noteTypedWake({
       root: request.root, home: request.home, project: request.project, session: request.session, seat: request.seat,
       id: request.id, outcome: delivered ? 'delivered' : 'unreachable', reason, at: new Date(at), ms,
     });
@@ -117,7 +119,7 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
         },
         {
           route: 'typed',
-          outcome: delivered ? 'delivered' : 'unreachable',
+          outcome: delivered ? 'delivered' : queued ? 'held' : 'unreachable',
           ms,
           reason,
           ...(submitMs === undefined ? {} : { submitMs }),
@@ -133,6 +135,7 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
       request.from,
       delivered
         ? `${request.seat}: delivered (typed wake) (drop ${String(request.body.length)} characters, typed; ${reason})`
+        : queued ? `${request.seat}: queued while a background task runs; the drop is at ${request.dropPath}`
         : `${request.seat}: the typed wake did not land (${reason}); the drop is at ${request.dropPath}`,
       deps.now(),
     );
@@ -183,6 +186,11 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
     const ms = Math.max(0, deps.now().getTime() - request.stagedAt);
     const seatDrops = seatMailDirIn(request.dir, request.session, request.seat);
     if (!walk.delivered) {
+      if (walk.deferred === true && !walk.typed) {
+        releaseWake(marker);
+        record(walk.reason, false, ms, walk);
+        return { outcome: 'queued', reason: walk.reason };
+      }
       // An unrecognised screen, refused before any key: the seat's lead hears it once.
       if (walk.unrecognised === true) {
         noteUnrecognisedScreen({ dropDir: seatDrops, root: request.root, session: request.session, home: request.home, seat: request.seat, pane: found.pane, lead: leadOfRoot(request.root, request.home), at: deps.now() });

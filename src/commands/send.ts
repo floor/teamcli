@@ -3838,6 +3838,18 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       }
       // Any wake that ran and did not deliver is recorded with whether a key reached the pane.
       report.typedWake = { keysSent: wake.typed };
+      if (wake.deferred === true && !wake.typed) {
+        // The signed drop already waits in the inbox. Work in progress owes no failed wake;
+        // the normal unread pass can offer it when this seat next reaches its prompt.
+        wakeOutcome = { attempted: false, reason: wake.reason };
+        lowerDelivery();
+        journalKept([...failures, `typed: ${wake.reason}`]);
+        markLeg('typed', 'skipped', wake.reason);
+        note(walkAttempt('typed', 'held', false, host.now(), startedAt, { reason: wake.reason }));
+        const detail = 'a background task is running; waits for its next turn';
+        logLine(dir, 'send', who, `${to.seat}: queued, not woken (${detail}; id ${msgId})`, host.now());
+        return sentUnconfirmed(io, to.seat, report, host.now().getTime() - startedAt, 'drop', detail);
+      }
       if (wake.typed || wake.reason.startsWith('the screen stayed working')) {
         // The drop is already in the inbox. The history line is the same one the keep
         // path writes, plus the wake's own reason, so a later read is not an empty journal.
@@ -5828,7 +5840,7 @@ async function deliverTypedWakeSeat(
   staged?: RecordWritten | null,
   /** The sender and pane recheck, asked before every key the wake types. */
   wakeOptions: Pick<TypedWakeOptions, 'beforeEachKey' | 'grokPaneKeys'> = {},
-): Promise<{ delivered: true } | { delivered: false; reason: string; typed: boolean }> {
+): Promise<{ delivered: true } | { delivered: false; reason: string; typed: boolean; deferred?: true }> {
   // The one check before any typed line: a send never types into the owner's or a person's pane.
   const protectedPane = typedPaneRefusal(root, host.home, seatName);
   if (protectedPane !== null) return { delivered: false, typed: false, reason: protectedPane };
@@ -5872,7 +5884,7 @@ async function deliverTypedWakeSeat(
       if (wake.unrecognised === true) {
         noteUnrecognisedScreen({ dropDir, root, session, home: host.home, seat: seatName, pane, lead: leadOfRoot(root, host.home), at: host.now() });
       }
-      return { delivered: false, typed: wake.typed, reason: wake.reason };
+      return { delivered: false, typed: wake.typed, reason: wake.reason, ...(wake.deferred === true ? { deferred: true } : {}) };
     }
     clearUnrecognisedScreen(dropDir);
     settleLegBody(typedBody, 'yes', { dropDir, id: payload.id, root, session, seat: seatName, home: host.home, wake: line, via: 'typed' });

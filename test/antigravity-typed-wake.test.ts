@@ -169,16 +169,16 @@ describe('the 1.4.12 frames the wake reads back', () => {
 });
 
 describe('the antigravity typed wake: the profile’s own screens gate the keys', () => {
-  test('a task panel leaves an empty composer ready for a wake', async () => {
-    expect(readScreen('antigravity', BACKGROUND_TASKS_IDLE).kind).toBe('idle');
+  test('a running task panel defers a wake despite its empty foreground composer', async () => {
+    expect(readScreen('antigravity', BACKGROUND_TASKS_IDLE).kind).toBe('working');
     const oneTask = BACKGROUND_TASKS_IDLE.replace('  ● [13:35:46] project report running\n', '').replace('2 task(s)', '1 task(s)');
-    expect(readScreen('antigravity', oneTask).kind).toBe('idle');
+    expect(readScreen('antigravity', oneTask).kind).toBe('working');
     const active = BACKGROUND_TASKS_IDLE.replace('? for shortcuts', 'esc to cancel');
     expect(readScreen('antigravity', active).kind).toBe('working');
     const pane = wakeFake((_read, enters) => (enters > 0 ? active : BACKGROUND_TASKS_IDLE));
     const out = await deliverTypedWake(pane.host, 'pane-1', LINE, 'antigravity', FAST);
-    expect(out).toMatchObject({ delivered: true, typed: true, tries: 1 });
-    expect(pane.prompts).toEqual([LINE]);
+    expect(out).toMatchObject({ delivered: false, typed: false, tries: 0, deferred: true });
+    expect(pane.prompts).toEqual([]);
     expect(pane.typed).toEqual([]);
     expect(pane.keys).toEqual([]);
   });

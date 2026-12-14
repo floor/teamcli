@@ -1,0 +1,8 @@
+● The project check continues in a background task.
+
+────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────
+  ● [03:46:00] synthetic project check running
+────────────────────────────────────────────────────────
+? for shortcuts     auto · Gemini 4 Neon · medium · 1 task(s) · /tasks

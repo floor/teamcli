@@ -142,6 +142,8 @@ export type TypedWakeResult = {
   /** True when the wake refused on a screen its profile could place no rule on (`unknown`) before
    *  any line was typed: the caller tells the seat's lead (src/send/unrecognised-screen.ts). */
   unrecognised?: true;
+  /** The agy background task is still running; no key was sent and no failed attempt is owed. */
+  deferred?: true;
   /** When the first read after an Enter showed the wake's line gone, in the walk's clock's own
    *  milliseconds: the submission-confirmed point the delivery bound ends at. Absent when no read
    *  showed it (nothing was Entered, or every read held the line). */
@@ -223,6 +225,12 @@ type WakeMarks = { submittedAt?: number; workingAt?: number; lineWritten?: true 
  *  when the pane could not be read at all. */
 function seenOf(cli: string, screen: string | null): string {
   return screen === null ? 'unreadable' : readScreen(cli, screen).kind;
+}
+
+function backgroundTaskRunning(cli: string, screen: string | null): boolean {
+  if (cli !== 'antigravity' || screen === null) return false;
+  const reading = readScreen(cli, screen);
+  return reading.kind === 'working' && reading.background === true;
 }
 
 /** The bound ran out on a working screen that still held the wake's line. The Enter did not
@@ -924,7 +932,8 @@ async function walkTypedWake(
       let kind = first;
       while (kind === 'working') {
         if (Math.max(waited, clock() - started) >= bound) {
-          return { delivered: false, typed: false, tries: 0, reason: 'the screen stayed working until the bound; nothing was typed' };
+          return { delivered: false, typed: false, tries: 0, reason: 'the screen stayed working until the bound; nothing was typed',
+            ...(backgroundTaskRunning(cli, screen) ? { deferred: true as const } : {}) };
         }
         await host.wait(pollMs);
         waited += pollMs;
@@ -951,7 +960,8 @@ async function walkTypedWake(
       return { delivered: false, typed: false, tries: 0, reason: `the first read showed ${first}, not an empty idle prompt; nothing was typed`, ...(first === 'unknown' ? { unrecognised: true } : {}) };
     }
     await host.wait(settleMs);
-    const second = seenOf(cli, await host.read(pane));
+    const secondScreen = await host.read(pane);
+    const second = seenOf(cli, secondScreen);
     if (second !== 'idle') {
       return {
         delivered: false,
@@ -961,6 +971,7 @@ async function walkTypedWake(
           ? `the screen read ${second} on the second idle read, not an empty idle prompt; nothing was typed`
           : `the second read showed ${second}, not an empty idle prompt; nothing was typed`,
         ...(second === 'unknown' ? { unrecognised: true } : {}),
+        ...(!keyedReturn && backgroundTaskRunning(cli, secondScreen) ? { deferred: true as const } : {}),
       };
     }
     if (agentPrompt) {

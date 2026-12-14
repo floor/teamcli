@@ -2233,6 +2233,13 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           continue;
         }
         if (!typed.delivered) {
+          if (typed.deferred === true && !typed.typed) {
+            // Still doing its own work: give back the wake reservation without spending a
+            // retry. The ordinary next pass re-reads both the pane and the drop's admission.
+            for (const id of reserved) release(wakePath(dropDir, id));
+            scene.say(`${seat.name}: queued while a background task runs; no wake line was typed`, false);
+            continue;
+          }
           // A lead's wake outcome is always told, as a delivered one is below: an undelivered
           // pointer whose line may sit in the box was the one outcome the log never named.
           if (leadSeat) scene.say(`${seat.name}: a message from ${payload.from} was unread and the typed wake line was not delivered (${typed.reason})`, false);
