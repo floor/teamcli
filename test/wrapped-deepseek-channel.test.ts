@@ -733,6 +733,37 @@ test('contract-v1 own_flags accepts one plain assignment followed by two literal
   ])).toBeUndefined();
 });
 
+const PERMISSION_GUARD = '[[ " $* " == *" --permission-mode"* || " $* " == *" --dangerously-skip-permissions "* ]] || ';
+
+test('a read-only permission guard may append literal own flags without rewriting channel arguments', () => {
+  expect(ownFlagsFallback([
+    `own_flags=(--settings '{"crossSessionInbound":"accept"}')`,
+    `${PERMISSION_GUARD}own_flags+=(--dangerously-skip-permissions)`,
+  ])).toBeUndefined();
+});
+
+test.each([
+  `${PERMISSION_GUARD}own_flags=()`,
+  `${PERMISSION_GUARD}own_flags+=(--mcp-config /synthetic/config)`,
+  `${PERMISSION_GUARD}own_flags+=(--dangerously-load-development-channels server:other)`,
+  `${PERMISSION_GUARD}own_flags+=("$SYNTHETIC_FLAGS")`,
+  `${PERMISSION_GUARD}own_flags+=($(echo synthetic))`,
+  `${PERMISSION_GUARD}own_flags+=(--dangerously-skip-permissions); shift`,
+  `${PERMISSION_GUARD}args=(rewritten)`,
+  '[[ "$(echo synthetic)" == x ]] || own_flags+=(--dangerously-skip-permissions)',
+  '[[ " $* " == *" --permission-mode"* ]] || own_flags+=(--dangerously-skip-permissions)',
+])('a guarded own_flags mutation still refuses unsafe or unmeasured text: %s', line => {
+  expect(ownFlagsFallback(['own_flags=()', line])).toBeDefined();
+});
+
+test('provider proof is reread from text rather than cached across declarations', () => {
+  const w = makeWorld({ account: '#!/bin/zsh\nexec "$@"\n', provider: contractV1Script([]) });
+  const seat = w.team.seats.find(s => s.name === 'worker')!;
+  expect(channelLaunchFallback(w.team, seat, w.root, w.home)).toBeUndefined();
+  writeFileSync(w.providerPath, contractV1Script([], { ownFlags: 'own_flags=(--mcp-config /synthetic/other)' }));
+  expect(channelLaunchFallback(w.team, seat, w.root, w.home)).toContain('own_flags forbids --mcp-config');
+});
+
 test('contract-v1 own_flags still refuses two plain assignments among appends', () => {
   expect(ownFlagsFallback([
     'own_flags=()',

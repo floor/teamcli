@@ -191,6 +191,9 @@ const CONTRACT_V1_MARKERS = /(?:^|\s)(?:while\b|args=\(\)|mcp_config=|--strict-m
 const OWN_FLAGS_ASSIGN = new RegExp(
   `${CMD_BOUNDARY}(?:(?:local|typeset|declare|export|readonly)\\s+(?:-[A-Za-z]+\\s+)*)*own_flags(?:\\[[^\\]]*\\])?(\\+?=)`,
 );
+// The measured permission-default guard only reads the original words. Accept its literal
+// append through the same flag checks; every other conditional assignment remains unproven.
+const GUARDED_OWN_FLAGS_APPEND = /^\[\[\s+" \$\* "\s+==\s+\*" --permission-mode"\*\s+\|\|\s+" \$\* "\s+==\s+\*" --dangerously-skip-permissions "\*\s+\]\]\s+\|\|\s+(own_flags\+=\(.*\))$/;
 const VENDOR_WRAPPERS = new Set(['claude-deepseek.sh', 'claude-glm.sh', 'claude-kimi.sh']);
 const CLAUDE_VALUED_FLAGS = new Set([
   '--model', '--settings', '--setting-sources', '--append-system-prompt',
@@ -211,7 +214,8 @@ function normalizeContractV1Loop(loopLines: string[]): string {
 }
 
 function ownFlagsLineFailure(line: string): string | null {
-  const match = /^own_flags\+?=\((.*)\)$/.exec(line);
+  const assignment = GUARDED_OWN_FLAGS_APPEND.exec(line)?.[1] ?? line;
+  const match = /^own_flags\+?=\((.*)\)$/.exec(assignment);
   if (match === null) return 'preamble: invalid own_flags assignment';
   const inner = match[1]!.trim();
   if (inner.length === 0) return null;

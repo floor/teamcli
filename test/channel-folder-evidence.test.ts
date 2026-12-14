@@ -101,6 +101,20 @@ test.each(['unset', 'accept'] as const)('an implementer twin with inbound %s sel
   if (process.env.TEAMCLI_CHANNEL_EVIDENCE === '1') console.log(`Twin inbound ${inbound}:\n${io.out.replaceAll(s.home, '<synthetic-home>').replaceAll(s.root, '<synthetic-project>')}`);
 });
 
+test.each([[false, 'unset'], [false, 'accept'], [true, 'unset'], [true, 'accept']] as const)
+('the guarded provider wrapper keeps the channel for member/operator and either inbound (operator=%s,inbound=%s)', async (operator, inbound) => {
+  const s = scene(operator, false, false, inbound);
+  const provider = join(s.home, '.config/team/floor/tools/claude-deepseek.sh');
+  writeFileSync(provider, readFileSync(new URL('./fixtures/mcp-guarded-provider-wrapper.txt', import.meta.url), 'utf8'));
+  const io = testIo(s.root, { kind: 'owner' });
+  expect(await runUp(['worker', '--dry-run'], io, s.sources), io.out + io.err).toBe(0);
+  expect(io.out).toContain(`--cwd ${join(s.lobby, 'worker')}`);
+  expect(io.out).toContain('--dangerously-load-development-channels server:team-inbox');
+  expect(io.out).toContain(`--mcp-config ${join(s.lobby, 'worker/.mcp.json')}`);
+  expect(io.out).not.toContain('Launching without the channel');
+  if (process.env.TEAMCLI_CHANNEL_EVIDENCE === '1') console.log(`Guarded provider operator=${operator}, inbound=${inbound}:\n${io.out.replaceAll(s.home, '<synthetic-home>').replaceAll(s.root, '<synthetic-project>')}`);
+});
+
 test('an operator without cwd now gets its own lobby channel instead of inheriting the root', async () => {
   const s = scene(true);
   const worker = s.team.seats.find(seat => seat.name === 'worker')!;
