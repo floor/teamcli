@@ -542,3 +542,32 @@ test('a pending record consistent with its pane is left pending and unchanged', 
   expect(agent.lifecycle).toBe('running');
   expect(agent.signing).toEqual(SIGNING);
 });
+
+test.each([[false, false], [false, true], [true, false], [true, true]])('dry parity: up keeps the live per-seat refusal and exit (named=%s,json=%s)', async (named, json) => {
+  setup();
+  const file = join(dir, 'team.yaml');
+  const text = readFileSync(file, 'utf8').replace(DECLARED_LAUNCH, 'codex --model {secret:synthetic-missing}');
+  writeFileSync(file, text);
+  const loaded = loadTeamFile(root, { file, home });
+  if (!loaded.ok) throw new Error(JSON.stringify(loaded.errors));
+  writeApproval(storePath(loaded.team.project, loaded.root, home),
+    { approval: approvalOf(loaded.team, loaded.root, NOW), file: text }, loaded.team.seats, home);
+  for (const noLaunch of named ? [false] : [false, true]) {
+    const codes: number[] = [];
+    for (const dry of [false, true]) {
+      updateState(dir, state => { state.sessions[SESSION] = emptySession(); });
+      const run = sources({ absent: true });
+      run.sources.launch!.secretStore = null;
+      const io = testIo(root, { kind: 'owner' });
+      codes.push(await runUp([...(named ? [SEAT] : []), ...(json ? ['--json'] : []),
+        ...(noLaunch ? ['--no-launch'] : []), ...(dry ? ['--dry-run'] : [])], io, run.sources));
+      expect(io.out + io.err).toContain('only a leading variable may hold one');
+      expect(run.trace.created).toEqual([]);
+      expect(run.trace.closed).toEqual([]);
+      expect(run.trace.typed).toEqual([]);
+      expect(run.trace.runs).toEqual([]);
+    }
+    expect(codes[1], `no-launch=${noLaunch}`).toBe(codes[0]);
+    expect(codes[0]).toBe(1);
+  }
+});
