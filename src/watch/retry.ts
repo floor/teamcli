@@ -97,6 +97,9 @@ export type RetrySources = {
 };
 
 export type RetryScene = {
+  /** A guarded wake proved a submission/working screen or receipt after the pass snapshot.
+   *  Lets the host retire an older queued wake-not-taken report without another pane read. */
+  onWakeTaken?: (seat: string) => void;
   /** A hosted watch's climb sink: a climb it takes goes out as the daemon's notice to the
    *  target's real inbox (src/commands/watch.ts `sendHostedClimbs`). Absent: the runtime record. */
   deliverClimb?: (climb: StatusClimb) => boolean;

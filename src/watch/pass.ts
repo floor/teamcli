@@ -30,7 +30,7 @@ import { wakeRefusalOf } from '../quota/wake-refusal.ts';
 import { launchPermissionMode, runningPermissionMode } from '../status/permission-mode.ts';
 import { recordSignedModel, runningModel, seatModel } from '../status/statusline.ts';
 import { liveDisplayAgent } from './seat-label.ts';
-import { seatCanWork, type SeatWorkRestart } from './seat-can-work.ts';
+import { seatCanWork, type CantWorkReason, type SeatWorkRestart } from './seat-can-work.ts';
 import {
   ALWAYS_ON,
   type Attention,
@@ -889,6 +889,18 @@ export function pass({
  *  lead and still restart after the hold lifts. An unread drop that the screen has not taken
  *  is a wake to retry. The line is the watch's own: nothing was being delivered, so it says
  *  the seat can't work. `not delivered` stays the send's sentence. */
+type SeatWorkEpisode = { since: number; told: boolean; restarted: boolean; open: boolean; reason?: CantWorkReason };
+
+/** A guarded recovery proved its wake taken after this pass read an idle snapshot. Only that
+ *  wake condition ends here; unrelated trouble still needs its own fresh observation. */
+export function confirmSeatWake(memory: Memory, seat: string): void {
+  const episodes = memory.slots['seat-cant-work'] as Record<string, SeatWorkEpisode> | undefined;
+  if (episodes?.[seat]?.reason !== 'wake not taken') return;
+  delete episodes[seat];
+  memory.active.delete(`cant-work:${seat}`);
+  memory.grace.delete(`cant-work:${seat}`);
+}
+
 function seatWorkPlans(
   observations: SeatObservation[],
   state: SessionState,
@@ -900,7 +912,7 @@ function seatWorkPlans(
   once: (key: string, text: string, to?: Report['to']) => Report | null,
   keep: (key: string) => void,
 ): SeatCantWork[] {
-  const episodes = (memory.slots['seat-cant-work'] ??= {}) as Record<string, { since: number; told: boolean; restarted: boolean; open: boolean }>;
+  const episodes = (memory.slots['seat-cant-work'] ??= {}) as Record<string, SeatWorkEpisode>;
   for (const episode of Object.values(episodes)) episode.open = false;
   // A seat waits on a wake only for mail its own drop read would serve: a record in the older
   // mailbox store, or one a drop receipt already settled, waits on nothing this seat's wake could
@@ -977,6 +989,7 @@ function seatWorkPlans(
     const line = `can't work: ${found.reason}${note}`;
     const episode = (episodes[obs.name] ??= { since: now, told: false, restarted: false, open: false });
     episode.open = true;
+    episode.reason = found.reason;
     const announced = found.tellLead ? once(key, `${obs.name}: ${line}`, 'orchestrator') : null;
     if (announced) {
       reports.push(announced);

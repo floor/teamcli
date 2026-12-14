@@ -2305,6 +2305,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         for (const id of reserved) {
           mark(wakePath(dropDir, id), { id, at, state: read ? 'read' : 'sent', evidence: 'typed-wake' });
         }
+        scene.onWakeTaken?.(seat.name);
         continue;
       }
       if (!spendLimitWake()) {
@@ -2335,6 +2336,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         continue;
       }
       if (result.outcome !== 'delivered') continue;
+      scene.onWakeTaken?.(seat.name);
       const draft = result.draft === undefined ? undefined : draftNote(result.draft);
       // The wake's trigger is the seat's own receipt-writing read: a receipt that landed inside
       // the window — or just after its last poll — is the read itself, never merely a take.
