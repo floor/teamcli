@@ -76,7 +76,7 @@ import { directUnreadSummary, runSeatNotices, SEAT_NOTICE_DEFAULT_SECONDS, SEAT_
 import { applyBlockingNotices, blockingSeatOf, walledSeat } from '../watch/blocking-notice.ts';
 import { lastFinishedTurn, probedTurn } from '../watch/seat-notice-wake.ts';
 import { labelSweep } from '../watch/label-tick.ts';
-import { newMemory, NUDGE_TEXT, ownUnsent, pass, ringText, type MailboxWaiting, type Memory } from '../watch/pass.ts';
+import { confirmSeatWake, newMemory, NUDGE_TEXT, ownUnsent, pass, ringText, type MailboxWaiting, type Memory } from '../watch/pass.ts';
 import { MailPass, MailStartupOrder, prefetchTalkyUnread } from '../watch/mail-pass.ts';
 import { isTalkyCarrierEnabled } from '../send/talky-route.ts';
 import { finishReadSteps, sliceReadSteps } from '../file/read-steps.ts';
@@ -2302,6 +2302,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               await traceChildStep('watch unread wake', () => wakeUnreadDrops(
                 {
                   dir, session, root, home: sources.home, team, live, processes, readOptions: recoveryReadOptions, ownPane, sources, now: sources.now(), say, nativeHeld: nativeHeldNow, nativeWorking: new Set(workingSinceNow.keys()),
+                  onWakeTaken: (seat) => confirmSeatWake(memory, seat),
                   ...(mail === undefined ? {} : { mail }),
                   socketRedeliver,
                   // E7b (R3.4): the re-send scheduler's adapter, the seat's own resolved walk. It binds
@@ -3382,7 +3383,7 @@ export async function sendHostedBlockedEpisodes(
 ): Promise<void> {
   const lead = team.orchestrator;
   if (lead === '') return;
-  const episodes = memory.slots['seat-cant-work'] as Record<string, { since?: number; open?: boolean }> | undefined;
+  const episodes = memory.slots['seat-cant-work'] as Record<string, { since?: number; open?: boolean; reason?: string }> | undefined;
   const pending = (memory.slots['blocked-notice'] ??= {}) as Record<string, PendingBlockedNotice>;
   const prompts = (memory.slots['prompt-notice'] ??= {}) as Record<string, PendingPromptNotice>;
   for (const seat of Object.keys(pending)) {
@@ -3419,9 +3420,13 @@ export async function sendHostedBlockedEpisodes(
     if (/model-drift|model drift|the watch stopped|notice delivery deadline passed/i.test(trimmed)) return false;
     return /no cli|no live route|not delivered|not running|no pane|cannot be reached|not woken|no route|gone|exited|stopped|kept in inbox/i.test(trimmed);
   };
-  const escalateToEntityCoordinator = async (seat: string, body: string, id: string): Promise<boolean> => {
+  const escalateToEntityCoordinator = async (seat: string, body: string, id: string, deliveryText: string): Promise<boolean> => {
     const main = deps?.main !== undefined ? deps.main() : readEntityOrchestrator(home, teamIdOf(root));
-    const heading = `Team ${team.project}: its lead ${lead} cannot be reached, so this comes to you.\n`;
+    // A durable inbox copy is not evidence that the lead is unreachable. Use the same
+    // distinction as seat notices, on both the direct and the remote alarm outbox routes.
+    const heading = keptInInbox(deliveryText)
+      ? `Team ${team.project}: its lead ${lead} has this waiting in its inbox and has not taken it, so this comes to you.\n`
+      : `Team ${team.project}: its lead ${lead} cannot be reached, so this comes to you.\n`;
     if (main !== null && !(main.root === root && main.session === session && main.seat === lead)) {
       const climbed = await sendTarget(main, `${heading}${body}`, `${id}-main`);
       if (!climbed.ok) {
@@ -3456,7 +3461,7 @@ export async function sendHostedBlockedEpisodes(
     if (!sent.ok) {
       logLine(dir, 'watch', 'watch', `${seat}: the prompt notice was not sent — ${sent.text}`, now());
       if (isLeadDownReason(sent.text) && !alreadyEscalated) {
-        escalated = await escalateToEntityCoordinator(seat, body, id);
+        escalated = await escalateToEntityCoordinator(seat, body, id, sent.text);
       }
     }
     prompts[seat] = {
@@ -3466,6 +3471,14 @@ export async function sendHostedBlockedEpisodes(
     };
   };
   const deliver = async (seat: string, body: string, id: string): Promise<void> => {
+    // The notice worker runs after recovery and may also outlive a later observation. A wake
+    // confirmed since that snapshot must not become a fresh alarm from its queued old report.
+    const episode = episodes?.[seat];
+    if (body.startsWith(`${seat}: can't work: wake not taken`)
+      && (episode?.open !== true || (episode.reason !== undefined && episode.reason !== 'wake not taken'))) {
+      if (pending[seat]?.id === id) delete pending[seat];
+      return;
+    }
     const held = pending[seat];
     if (held !== undefined && held.id === id && (held.sent || held.kept === true)) return;
     if (seatNoticeTold(dir, session, seat, ['unsent', 'limit', 'api-error', 'exited'])) {
@@ -3480,7 +3493,7 @@ export async function sendHostedBlockedEpisodes(
         logLine(dir, 'watch', 'watch', `${seat}: the blocked episode was not sent — ${sent.text}`, now());
         let escalated = alreadyEscalated;
         if (isLeadDownReason(sent.text) && !alreadyEscalated) {
-          escalated = await escalateToEntityCoordinator(seat, body, id);
+          escalated = await escalateToEntityCoordinator(seat, body, id, sent.text);
         }
         pending[seat] = {
           body, id, sent: false,
