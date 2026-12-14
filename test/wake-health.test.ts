@@ -149,7 +149,6 @@ seats:
     thread: msgId,
   }, home);
   expect(writeRecord(dropDir, signed).ok).toBe(true);
-  // @ts-expect-error PendingDrop['leg'] will accept 'native' once the fix lands
   markPending(dropDir, { id: msgId, from: 'lead', to: 'worker', body: 'native task', ts: sentAt, leg: 'native' });
   appendHistory('acme', root, home, {
     ts: sentAt,
@@ -174,10 +173,12 @@ seats:
     team: loaded.team,
     live: { running: true, agents: [], workspaces: [], screens: {} },
     now: new Date(readAt),
+    ownPane: null,
     sources: {
       status: () => 'idle',
       screen: () => null,
       typeText: () => false,
+      pressEnter: () => false,
       sendKey: () => false,
       sleep: async () => {},
     },
