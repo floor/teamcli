@@ -1,8 +1,6 @@
-// `team reload` continues past one untested CLI release only in dev mode: AGY 1.4.3, the release
-// after the profile's tested 1.2.16 to 1.4.2, warns and reloads anyway, while the same version
-// with dev mode off is refused before anything is closed. The profile's tested range is never
-// widened, and every other CLI and version keeps the refusal it always had. Every team, pane,
-// version and log below is synthetic.
+// The measured 1.5.30 range supersedes the former dev-only 1.4.3 exception: supported releases
+// reload without warning in either mode. Unmeasured newer releases still refuse before closing.
+// The product's dev exception and admission are unchanged. Every team and pane is synthetic.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -20,9 +18,8 @@ import { CLAUDE_IDLE, gitEnv, testIo, recordRenames } from './helpers.ts';
 const NOW = new Date('2026-10-20T11:00:00Z');
 const OWNER = { kind: 'owner' as const };
 const REPAIR = '  repair: use a tested CLI version, or capture its ready screen and update the CLI profile with a fixture before retrying\n';
-/** The closest captured screen for an AGY 1.4.3 install: the 1.4.2 idle capture, which reads
- *  as idle, so the relaunch reaches ready in the synthetic world. */
-const AGY_IDLE = readFileSync(join(import.meta.dir, 'fixtures/antigravity/1.4.2/idle.txt'), 'utf8');
+/** The current measured ready screen; version admission is injected separately below. */
+const AGY_IDLE = readFileSync(join(import.meta.dir, 'fixtures/antigravity/1.5.30/idle-high.txt'), 'utf8');
 
 type WorkerCli = 'antigravity' | 'claude-code';
 
@@ -68,8 +65,8 @@ function teamYaml(workerCli: WorkerCli): string {
     name: worker
     cli: antigravity
     vendor: google
-    model: Gemini 3.8 Flash
-    version: "3.8"
+    model: Gemini Neon
+    version: "4"
     launch: agy
     effort: high
     mode: shared
@@ -127,8 +124,8 @@ function writeTeam(workerCli: WorkerCli): void {
 /** A ready worker whose record differs from the file in its effort alone, so the run reaches the
  *  version guard with a close still to make. */
 function remember(workerCli: WorkerCli, effort = 'low'): void {
-  const model = workerCli === 'antigravity' ? 'Gemini 3.8 Flash' : 'Claude Opus';
-  const version = workerCli === 'antigravity' ? '3.8' : '5.5';
+  const model = workerCli === 'antigravity' ? 'Gemini Neon' : 'Claude Opus';
+  const version = workerCli === 'antigravity' ? '4' : '5.5';
   updateState(dir, (file) => {
     const session = (file.sessions.alpha ??= emptySession());
     session.watch = { pid: 1, heartbeat: NOW.toISOString() };
@@ -233,42 +230,35 @@ function harness(workerCli: WorkerCli): { sources: ReloadSources; closed: string
   return { sources: { launch, home, now: () => new Date(clock) }, closed, commands };
 }
 
-describe('AGY 1.4.3 and dev mode', () => {
-  test('dev mode on warns and reloads it', async () => {
+describe('supported AGY releases and dev mode', () => {
+  test('the formerly dev-only release now reloads without warning in dev mode', async () => {
     writeTeam('antigravity');
     remember('antigravity');
     const { sources, closed, commands } = harness('antigravity');
     const io = testIo(root, OWNER);
     io.env = { TEAMCLI_DEV_MODE: '1' };
     const code = await runReload(['worker'], io, { ...sources, version: () => '1.4.3' });
-    const warning = 'worker: agy 1.4.3 is newer than the tested 1.2.16 to 1.4.2; '
-      + 'its ready screen may not be recognised; dev mode continues';
     expect(code, io.err).toBe(0);
     expect(closed).toEqual(['worker-ws']);
     expect(commands).toHaveLength(1);
-    expect(io.err).toBe(`team reload: warning: ${warning}\n`);
-    // The warning is the run's own audit line, written once before the close.
-    expect(logText()).toContain(`${NOW.toISOString()} reload [owner] warning: ${warning}\n`);
-    expect(logText().match(/warning: .*dev mode continues/g)).toHaveLength(1);
+    expect(io.err).toBe('');
+    expect(logText()).not.toContain('warning:');
     expect(logText()).toContain('reload [owner] worker: effort');
     expect(readState(dir).sessions.alpha?.seats.worker?.effort).toBe('high');
   });
 
-  test('dev mode off refuses it before anything is closed', async () => {
+  test('the formerly dev-only release also reloads without dev mode', async () => {
     writeTeam('antigravity');
     remember('antigravity');
     const { sources, closed, commands } = harness('antigravity');
     const io = testIo(root, OWNER);
     const code = await runReload(['worker'], io, { ...sources, version: () => '1.4.3' });
-    expect(code).toBe(1);
-    expect(io.err).toBe(
-      'team reload: worker: agy 1.4.3 is newer than the tested 1.2.16 to 1.4.2; '
-      + 'its ready screen may not be recognised, so nothing closed\n' + REPAIR,
-    );
-    expect(closed).toEqual([]);
-    expect(commands).toEqual([]);
-    expect(logText()).toBe('');
-    expect(readState(dir).sessions.alpha?.seats.worker?.effort).toBe('low');
+    expect(code, io.err).toBe(0);
+    expect(io.err).toBe('');
+    expect(closed).toEqual(['worker-ws']);
+    expect(commands).toHaveLength(1);
+    expect(logText()).not.toContain('warning:');
+    expect(readState(dir).sessions.alpha?.seats.worker?.effort).toBe('high');
   });
 
   test('a version that cannot be read still reloads under dev mode, with no warning', async () => {
@@ -290,7 +280,7 @@ describe('AGY 1.4.3 and dev mode', () => {
     const { sources, closed } = harness('antigravity');
     const io = testIo(root, OWNER);
     io.env = { TEAMCLI_DEV_MODE: '1' };
-    const code = await runReload(['worker'], io, { ...sources, version: () => '1.4.2' });
+    const code = await runReload(['worker'], io, { ...sources, version: () => '1.5.30' });
     expect(code, io.err).toBe(0);
     expect(closed).toEqual(['worker-ws']);
     expect(io.err).toBe('');
@@ -301,25 +291,25 @@ describe('AGY 1.4.3 and dev mode', () => {
     {
       cli: 'antigravity' as const,
       printed: '1.2.15',
-      said: 'worker: agy 1.2.15 is older than the tested 1.2.16 to 1.4.2; '
+      said: 'worker: agy 1.2.15 is older than the tested 1.2.16 to 1.5.30; '
         + 'its ready screen may not be recognised, so nothing closed',
     },
     {
       cli: 'antigravity' as const,
-      printed: '1.4.4',
-      said: 'worker: agy 1.4.4 is newer than the tested 1.2.16 to 1.4.2; '
+      printed: '1.5.31',
+      said: 'worker: agy 1.5.31 is newer than the tested 1.2.16 to 1.5.30; '
         + 'its ready screen may not be recognised, so nothing closed',
     },
     {
       cli: 'antigravity' as const,
-      printed: '1.4.3.1',
-      said: 'worker: agy 1.4.3.1 is newer than the tested 1.2.16 to 1.4.2; '
+      printed: '1.5.30.1',
+      said: 'worker: agy 1.5.30.1 is newer than the tested 1.2.16 to 1.5.30; '
         + 'its ready screen may not be recognised, so nothing closed',
     },
     {
       cli: 'antigravity' as const,
-      printed: '1.5.0',
-      said: 'worker: agy 1.5.0 is newer than the tested 1.2.16 to 1.4.2; '
+      printed: '1.6.0',
+      said: 'worker: agy 1.6.0 is newer than the tested 1.2.16 to 1.5.30; '
         + 'its ready screen may not be recognised, so nothing closed',
     },
     {

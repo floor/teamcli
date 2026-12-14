@@ -17,7 +17,9 @@ process_names:
   - agy
 tested:
   from: '1.2.16'
-  to: '1.4.2'
+  # 1.5.30: coordinator-supplied pane-text measurement in
+  # briefs/teamcli-notes/agy-1530-frames.txt (2026-12-14), neutralized under the versioned fixtures.
+  to: '1.5.30'
   also: ['1.5.23'] # Read-only ready capture in test/fixtures/antigravity/1.5.23/.
 unattended:
   - --dangerously-skip-permissions
