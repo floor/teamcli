@@ -1417,8 +1417,8 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const recordedTree = worktreeOf(recorded, built.name);
   // Where the seat waits: the lobby the gate verified, or a refusal — before the file is edited.
   const recordOnlyNotUp = live === 'absent' && presetOrRecipeAdd;
-  const skipLaunchChecks = recordOnlyNotUp || (dry && built.presetWorktree !== undefined);
-  const start: SeatStart = skipLaunchChecks
+  const pendingPresetWorktree = dry && built.presetWorktree !== undefined;
+  const start: SeatStart = recordOnlyNotUp || pendingPresetWorktree
     ? { cwd: built.seat.cwd }
     : startProblem
       ? { problem: startProblem }
@@ -1445,7 +1445,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const resumeCwd = recordedStartFolder(recorded.seats[built.name]);
   // The new ref and workspace.setup can supply relative launch files. Check those in the
   // created worktree before saving the seat. The model and doctor gates still read here.
-  const line = skipLaunchChecks || copyTree !== undefined ? null : !stray
+  const line = recordOnlyNotUp || copyTree !== undefined || pendingPresetWorktree ? null : !stray
     ? launchLineFinding(prepared.team, built.seat, root, {
         onPath: (binary) => sources.doctor.onPath(binary),
         home: sources.doctor.home,
@@ -1524,7 +1524,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       // A request or a not-up record-only preset/recipe add starts nothing now, so launch-only
       // doctor misses do not refuse recording the seat (a model-rule or launchProblem still refuses).
       if (requesting) continue;
-      if (skipLaunchChecks && !(launchProblem && !stray && finding.text === `${built.name}: ${launchProblemDetail ?? launchProblem}`)) continue;
+      if (recordOnlyNotUp && !(launchProblem && !stray && finding.text === `${built.name}: ${launchProblemDetail ?? launchProblem}`)) continue;
       // A missing approval record is the live file, the same way `up` reads it. The doctor's
       // never-approved miss is that record's absence, and it does not stop this add.
       if (finding.text.includes('team approve') || finding.text.includes('never approved')) continue;
@@ -1588,7 +1588,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   }
   const samples: SwapSample[] = [];
   const crossed = () => {
-    if (skipLaunchChecks) return null;
+    if (recordOnlyNotUp) return null;
     const machine = sources.machine?.(root);
     return machine ? { machine, problem: launchLimit(machine, team.machine, samples, sources.now().getTime()) } : null;
   };
