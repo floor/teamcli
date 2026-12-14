@@ -108,8 +108,11 @@ export function world(
   order: readonly string[] | null = ['mcp-inbox', 'typed'],
   extraSeats: readonly ExtraSeat[] = [],
   launches: LaunchLines = {},
+  // Bus fixtures may select the short temporary parent used by the socket suites. Other
+  // scenes keep their caller's TMPDIR; no process-global environment mutation is needed.
+  temporaryParent = tmpdir(),
 ): World {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-send-native-')));
+  const base = realpathSync(mkdtempSync(join(temporaryParent, 'team-send-native-')));
   const root = join(base, 'acme');
   const sockets = join(base, 'sockets');
   const home = join(base, 'home');
