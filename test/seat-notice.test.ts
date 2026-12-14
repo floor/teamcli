@@ -966,3 +966,31 @@ ${['lead', 'worker'].map(name => `  - name: ${name}\n    role: ${name === 'lead'
     expect(w.sent[0]!.body).toContain('fix: team restart worker');
   });
 });
+
+describe('stopped-seat race on team down', () => {
+  test('a seat whose state record is dropped after CLI exit is not reported as stuck', async () => {
+    const w = world();
+    // Pass 1 (T0): watch ticks between CLI exit (`end`) and state drop (`close` -> `drop`).
+    await w.at(T0, [seat('lead'), seat('worker-1', { running: false, herdr: true, recorded: 'ready', quiet: false })]);
+    expect(w.sent).toEqual([]);
+    // Pass 2 (T0 + 2s): team down finishes `drop()`, removing worker-1 from team.state.json.
+    await w.at(T0 + 2_000, [seat('lead'), seat('worker-1', { running: false, herdr: true, recorded: undefined, quiet: false })]);
+    // Pass 3 (T0 + EXITED_CONFIRM_MS): still stopped/dropped; must not fire an exited stuck alert.
+    await w.at(T0 + EXITED_CONFIRM_MS, [seat('lead'), seat('worker-1', { running: false, herdr: true, recorded: undefined, quiet: false })]);
+    expect(w.sent).toEqual([]);
+    const ledger = JSON.parse(readFileSync(seatNoticePath(w.dir), 'utf8'));
+    expect(ledger.sessions.s['worker-1']).toBeUndefined();
+  });
+
+  test('an unreadable terminal host on the confirming pass cannot confirm an exited seat', async () => {
+    const w = world();
+    await w.at(T0, [seat('lead'), seat('worker-2', { running: false, herdr: true, recorded: 'ready', quiet: false })]);
+    await w.at(T0 + EXITED_CONFIRM_MS, [seat('lead'), seat('worker-2', { running: false, herdr: false, recorded: 'ready', quiet: false })]);
+    expect(w.sent).toEqual([]);
+    // Once the terminal host is readable again and still shows the seat exited, the alert fires.
+    await w.at(T0 + EXITED_CONFIRM_MS + 1_000, [seat('lead'), seat('worker-2', { running: false, herdr: true, recorded: 'ready', quiet: false })]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.body).toContain('worker-2 is stuck');
+    expect(w.sent[0]!.body).toContain('its CLI has exited');
+  });
+});
