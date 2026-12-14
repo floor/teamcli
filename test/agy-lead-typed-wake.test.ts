@@ -1,8 +1,8 @@
 // Real bus in a synthetic root, saved frames and a virtual agent-prompt host only.
 import { afterEach, expect, test } from 'bun:test';
-import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { startBus, type BusHandle } from '../src/bus/server.ts';
+import { busSocket, startBus, type BusHandle } from '../src/bus/server.ts';
 import { loadTeamFile } from '../src/file/load.ts';
 import { runSend } from '../src/commands/send.ts';
 import { arrivalWakes } from '../src/watch/arrival-wake.ts';
@@ -29,7 +29,9 @@ afterEach(async () => {
 });
 
 async function scene(busRunning: boolean, frame = IDLE, runtimeReport = false) {
-  const w = world(null);
+  // Same short-parent pattern as bus-autostart and channel-bus: a caller's nested seat TMPDIR
+  // must not decide whether this synthetic bus can bind its socket.
+  const w = world(null, [], {}, realpathSync('/tmp'));
   cleanups.push(w.cleanup);
   const file = join(w.dir, 'team.yaml');
   writeFileSync(file, readFileSync(file, 'utf8').replace('cli: claude-code', 'cli: antigravity').replace('launch: claude', 'launch: agy'));
@@ -51,8 +53,10 @@ async function scene(busRunning: boolean, frame = IDLE, runtimeReport = false) {
   utimesSync(join(dropDir, ID), new Date(AT), new Date(AT));
   if (busRunning) {
     const started = await startBus({ root: w.root, home: w.home, team, stderr: () => {}, reconcileIntervalMs: 0 });
-    expect(started.kind).toBe('serving');
-    if (started.kind !== 'serving') throw new Error('synthetic bus did not start');
+    const socket = busSocket(w.root);
+    const problem = `synthetic bus start: ${started.kind}${started.kind === 'bind-failed' ? ` (${started.code ?? 'no error code'})` : ''}; socket path has ${Buffer.byteLength(socket)} bytes: ${socket}`;
+    expect(started.kind, problem).toBe('serving');
+    if (started.kind !== 'serving') throw new Error(problem);
     buses.push(started.handle); // No channel server or CLI subscribes to this bus.
   }
   let working = false;
