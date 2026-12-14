@@ -668,12 +668,14 @@ function composerOf(node: YamlNode): Composer {
   fail(mode.line, `"mode" must be box-to-rule, status-last, status-then-one or two-rules-footer-below`);
 }
 
-function footerPanelOf(entry: YamlEntry, ignoreCase: boolean): { row: RegExp; status: RegExp } {
+function footerPanelOf(entry: YamlEntry, ignoreCase: boolean): { row: RegExp; status: RegExp; unframed?: boolean } {
   const entries = mapping(entry.value, 'footer_panel');
-  only(entries, ['row', 'status']);
+  only(entries, ['row', 'status', 'unframed']);
+  const unframed = optional(entries, 'unframed');
   return {
     row: regexField(entries, 'row', entry.line, ignoreCase),
     status: regexField(entries, 'status', entry.line, ignoreCase),
+    ...(unframed ? { unframed: boolOf(unframed.value, 'unframed') } : {}),
   };
 }
 

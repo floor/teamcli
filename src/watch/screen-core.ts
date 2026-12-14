@@ -1702,6 +1702,22 @@ function twoRules(lines: string[], styled: string[], composer: Extract<ScreenDat
       break;
     }
   }
+  if (bottom < 0 && composer.footerPanel?.unframed === true) {
+    // The captured short tail has no frame: one prompt immediately above the declared task
+    // rows, then the status as its last nonblank row. Any other row keeps it unreadable.
+    let status = lines.length - 1;
+    while (status >= 0 && !(lines[status] ?? '').trim()) status--;
+    const panel = composer.footerPanel;
+    if (!panel.status.test(lines[status] ?? '')) return { kind: 'unknown' };
+    let input = status - 1;
+    while (input >= 0 && panel.row.test(lines[input] ?? '')) {
+      if (tick()) return { kind: 'stop' };
+      input--;
+    }
+    if (input === status - 1 || input < 0 || !composer.prompt.test(lines[input] ?? '')) return { kind: 'unknown' };
+    const typed = (lines[input] ?? '').replace(composer.prompt, '').trim();
+    return { kind: typed === '' ? 'idle' : 'unsent', from: input, input, rows: [] };
+  }
   if (top < 0 || bottom < 0) return { kind: 'unknown' };
   // The two rules of one box are drawn at one width (53 columns in unsent.txt, 54 in
   // folded-rules.txt), either as the same rule line or as an upper-and-lower half-block pair

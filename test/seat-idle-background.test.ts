@@ -47,10 +47,10 @@ function seatObs(name: string, patch: Partial<SeatObservation> = {}): SeatObserv
 }
 
 describe('background work suppression for seat idle notices', () => {
-  test('real captures with background agents/tasks read hasBackgroundWork true; clean idle reads false', () => {
+  test('background agent hints stay distinct from idle Antigravity recurring tasks', () => {
     expect(hasBackgroundWork('claude-code', CLAUDE_1_AGENT)).toBe(true);
     expect(hasBackgroundWork('claude-code', CLAUDE_2_AGENTS)).toBe(true);
-    expect(hasBackgroundWork('antigravity', ANTIGRAVITY_BG_TASKS)).toBe(true);
+    expect(hasBackgroundWork('antigravity', ANTIGRAVITY_BG_TASKS)).toBe(false);
     expect(hasBackgroundWork('gemini', ANTIGRAVITY_BG_TASKS)).toBe(true);
 
     // Claude Code background shell / task footer

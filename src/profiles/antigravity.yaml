@@ -320,13 +320,20 @@ screen:
         # Command execution (supports leading spinner or bare prompt)
         - '\bRunning command\.\.\.'
         # Active tool execution
-        - '^\s*●\s+Running\b'
+        - '^\s*[●○]\s+Running\b'
         # The turn footer under the box: `Press esc to interrupt generation.`
         - '\bPress esc to interrupt\b'
-    # A foreground turn can keep the cancel footer while task rows occupy the pane tail.
+    # 1.5.30 working and plan captures: the cancel footer proves a foreground turn with or
+    # without background tasks. The shortcuts footer and task count alone do not.
     - any:
-        - '^\s*esc to cancel\s+.*·\s+[1-9][0-9]* task\(s\)\s+·\s+/tasks\s*$'
+        - '^\s*esc to cancel\s+(?:auto\s+·\s+)?Gemini\b.*$'
       on_footer: true
+      # Slash completion also says esc to cancel. A turn footer follows the empty prompt
+      # and only its frame/task rows; a draft or completion menu is not a running turn.
+      only_after:
+        anchor: '^>[ \t]*$'
+        patterns:
+          - '^(?:[─━]{8,}| {2}● \[[0-9]{2}:[0-9]{2}:[0-9]{2}\] .+\s+running|\s*esc to cancel\s+(?:auto\s+·\s+)?Gemini\b.*)\s*$'
   # The periodic post-turn feedback survey replaces the two-rule composer box at the bottom of
   # the pane (test/fixtures/antigravity/1.4.12/feedback-survey.txt): the question row and its
   # four numbered choices sit as two contiguous rows at the bottom of the pane (with at most the
@@ -384,6 +391,8 @@ screen:
     footer_panel:
       row: '^ {2}● \[[0-9]{2}:[0-9]{2}:[0-9]{2}\] .+\s+running\s*$'
       status: '^\s*(?:\? for shortcuts|esc to cancel)\s+.*·\s+[1-9][0-9]* task\(s\)\s+·\s+/tasks\s*$'
+      # 1.5.30 idle-timer is a cropped tail with no rules: >, task rows, status, nothing else.
+      unframed: true
     # The empty box draws one of these hint rows. The same words with more text stay
     # text, and so does a draft that only starts with `/tasks`.
     # agy 1.5.10 draws its hint after a blue prompt glyph (38;5;12) in grey 38;5;8 with no faint
