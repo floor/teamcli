@@ -254,7 +254,7 @@ function toolList(serving: Serving): unknown[] {
   const tools: unknown[] = [
     {
       name: 'inbox_check',
-      description: "List the messages waiting in this seat's inbox. Not needed for a message shown in full in your turn, or one a line names by id (call inbox_read). Call it to start any other turn, and to end a turn that did other work.",
+      description: "List the messages waiting in this seat's inbox. An unserved-file notice means the inbox is not clear; ask the team lead to repair its scope. Not needed for a message shown in full in your turn, or one a line names by id (call inbox_read). Call it to start any other turn, and to end a turn that did other work.",
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     },
     {
@@ -1320,15 +1320,9 @@ function callTool(params: unknown, serving: Serving): unknown {
     if (!inboxFolderHeld(serving.root, serving.session, serving.seat)) {
       return toolError('the inbox folder is not a real folder: a link or a file stands in its path');
     }
-    // A plain-text drop an earlier build wrote is not a message this inbox can ever serve: listing
-    // it every turn would only invite a refused `inbox_read` and the owner event that follows. The
-    // file stays where it is; `team drops --read` still counts it as unserved.
-    const unread = inQueueOrder(listUnread(
-      serving.dropDir,
-      { to: serving.seat, root: serving.root, session: serving.session, lead: serving.team.orchestrator },
-      serving.home,
-    ).filter((message) => !legacyDropAt(join(seatFolderOf(serving.dropDir, message.id), message.id))));
-    return toolText(JSON.stringify({ unread }));
+    const listing = inboxListing(serving);
+    const text = JSON.stringify(listing);
+    return listing.unread.length === 0 && listing.unserved !== undefined ? toolError(text) : toolText(text);
   }
   if (name === 'inbox_read') {
     const id = typeof args === 'object' && args !== null ? (args as Record<string, unknown>).id : undefined;
@@ -1383,15 +1377,44 @@ function callTool(params: unknown, serving: Serving): unknown {
   return toolError(`unknown tool ${JSON.stringify(String(name))}`);
 }
 
+/** Only metadata about omitted files is reported. Their bodies, ids and foreign scope values
+ * remain withheld, and neither a receipt nor a wake is produced by this diagnostic. */
+function inboxListing(serving: Serving, exclude?: string) {
+  const counts = new Map<string, number>();
+  const note = (reason: string): void => { counts.set(reason, (counts.get(reason) ?? 0) + 1); };
+  const unread = inQueueOrder(listUnread(
+    serving.dropDir,
+    { to: serving.seat, root: serving.root, session: serving.session, lead: serving.team.orchestrator },
+    serving.home,
+    undefined,
+    undefined,
+    {
+      includes: id => id !== exclude,
+      unserved: finding => note(finding.kind === 'scope-mismatch'
+        ? `scope mismatch (${finding.fields.join(', ')})`
+        : finding.kind === 'legacy' ? 'legacy unsigned text' : 'inbox could not be fully read'),
+    },
+  ).filter(message => {
+    if (!legacyDropAt(join(seatFolderOf(serving.dropDir, message.id), message.id))) return true;
+    note('legacy unsigned text');
+    return false;
+  }));
+  if (counts.size === 0) return { unread };
+  return {
+    unread,
+    unserved: [...counts].map(([reason, count]) => ({ reason, count })),
+    notice: 'Inbox is not clear: files remain unserved. Ask the team lead to check the channel launch scope and repair it; no withheld message was read or acknowledged.',
+  };
+}
+
 /** The last line of an `inbox_read` reply: what else waits, so the read needs no `inbox_check`
  *  after it. A listing that fails says nothing about the inbox, and asks for the check. */
 function inboxTail(serving: Serving, readId: string): string {
   try {
-    const others = inQueueOrder(listUnread(
-      serving.dropDir,
-      { to: serving.seat, root: serving.root, session: serving.session, lead: serving.team.orchestrator },
-      serving.home,
-    ).filter((message) => message.id !== readId && !legacyDropAt(join(seatFolderOf(serving.dropDir, message.id), message.id))));
+    const { unread: others, unserved } = inboxListing(serving, readId);
+    if (unserved !== undefined) {
+      return `[inbox: not clear; ${String(others.length)} readable; unserved: ${unserved.map(one => `${String(one.count)} ${one.reason}`).join('; ')}; call inbox_check and ask the team lead to repair]`;
+    }
     if (others.length === 0) return '[inbox: nothing else waits]';
     return `[inbox: ${String(others.length)} more waiting: ${others.map((message) => message.id).join(', ')}]`;
   } catch {

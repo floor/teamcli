@@ -168,6 +168,20 @@ export type InboxMessage = {
   seq?: number;
 };
 
+/** A file in the bound inbox that a listing cannot offer. Reporting it never admits its body. */
+export type InboxUnserved =
+  | { kind: 'scope-mismatch'; fields: ('recipient' | 'session' | 'root')[] }
+  | { kind: 'legacy' | 'unreadable' };
+
+type UnreadOptions = {
+  legacy?: 'include';
+  /** No queue annotation (a read-only caller takes no lock). */
+  queue?: 'skip';
+  includes?: (id: string) => boolean;
+  /** An omitted file or failed listing is not proof of an empty inbox. */
+  unserved?: (finding: InboxUnserved) => void;
+};
+
 export function listenerPath(dropDir: string): string {
   return join(dropDir, LISTENER_FILE);
 }
@@ -543,7 +557,7 @@ export function listUnread(
   /** `include` lists plain-text drops an earlier build wrote, marked `legacy`. By default they
    *  are left out: no reader can serve one, so they are not mail waiting, and a counter that
    *  rang for them rang forever. */
-  options: { legacy?: 'include'; /** `skip`: no queue annotation (a read-only caller takes no lock). */ queue?: 'skip'; /** Which candidates a watch is scanning this pass. */ includes?: (id: string) => boolean } = {},
+  options: UnreadOptions = {},
 ): InboxMessage[] {
   return finishReadSteps(listUnreadSteps(dropDir, context, home, records, listed, options));
 }
@@ -557,19 +571,23 @@ export function* listUnreadSteps(
   /** `include` lists plain-text drops an earlier build wrote, marked `legacy`. By default they
    *  are left out: no reader can serve one, so they are not mail waiting, and a counter that
    *  rang for them rang forever. */
-  options: { legacy?: 'include'; /** `skip`: no queue annotation (a read-only caller takes no lock). */ queue?: 'skip'; /** Which candidates a watch is scanning this pass. */ includes?: (id: string) => boolean } = {},
+  options: UnreadOptions = {},
 ): Generator<void, InboxMessage[], void> {
   let names: string[];
   try {
     names = [...(yield* directoryEntriesSteps(dropDir))].map((entry) => entry.name);
   } catch {
+    options.unserved?.({ kind: 'unreadable' });
     return [];
   }
   // E7b revision 3: the seat's stamped folder is listed with it (src/queue/mail-tree.ts); one that
   // stands but cannot be listed fails the listing as an unreadable legacy folder does.
   const stamped = stampedListing(dropDir, (folder) =>
     [...finishReadSteps(directoryEntriesSteps(folder))].map((entry) => entry.name));
-  if (stamped === 'unreadable') return [];
+  if (stamped === 'unreadable') {
+    options.unserved?.({ kind: 'unreadable' });
+    return [];
+  }
   // The listing as read, before any message rule narrows it: a dot-named marker beside the mail
   // is not a message, and a caller that shares one pass's reading takes its presence from here
   // rather than opening the folder again. A folder that could not be listed is never reported.
@@ -591,7 +609,11 @@ export function* listUnreadSteps(
       // The launch gave the seat this brief in its standing instructions: nothing waits.
       if (claim?.carried === true && name === claim.id) continue;
       const at = join(folder, name);
-      if (heldAt(at).kind !== 'file') continue;
+      const held = heldAt(at);
+      if (held.kind !== 'file') {
+        if (held.kind !== 'missing') options.unserved?.({ kind: 'unreadable' });
+        continue;
+      }
       const binding = claim !== null && name === claim.id ? briefBindingOf(claim) : undefined;
       const hasReceiptFile = nameSet.has(`${name}.read.json`)
         || nameSet.has(`${name}.replied.json`)
@@ -601,7 +623,16 @@ export function* listUnreadSteps(
       if (key.kind === 'key' && hasReceiptFile && isReadOrCleared(folder, name, context, key.key, binding)) continue;
       const payload = readRecordAt === null ? null : readRecordAt(at, name);
       if (payload !== null && supersededBrief(payload, name, context, claim)) continue;
-      if (payload !== null && (payload.to !== context.to || payload.session !== context.session || !sameRoot(payload.root, context.root))) continue;
+      if (payload !== null) {
+        const fields: ('recipient' | 'session' | 'root')[] = [];
+        if (payload.to !== context.to) fields.push('recipient');
+        if (payload.session !== context.session) fields.push('session');
+        if (!sameRoot(payload.root, context.root)) fields.push('root');
+        if (fields.length > 0) {
+          options.unserved?.({ kind: 'scope-mismatch', fields });
+          continue;
+        }
+      }
       let size = 0;
       let mtime: number;
       try {
@@ -618,7 +649,10 @@ export function* listUnreadSteps(
       // record's own signed claim when it verifies, the marker's word only when it does not — and
       // only the record's claim can be attributed to anything.
       const legacy = payload === null && legacyDropAt(at);
-      if (legacy && options.legacy !== 'include') continue;
+      if (legacy && options.legacy !== 'include') {
+        options.unserved?.({ kind: 'legacy' });
+        continue;
+      }
       const signedAt = signedTimeOfPayload(payload);
       const sender = payload !== null ? payload.from : marker.from;
       const senderAttribution = payload === null
