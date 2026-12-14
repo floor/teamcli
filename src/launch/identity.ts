@@ -325,6 +325,52 @@ export function launchedIdentity(
   return { shell: pane.shell, cli, cli_start: starts as number[], ...(found === null ? {} : { cli_anchor: found }) };
 }
 
+/** Fresh-launch capture only (coordinator's confirmed helper-exit decision, 2026-12-14).
+ * One exited helper must not discard the verified CLI's birth. Retry each missing birth once;
+ * record only positive births, and distinguish confirmed exits from unreadable live helpers.
+ * An unrecorded live helper remains an extra pid the per-key descendant proof must verify.
+ * Never use this to adopt births for an already-running, unverified pane. */
+export function freshLaunchedIdentity(
+  pane: PaneProcesses | null | undefined,
+  startOf: (pid: number) => number | null,
+  anchor: { processNames: readonly string[]; read: (pid: number) => { ppid: number; name: string } | null },
+  exited: (pid: number) => boolean,
+): { identity: LaunchedIdentity | null; exited: number[]; unreadable: number[] } {
+  const result = { identity: null as LaunchedIdentity | null, exited: [] as number[], unreadable: [] as number[] };
+  if (!pane) return result;
+  const candidates = pane.foreground.filter(pid => pid !== pane.shell);
+  if (candidates.length === 0) return result;
+  const born = (pid: number): number | null => startOf(pid) ?? startOf(pid);
+  const root = cliAnchorOf(candidates, pane.shell, anchor.processNames, anchor.read);
+  if (root === null) {
+    // Preserve the existing complete-capture rule for a wrapper whose direct CLI anchor the
+    // name reader cannot distinguish. A partial set may never guess its anchor from PID order.
+    const starts = candidates.map(born);
+    if (starts.some(start => start === null)) return result;
+    result.identity = { shell: pane.shell, cli: candidates, cli_start: starts as number[] };
+    return result;
+  }
+  const cli: number[] = [];
+  const starts: number[] = [];
+  // Read the anchor first: a helper can exit while the remaining births are being read.
+  const rootStart = born(root);
+  if (rootStart === null) return result;
+  for (const pid of candidates) {
+    const start = pid === root ? rootStart : born(pid);
+    if (start === null) {
+      (exited(pid) ? result.exited : result.unreadable).push(pid);
+      continue;
+    }
+    cli.push(pid);
+    starts.push(start);
+  }
+  const current = anchor.read(root);
+  if (current === null || current.ppid !== pane.shell || !processNameMatches(current.name, anchor.processNames)
+    || startOf(root) !== rootStart) return result;
+  result.identity = { shell: pane.shell, cli, cli_start: starts, cli_anchor: root };
+  return result;
+}
+
 /** The one recorded pid verified as the CLI at launch: a direct child of the pane's shell whose
  *  command name is one the seat's CLI runs under. Null unless exactly one pid is both: a reading
  *  that cannot tell the CLI from a sibling names no anchor. Names and parents only. */

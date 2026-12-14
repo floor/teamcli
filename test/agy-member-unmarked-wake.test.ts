@@ -17,6 +17,8 @@ import { createHostedWatch } from '../src/daemon/watch.ts';
 import { hostedWatchRun } from '../src/daemon/watch-run.ts';
 import { routeOf } from '../src/daemon/routes.ts';
 import { typedPaneProof } from '../src/launch/identity.ts';
+import { readState } from '../src/state.ts';
+import { executePlan, type Host } from '../src/launch/execute.ts';
 import { fake, world } from './send-native-fixtures.ts';
 
 const MEMBER = 'member';
@@ -28,7 +30,7 @@ const WORKING = readFileSync(new URL('./fixtures/antigravity/1.5.30/working-spin
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const clean of cleanups.splice(0)) clean(); });
 
-function scene(oldCount = 39, oldStamped = false, shape: { foreground?: number[]; frame?: string } = {}) {
+function scene(oldCount = 39, oldStamped = false, shape: { foreground?: number[]; frame?: string; recordedStarts?: false } = {}) {
   const w = world(['typed', 'drop'], [{ name: MEMBER, role: 'operator', cli: 'antigravity', launch: 'agy' }]);
   cleanups.push(w.cleanup);
   const loaded = loadTeamFile(w.root, { home: w.home });
@@ -67,7 +69,8 @@ function scene(oldCount = 39, oldStamped = false, shape: { foreground?: number[]
   }
   writeFileSync(join(w.dir, 'team.state.json'), JSON.stringify({ format: 1, sessions: { [team.session]: { seats: {
     [MEMBER]: { stage: 'ready', pane: PANE, agent_session: 'fixture-conversation', pane_shell: 111,
-      pane_shell_start: 1_700_000_000_000, launched: { shell: 111, cli: [222], cli_start: [1_700_000_000_500] } },
+      pane_shell_start: 1_700_000_000_000, launched: { shell: 111, cli: [222],
+        ...(shape.recordedStarts === false ? {} : { cli_start: [1_700_000_000_500] }) } },
   }, worktrees: {} } } }));
   const typedHost: TypedWakeHost = { read: () => working ? WORKING : initial,
     prompt: (_pane, line) => { lines.push(line); working = true; return true; },
@@ -115,6 +118,85 @@ test('a fresh unmarked stamped reply reaches the guarded member wake with 39 uns
 test('an idle task footer with recorded CLI children and grandchildren takes the guarded wake', async () => {
   const cron = readFileSync(new URL('./fixtures/antigravity/1.5.30/idle-cron.txt', import.meta.url), 'utf8');
   const s = scene(39, false, { foreground: [222, 333, 444], frame: cron });
+  s.setTime(s.at + 60_000);
+  await wakeUnreadDrops(s.retry, { unreadAfter: 60 });
+  expect(s.lines, s.said.join('\n')).toHaveLength(1);
+  expect(wakeMarkAt(wakePath(s.dropDir, ID))).toMatchObject({ state: 'sent', evidence: 'typed-wake' });
+});
+
+for (const foreground of [[222], [111, 222]]) test(`a legacy launch without CLI births wakes with recorded-only foreground ${foreground.join(',')}`, async () => {
+  const s = scene(0, false, { foreground, recordedStarts: false });
+  const owner = s.retry.sources.keyOwner!;
+  owner.processParent = () => { throw new Error('recorded-only foreground needs no descendant proof'); };
+  owner.processStart = pid => {
+    if (pid !== 111) throw new Error('legacy CLI births must not be read or recorded after launch');
+    return 1_700_000_000_000;
+  };
+  s.setTime(s.at + 60_000);
+  await wakeUnreadDrops(s.retry, { unreadAfter: 60 });
+  expect(s.lines, s.said.join('\n')).toHaveLength(1);
+  expect(wakeMarkAt(wakePath(s.dropDir, ID))).toMatchObject({ state: 'sent', evidence: 'typed-wake' });
+  expect(readState(s.w.dir).sessions[s.team.session]?.seats[MEMBER]?.launched?.cli_start).toBeUndefined();
+});
+
+for (const extra of [[333], [333, 444]]) test(`a legacy launch without CLI births refuses ${extra.length} extra descendant(s)`, async () => {
+  const s = scene(0, false, { foreground: [222, ...extra], recordedStarts: false });
+  s.setTime(s.at + 60_000);
+  await wakeUnreadDrops(s.retry, { unreadAfter: 60 });
+  expect(s.lines).toHaveLength(0);
+  expect(existsSync(wakePath(s.dropDir, ID))).toBe(false);
+  expect(readState(s.w.dir).sessions[s.team.session]?.seats[MEMBER]?.launched?.cli_start).toBeUndefined();
+});
+
+test('a fresh launch records CLI births and later accepts its respawned child and grandchild', async () => {
+  const front = [222, 223];
+  const s = scene(0, false, { foreground: front, recordedStarts: false });
+  // The fake CLI and a helper are started by this run, not adopted from the legacy record.
+  // A later pair of children is deliberately absent from the foreground at launch time.
+  s.parents.set(223, { pid: 223, ppid: 222, birth: 1_700_000_000_550 });
+  let launched = false;
+  let named: string | null = null;
+  let clock = s.at;
+  const patches: Record<string, unknown> = {};
+  const host: Host = {
+    startServer: () => true, sessionUp: () => true,
+    createWorkspace: () => ({ pane: PANE, workspace: 'fixture-workspace' }),
+    paneRun: () => { launched = true; return true; },
+    typeLine: () => { throw new Error('this synthetic launch carries no message rules'); },
+    renameAgent: (_session, _pane, name) => { named = name; return true; },
+    closeWorkspace: () => true, stopSession: () => true, kill: () => true,
+    agentPanes: () => launched ? [PANE] : [],
+    agentList: () => launched ? [{ name: named, pane: PANE, workspace: 'fixture-workspace', agent: 'agy', status: 'idle', cwd: s.w.root }] : [],
+    processInfo: () => ({ shell: 111, foreground: launched ? [...front] : [111] }),
+    processStartOf: pid => pid === 111 ? 1_700_000_000_000 : s.parents.get(pid)?.birth ?? null,
+    readProcess: pid => {
+      const row = s.parents.get(pid);
+      return row === undefined ? null : { ppid: row.ppid, name: pid === 222 ? 'agy' : 'bun' };
+    },
+    foreground: () => launched ? ['agy', 'bun'] : ['sh'], paneText: () => IDLE,
+    classify: () => launched ? 'idle' : 'unknown', agentStatus: () => 'idle',
+    sleep: async ms => { clock += ms; }, now: () => clock, allow: () => null,
+    record: (_seat, patch) => { Object.assign(patches, patch); },
+    running: () => {}, drop: () => {}, say: text => s.said.push(text), detail: text => s.said.push(text), log: () => {},
+  };
+  const repairLine = 'synthetic fresh launch';
+  await executePlan([
+    { kind: 'run', argv: [], do: { do: 'create', seat: MEMBER, label: MEMBER, cwd: s.w.root, repairLine } },
+    { kind: 'run', argv: [], do: { do: 'launch', seat: MEMBER, label: MEMBER, command: 'agy', cli: 'antigravity' } },
+    { kind: 'wait', text: 'idle', do: { do: 'idle', seat: MEMBER, label: MEMBER, cli: 'antigravity', seconds: 1, command: 'agy', repairLine } },
+    { kind: 'run', argv: [], do: { do: 'rename', seat: MEMBER, label: MEMBER, cli: 'antigravity', seconds: 1, rules: 'option' } },
+  ], s.team.session, host, { concurrency: 1 });
+  writeFileSync(join(s.w.dir, 'team.state.json'), JSON.stringify({ format: 1, sessions: { [s.team.session]: {
+    seats: { [MEMBER]: patches }, worktrees: {},
+  } } }));
+  const held = readState(s.w.dir).sessions[s.team.session]?.seats[MEMBER];
+  expect(launched).toBe(true);
+  expect(held, s.said.join('\n')).toMatchObject({ stage: 'ready', pane: PANE, pane_shell: 111,
+    pane_shell_start: 1_700_000_000_000,
+    launched: { shell: 111, cli: [222, 223], cli_start: [1_700_000_000_500, 1_700_000_000_550], cli_anchor: 222 },
+  });
+  front.push(333, 444);
+  expect(typedPaneProof(held, MEMBER, PANE, s.team.session, s.retry.sources.keyOwner!, 'anchored')).toEqual({ ok: true });
   s.setTime(s.at + 60_000);
   await wakeUnreadDrops(s.retry, { unreadAfter: 60 });
   expect(s.lines, s.said.join('\n')).toHaveLength(1);
