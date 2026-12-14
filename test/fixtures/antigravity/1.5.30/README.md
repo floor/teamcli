@@ -13,3 +13,9 @@ The empty `>` and `? for shortcuts` identify the idle cron/timer scenes.
 `esc to cancel`, the braille spinner, or the active `○ Running` row identify
 foreground work. A task count alone does not establish a running turn.
 No dialog answer, keystroke or CLI invocation was measured.
+
+The footer total includes both the hourly cron and the timer. It cannot prove
+one-shot work by itself. `idle-one-shot`, `idle-mixed-tasks` and
+`idle-tasks-footer-only` are synthetic controls derived from those layouts:
+only visible one-shot running rows count as background waiting, never a cron,
+a timer, or an unexplained footer count.

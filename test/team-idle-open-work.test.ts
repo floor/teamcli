@@ -104,6 +104,34 @@ function engineOf(at: { root: string; home: string }, clock: { now: number }, op
 }
 
 const idleNotices = (climbs: StatusClimb[]): StatusClimb[] => climbs.filter((one) => one.id.startsWith('evt-team-idle-'));
+
+for (const [sample, alarms] of [
+  ['idle-cron', true], ['idle-timer', true], ['idle-high', true],
+  ['idle-one-shot', false], ['idle-mixed-tasks', false], ['idle-tasks-footer-only', true],
+  ['zero-tasks', true], ['working-task', false], ['working-spinner', false],
+] as const) {
+  test(`open work with an agy lead at ${sample}: idle-team alarm ${alarms ? 'fires' : 'waits'}`, async () => {
+    const at = world();
+    const file = team();
+    file.seats[0] = { ...file.seats[0]!, cli: 'antigravity', launch: 'agy' };
+    const frame = readFileSync(new URL(`./fixtures/antigravity/1.5.30/${sample === 'zero-tasks' ? 'idle-high' : sample}.txt`, import.meta.url), 'utf8');
+    const text = sample === 'zero-tasks' ? frame.replace('? for shortcuts', '? for shortcuts · 0 task(s)') : frame;
+    const climbs: StatusClimb[] = [];
+    const engine = engineOf(at, { now: T0 }, () => true, climbs, file);
+    await engine.observe('lead', 'idle', T0, 'fixture-lead-pane', text);
+    await engine.observe('worker-1', 'idle', T0, 'fixture-worker-pane', '');
+    await engine.tick(T0 + 10 * MIN);
+    expect(idleNotices(climbs)).toHaveLength(alarms ? 1 : 0);
+    if (!alarms && sample.startsWith('idle-')) {
+      const empty = readFileSync(new URL('./fixtures/antigravity/1.5.30/idle-high.txt', import.meta.url), 'utf8');
+      await engine.observe('lead', 'idle', T0 + 11 * MIN, 'fixture-lead-pane', empty);
+      await engine.tick(T0 + 21 * MIN - 1);
+      expect(idleNotices(climbs)).toHaveLength(0);
+      await engine.tick(T0 + 21 * MIN);
+      expect(idleNotices(climbs)).toHaveLength(1);
+    }
+  });
+}
 const MAIL_ID = '6ab62771-6dfc-4905-839c-04870c592447';
 const mailFolder = (root: string, tree = 'send-drops'): string => join(root, '.agents', tree, 'crew', 'worker-1');
 

@@ -20,7 +20,7 @@ export type { Box, Fold, ReadClock, ScreenOptions };
 export type Reset = { kind: 'at' | 'in'; value: string };
 
 export type Screen =
-  | { kind: 'idle' }                 // the idle prompt, with an empty input box
+  | { kind: 'idle'; backgroundTasks?: number } // empty prompt; task waiting does not block wakes
   | { kind: 'home' }                 // idle CLI landing screen with no composer; never accepts a wake
   | { kind: 'working'; background?: true } // a turn or a task under its inspection panel is running
   | { kind: 'unsent' }               // text left in the input box
@@ -349,6 +349,20 @@ export function readScreen(cli: string | ScreenData, screen: string | undefined,
   // it never promotes an idle prompt, a draft or an unreadable screen to a running turn.
   if (cli === 'antigravity' && resolved.kind === 'working'
     && hasBackgroundWork(cli, screen)) return { kind: 'working', background: true };
+  if (resolved.kind === 'idle' && data?.backgroundTasks !== undefined) {
+    // The total includes recurring jobs. Require visible one-shot rows below the proven empty
+    // prompt: a footer alone, transcript mentions and cron/timer rows must not hide a stall.
+    const rows = windowOf(lines.map(stripSgr)).filter(row => row.trim() !== '');
+    const tasks = data.backgroundTasks;
+    const total = Number(tasks.footer.exec(rows.at(-1) ?? '')?.[1]);
+    if (Number.isSafeInteger(total) && total > 0) {
+      const input = rows.findLastIndex(row => data.composer.prompt.test(row));
+      const commands = input < 0 ? [] : rows.slice(input + 1, -1)
+        .map(row => tasks.running.exec(row)?.[1]).filter((command): command is string => command !== undefined);
+      const count = commands.filter(command => !tasks.recurring.some(pattern => pattern.test(command))).length;
+      if (count > 0 && commands.length <= total) return { ...resolved, backgroundTasks: count };
+    }
+  }
   return resolved;
 }
 

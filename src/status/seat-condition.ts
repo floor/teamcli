@@ -3,7 +3,7 @@
 // `state` and `reason` are stable; `reason_text` is for a person and may be reworded.
 import type { JsonSchema } from '../file/sections/section.ts';
 
-export const CONDITION_STATES = ['working', 'ready', 'blocked', 'draft', 'exited', 'not_running', 'unknown'] as const;
+export const CONDITION_STATES = ['working', 'ready', 'waiting', 'blocked', 'draft', 'exited', 'not_running', 'unknown'] as const;
 export type ConditionState = (typeof CONDITION_STATES)[number];
 
 /** Why a seat is blocked; or `unread`, with `unknown`: it looks idle, and nothing proved its input

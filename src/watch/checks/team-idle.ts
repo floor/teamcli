@@ -5,6 +5,7 @@ export function idleQueueSummary(team: TeamObservation): { key: string; text: st
   const workers = team.seats.filter((seat) => !seat.lead && !seat.parked && !seat.stopped);
   if (!workers.length || workers.some((seat) => !seat.running || team.queueDepths?.[seat.name] !== 0)) return null;
   const idle = workers.filter((seat) => seat.quiet && !seat.working && seat.screen.kind === 'idle'
+    && seat.screen.backgroundTasks === undefined
     && seat.identity !== 'gone' && (seat.identity !== 'replaced' || seat.continuity === 'restored'));
   if (!idle.length) return null;
   const limited = workers.filter((seat) => !seat.working && seat.screen.kind === 'rate limit').map((seat) => seat.name);
