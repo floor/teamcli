@@ -155,8 +155,12 @@ export function seatReadingOf(
     ? { kind: 'stuck', cause: 'machine-restart', text: 'has not returned since the machine restarted' }
     : { kind: 'stuck', cause: 'exited', text: 'its CLI has exited' };
   if (!seat.running) {
-    if (!seat.herdr || (seat.recorded !== 'ready' && seat.recorded !== 'named')) return { kind: 'other' };
-    // Herdr can list a seat's CLI on its recorded pane without the seat's name (after a restore):
+    if (!seat.herdr) return { kind: 'other' };
+    // A seat absent from team state is not running (e.g. dropped by `team down`), so any prior
+    // exit observation clears rather than persisting across the confirmation window.
+    if (seat.recorded === undefined) return { kind: 'off' };
+    if (seat.recorded !== 'ready' && seat.recorded !== 'named') return { kind: 'other' };
+    // The terminal host can list a seat's CLI on its recorded pane without the seat's name (after a restore):
     // the pass found no agent by name, but a CLI is there, so nothing has exited.
     return recordedPaneRunsCli?.(seat.name) === true ? { kind: 'other' } : absent;
   }
@@ -609,7 +613,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       }
       return false;
     }
-    if (one.stuck.cause === 'unsent' || one.stuck.cause === 'limit') {
+    if (one.stuck.cause === 'unsent' || one.stuck.cause === 'limit' || CLI_ABSENT.has(one.stuck.cause)) {
       const current = readings.get(name);
       if (current?.kind !== 'stuck' || current.cause !== one.stuck.cause) return false;
     }

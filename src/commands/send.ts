@@ -3328,6 +3328,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
           // The queue took the pointer: that ends the send, as a channel push does. A read is only
           // the seat's own signed receipt, which a model writes seconds later; the watch settles it.
           const ms = host.now().getTime() - startedAt;
+          markPending(dropDir, { ...entry, leg: 'native' });
           appendHistory(to.project, to.root, host.home, { ...entry, ...historySender(report), outcome: 'sent (unconfirmed)', ms, via: 'native', rule: record.rule, ...failed });
           return sentUnconfirmed(io, to.seat, report, ms, 'native');
         }
@@ -6949,6 +6950,15 @@ export async function walkReplyDelivery(input: {
         if (attempt.outcome === 'enqueue') {
           settleLegBody(nativeBody, 'yes', { dropDir, id: msgId, root: input.root, session: input.session, seat: seatName, home: input.host.home, wake: nativeBody.text ?? undefined, via: 'native' });
           clearEndpointBlocked(input.root, input.session, seatName);
+          markPending(dropDir, {
+            id: msgId,
+            from: input.payload.from,
+            to: seatName,
+            body: input.payload.body,
+            ts: input.host.now().toISOString(),
+            thread: input.payload.thread,
+            leg: 'native',
+          });
           return ended({
             via: 'native',
             walked: true,

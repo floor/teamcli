@@ -225,6 +225,7 @@ export function passPaneProcesses(scene: RetryScene, pane: string): PaneProcesse
 function heldWords(drop: PendingDrop): string {
   if (drop.leg === 'mcp-inbox') return `an inbox send from ${drop.from}`;
   if (drop.leg === 'channel') return `a channel send from ${drop.from}`;
+  if (drop.leg === 'native') return `a native send from ${drop.from}`;
   return `a held send from ${drop.from}`;
 }
 
@@ -273,7 +274,8 @@ function giveUpUnread(scene: RetryScene, dropDir: string, drop: PendingDrop, why
   const where = existsSync(liveRecordPath(dropDir, drop.id))
     ? `the drop file is at ${liveRecordPath(dropDir, drop.id)}`
     : `its drop file is gone from ${dropDir}`;
-  scene.say(`${drop.to}: a dropped send from ${drop.from} was not read (${why}); ${where}`, true);
+  const kind = drop.leg === 'native' ? 'a native send' : 'a dropped send';
+  scene.say(`${drop.to}: ${kind} from ${drop.from} was not read (${why}); ${where}`, true);
 }
 
 /** One retry that actually typed (or, on the channel's redelivery, wrote the socket frame): a
@@ -682,7 +684,9 @@ export function promoteInboxDrops(scene: RetryScene): ReadonlySet<string> {
             ? `${seat.name}: a dropped send from ${drop.from} was cleared by ${cleared.by}`
             : drop.leg === 'channel'
               ? `${seat.name}: a channel send from ${drop.from} was cleared by ${cleared.by}`
-              : `${seat.name}: an inbox send from ${drop.from} was cleared by ${cleared.by}`,
+              : drop.leg === 'native'
+                ? `${seat.name}: a native send from ${drop.from} was cleared by ${cleared.by}`
+                : `${seat.name}: an inbox send from ${drop.from} was cleared by ${cleared.by}`,
           false,
         );
         continue;
@@ -707,7 +711,9 @@ export function promoteInboxDrops(scene: RetryScene): ReadonlySet<string> {
           ? `${seat.name}: a dropped send from ${drop.from} was read in its drop folder`
           : drop.leg === 'channel'
             ? `${seat.name}: a channel send from ${drop.from} was read (receipt)`
-            : `${seat.name}: an inbox send from ${drop.from} was read in its inbox`,
+            : drop.leg === 'native'
+              ? `${seat.name}: a native send from ${drop.from} was read (receipt)`
+              : `${seat.name}: an inbox send from ${drop.from} was read in its inbox`,
         false,
       );
     }
@@ -858,7 +864,7 @@ export async function retryHeldDrops(scene: RetryScene): Promise<void> {
     if (seat.human === true) {
       for (const drop of pending) {
         if (owed.has(drop.id)) continue;
-        if (drop.leg === 'drop') clearPending(dropDir, drop.id);
+        if (drop.leg === 'drop' || drop.leg === 'native') clearPending(dropDir, drop.id);
         else giveUp(scene, dropDir, drop, 'the pane is a human\'s, and nothing is typed into it');
       }
       continue;
@@ -880,7 +886,7 @@ export async function retryHeldDrops(scene: RetryScene): Promise<void> {
         live.push(drop);
         continue;
       }
-      if (drop.leg === 'drop') giveUpUnread(scene, dropDir, drop, `no receipt within ${String(PENDING_MAX_AGE_MS / 60_000)}m`);
+      if (drop.leg === 'drop' || drop.leg === 'native') giveUpUnread(scene, dropDir, drop, `no receipt within ${String(PENDING_MAX_AGE_MS / 60_000)}m`);
       else giveUp(scene, dropDir, drop, 'the retry window passed');
     }
     const agents = scene.live.agents.filter((agent) => agent.name === seat.name);

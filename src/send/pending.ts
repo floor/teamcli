@@ -66,8 +66,10 @@ export type PendingDrop = {
    *  followed by the inbox leg rather than typed by the retry pass; `drop` on a message the drop
    *  leg left, promoted by the seat's own receipt, and offered once through the guarded wake
    *  when the seat returns to idle; `channel` on a message the
-   *  seat's channel server pushed, which the watch redelivers once if no receipt follows. */
-  leg?: 'mcp-inbox' | 'drop' | 'channel';
+   *  seat's channel server pushed, which the watch redelivers once if no receipt follows;
+   *  `native` on a message enqueued to a seat's native runtime, promoted once its signed read
+   *  receipt lands. */
+  leg?: 'mcp-inbox' | 'drop' | 'channel' | 'native';
   /** Set on a channel marker the watch has already redelivered, with the reason it did. The value
    *  is what makes the redelivery one-shot: no pass redelivers a marker that carries it. */
   redelivered?: string;
@@ -155,7 +157,7 @@ function readPendingDrops(seatDir: string): PendingDrop[] {
       if (name !== `${parsed.id}.pending`) continue;
       // A leg this build does not know is not guessed at: a marker that names another kind of
       // delivery is skipped rather than retried as a typed send.
-      if (parsed.leg !== undefined && parsed.leg !== 'mcp-inbox' && parsed.leg !== 'drop' && parsed.leg !== 'channel') continue;
+      if (parsed.leg !== undefined && parsed.leg !== 'mcp-inbox' && parsed.leg !== 'drop' && parsed.leg !== 'channel' && parsed.leg !== 'native') continue;
       drops.push({
         id: parsed.id,
         from: parsed.from,
@@ -163,7 +165,7 @@ function readPendingDrops(seatDir: string): PendingDrop[] {
         body: parsed.body,
         ts: parsed.ts,
         tries: typeof parsed.tries === 'number' && Number.isInteger(parsed.tries) && parsed.tries >= 0 ? parsed.tries : 0,
-        ...(parsed.leg === 'mcp-inbox' || parsed.leg === 'drop' || parsed.leg === 'channel' ? { leg: parsed.leg } : {}),
+        ...(parsed.leg === 'mcp-inbox' || parsed.leg === 'drop' || parsed.leg === 'channel' || parsed.leg === 'native' ? { leg: parsed.leg } : {}),
         ...(typeof parsed.redelivered === 'string' && parsed.redelivered !== '' ? { redelivered: parsed.redelivered } : {}),
         ...(parsed.offered === true ? { offered: true as const } : {}),
         ...(typeof parsed.thread === 'string' && parsed.thread !== '' ? { thread: parsed.thread } : {}),
