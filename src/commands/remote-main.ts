@@ -50,7 +50,7 @@ import { ackLeadMessages, ackMainMessages, isSignedMainMessage, mainOutboxDir, v
 import { LEAD_EXCHANGE_BATCH, type LeadReceiver } from '../remote-main/lead.ts';
 import { readLeadMachineConfig } from '../remote-main/lead-config.ts';
 import { createPublicKey } from 'node:crypto';
-import { allowWords, answeredRequestOf, claimProblem, remoteMainDir, revokeRemoteMainRecord, splitSeatAddress, verifyRemoteMain, writeRemoteMainRecord, type RemoteMainClaim } from '../remote-main/record.ts';
+import { allowWords, answeredRequestOf, claimProblem, remoteMainDir, revokeRemoteMainRecord, splitUnqualifiedSeatAddress as splitSeatAddress, verifyRemoteMain, writeRemoteMainRecord, type RemoteMainClaim } from '../remote-main/record.ts';
 import { parseRemoteTeamStatusRow, REMOTE_DEFAULT_TIMEOUT_MS, type RemoteTeamStatus, type RemoteTeamStatusRow } from '../remote-main/route.ts';
 import type { DaemonCommandSources } from './daemon.ts';
 import type { SendHost } from './send.ts';

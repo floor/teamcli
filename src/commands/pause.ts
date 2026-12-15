@@ -24,7 +24,7 @@ import { plainLine } from '../launch/plain.ts';
 import { hasJsonFlag, refuse, writeJson, writeJsonError } from '../output/index.ts';
 import { pauseStops, resolveTargets, type PauseTarget, type TargetFailure } from '../pause/targets.ts';
 import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
-import { splitSeatAddress } from '../remote-main/record.ts';
+import { splitUnqualifiedSeatAddress as splitSeatAddress } from '../remote-main/record.ts';
 import { emptySession, pauseText, stopText, updateState, type PauseRecord } from '../state.ts';
 
 // `team pause` stops the team taking new work: `team next` claims nothing while the record

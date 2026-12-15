@@ -70,7 +70,7 @@ import { systemOwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { queueMainMessage } from '../remote-main/outbox.ts';
 import { REMOTE_LEAD_RULE } from '../remote-main/lead-origin.ts';
 import { localLeadSigner } from '../remote-main/lead-client.ts';
-import { splitSeatAddress, verifyRemoteMain } from '../remote-main/record.ts';
+import { splitUnqualifiedSeatAddress as splitSeatAddress, verifyRemoteMain } from '../remote-main/record.ts';
 import { readPulledOrigin, REMOTE_PULL_RULE } from '../remote-main/pull.ts';
 import { placedEntityMain, placedProjectGrandOrchestrator, realRemoteMainRun, reportRemote } from '../remote-main/route.ts';
 import { resolveAlarmSources } from '../policy/alarm-sources.ts';
