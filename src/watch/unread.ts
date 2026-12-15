@@ -1,3 +1,7 @@
+import { bindCodexSeatThread, codexEmptyEndpointCurrent, type CodexEmptyEndpoint } from '../launch/codex-thread-binding.ts';
+import { readLoadedCodexThreads } from '../daemon/presence/codex-source.ts';
+import { inspectRecordedCodexEndpoint } from '../daemon/presence/endpoint-record.ts';
+import { CODEX_PREPROBE_TIMEOUT_MS } from '../send/push-adapters/codex-relay.ts';
 import { clearUnrecognisedScreen, noteUnrecognisedScreen } from '../send/unrecognised-screen.ts';
 import { recordStampAt } from '../send/record.ts';
 // Waking an idle seat whose message is still unread, and telling the sender and the lead.
@@ -1551,12 +1555,28 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       }
       continue;
     }
+    // A ready endpoint can precede its loaded thread, and saved bindings can outlast an
+    // emptied endpoint after restart. Retry only its owned endpoint; keep every binder fence.
+    let emptyEndpoint: CodexEmptyEndpoint | undefined;
+    const codexHeld = seat.cli === 'codex' && mail.unread(seat.name).length > 0
+      ? readState(scene.dir).sessions[scene.session]?.seats[seat.name] : undefined;
+    if (codexHeld?.stage === 'ready' && (scene.nativeHeld?.has(seat.name) === true || !codexHeld.agent_session)
+      && inspectRecordedCodexEndpoint(codexHeld.codex_endpoint, codexHeld.presence_binding).kind === 'ok'
+      && scene.nativeWorking?.has(seat.name) !== true) {
+      const held = codexHeld;
+      const bound = await bindCodexSeatThread({ home, root: scene.root, dir: scene.dir, session: scene.session, seat, state: held,
+        read: endpoint => (scene.sources.codexThreads ?? (url => readLoadedCodexThreads({ endpoint: url, timeoutMs: CODEX_PREPROBE_TIMEOUT_MS })))(endpoint) });
+      if (bound.kind === 'unbound') emptyEndpoint = bound.screenFallback;
+    }
+    const emptyEndpointCurrent = (): boolean => emptyEndpoint !== undefined
+      && scene.nativeWorking?.has(seat.name) !== true
+      && codexEmptyEndpointCurrent({ home, root: scene.root, dir: scene.dir, session: scene.session, seat }, emptyEndpoint);
     await tendChannelLiveness(scene, seat, key.key, nowMs, home);
     let heldByWord = false;
     // A held seat is not woken: its native presence proves a turn, a person wait, a session end,
     // or a projection this pass cannot trust. The message stays unread and the later report
     // still speaks; no reservation is taken and nothing is typed.
-    if (scene.nativeHeld?.has(seat.name) === true) {
+    if (scene.nativeHeld?.has(seat.name) === true && !emptyEndpointCurrent()) {
       // RFC event-comms E3: a lead the presence proves mid-turn is not idle. Every running
       // lead-alarm clock is re-armed here, so the alarm counts from the end of the turn, never
       // from the wake before it. Other holds (a person wait, a gone or untrusted projection) keep
@@ -1823,6 +1843,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     if (pane === undefined) continue;
     const status = passPaneStatus(scene, pane, agent?.pane === pane ? agent.status : undefined);
     const ownsWakePane = async (conversationFallback = false, refused?: (why: string) => void): Promise<boolean> => {
+      if (emptyEndpoint !== undefined && !emptyEndpointCurrent()) { refused?.('the empty endpoint proof changed before the key'); return false; }
       if (accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), nowMs) !== undefined) return false;
       if (grok === undefined || owner === undefined) {
         return paneStillSeats(scene, seat.name, pane, seat.cli === 'antigravity' ? 'anchored' : conversationFallback, refused);

@@ -70,6 +70,8 @@ import { liveRecordPath } from '../send/drop-folder.ts';
 
 /** What a retry reads and types through: the watch's own sources, narrowed to the pane calls. */
 export type RetrySources = {
+  /** The managed endpoint's bounded loaded-thread read, injectable for synthetic scenes. */
+  codexThreads?(endpoint: string): Promise<import('../daemon/presence/codex-source.ts').CodexLoadedThreadsRead>;
   screen(pane: string, session: string): string | null;
   screenAsync?(pane: string, session: string, options: ChildOptions): Promise<string | null>;
   status(pane: string, session: string): string | null;

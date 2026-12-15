@@ -31,7 +31,16 @@ import { codexEndpointSocket } from './codex-endpoint.ts';
 
 export type CodexThreadBinding =
   | { kind: 'bound'; id: string }
-  | { kind: 'unbound'; why: string };
+  | { kind: 'unbound'; why: string; screenFallback?: CodexEmptyEndpoint };
+
+/** An empty, owned endpoint is not a conversation. This ticket permits only the existing
+ * guarded screen wake; it never creates/resumes a thread or relaxes per-key pane proof. */
+export type CodexEmptyEndpoint = Snapshot;
+export function codexEmptyEndpointCurrent(input: {
+  home: string; root: string; dir: string; session: string; seat: { name: string; cli: string };
+}, ticket: CodexEmptyEndpoint): boolean {
+  return (ticket.named === null || ticket.named === ticket.recorded) && fence(input, ticket) === null;
+}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -251,17 +260,25 @@ export async function bindCodexSeatThread(input: {
   const named = typeof state.agent_session === 'string' && state.agent_session !== ''
     ? state.agent_session
     : null;
+  // Codex app-server docs: "thread/loaded/list returns the thread IDs currently in memory"
+  // (https://developers.openai.com/codex/app-server/, read 2026-12-15). A live endpoint
+  // alone therefore proves no loaded conversation. Keep the saved conversation untouched;
+  // only an empty owned endpoint with consistent records may use the guarded screen route.
+  if (ids.length === 0 && (named === null || conversationOf(entry.agent) === named)) {
+    const ticket: Snapshot = { id: state.id, binding: own.binding, url: own.url, named,
+      recorded: conversationOf(entry.agent), agent: entry.agent.id, bind: '' };
+    const moved = fence(input, ticket);
+    return moved === null
+      ? { kind: 'unbound', why: 'its Codex endpoint holds no thread yet', screenFallback: ticket }
+      : { kind: 'unbound', why: moved };
+  }
   let id: string;
   if (named !== null) {
     if (!ids.includes(named)) {
-      return {
-        kind: 'unbound',
-        why: `the seat state names a thread (${named}) its Codex endpoint does not hold`,
-      };
+      return { kind: 'unbound', why: `the seat state names a thread (${named}) its Codex endpoint does not hold` };
     }
     id = named;
   } else {
-    if (ids.length === 0) return { kind: 'unbound', why: 'its Codex endpoint holds no thread yet' };
     if (ids.length !== 1) {
       return {
         kind: 'unbound',
