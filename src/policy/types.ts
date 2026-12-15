@@ -6,7 +6,7 @@
 // policies come from a closed, release-owned vocabulary; advised policies may be from the
 // catalogue or a project's own text.
 
-import { effortCapWithin, formatEffortCap, inheritEffortCap, parseEffortCap } from '../profiles/efforts.ts';
+import { DEFAULT_SEAT_EFFORT_CAP, effortCapWithin, formatEffortCap, inheritEffortCap, parseEffortCap } from '../profiles/efforts.ts';
 import { bundlePolicyWithin, formatBundlePolicy, parseBundlePolicy } from '../client/bundle-ops.ts';
 import { OWNER_PROOF_MAX_AGE_MS } from '../signing/owner-statement.ts';
 import { durationPolicyWithin, formatDurationPolicy, inheritDurationPolicy, parseDurationPolicy } from '../client/duration-policy.ts';
@@ -1618,7 +1618,8 @@ export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<a
     name: 'seat-effort-max',
     kind: 'enforced',
     levels: ['entity', 'project', 'team'],
-    defaultValue: 'default=high',
+    // OD-20261215-02: teams choose effort up to their CLI's maximum unless the owner caps it.
+    defaultValue: DEFAULT_SEAT_EFFORT_CAP,
     gateLifting: false,
     needsOwner: true,
     parseValue: (raw: unknown) => {

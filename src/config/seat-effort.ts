@@ -205,6 +205,8 @@ export function seatEffortPolicyProblem(
 ): string | null {
   if (effortRank(level) < 0) return 'the value must be a known effort level';
   if (!policy.ok) return `the effort policy cannot be verified (${policy.refusals[0]?.message ?? 'unreadable policy'})`;
+  // OD-20261215-02: the shared default admits every known word; effortLaunch still enforces
+  // this CLI/vendor's supported levels. Only an explicit owner ceiling can require a card.
   const cap = seatEffortCap(policy.policies['seat-effort-max']?.value, seat.role);
   if (effortRank(level) > effortRank(cap)) return `${level} exceeds the owner’s seat-effort-max of ${cap} for ${seat.role}`;
   return null;

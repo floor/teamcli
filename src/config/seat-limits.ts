@@ -186,12 +186,15 @@ export function seatDeclarationPolicyProblem(input: {
   const effort = commandEffort !== null && (seat.effort === undefined || effortRank(commandEffort) > effortRank(seat.effort))
     ? commandEffort : seat.effort;
   const rank = effort === null || effort === undefined ? -1 : effortRank(effort);
+  // OD-20261215-02: an unset owner cap must not turn a CLI vocabulary problem into a card.
+  if (effortPolicy?.level === 'default' && effort != null && rank < 0) return `unknown effort ${JSON.stringify(effort)}`;
+  const effortHint = (value: string) => policySetHint(team, 'seat-effort-max', value, effortPolicy?.level, projectId);
   const limit = `the owner's seat-effort-max of ${cap} for ${seat.role}`;
   if (rank > effortRank(cap)) {
-    return `${effort} exceeds ${limit}; owner widens: ${policySetHint(team, 'seat-effort-max', `"${seat.role}=${effort}"`)}`;
+    return `${effort} exceeds ${limit}; owner widens: ${effortHint(`"${seat.role}=${effort}"`)}`;
   }
   if (rank < 0 && (effort != null || (effortPolicy?.level !== 'default' && supportsEffortLaunch(seat.cli)))) {
-    return `${effort ?? 'the default effort'} cannot be checked against ${limit}; owner widens: ${policySetHint(team, 'seat-effort-max', `"${seat.role}=${cap}"`)}`;
+    return `${effort ?? 'the default effort'} cannot be checked against ${limit}; owner widens: ${effortHint(`"${seat.role}=${cap}"`)}`;
   }
   return null;
 }

@@ -83,6 +83,12 @@ export function shippedEfforts(): EffortVocabulary {
 export const EFFORT_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
 export type EffortLevel = typeof EFFORT_LEVELS[number];
 
+/** OD-20261215-02: unset imposes no owner cap. The highest vocabulary rank permits every
+ * supported word; this is a policy bound, never a default effort to put on a launch.
+ * CLI-specific launchEffortLevels still decides which words the seat may actually use. */
+export const UNCAPPED_EFFORT_LEVEL = EFFORT_LEVELS[EFFORT_LEVELS.length - 1]!;
+export const DEFAULT_SEAT_EFFORT_CAP = `default=${UNCAPPED_EFFORT_LEVEL}`;
+
 export function effortRank(word: string): number {
   return EFFORT_LEVELS.indexOf(word as EffortLevel);
 }
@@ -105,7 +111,7 @@ export function formatEffortCap(caps: Map<string, EffortLevel>): string {
 
 export function seatEffortCap(raw: unknown, role: string): EffortLevel {
   const caps = parseEffortCap(raw);
-  return caps?.get(role) ?? caps?.get('default') ?? 'high';
+  return caps?.get(role) ?? caps?.get('default') ?? UNCAPPED_EFFORT_LEVEL;
 }
 
 export function inheritEffortCap(higher: unknown, lower: unknown): string {
