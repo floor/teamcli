@@ -2228,10 +2228,17 @@ function vendorEnvLaunch(profile: Profile, baseLaunch: string, vendorBlock: Vend
   return fallback.ok ? fallback.launch : defaultProfileLaunch(profile);
 }
 
+/** A launch recipe conveys no owner-reserved seat privileges, including for temporary copies. */
+function ordinaryCopyTemplate(source: Seat): Seat {
+  const { reach: _reach, human: _human, cwdOutside: _outside, cwd_outside: _writtenOutside,
+    delegates: _delegates, ...recipe } = source as Seat & { cwd_outside?: unknown; delegates?: unknown };
+  return recipe;
+}
+
 function copyTemplate(team: TeamFile, source: Seat): Seat | BuildRefusal {
   // Only the seat the team resolves as its lead supplies a leadership template.
-  if (source.name !== team.orchestrator) return source;
   if (source.human) return { id: 'add.human', error: `${source.name} is a human's pane: nothing is typed into it or launched over it; left as it is` };
+  if (source.name !== team.orchestrator) return ordinaryCopyTemplate(source);
 
   const builders = team.seats.filter((seat) => seat.role === 'builder' && !seat.human
     && !seat.assistant && !seat.parked && !isLeadSeat(team, seat.name));
@@ -2246,7 +2253,7 @@ function copyTemplate(team: TeamFile, source: Seat): Seat | BuildRefusal {
   ]);
   if (builder !== undefined) {
     const first = recipe(builder);
-    if (matching.every((seat) => recipe(seat) === first)) return builder;
+    if (matching.every((seat) => recipe(seat) === first)) return ordinaryCopyTemplate(builder);
   }
 
   const reason = builder === undefined ? 'has no matching builder launch' : 'matches different builder launches';

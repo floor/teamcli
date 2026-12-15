@@ -1,7 +1,7 @@
 // Edits the team file by the line. Comments, order and every other seat stay as written.
 // Nothing here re-serialises the file.
 import { defaultLabel } from './validate.ts';
-import { stripComment } from '../yaml.ts';
+import { parseYaml, stripComment } from '../yaml.ts';
 
 export type SeatBlock = {
   start: number;
@@ -213,7 +213,7 @@ export function takeOut(text: string, name: string): string {
  * Copies `fromName`'s entry as a new entry named `toName`. A counted source is split first. The
  * copy carries the entry's fields and no comments or blank lines — a note written beside the
  * source stays with it. The copy drops the start folder, lead marker, `count:`, `nickname:`
- * and `stopped: true`. It is named and titled `toName`.
+ * and `stopped: true`, and never inherits owner-reserved privileges. It is named and titled `toName`.
  * It sits directly under the source's last field, so the source's trailing blank
  * lines and comments stay where they were and `takeOut(text, toName)` gives back `text`.
  */
@@ -222,8 +222,25 @@ export function copySeat(text: string, fromName: string, toName: string, role?: 
   if (!ready) return text;
   const lines = body(ready.text, ready.block);
   const end = fieldEnd(lines);
-  const copied = lines.slice(0, end).flatMap((line) => {
+  const tree = parseYaml(ready.text);
+  const seats = tree.kind === 'map' ? tree.entries.find((entry) => entry.key === 'seats')?.value : undefined;
+  const stanza = seats?.kind === 'seq' ? seats.items.find((item) => item.kind === 'map'
+    && item.entries.some((entry) => entry.key === 'name' && entry.value.kind === 'scalar' && entry.value.value === fromName)) : undefined;
+  if (stanza?.kind !== 'map') return text;
+  // Use parsed keys so quoted spellings cannot copy privileges either.
+  const privilegeRows = new Set(stanza.entries.filter((entry) => ['human', 'reach', 'cwdOutside', 'cwd_outside', 'delegates'].includes(entry.key))
+    .map((entry) => entry.line - 1 - ready.block.start));
+  const fieldColumn = /^\s*-\s+/.exec(lines[0] ?? '')?.[0].length ?? indent(lines[0] ?? '') + 2;
+  let privilegeBlock = false;
+  const copied = lines.slice(0, end).flatMap((line, index) => {
     if (line.trim() === '' || /^\s*#/.test(line)) return [];
+    if (privilegeBlock && indent(line) > fieldColumn) return [];
+    privilegeBlock = false;
+    if (privilegeRows.has(index)) {
+      // Remove the entire mapping/list, including reach's nested routes, only on the copy.
+      privilegeBlock = true;
+      return /^\s*-/.test(line) ? [`${' '.repeat(indent(line))}-`] : [];
+    }
     if (/^\s*-\s*(?:#.*)?$/.test(line)) return [`${' '.repeat(indent(line))}-`];
     if (/^\s*(?:-\s+)?(?:count|nickname|cwd|leads):/.test(line)) {
       return /^\s*-/.test(line) ? [`${' '.repeat(indent(line))}-`] : [];
