@@ -1,3 +1,4 @@
+import type { AlarmStreamsStatus } from './alarm-stream-status.ts';
 // Wire protocol of the one machine-wide TeamCLI daemon (send, bus, broker and task-next
 // merged behind `<home>/.config/team/daemon.sock`). One newline-delimited JSON request in, one
 // response line out, in that order.
@@ -70,6 +71,7 @@ export type DaemonRootHealthSnapshot = {
 /** The daemon facts a health answer carries; the caller adds the probe timing. */
 export type DaemonHealthSnapshot = {
   externalAlarm?: ExternalAlarmStatus;
+  alarmStreams?: AlarmStreamsStatus;
   pid: number;
   uid: number;
   since: string;

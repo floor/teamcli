@@ -1,3 +1,4 @@
+import { alarmStreamsStatusOf, type AlarmStreamsStatus } from './alarm-stream-status.ts';
 // The one machine daemon's state record (`<home>/.config/team/daemon.state.json`, mode 0600).
 // The daemon writes it at start and refreshes `heartbeatAt` while it serves; `team status`,
 // `team check` and the daemon's own health answer read it through this module.
@@ -199,6 +200,7 @@ export type DaemonState = {
   format: 1;
   /** Loopback endpoint, advertised only while an external-alarm grant is active. */
   externalAlarm?: ExternalAlarmStatus;
+  alarmStreams?: AlarmStreamsStatus;
   /** Internal opt-in owner nonce. Absent when native presence feed hosting is off. */
   nativeFeedOwner?: string;
   pid: number;
@@ -313,6 +315,7 @@ function stateOf(record: Record<string, unknown>): DaemonState | null {
   return {
     format: 1,
     ...(externalAlarm === undefined ? {} : { externalAlarm }),
+    ...(alarmStreamsStatusOf(record.alarmStreams) === undefined ? {} : { alarmStreams: alarmStreamsStatusOf(record.alarmStreams) }),
     ...(typeof record.nativeFeedOwner === 'string' && /^[a-f0-9]{32}$/.test(record.nativeFeedOwner)
       ? { nativeFeedOwner: record.nativeFeedOwner } : {}),
     pid: record.pid as number,

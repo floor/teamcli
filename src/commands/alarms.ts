@@ -188,25 +188,29 @@ export function configuredNodes(home: string, now: Date): { node: string; target
 }
 
 /** The entities this machine's teams name. */
-function localEntities(home: string): string[] {
+function localEntities(home: string, problem?: (why: string) => void): string[] {
   try {
     return [...new Set(Object.values(readTeams(home)).map((team) => team.entity).filter((entity): entity is string => entity !== null))].sort();
-  } catch {
+  } catch (error) {
+    problem?.(`the local team registry cannot be read: ${String(error)}`);
     return [];
   }
 }
 
 /** The machines of each entity (its alarm-sources policy: the machines whose alarm outbox and
  *  main orchestrator outbox this machine pulls), once each, with the entities that list it. */
-export function configuredMachines(home: string, now: Date): { node: string; target: string; entities: string[] }[] {
+export function configuredMachines(home: string, now: Date, problem?: (why: string) => void): { node: string; target: string; entities: string[] }[] {
   const seen = new Map<string, { target: string; entities: string[] }>();
-  for (const entity of localEntities(home)) {
+  for (const entity of localEntities(home, problem)) {
     const sources = resolveAlarmSources(home, entity, now);
-    if (!sources.ok) continue;
+    if (!sources.ok) { problem?.(sources.why); continue; }
     for (const one of sources.nodes) {
       const held = seen.get(one.node);
       if (held === undefined) seen.set(one.node, { target: one.target, entities: [entity] });
-      else if (!held.entities.includes(entity)) held.entities.push(entity);
+      else {
+        if (held.target !== one.target) problem?.(`alarm source ${one.node} has different targets across entity policies; the first configured target is in use`);
+        if (!held.entities.includes(entity)) held.entities.push(entity);
+      }
     }
   }
   return [...seen.entries()].map(([node, held]) => ({ node, target: held.target, entities: held.entities }));
