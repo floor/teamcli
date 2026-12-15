@@ -48,7 +48,7 @@ import { hasJsonFlag, writeJsonError } from '../output/index.ts';
 import { emptySession, liveHold, readState, updateState } from '../state.ts';
 import { waitOrStop } from '../wait.ts';
 import type { Live } from '../status/compare.ts';
-import { readMachine, readMachineAsync, readingsText, unreadMachine } from '../watch/machine.ts';
+import { readMachine, readMachineAsync, readLoadPerCore, readingsText, unreadMachine } from '../watch/machine.ts';
 import type { Machine } from '../watch/machine.ts';
 import { processCommOf } from '../watch/process-adapter.ts';
 import { watchReadLimits, type ReadLimits } from '../watch/read-limits.ts';
@@ -194,6 +194,8 @@ export {
 export type WatchSources = {
   live(session: string, team: TeamFile): Live | null;
   machine(root: string): Machine;
+  /** The cheap load component of the same launch reader, even when pane reads spent the budget. */
+  loadPerCore?(): number | null;
   machineBootAt?(): number | undefined;
   // The approval store's one snapshot per pass: the drift line, the watch and
   // budget values in force and the checks all derive from it, so no later read
@@ -533,6 +535,7 @@ export const realWatchSources: WatchSources = {
   // identity and the foreground names, and its panes rotate from the cursor a cut left.
   liveAsync: (session, team, options) => liveAsync(session, team, options),
   machine: readMachine,
+  loadPerCore: readLoadPerCore,
   machineBootAt: () => {
     const seconds = uptime();
     // Node reports uptime in whole seconds on some hosts. Use the earlier bound.
@@ -1389,6 +1392,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           : { home: sources.home, root, team, now: sources.now() },
       );
       const gate = readGate(() => sources.now().getTime(), limits, hosted?.signal, readChildren);
+      let sampledLoad: number | null = null;
       // Before the one whole-session read: a beat overdue from the last pass lands here, so the
       // other hosted routes are renewed going into a call that can hold the loop for seconds.
       await yieldBeat();
@@ -1713,6 +1717,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           : sources.machineAsync !== undefined
             ? await traceChildStep('readings machine', () => sources.machineAsync!(root, machineCall))
             : traceChildStep('readings machine', () => sources.machine(root));
+        sampledLoad = machine.loadPerCore;
         await yieldBeat();
         if (stopped()) break;
         if (readingsAt === null || now - readingsAt >= READINGS_EVERY * 1000) {
@@ -2512,7 +2517,21 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       // A hosted watch has no sidebar and no pane line: the label sweep would only write
       // refusals to the daemon's log, so its wait carries no sweep.
       if (hosted !== undefined) {
-        const nextWatch = startupMail?.pending === true && !gate.cut ? Math.min(waitSeconds, 5) : waitSeconds;
+        let nextWatch = startupMail?.pending === true && !gate.cut ? Math.min(waitSeconds, 5) : waitSeconds;
+        const load = sources.loadPerCore?.() ?? sampledLoad;
+        // The threshold is the team's existing machine.load_start (the launch gate's load
+        // reader), not another load policy. One ordinary interval per whole threshold of load
+        // reduces polling in proportion to contention; unread load keeps the current cadence.
+        if (load !== null && Number.isFinite(load) && team.machine.loadStart > 0 && load > team.machine.loadStart) {
+          nextWatch = Math.max(nextWatch, inForce.interval * Math.ceil(load / team.machine.loadStart));
+          if (!told.has('read-load-backoff')) {
+            told.add('read-load-backoff');
+            say(`read passes are paced at ${nextWatch}s: load ${load.toFixed(1)} per core is above ${team.machine.loadStart}`, false);
+          }
+        } else told.delete('read-load-backoff');
+        // The host's stall deadline must include this actual wait, rather than restart an
+        // honestly paced watch. Arrival nudges keep their existing early-wake behavior.
+        hosted.paced?.(nextWatch);
         if (!(await sources.wait(nextWatch))) break;
         continue;
       }
