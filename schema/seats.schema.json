@@ -130,6 +130,7 @@
                 "enum": [
                   "working",
                   "ready",
+                  "waiting",
                   "blocked",
                   "draft",
                   "exited",
@@ -233,6 +234,7 @@
                     "enum": [
                       "working",
                       "ready",
+                      "waiting",
                       "blocked",
                       "draft",
                       "exited",
@@ -371,6 +373,38 @@
                   "integer",
                   "null"
                 ]
+              },
+              "unread_messages": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "from",
+                    "ts"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "from": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "ts": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              },
+              "unread_truncated": {
+                "type": "boolean",
+                "const": true
               },
               "legacy_unsigned": {
                 "type": "integer",
