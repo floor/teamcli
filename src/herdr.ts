@@ -171,12 +171,18 @@ export function fallbackBudgetMs(limitMs: number, elapsedMs: number): number | n
 
 function runMeasured(args: string[], session?: string): unknown {
   const read = directRequestOf(args) !== null;
-  return read ? measureSyncRead(() => runWithinLimit(args, session, true)) : runWithinLimit(args, session, false);
+  return read ? measureSyncRead(() => runWithinLimit(args, session, true)) : inChildSlot(() => runWithinLimit(args, session, false));
+}
+
+/** Compatibility callers still using a synchronous client must share the same child ceiling.
+ *  They cannot queue on their own event loop, so a full allowance defers without spawning. */
+function inChildSlot<T>(operation: () => T): T {
+  const pool = currentChildPool();
+  return pool === undefined ? operation() : pool.runSync(operation);
 }
 
 function measureSyncRead<T>(operation: () => T): T {
-  const pool = currentChildPool();
-  const bounded = pool === undefined ? operation : () => pool.runSync(operation);
+  const bounded = () => inChildSlot(operation);
   const charge = syncReadBudget.getStore()?.charge;
   if (charge === undefined) return bounded();
   const started = performance.now();
@@ -651,7 +657,7 @@ export function sessionRunning(name: string): boolean | null {
 // returns the call's stdout and throws when herdr exits non-zero or the call times out.
 export type CaptureExec = (args: string[]) => string;
 const shellCaptureExec: CaptureExec = (args) =>
-  traceBeatWork('terminal-host capture (sync)', () => execFileSync('herdr', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000 }));
+  traceBeatWork('terminal-host capture (sync)', () => inChildSlot(() => execFileSync('herdr', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000 })));
 let captureExec: CaptureExec = shellCaptureExec;
 
 /** Swaps the process call the metadata calls make; null restores the real one. */
@@ -1995,7 +2001,7 @@ export function herdrCommand(session: string | undefined, ...args: string[]): st
 export function typeText(pane: string, text: string, session?: string): boolean {
   hostedCommit('herdr typeText');
   try {
-    execFileSync('herdr', [...(session ? ['--session', session] : []), 'pane', 'send-text', pane, text], { stdio: 'ignore', timeout: 10_000 });
+    inChildSlot(() => execFileSync('herdr', [...(session ? ['--session', session] : []), 'pane', 'send-text', pane, text], { stdio: 'ignore', timeout: 10_000 }));
     return true;
   } catch {
     return false;
@@ -2066,7 +2072,7 @@ export async function pressEnterAsync(
 export function sendKey(pane: string, key: string, session?: string): boolean {
   hostedCommit('herdr sendKey');
   try {
-    execFileSync('herdr', [...(session ? ['--session', session] : []), 'pane', 'send-keys', pane, key], { stdio: 'ignore', timeout: 10_000 });
+    inChildSlot(() => execFileSync('herdr', [...(session ? ['--session', session] : []), 'pane', 'send-keys', pane, key], { stdio: 'ignore', timeout: 10_000 }));
     return true;
   } catch {
     return false;
@@ -2259,7 +2265,7 @@ export const HERDR_TESTED = { from: '0.7.1', to: '0.9.5' };
 // What `herdr --version` prints, without the name, or null when herdr can't be run.
 export function herdrVersion(): string | null {
   try {
-    const out = execFileSync('herdr', ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 });
+    const out = inChildSlot(() => execFileSync('herdr', ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }));
     return out.trim().replace(/^herdr\s+/, '') || null;
   } catch {
     return null;

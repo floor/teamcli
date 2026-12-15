@@ -165,7 +165,7 @@ export type TypedWakeOptions = {
   /** Asked again immediately before every key of any kind, the first included (before
    *  `beforeFirstKey`): a false answer sends no key, then or later, and the wake ends there. The
    *  caller's proof that the pane still belongs to the seat. */
-  beforeEachKey?: () => boolean;
+  beforeEachKey?: () => boolean | Promise<boolean>;
   /** Linux Grok's recorded sandboxed launch uses pane keys instead of agent prompt. */
   grokPaneKeys?: true;
   /** The reset of a wall that is past it (src/quota/limit-reset.ts): the one wake allowed there
@@ -615,7 +615,7 @@ export async function clearLeftoverWake(
   pane: string,
   cli: string,
   lines: readonly string[],
-  options: { settleMs?: number; beforeEachKey?: () => boolean; claim?: (line: string) => boolean; emptyRows?: true; exitClear?: true } = {},
+  options: { settleMs?: number; beforeEachKey?: () => boolean | Promise<boolean>; claim?: (line: string) => boolean; emptyRows?: true; exitClear?: true } = {},
 ): Promise<LeftoverClear | null> {
   const settleMs = options.settleMs ?? WAKE_ENTER_SETTLE_MS;
   const profile = profileFor(cli);
@@ -735,14 +735,14 @@ async function clearByExitKey(
 /** The host with every key path behind two gates: `each` is asked before every key of any kind,
  *  and the first key also waits for the one-shot `gate`. A false answer from either refuses that
  *  key and every later one (the pane takes nothing more). Reads pass through. */
-function keyFenced(host: TypedWakeHost, gate?: () => boolean, each?: () => boolean): TypedWakeHost {
+function keyFenced(host: TypedWakeHost, gate?: () => boolean, each?: () => boolean | Promise<boolean>): TypedWakeHost {
   let state: 'closed' | 'open' | 'refused' = gate === undefined ? 'open' : 'closed';
   /** Set when the one-shot gate itself refused: that answer is final and is never asked again. */
   let gateRefused = false;
   let gateOpened = gate === undefined;
-  const pass = (): boolean => {
+  const pass = async (): Promise<boolean> => {
     if (state === 'refused') return false;
-    if (each !== undefined && !each()) {
+    if (each !== undefined && !(await each())) {
       state = 'refused';
       return false;
     }
@@ -756,10 +756,10 @@ function keyFenced(host: TypedWakeHost, gate?: () => boolean, each?: () => boole
   const fenced: TypedWakeHost = {
     read: (pane) => host.read(pane),
     wait: (ms) => host.wait(ms),
-    type: (pane, text) => (pass() ? host.type(pane, text) : false),
-    enter: (pane) => (pass() ? host.enter(pane) : false),
-    ...(host.prompt === undefined ? {} : { prompt: (pane: string, text: string) => (pass() ? host.prompt!(pane, text) : false) }),
-    ...(host.key === undefined ? {} : { key: (pane: string, key: string) => (pass() ? host.key!(pane, key) : false) }),
+    type: async (pane, text) => (await pass() ? host.type(pane, text) : false),
+    enter: async (pane) => (await pass() ? host.enter(pane) : false),
+    ...(host.prompt === undefined ? {} : { prompt: async (pane: string, text: string) => (await pass() ? host.prompt!(pane, text) : false) }),
+    ...(host.key === undefined ? {} : { key: async (pane: string, key: string) => (await pass() ? host.key!(pane, key) : false) }),
   };
   // A per-key proof that refused is asked again, only on the wake's own request and only after the
   // gate opened: the one-shot gate's own refusal is final. Every key after a reopen still passes
@@ -769,7 +769,7 @@ function keyFenced(host: TypedWakeHost, gate?: () => boolean, each?: () => boole
     if (gateRefused || !gateOpened || each === undefined) return false;
     for (let look = 0; look < REPROVE_LOOKS; look += 1) {
       await host.wait(REPROVE_WAIT_MS);
-      if (each()) {
+      if (await each()) {
         state = 'open';
         return true;
       }

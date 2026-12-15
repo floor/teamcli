@@ -55,8 +55,8 @@
 // The other supported platform is unmeasured here: this build asks it for no more than the same
 // 100 bytes, and the runtime-folder fallback has not been run there.
 import { spawn as nodeSpawn } from 'node:child_process';
-import { execProcessToolSync } from '../process-tools-adapter.ts';
-import { syncChildTimeout } from '../child.ts';
+import { execProcessToolSync, execProcessToolAwaited } from '../process-tools-adapter.ts';
+import { syncChildTimeout, type ChildOptions } from '../child.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { sessionList } from '../herdr.ts';
 import { closeSync, fstatSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
@@ -285,18 +285,35 @@ export function codexCommandOf(pid: number): string | null {
  *  `Tue Oct 20 05:19:15 2026` (one-second resolution, local time), which `Date.parse` reads as
  *  that instant. `ps` here has no `etimes` keyword; `etime` is formatted, so the start line is
  *  the field to read. */
+/** Existing start-time reader ceiling, shared by the synchronous and awaited variants. */
+const PROCESS_START_READ_TIMEOUT_MS = 2_000;
+
 export function processStartOf(pid: number): number | null {
   try {
     const line = execProcessToolSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: syncChildTimeout(2_000),
+      timeout: syncChildTimeout(PROCESS_START_READ_TIMEOUT_MS),
     }).trim();
     const at = Date.parse(`${line} UTC`);
     return Number.isFinite(at) ? at : null;
   } catch {
     return null;
   }
+}
+
+/** Same C/UTC start-time evidence, awaited under the existing two-second reader ceiling and
+ *  the caller's remaining read budget. A failed or aborted read proves no birth. */
+export async function processStartOfAsync(pid: number, options: ChildOptions): Promise<number | null> {
+  try {
+    const timeoutMs = Math.floor(Math.min(options.timeoutMs ?? PROCESS_START_READ_TIMEOUT_MS, PROCESS_START_READ_TIMEOUT_MS));
+    if (timeoutMs < 1 || options.signal?.aborted) return null;
+    const line = (await execProcessToolAwaited('ps', ['-o', 'lstart=', '-p', String(pid)], {
+      ...options, timeoutMs,
+    })).trim();
+    const at = Date.parse(`${line} UTC`);
+    return Number.isFinite(at) ? at : null;
+  } catch { return null; }
 }
 
 /** How much later than its record a process may have started. The record is written after the

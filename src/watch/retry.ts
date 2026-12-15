@@ -26,7 +26,7 @@ import { join } from 'node:path';
 import type { ChildOptions } from '../child.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
 import type { PaneProcesses } from '../herdr.ts';
-import type { TypedPaneSources } from '../launch/identity.ts';
+import type { AsyncTypedPaneSources, TypedPaneSources } from '../launch/identity.ts';
 import { READ_LIMITS_DEFAULT_MS } from './read-limits.ts';
 import { acquireSeatLock } from '../launch/seat-lock.ts';
 import { isBareShellPane } from '../send/daemon.ts';
@@ -86,6 +86,8 @@ export type RetrySources = {
    *  every key (src/watch/unread.ts `paneStillSeats`): the terminal host's agent list, and a
    *  process's start time. Absent (a test host), the path keeps its earlier checks. */
   keyOwner?: TypedPaneSources;
+  keyOwnerAsync?: (options: () => ChildOptions | null, charge?: (ms: number, timedOut: boolean) => void) => AsyncTypedPaneSources;
+  processesAsync?(pane: string, session: string, options: ChildOptions): Promise<PaneProcesses | null>;
   /** The profile-gated typed wake (src/send/typed-wake.ts), bound to one session: the one seam
    *  through which the watch's unread pass types, and only for a seat whose profile declares
    *  `typed_wake` and whose retry is on. Absent, the pass keeps its drop-file typed leg, whose
@@ -93,10 +95,12 @@ export type RetrySources = {
   typedWake?(pane: string, line: string, cli: string, session: string, options?: Pick<TypedWakeOptions, 'beforeFirstKey' | 'beforeEachKey' | 'reportLine' | 'emptyBoxOnly' | 'past' | 'grokPaneKeys'>): Promise<TypedWakeResult>;
   /** The one key path besides the typed wake: one clear of a box holding exactly the seat's own
    *  wake line (`clearLeftoverWake`). The raw `sendKey` stays refused. */
-  clearWakeLine?(pane: string, cli: string, session: string, lines: readonly string[], options: { beforeEachKey?: () => boolean; claim?: (line: string) => boolean; emptyRows?: true; exitClear?: true }): Promise<LeftoverClear | null>;
+  clearWakeLine?(pane: string, cli: string, session: string, lines: readonly string[], options: { beforeEachKey?: () => boolean | Promise<boolean>; claim?: (line: string) => boolean; emptyRows?: true; exitClear?: true }): Promise<LeftoverClear | null>;
 };
 
 export type RetryScene = {
+  proofReadOptions?: () => ChildOptions | null;
+  proofReadCharge?: (ms: number, timedOut: boolean) => void;
   /** A guarded wake proved a submission/working screen or receipt after the pass snapshot.
    *  Lets the host retire an older queued wake-not-taken report without another pane read. */
   onWakeTaken?: (seat: string) => void;

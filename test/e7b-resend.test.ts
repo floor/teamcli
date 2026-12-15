@@ -491,10 +491,10 @@ async function twoOffers(at: World, seat: string, offer: (id: string) => Promise
  *  confirms a wake whose Enter went out. */
 function typedSeam(lines: string[], result: Partial<TypedWakeResult> = {}, pressed: string[] = []): NonNullable<RetrySources['typedWake']> {
   return async (_pane, line, _cli, _session, options) => {
-    const each = (): boolean => options?.beforeEachKey === undefined || options.beforeEachKey();
-    if (!each() || (options?.beforeFirstKey !== undefined && !options.beforeFirstKey())) return { delivered: false, typed: false, tries: 0, reason: 'refused before the first key' } as TypedWakeResult;
+    const each = async (): Promise<boolean> => options?.beforeEachKey === undefined || await options.beforeEachKey();
+    if (!(await each()) || (options?.beforeFirstKey !== undefined && !options.beforeFirstKey())) return { delivered: false, typed: false, tries: 0, reason: 'refused before the first key' } as TypedWakeResult;
     lines.push(line);
-    if (!each()) return { delivered: false, typed: true, tries: 0, reason: 'the pane changed before Enter; no Enter was pressed', lineWritten: true } as TypedWakeResult;
+    if (!(await each())) return { delivered: false, typed: true, tries: 0, reason: 'the pane changed before Enter; no Enter was pressed', lineWritten: true } as TypedWakeResult;
     pressed.push('Enter');
     return { delivered: true, typed: true, tries: 1, reason: 'the working screen showed', lineWritten: true, ...result } as TypedWakeResult;
   };

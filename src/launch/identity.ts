@@ -101,6 +101,44 @@ export type TypedPaneSources = {
   grok?: { processes: GrokProcessReads; screen(pane: string, session: string): string | null };
 };
 
+/** Awaited variants preserve the same metadata and proof order. No pass snapshot is accepted
+ * as a fresh key proof; each method performs the read the proof requests. */
+export type AsyncTypedPaneSources = {
+  agents(session: string): Promise<ReturnType<TypedPaneSources['agents']>>;
+  processes(pane: string, session: string): Promise<PaneProcesses | null>;
+  processStart(pid: number): Promise<number | null>;
+  processParent?: TypedPaneSources['processParent'];
+  grok?: { processes: GrokProcessReads; screen(pane: string, session: string): Promise<string | null> };
+};
+type ProofSources = {
+  agents(session: string): ReturnType<TypedPaneSources['agents']> | Promise<ReturnType<TypedPaneSources['agents']>>;
+  processes(pane: string, session: string): PaneProcesses | null | Promise<PaneProcesses | null>;
+  processStart(pid: number): number | null | Promise<number | null>;
+  processParent?: TypedPaneSources['processParent'];
+};
+type ProofSteps = Generator<() => unknown, PaneProof, unknown>;
+
+function syncProof(steps: ProofSteps): PaneProof {
+  let next = steps.next();
+  while (!next.done) {
+    try {
+      const value = next.value();
+      if (typeof (value as { then?: unknown } | null)?.then === 'function') throw new Error('an awaited proof reader was used synchronously');
+      next = steps.next(value);
+    } catch (error) { next = steps.throw(error); }
+  }
+  return next.value;
+}
+
+async function asyncProof(steps: ProofSteps): Promise<PaneProof> {
+  let next = steps.next();
+  while (!next.done) {
+    try { next = steps.next(await next.value()); }
+    catch (error) { next = steps.throw(error); }
+  }
+  return next.value;
+}
+
 export type TypedPaneRecord = {
   pane?: string;
   launched?: LaunchedIdentity;
@@ -114,14 +152,22 @@ type PaneProof = { ok: true } | { ok: false; why: string };
 
 /** A wake re-proves the exact Grok launch it saw before reading the composer. The terminal
  * host may omit the agent or leave it unnamed behind bubblewrap, but conflicting names veto it. */
-export function grokWakePaneProof(
+export function grokWakePaneProof(held: TypedPaneRecord | undefined, expected: GrokIdentity, seat: string, pane: string, session: string, owner: TypedPaneSources): PaneProof {
+  return syncProof(grokWakePaneProofSteps(held, expected, seat, pane, session, owner));
+}
+
+export function grokWakePaneProofAsync(held: TypedPaneRecord | undefined, expected: GrokIdentity, seat: string, pane: string, session: string, owner: AsyncTypedPaneSources): Promise<PaneProof> {
+  return asyncProof(grokWakePaneProofSteps(held, expected, seat, pane, session, owner));
+}
+
+function* grokWakePaneProofSteps(
   held: TypedPaneRecord | undefined,
   expected: GrokIdentity,
   seat: string,
   pane: string,
   session: string,
-  owner: TypedPaneSources,
-): PaneProof {
+  owner: ProofSources & { grok?: { processes: GrokProcessReads; screen(pane: string, session: string): string | null | Promise<string | null> } },
+): ProofSteps {
   const no = (why: string) => ({ ok: false as const, why });
   try {
     const recorded = held?.launched?.grok;
@@ -129,16 +175,16 @@ export function grokWakePaneProof(
       return no('the recorded Grok launch or pane has changed');
     }
     const linux = owner.grok;
-    const agents = owner.agents(session);
+    const agents = (yield () => owner.agents(session)) as ReturnType<TypedPaneSources['agents']>;
     if (linux === undefined || agents === null) return no('the Grok pane identity cannot be read');
     const onPane = agents.filter((agent) => agent.pane === pane);
     if (onPane.length > 1 || onPane.some((agent) => agent.name !== '' && agent.name !== seat)
       || agents.some((agent) => agent.name === seat && agent.pane !== pane)) {
       return no('the terminal host reports conflicting seat names or panes');
     }
-    const frame = linux.screen(pane, session);
+    const frame = (yield () => linux.screen(pane, session)) as string | null;
     if (frame === null || !grokLaunchFrame(frame, recorded)) return no('the Grok screen does not corroborate the recorded launch');
-    if (proveGrokProcess(owner.processes(pane, session), recorded, linux.processes, recorded) === null) {
+    if (proveGrokProcess((yield () => owner.processes(pane, session)) as PaneProcesses | null, recorded, linux.processes, recorded) === null) {
       return no('the recorded sandboxed Grok process is no longer in front of its shell');
     }
     return { ok: true };
@@ -152,7 +198,7 @@ const ANCESTRY_PROCESSES = 256;
 /** Additional foreground processes must descend from the fully verified recorded launch.
  *  Parent and birth are sampled together, then sampled again: a recycled intermediate pid
  *  cannot connect an older child to a newly born parent, or change identity during the walk. */
-function descendantProof(recorded: number[], extra: number[], shell: number, owner: TypedPaneSources): PaneProof {
+function descendantProof(recorded: number[], extra: number[], shell: number, owner: Pick<TypedPaneSources, 'processParent'>): PaneProof {
   const no = (why: string): PaneProof => ({ ok: false, why });
   const read = owner.processParent;
   if (read === undefined) return no('foreground ancestry cannot be read');
@@ -228,16 +274,24 @@ function descendantProof(recorded: number[], extra: number[], shell: number, own
  *  original shell and CLI anchor can still prove the entire foreground. Anchored wakes and
  *  Claude pointers accept birth-checked descendants; only Claude accepts legacy conversation continuity. */
 export function typedPaneProof(held: TypedPaneRecord | undefined, seat: string, pane: string, session: string, owner: TypedPaneSources, mode: boolean | 'anchored' = false): PaneProof {
+  return syncProof(typedPaneProofSteps(held, seat, pane, session, owner, mode));
+}
+
+export function typedPaneProofAsync(held: TypedPaneRecord | undefined, seat: string, pane: string, session: string, owner: AsyncTypedPaneSources, mode: boolean | 'anchored' = false): Promise<PaneProof> {
+  return asyncProof(typedPaneProofSteps(held, seat, pane, session, owner, mode));
+}
+
+function* typedPaneProofSteps(held: TypedPaneRecord | undefined, seat: string, pane: string, session: string, owner: ProofSources, mode: boolean | 'anchored'): ProofSteps {
   const claudePointer = mode === true;
   const no = (why: string) => ({ ok: false as const, why });
   try {
     if (held === undefined || held.pane !== pane || held.launched === undefined) return no('the recorded pane or launched identity is absent or different');
-    const agents = owner.agents(session);
+    const agents = (yield () => owner.agents(session)) as ReturnType<TypedPaneSources['agents']>;
     if (agents === null) return no('the terminal host agent list cannot be read');
     const onPane = agents.filter(agent => agent.pane === pane);
     if (onPane.length !== 1 || onPane[0]?.name !== seat) return no('the recorded pane does not uniquely name this seat');
     if (agents.filter(agent => agent.name === seat).length !== 1) return no('the seat name is not unique');
-    const processes = owner.processes(pane, session);
+    const processes = (yield () => owner.processes(pane, session)) as PaneProcesses | null;
     if (processes === null) return no('the pane process identity cannot be read');
     if (processes.shell !== (held.pane_shell ?? held.launched.shell)) return no('the shell is not the recorded shell');
     if (seatProcessVerdict(held.launched, processes) !== 'same') return no('the recorded CLI is not in front of its shell');
@@ -248,7 +302,7 @@ export function typedPaneProof(held: TypedPaneRecord | undefined, seat: string, 
       if (agents.filter(agent => agent.session === conversation).length !== 1) return no('the recorded conversation is not unique');
     } else {
       if (held.pane_shell === undefined || held.pane_shell_start === undefined) return no('the shell anchors are incomplete');
-      if (owner.processStart(processes.shell) !== held.pane_shell_start) return no('the shell start does not match the recorded start');
+      if ((yield () => owner.processStart(processes.shell)) !== held.pane_shell_start) return no('the shell start does not match the recorded start');
     }
     const starts = held.launched.cli_start;
     const extra = processes.foreground.filter(pid => pid !== processes.shell && !held.launched!.cli.includes(pid));
@@ -259,7 +313,8 @@ export function typedPaneProof(held: TypedPaneRecord | undefined, seat: string, 
     if (starts.length !== held.launched.cli.length) return no('the recorded CLI starts are incomplete');
     // Every recorded pid still in front must be the launch's own, at its recorded birth.
     const front = held.launched.cli.flatMap((pid, at) => processes.foreground.includes(pid) ? [{ pid, start: starts[at] }] : []);
-    if (front.length === 0 || !front.every(one => owner.processStart(one.pid) === one.start)) return no('a recorded CLI process or its birth no longer matches');
+    if (front.length === 0) return no('a recorded CLI process or its birth no longer matches');
+    for (const one of front) if ((yield () => owner.processStart(one.pid)) !== one.start) return no('a recorded CLI process or its birth no longer matches');
     if (front.length < held.launched.cli.length) {
       // A helper left in front alone is not the seat. Claude pointers and Antigravity watch
       // wakes may tolerate an exited helper if the recorded CLI anchor is still a direct child
@@ -277,14 +332,14 @@ export function typedPaneProof(held: TypedPaneRecord | undefined, seat: string, 
       const rest = processes.foreground.filter(pid => pid !== processes.shell && pid !== launch);
       const descendants = descendantProof([launch], rest, processes.shell, owner);
       if (!descendants.ok) return descendants;
-      const current = owner.processes(pane, session);
+      const current = (yield () => owner.processes(pane, session)) as PaneProcesses | null;
       if (current === null || current.shell !== processes.shell
         || current.foreground.length !== processes.foreground.length
         || !current.foreground.every(pid => processes.foreground.includes(pid))) return no('the foreground process set changed during the proof');
       const latest = read(launch);
       if (latest?.pid !== launch || latest.ppid !== anchor.ppid || latest.birth !== anchor.birth) return no('foreground process ancestry changed during the proof');
-      if (held.pane_shell_start !== undefined && owner.processStart(processes.shell) !== held.pane_shell_start) return no('the shell start does not match the recorded start');
-      if (!front.every(one => owner.processStart(one.pid) === one.start)) return no('a recorded CLI process or its birth no longer matches');
+      if (held.pane_shell_start !== undefined && (yield () => owner.processStart(processes.shell)) !== held.pane_shell_start) return no('the shell start does not match the recorded start');
+      for (const one of front) if ((yield () => owner.processStart(one.pid)) !== one.start) return no('a recorded CLI process or its birth no longer matches');
       return { ok: true };
     }
     if (extra.length > 0) {
@@ -297,11 +352,11 @@ export function typedPaneProof(held: TypedPaneRecord | undefined, seat: string, 
       const descendants = descendantProof(held.launched.cli, extra, processes.shell, owner);
       if (!descendants.ok) return descendants;
       // The longer proof must not outlive its starting pane or recorded process generation.
-      const current = owner.processes(pane, session);
+      const current = (yield () => owner.processes(pane, session)) as PaneProcesses | null;
       if (current === null || current.shell !== processes.shell
         || current.foreground.length !== processes.foreground.length
         || !current.foreground.every(pid => processes.foreground.includes(pid))) return no('the foreground process set changed during the proof');
-      if (!held.launched.cli.every((pid, at) => owner.processStart(pid) === starts[at])) return no('a recorded CLI process or its birth no longer matches');
+      for (const [at, pid] of held.launched.cli.entries()) if ((yield () => owner.processStart(pid)) !== starts[at]) return no('a recorded CLI process or its birth no longer matches');
     }
     return { ok: true };
   } catch {

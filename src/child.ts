@@ -39,7 +39,7 @@ export function childLedger(): ChildLedger {
 /** What one awaited child takes: its own kill after `timeoutMs`, the loop's stop, the
  *  environment it runs in (a check command gets PATH and HOME and nothing else), and the ledger
  *  its start and exit are counted in. */
-export type ChildOptions = { timeoutMs?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; ledger?: ChildLedger; longPoll?: boolean };
+export type ChildOptions = { timeoutMs?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; cwd?: string; ledger?: ChildLedger; longPoll?: boolean };
 
 /** The timeout a read gets when its caller names none: the terminal host's own, as before. */
 export const DEFAULT_CHILD_TIMEOUT_MS = 10_000;
@@ -63,6 +63,7 @@ function execUnpooled(file: string, args: readonly string[], options: ChildOptio
       killSignal: 'SIGKILL',
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       ...(options.env === undefined ? {} : { env: options.env }),
+      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     }, (error, stdout, stderr) => {
       if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) ended?.();
       if (error === null) {

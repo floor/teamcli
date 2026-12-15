@@ -34,11 +34,11 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir, uptime } from 'node:os';
 import { join } from 'node:path';
-import { agentList, agentStatus, evictHerdrAgentList, evictHerdrPaneProcessInfo, foregroundArgv0, herdrRecoveryReadBudget, PANE_WINDOW, paneForeground, paneProcessInfoAsync, paneProcesses, paneProcessesOf, paneRead, paneReadAsync, reportDisplayAgent, SIDEBAR_TTL_CAP_MS, withHerdrReadBudget, workspaceRename, type PaneProcesses } from '../herdr.ts';
+import { agentList, agentListAsync, agentStatus, evictHerdrAgentList, evictHerdrPaneProcessInfo, foregroundArgv0, herdrRecoveryReadBudget, PANE_WINDOW, paneForeground, paneProcessInfoAsync, paneProcesses, paneProcessesAsync, paneProcessesOf, paneRead, paneReadAsync, reportDisplayAgent, SIDEBAR_TTL_CAP_MS, withHerdrReadBudget, workspaceRename, type PaneProcesses } from '../herdr.ts';
 import { sidebarPolicy } from '../settings/sidebar-policy.ts';
 import type { Command, Io } from '../io.ts';
 import { isShellName } from '../launch/cli-scope.ts';
-import { paneHoldsOnlyShell, type TypedPaneSources } from '../launch/identity.ts';
+import { paneHoldsOnlyShell, type AsyncTypedPaneSources, type TypedPaneSources } from '../launch/identity.ts';
 import { linuxGrokProcesses } from '../launch/linux-grok.ts';
 import { CODEX_MODEL_SWITCH } from '../watch/codex-limit-choice.ts';
 import { readProcessParent } from '../process-parent-adapter.ts';
@@ -55,7 +55,7 @@ import { watchReadLimits, type ReadLimits } from '../watch/read-limits.ts';
 import { beatWatch, ownWatchPane, placedWatch, watchRunning } from '../watch/pane.ts';
 import { watchPushWork } from '../watch/direct-send.ts';
 import { watchCommand } from './up.ts';
-import { processStartOf, seatRecordsCodexEndpoint, stopSeatCodexEndpoint, type EndpointStopRead } from '../launch/codex-endpoint.ts';
+import { processStartOf, processStartOfAsync, seatRecordsCodexEndpoint, stopSeatCodexEndpoint, type EndpointStopRead } from '../launch/codex-endpoint.ts';
 import { removeRulesFile } from '../launch/rules-file.ts';
 import { registerEnd } from '../registry/sync.ts';
 import { realSources as realRemoveSources, stopRunning } from './remove.ts';
@@ -225,6 +225,7 @@ export type WatchSources = {
   processes?(pane: string, session: string): PaneProcesses | null;
   /** The shared typed path's fresh owner readings (src/watch/retry.ts `RetrySources.keyOwner`). */
   keyOwner?: TypedPaneSources;
+  keyOwnerAsync?: (options: () => ChildOptions | null, charge?: (ms: number, timedOut: boolean) => void) => AsyncTypedPaneSources;
   typeText(pane: string, text: string, session: string): boolean;
   pressEnter(pane: string, session: string): boolean;
   /** One key, spelled as herdr spells it: a delivery that meets unsent text clears the box with
@@ -232,7 +233,7 @@ export type WatchSources = {
   sendKey?(pane: string, key: string, session: string): boolean;
   /** The one key path besides the typed wake: one clear of a box holding exactly the seat's own
    *  wake line (`clearLeftoverWake`). The raw `sendKey` stays refused. */
-  clearWakeLine?(pane: string, cli: string, session: string, lines: readonly string[], options: { beforeEachKey?: () => boolean; claim?: (line: string) => boolean; emptyRows?: true; exitClear?: true }): Promise<LeftoverClear | null>;
+  clearWakeLine?(pane: string, cli: string, session: string, lines: readonly string[], options: { beforeEachKey?: () => boolean | Promise<boolean>; claim?: (line: string) => boolean; emptyRows?: true; exitClear?: true }): Promise<LeftoverClear | null>;
   /** The profile-gated typed wake (src/send/typed-wake.ts), bound to one session: the unread
    *  pass's one typing seam, reached only for a seat whose profile declares a typed wake and
    *  whose retry is on. The raw writers above stay refused. */
@@ -564,6 +565,27 @@ export const realWatchSources: WatchSources = {
     processStart: (pid) => processStartOf(pid),
     processParent: readProcessParent,
     ...(linuxGrokProcesses === undefined ? {} : { grok: { processes: linuxGrokProcesses, screen: (pane, session) => paneRead(pane, 40, session) } }),
+  },
+  keyOwnerAsync: (options, charge) => {
+    const read = async <T>(operation: (call: ChildOptions) => Promise<T>): Promise<T | null> => {
+      const call = options();
+      if (call === null) return null;
+      const start = performance.now();
+      try { return await operation(call); }
+      finally {
+        const elapsed = performance.now() - start;
+        charge?.(elapsed, call.signal?.aborted === true || elapsed >= (call.timeoutMs ?? Number.POSITIVE_INFINITY));
+      }
+    };
+    return {
+      agents: session => read(async call => (await agentListAsync(session, call))
+        ?.map(agent => ({ name: agent.name ?? '', pane: agent.pane, ...(agent.session === undefined ? {} : { session: agent.session }) })) ?? null),
+      processes: (pane, session) => read(call => paneProcessesAsync(pane, session, call)),
+      processStart: pid => read(call => processStartOfAsync(pid, call)),
+      processParent: readProcessParent,
+      ...(linuxGrokProcesses === undefined ? {} : { grok: { processes: linuxGrokProcesses,
+        screen: (pane: string, session: string) => read(call => paneReadAsync(pane, 40, session, call)) } }),
+    };
   },
   processesAsync: async (pane, session, options) => paneProcessesOf(await paneProcessInfoAsync(pane, session, options)),
   // No pane messaging: the watch never types a nudge or a reminder (src/send/no-pane-messaging.ts).
@@ -2367,6 +2389,16 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
                   eventLegs,
                   ...(hosted === undefined ? {} : { yieldTurn: yieldBeat, stopping: stopped }),
                   ...(proofBudget === null ? {} : { proofReadDeferred: proofBudget.cut }),
+                  ...(proofBudget === null ? {} : {
+                    // Like the earlier synchronous proof budget, charge reads only. A CLI's
+                    // redraw waits must not exhaust the metadata proof before its next key.
+                    proofReadOptions: () => {
+                      const remaining = proofBudget.take();
+                      if (remaining === null) return null;
+                      return { timeoutMs: Math.floor(remaining), signal: hosted!.signal, ledger: readChildren };
+                    },
+                    proofReadCharge: proofBudget.charge,
+                  }),
                   // A hosted watch sends the unread-lead climb as the daemon's notice, like a prompt's.
                   ...(hosted === undefined ? {} : {
                     deliverClimb: (climb: StatusClimb): boolean => {
