@@ -71,7 +71,7 @@ export async function runInboxMail(name: MailTool, raw: unknown, context: MailCo
     }
   }
   if (name === 'inbox_send') {
-    if (typeof args.to !== 'string' || args.to.length > 512 || !/^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:@[A-Za-z0-9_][A-Za-z0-9_.-]*)?$/.test(args.to)) return error('to must name one seat or seat@team, never a CLI option');
+    if (typeof args.to !== 'string' || args.to.length > 512 || !/^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:@[A-Za-z0-9_][A-Za-z0-9_.-]*(?:@[a-z0-9][a-z0-9.-]{0,62})?)?$(?![\s\S])/.test(args.to)) return error('to must name one seat or seat@team, never a CLI option');
   } else {
     if (typeof args.id !== 'string' || !messageNameOk(args.id)) return unavailable();
     if (args.close !== undefined && typeof args.close !== 'boolean') return error('close must be a boolean');

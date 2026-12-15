@@ -1,3 +1,5 @@
+import { defaultMachineName } from '../client/owner-pin.ts';
+import { MACHINE_NAME_PATTERN } from '../client/owner-pin.ts';
 // Send addressing: one spec — an agent id (`agt_…`), a `@<nickname>`, a `<target>@<team>` (a
 // seat or a nickname before the `@`, or the reserved `lead` for the team's own lead), or a plain
 // seat or nickname of the team whose shell the caller stands in — resolved through the registry.
@@ -38,7 +40,7 @@ const liveFromHerdr: LiveRead = (session) => agentList(session);
  *  by the lead address. */
 const LEAD = 'lead';
 
-const GRAMMAR = '@<nickname>, <seat>@<team>, <nickname>@<team>, lead@<team>, or an agent id';
+const GRAMMAR = '@<nickname>, <seat>@<team>[@<node>], <nickname>@<team>[@<node>], lead@<team>[@<node>], or an agent id';
 
 /** True for the specs the registry alone answers: an agent id, whole or mistyped, a
  *  `@<nickname>`, and a `<seat>@<team>`. A plain seat is answered by the registry too, but
@@ -52,14 +54,14 @@ export function isRegistrySpec(spec: string): boolean {
  *  plain seat or nickname of the caller's own team. The parse reads no file. */
 export type ParsedSpec =
   | { kind: 'id'; id: string }
-  | { kind: 'at'; target: string; scope: string }
+  | { kind: 'at'; target: string; scope: string; node?: string }
   | { kind: 'nickname'; nickname: string }
   | { kind: 'seat'; seat: string };
 
 /**
  * The parse step: one grammar, whatever the `<target>` later turns out to name. An agent id is
- * whole; a spec that starts with `@` is a bare nickname; `<target>@<scope>` is exactly one `@`
- * with a scope after it. A plain target is a seat or nickname of the caller's own team. The
+ * whole; a spec that starts with `@` is a bare nickname; `<target>@<scope>[@<node>]`
+ * has at most two `@` separators and a machine-pattern node. A plain target is a seat or nickname of the caller's own team. The
  * agent-id spelling is caught before the plain form so a mistyped id is refused as one rather
  * than looked up as a seat.
  */
@@ -73,11 +75,12 @@ export function parseSpec(spec: string): ParsedSpec | { error: string } {
   const at = spec.indexOf('@');
   if (at >= 0) {
     const target = spec.slice(0, at);
-    const scope = spec.slice(at + 1);
-    if (at !== spec.lastIndexOf('@') || scope === '') {
+    const [scope, node, extra] = spec.slice(at + 1).split('@');
+    if (scope === undefined || scope === '' || extra !== undefined
+      || (node !== undefined && (!MACHINE_NAME_PATTERN.test(node) || MACHINE_NAME_PATTERN.exec(node)?.[0] !== node))) {
       return { error: `${spec}: a spec is ${GRAMMAR}` };
     }
-    return { kind: 'at', target, scope };
+    return { kind: 'at', target, scope, ...(node === undefined ? {} : { node }) };
   }
   if (spec.startsWith('agt_')) return { error: `${spec}: that is not an agent id (agt_ plus 12 hex)` };
   return { kind: 'seat', seat: spec };
@@ -133,6 +136,9 @@ export function resolveTarget(
   if ('error' in parsed) return parsed;
   if (parsed.kind === 'id') return fromId(home, parsed.id, live);
   if (parsed.kind === 'at') {
+    if (parsed.node !== undefined && parsed.node !== defaultMachineName()) {
+      return { error: `${spec}: machine ${parsed.node} requires an admitted remote route; nothing was resolved locally` };
+    }
     const found = findTeams(home, parsed.scope);
     if (found.length === 0) {
       const byPrevious = findTeamsByPreviousName(home, parsed.scope);

@@ -80,13 +80,19 @@ function validLeadRouteKeys(value: unknown): value is LeadRouteKeys {
     && KEY_DIGEST.test(from) && KEY_DIGEST.test(local);
 }
 
-/** Splits `<seat>@<team>`, or null. */
-export function splitSeatAddress(text: string): { seat: string; team: string } | null {
-  const at = text.indexOf('@');
-  if (at <= 0 || at !== text.lastIndexOf('@')) return null;
-  const seat = text.slice(0, at);
-  const team = text.slice(at + 1);
-  return NAME.test(seat) && NAME.test(team) ? { seat, team } : null;
+/** Splits an address with an optional machine selector. The wire identity stays seat/team. */
+export function splitSeatAddress(text: string): { seat: string; team: string; node?: string } | null {
+  const [seat, team, node, extra] = text.split('@');
+  if (seat === undefined || team === undefined || extra !== undefined || !NAME.test(seat) || !NAME.test(team)
+    || (node !== undefined && (!MACHINE.test(node) || MACHINE.exec(node)?.[0] !== node))) return null;
+  return { seat, team, ...(node === undefined ? {} : { node }) };
+}
+
+/** Signed claims and existing administration verbs have separate machine fields. Never
+ * silently discard a new routing selector where only the old wire identity is supported. */
+export function splitUnqualifiedSeatAddress(text: string): { seat: string; team: string } | null {
+  const parsed = splitSeatAddress(text);
+  return parsed === null || parsed.node !== undefined ? null : parsed;
 }
 
 /** The words an allow request binds: exactly the claim, nothing of how it was asked. */

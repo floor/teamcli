@@ -56,7 +56,7 @@ import { findSeatWorktree } from './worktree.ts';
 import { firstLine, git, listedWorktree, unpublishedCommits, worktreeStatus } from '../worktree/git.ts';
 import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
-import { splitSeatAddress } from '../remote-main/record.ts';
+import { splitUnqualifiedSeatAddress as splitSeatAddress } from '../remote-main/record.ts';
 
 export type RemoveSources = DownSources & {
   /** Foreground process names in the pane, or null when the pane can't be read. */

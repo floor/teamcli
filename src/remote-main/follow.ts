@@ -8,7 +8,7 @@ import type { Io } from '../io.ts';
 import { readTeams } from '../registry/teams.ts';
 import { admitRemoteMain } from './admit.ts';
 import { ackMainMessages, waitingMainMessages } from './outbox.ts';
-import { splitSeatAddress, verifyRemoteMain } from './record.ts';
+import { splitUnqualifiedSeatAddress as splitSeatAddress, verifyRemoteMain } from './record.ts';
 
 export type MainFollowSelector = { entity: string; as: string; fromMachine: string };
 export function parseMainFollowSelectors(text: string): MainFollowSelector[] | null {

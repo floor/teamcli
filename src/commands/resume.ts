@@ -25,7 +25,7 @@ import { hasJsonFlag, refuse, writeJson, writeJsonError } from '../output/index.
 import { resolveTargets, type PauseTarget, type TargetFailure } from '../pause/targets.ts';
 import { clearAccountQuotaHold, quotaSeat } from '../quota/account-hold.ts';
 import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
-import { splitSeatAddress } from '../remote-main/record.ts';
+import { splitUnqualifiedSeatAddress as splitSeatAddress } from '../remote-main/record.ts';
 import { pauseText, stopText, updateState, type PauseRecord } from '../state.ts';
 
 // `team resume` clears the team's pause and restarts the queue: from that instant `team next`
