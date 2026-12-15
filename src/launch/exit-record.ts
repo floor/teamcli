@@ -11,6 +11,7 @@ export type SeatExit = {
   pane: string; binding?: string; launch?: string; code: number | null; signal: string | null;
   last_screen: string[]; intentional: boolean; notified?: ('lead' | 'main')[];
   cli_at_launch: CliInstall | null; cli_at_exit: CliInstall | null;
+  cli_at_observation?: CliInstall | null;
   same_minute?: { team: string; seat: string; at: string }[];
   same_minute_count?: number;
 };
@@ -92,8 +93,9 @@ export function recordSeatExit(input: { dir: string; session: string; seat: stri
       // without that token are fenced by their recorded process identity instead.
       ...(current.exit_watch === undefined && current.launched ? { launch: key } : {}), code: input.code ?? null, signal: input.signal ?? null,
       last_screen: exitScreen(input.screen), intentional: current.exit_intent === episode || current.exit_intent === key,
-      cli_at_launch: installed ?? null, cli_at_exit: atExit };
-    if (old && input.code !== undefined) result = { ...old, code: input.code, source: input.source };
+      cli_at_launch: installed ?? null, cli_at_exit: input.source === 'launch' ? atExit : null, cli_at_observation: atExit };
+    if (old && input.code !== undefined) result = { ...old, code: input.code, source: input.source,
+      ...(input.source === 'launch' ? { cli_at_exit: atExit, cli_at_observation: atExit } : {}) };
     if (old && input.signal !== undefined) result = { ...result, signal: input.signal };
     if (old && input.screen && !old.last_screen.length) result = { ...result, last_screen: exitScreen(input.screen) };
     current.exit = result;
