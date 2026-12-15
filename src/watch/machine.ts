@@ -189,16 +189,24 @@ export async function sampleCpuIdleAsync(windowMs: number = CPU_SAMPLE_WINDOW_MS
 
 // This platform's figures: macOS's commands on darwin, Linux's /proc everywhere Linux runs.
 // `platform` and `proc` are parameters for the tests; the command passes neither.
+/** The load component of the existing launch reader, shared with hosted pass pacing. It opens
+ *  no child: a spent pane-read budget must not hide that the machine is overloaded. */
+export function readLoadPerCore(platform: string = process.platform, proc = '/proc'): number | null {
+  const cores = cpus().length;
+  if (!cores) return null;
+  const one = platform === 'linux' ? parseLoadavg(procFile(proc, 'loadavg') ?? '') : loadavg()[0];
+  return one === null || one === undefined ? null : one / cores;
+}
+
 export function readMachine(root: string, platform: string = process.platform, proc = '/proc'): Machine {
   const machine: Machine = unreadMachine();
-  const cores = cpus().length;
   machine.cpuIdle = sampleCpuIdleSync();
   try {
     const volume = statfsSync(root);
     machine.diskFree = volume.bavail * volume.bsize;
   } catch {}
   if (platform === 'darwin') {
-    if (cores) machine.loadPerCore = (loadavg()[0] as number) / cores;
+    machine.loadPerCore = readLoadPerCore(platform, proc);
     const pressure = command('memory_pressure', []);
     if (pressure) machine.memoryFree = parseMemoryPressure(pressure);
     machine.pressure = parseVmPressureLevel(command('sysctl', ['-n', 'kern.memorystatus_vm_pressure_level']) ?? '');
@@ -210,17 +218,15 @@ export function readMachine(root: string, platform: string = process.platform, p
     }
   } else if (platform === 'linux') {
     // /proc is always there, and reading it is what the platform's own tools do.
-    const load = procFile(proc, 'loadavg');
-    const one = load === null ? null : parseLoadavg(load);
-    if (cores && one !== null) machine.loadPerCore = one / cores;
+    machine.loadPerCore = readLoadPerCore(platform, proc);
     const info = procFile(proc, 'meminfo');
     if (info !== null) Object.assign(machine, parseMeminfo(info));
     // PSI is a kernel option: a kernel built or booted without it has no file, and the level is
     // unread rather than normal.
     const psi = procFile(proc, 'pressure/memory');
     if (psi !== null) machine.pressure = parsePsiMemory(psi);
-  } else if (cores) {
-    machine.loadPerCore = (loadavg()[0] as number) / cores;
+  } else {
+    machine.loadPerCore = readLoadPerCore(platform, proc);
   }
   return machine;
 }
@@ -234,14 +240,13 @@ export function readMachine(root: string, platform: string = process.platform, p
  */
 export async function readMachineAsync(root: string, options: ChildOptions = {}, platform: string = process.platform, proc = '/proc'): Promise<Machine> {
   const machine: Machine = unreadMachine();
-  const cores = cpus().length;
   machine.cpuIdle = await sampleCpuIdleAsync();
   try {
     const volume = statfsSync(root);
     machine.diskFree = volume.bavail * volume.bsize;
   } catch {}
   if (platform === 'darwin') {
-    if (cores) machine.loadPerCore = (loadavg()[0] as number) / cores;
+    machine.loadPerCore = readLoadPerCore(platform, proc);
     const pressure = await commandAsync('memory_pressure', [], options);
     if (pressure) machine.memoryFree = parseMemoryPressure(pressure);
     machine.pressure = parseVmPressureLevel(await commandAsync('sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'], options) ?? '');

@@ -9,6 +9,7 @@ import { traceBeatWork } from './diagnostics/beat-work.ts';
 // after either. A plain non-zero exit reports `code: <status>` and `killed: false`, which is how
 // a refusal is told apart from a kill.
 import { execFile } from 'node:child_process';
+import { currentChildPool } from './child-pool.ts';
 
 /** The children one owner has started and not yet seen exit. A watch keeps one across its
  *  passes, so a pass can tell whether reads an earlier pass started are still running. */
@@ -38,13 +39,20 @@ export function childLedger(): ChildLedger {
 /** What one awaited child takes: its own kill after `timeoutMs`, the loop's stop, the
  *  environment it runs in (a check command gets PATH and HOME and nothing else), and the ledger
  *  its start and exit are counted in. */
-export type ChildOptions = { timeoutMs?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; ledger?: ChildLedger };
+export type ChildOptions = { timeoutMs?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; ledger?: ChildLedger; longPoll?: boolean };
 
 /** The timeout a read gets when its caller names none: the terminal host's own, as before. */
 export const DEFAULT_CHILD_TIMEOUT_MS = 10_000;
 
 /** One child, its stdout, or a rejection. Killed with SIGKILL at its deadline or at the stop. */
 export function execText(file: string, args: readonly string[], options: ChildOptions = {}): Promise<string> {
+  const pool = currentChildPool();
+  return pool === undefined ? execUnpooled(file, args, options)
+    : pool.run({ ...options, timeoutMs: options.timeoutMs ?? DEFAULT_CHILD_TIMEOUT_MS },
+      bounded => execUnpooled(file, args, bounded));
+}
+
+function execUnpooled(file: string, args: readonly string[], options: ChildOptions): Promise<string> {
   const run = () => new Promise<string>((resolve, reject) => {
     // Counted from the start until the child has exited (or never started): the exit, not the
     // answer, is what ends it in the ledger.
@@ -55,12 +63,15 @@ export function execText(file: string, args: readonly string[], options: ChildOp
       killSignal: 'SIGKILL',
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       ...(options.env === undefined ? {} : { env: options.env }),
-    }, (error, stdout) => {
+    }, (error, stdout, stderr) => {
       if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) ended?.();
       if (error === null) {
         resolve(stdout);
         return;
       }
+      // Status-wait reads need the same exit text their parser previously received from spawn.
+      // Keep it on the rejection rather than resolving an unfinished or failed read.
+      Object.assign(error, { stdout, stderr });
       // An abort answers this callback as soon as the kill is sent, while the child is still a
       // zombie (measured, Bun 1.4.5: `ps` showed state Z at the callback, gone 50 ms later). The
       // read settles only once the child has exited and been reaped, so no caller moves on while
