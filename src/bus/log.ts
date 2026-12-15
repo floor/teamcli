@@ -2885,7 +2885,6 @@ type AppendIndex = {
   idsComplete: boolean;
   coveredIds: Set<string>;
   sealedByFile: Map<number, SealedIndexBuffer>;
-  unsealedChunks: { file: number; base: number; bytes: Buffer }[];
   named: Set<string>;
   /** Where the live file's complete lines end: the next tail read starts here, so a line a writer
    *  left half-written is read whole once it completes. */
@@ -3042,11 +3041,6 @@ function verifyInto(
   return out;
 }
 
-const RECORD_ID_MARK = Buffer.from('"record_id"', 'utf8');
-const BYTE_QUOTE = 0x22;
-const BYTE_COLON = 0x3a;
-const BYTE_TAB = 0x09;
-const BYTE_SPACE = 0x20;
 const BYTE_NEWLINE = 0x0a;
 
 function addPlace(into: Map<string, IdPlaces>, recordId: string, place: LinePlace): void {
@@ -3056,84 +3050,23 @@ function addPlace(into: Map<string, IdPlaces>, recordId: string, place: LinePlac
   else into.set(recordId, [held, place]);
 }
 
-function isRecordIdByte(byte: number): boolean {
-  return (
-    (byte >= 0x30 && byte <= 0x39) ||
-    (byte >= 0x41 && byte <= 0x5a) ||
-    (byte >= 0x61 && byte <= 0x7a) ||
-    byte === 0x3a ||
-    byte === 0x2e ||
-    byte === 0x5f ||
-    byte === 0x2d
-  );
-}
-
-/** Indexes one stretch of retained bytes by the record id every line spells, recording where
- *  each line starts (`base` is where the stretch starts in its file). A line this code wrote
- *  holds `"record_id"` and the id literally — every admitted id is an ASCII token
- *  (`EVENT_RECORD_ID`), so `JSON.stringify` escapes none of its characters — and every
- *  occurrence in a line is taken, so an id quoted inside another field cannot hide the real
- *  one. A place is only a candidate: the line is parsed and its signature verified when a key
- *  is searched. */
+/** Index every unsealed line once, keeping only candidate offsets, never the log's raw bytes.
+ * A new presence id must not search the whole retained buffer again. Parsing also preserves
+ * valid escaped JSON keys/ids; this index is not evidence: findIndexedRecord still reads,
+ * checks the exact event key and verifies the signature of every candidate before use. */
 function indexRecordIds(bytes: Buffer, file: number, base: number, into: Map<string, IdPlaces>): void {
   let lineStart = 0;
-  for (;;) {
+  while (lineStart < bytes.length) {
     const newline = bytes.indexOf(BYTE_NEWLINE, lineStart);
     const lineEnd = newline < 0 ? bytes.length : newline;
-    let mark = bytes.indexOf(RECORD_ID_MARK, lineStart);
-    while (mark >= 0 && mark < lineEnd) {
-      let at = mark + RECORD_ID_MARK.length;
-      while (at < lineEnd && (bytes[at] === BYTE_SPACE || bytes[at] === BYTE_TAB)) at += 1;
-      if (at < lineEnd && bytes[at] === BYTE_COLON) {
-        at += 1;
-        while (at < lineEnd && (bytes[at] === BYTE_SPACE || bytes[at] === BYTE_TAB)) at += 1;
-        if (at < lineEnd && bytes[at] === BYTE_QUOTE) {
-          const close = bytes.indexOf(BYTE_QUOTE, at + 1);
-          if (close > at + 1 && close < lineEnd) {
-            const recordId = bytes.toString('utf8', at + 1, close);
-            if (EVENT_RECORD_ID.test(recordId)) addPlace(into, recordId, { file, offset: base + lineStart });
-            mark = bytes.indexOf(RECORD_ID_MARK, close + 1);
-            continue;
-          }
-        }
-      }
-      mark = bytes.indexOf(RECORD_ID_MARK, mark + 1);
-    }
+    try {
+      const parsed: unknown = JSON.parse(bytes.toString('utf8', lineStart, lineEnd));
+      const payload = (parsed as { payload?: { record_id?: unknown } } | null)?.payload;
+      if (typeof payload?.record_id === 'string' && EVENT_RECORD_ID.test(payload.record_id))
+        addPlace(into, payload.record_id, { file, offset: base + lineStart });
+    } catch { /* An unreadable line cannot be a verified duplicate. */ }
     if (newline < 0) break;
     lineStart = newline + 1;
-  }
-}
-
-/** Finds every line in `bytes` where `wantedRecordId` occurs as a token and records the line's
- *  start offset in `into`. Because `wantedRecordId` can appear inside another event's payload (for
- *  example quoted inside `reason` on an earlier unrelated line), every matching line is recorded in
- *  retained order and `findIndexedRecord` parses and verifies each candidate until one matches both
- *  the event key and signature or none are left. */
-function indexWantedRecordIdInChunk(
-  bytes: Buffer,
-  file: number,
-  base: number,
-  wantedRecordId: string,
-  into: Map<string, IdPlaces>,
-): void {
-  if (wantedRecordId === '' || bytes.length === 0) return;
-  const needle = Buffer.from(wantedRecordId, 'utf8');
-  let searchFrom = 0;
-  while (searchFrom < bytes.length) {
-    const hit = bytes.indexOf(needle, searchFrom);
-    if (hit < 0) break;
-    const beforeOk = hit === 0 || !isRecordIdByte(bytes[hit - 1]!);
-    const afterIdx = hit + needle.length;
-    const afterOk = afterIdx >= bytes.length || !isRecordIdByte(bytes[afterIdx]!);
-    if (!beforeOk || !afterOk) {
-      searchFrom = hit + 1;
-      continue;
-    }
-    const lineStart = hit === 0 ? 0 : bytes.lastIndexOf(BYTE_NEWLINE, hit - 1) + 1;
-    const newline = bytes.indexOf(BYTE_NEWLINE, hit + needle.length);
-    const lineEnd = newline < 0 ? bytes.length : newline;
-    addPlace(into, wantedRecordId, { file, offset: base + lineStart });
-    searchFrom = lineEnd + 1;
   }
 }
 
@@ -3454,7 +3387,6 @@ function rebuildFullAppendIndex(
   index.covered.clear();
   index.coveredIds.clear();
   index.sealedByFile.clear();
-  index.unsealedChunks.length = 0;
   index.named.clear();
   index.idsComplete = true;
   index.newestSeq = null;
@@ -3556,14 +3488,7 @@ function appendIndexOf(
       const bytes = Buffer.from(tail, 'utf8');
       const fresh = verifyInto(tail, keyState, cached.duplicates, cached.covered);
       if (fresh.length > 0) cached.newestSeq = fresh[fresh.length - 1]!.payload.seq;
-      if (cached.idsComplete) {
-        indexRecordIds(bytes, last, cached.offset, cached.ids);
-      } else {
-        for (const id of cached.coveredIds) {
-          indexWantedRecordIdInChunk(bytes, last, cached.offset, id, cached.ids);
-        }
-        cached.unsealedChunks.push({ file: last, base: cached.offset, bytes });
-      }
+      indexRecordIds(bytes, last, cached.offset, cached.ids);
       cached.offset += bytes.length;
       cached.files[last] = fileStamp(path) ?? stamps[last] ?? null;
       if (answers(cached)) return { ok: true, index: cached };
@@ -3587,7 +3512,6 @@ function appendIndexOf(
     idsComplete: wantAll,
     coveredIds: new Set(),
     sealedByFile: new Map(),
-    unsealedChunks: [],
     named: new Set(),
     offset: 0,
     newestSeq: null,
@@ -3640,10 +3564,7 @@ function appendIndexOf(
       if (verified.length > 0) index.newestSeq = verified[verified.length - 1]!.payload.seq;
       continue;
     }
-    index.unsealedChunks.push({ file: at, base: 0, bytes });
-    if (wantedKey !== null) {
-      indexWantedRecordIdInChunk(bytes, at, 0, wantedKey.recordId, index.ids);
-    }
+    indexRecordIds(bytes, at, 0, index.ids);
     const newest = lastVerifiedLineOf(bytes, keyState);
     if (newest !== null) index.newestSeq = newest.payload.seq;
     noteOpen(at, bytes);
@@ -3674,8 +3595,8 @@ function appendIndexOf(
 }
 
 /** Answers an index for a key this process has not searched for yet: a byte search in the cached
- *  verified `.index.jsonl` buffers and unsealed chunks for `wanted.recordId`, then a read of the
- *  candidate lines that id starts, instead of a pass over the retained files. The newest sequence
+ *  verified sealed `.index.jsonl` buffers for `wanted.recordId`, then a read of the candidate
+ *  lines. Unsealed ids already have offsets from their one initial/tail parse. The newest sequence
  *  stays as the index has it: the caller already matched the file stamps under the event lock. */
 function extendIndex(
   index: AppendIndex,
@@ -3704,10 +3625,6 @@ function extendIndex(
           break;
         }
         continue;
-      }
-      for (const chunk of index.unsealedChunks) {
-        if (chunk.file !== at) continue;
-        indexWantedRecordIdInChunk(chunk.bytes, chunk.file, chunk.base, wanted.recordId, index.ids);
       }
     }
     if (!indexOk && !rebuildFullAppendIndex(index, files, keyState)) {

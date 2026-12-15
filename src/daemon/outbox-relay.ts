@@ -8,7 +8,7 @@
 // supervised chores children and their multi-team read passes — ensures confined seat commands
 // are never starved behind slow pane/read passes and are served even when watches run in chores.
 import { existsSync, watch, type FSWatcher } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { relayConfinedOutboxes } from '../commands/watch.ts';
 import type { TeamFile } from '../file/types.ts';
 import { cliHookStatePath } from '../launch/cli-hook.ts';
@@ -51,14 +51,26 @@ export function startOutboxRelayLane(input: OutboxRelayLaneInput): OutboxRelayLa
   let stopped = false;
   const inFlight = new Set<string>();
   const rerunQueued = new Set<string>();
-  const watchers = new Map<string, FSWatcher>();
+  const watchers = new Map<string, { handle: FSWatcher; root: string }>();
   const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   const watchDir = (path: string, root: string): void => {
     if (stopped || watchers.has(path) || !existsSync(path)) return;
     try {
-      const handle = watch(path, () => {
+      // One shared subscription per current session, not three per seat. This bounded tree
+      // contains only hook state and outboxes: never watch the checkout or all prior sessions.
+      const handle = watch(path, { recursive: true }, (_event, file) => {
         if (stopped) return;
+        if (file !== null) {
+          const parts = String(file).split(sep).join('/').split('/');
+          // A relay's taking/results/partial-output/consumed files, and the CLI's state or
+          // staging files, cannot introduce work. In particular, our own writes never requeue
+          // a pass. A missing filename still gets one conservative catch-up below.
+          if (parts.length !== 3 || (parts[1] !== 'outbox' && parts[1] !== 'outbox-v2')
+            || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.request\.json$/.test(parts[2]!)) return;
+          const team = input.teamFor(root);
+          if (!team?.seats.some(seat => seat.name === parts[0]) || !existsSync(join(path, String(file)))) return;
+        }
         const prev = debounceTimers.get(root);
         if (prev !== undefined) clearTimeout(prev);
         const timer = setTimeout(() => {
@@ -69,25 +81,47 @@ export function startOutboxRelayLane(input: OutboxRelayLaneInput): OutboxRelayLa
         debounceTimers.set(root, timer);
       });
       handle.on('error', () => {
+        if (watchers.get(path)?.handle !== handle) return;
         watchers.delete(path);
         try { handle.close(); } catch { /* ignore */ }
       });
       handle.unref?.();
-      watchers.set(path, handle);
+      watchers.set(path, { handle, root });
     } catch {
       // Best-effort: fallback poll still covers any directory that cannot be watched.
     }
   };
 
-  const ensureWatchers = (route: OutboxRelayRoute, team: TeamFile): void => {
+  const sessionPath = (route: OutboxRelayRoute, team: TeamFile): string | null => {
     const dir = join(route.root, '.agents');
     for (const seat of team.seats) {
       const statePath = cliHookStatePath(dir, route.session, seat.name);
       if (statePath === null) continue;
-      const seatDir = dirname(statePath);
-      watchDir(seatDir, route.root);
-      watchDir(join(seatDir, 'outbox-v2'), route.root);
-      watchDir(join(seatDir, 'outbox'), route.root);
+      return dirname(dirname(statePath));
+    }
+    return null;
+  };
+
+  const ensureWatchers = (route: OutboxRelayRoute, team: TeamFile): void => {
+    const path = sessionPath(route, team);
+    for (const [prior, held] of watchers) {
+      if (held.root !== route.root || prior === path) continue;
+      held.handle.close(); watchers.delete(prior);
+    }
+    if (path !== null) watchDir(path, route.root);
+  };
+
+  const retireWatchers = (): void => {
+    const wanted = new Set(input.routes().flatMap(route => {
+      const team = input.teamFor(route.root);
+      const path = team === undefined ? null : sessionPath(route, team);
+      return path === null ? [] : [path];
+    }));
+    for (const [path, held] of watchers) {
+      if (wanted.has(path)) continue;
+      held.handle.close(); watchers.delete(path);
+      const timer = debounceTimers.get(held.root);
+      if (timer !== undefined) { clearTimeout(timer); debounceTimers.delete(held.root); }
     }
   };
 
@@ -118,6 +152,7 @@ export function startOutboxRelayLane(input: OutboxRelayLaneInput): OutboxRelayLa
 
   const trigger = (root?: string): void => {
     if (stopped) return;
+    retireWatchers();
     if (root !== undefined) {
       scheduleRoute(root);
       return;
@@ -138,7 +173,7 @@ export function startOutboxRelayLane(input: OutboxRelayLaneInput): OutboxRelayLa
     clearInterval(interval);
     for (const timer of debounceTimers.values()) clearTimeout(timer);
     debounceTimers.clear();
-    for (const handle of watchers.values()) {
+    for (const { handle } of watchers.values()) {
       try { handle.close(); } catch { /* ignore */ }
     }
     watchers.clear();
