@@ -241,7 +241,9 @@ export const ENVELOPE_DOMAIN = 'team-approval-v3-envelope\n';
 /** The canonical team envelope of a stored copy's text, or null when invalid. */
 export function approvedEnvelopeOf(file: string, options: { home?: string; lead?: string; root?: string } = {}): string | null {
   try {
-    const checked = validateTeamFile(file, { home: options.home, lead: options.lead, root: options.root });
+    // The signed domain predates ordinary entity worktree classification. Keep its bytes
+    // frozen; live envelope drift is compared with the current reader in approve/approval.ts.
+    const checked = validateTeamFile(file, { home: options.home, lead: options.lead, root: options.root, signatureCwd: true });
     if (!checked.ok) return null;
     return canonicalRecord(teamEnvelopeOf(checked.team as unknown as Record<string, unknown> & { seats: object[] }));
   } catch {
@@ -259,7 +261,7 @@ export function approvedRecordOf(file: string, options: { home?: string; lead?: 
     // `lead` is the seat the approval pinned. A stored copy is read with it instead of the default
     // chain (`src/lead-chain.ts`), so an edit to the external chain never changes the bytes under
     // the signature. A copy with no pin is read with `home` and `root` as it would load.
-    const checked = validateTeamFile(file, { home: options.home, lead: options.lead, root: options.root });
+    const checked = validateTeamFile(file, { home: options.home, lead: options.lead, root: options.root, signatureCwd: true });
     if (!checked.ok) return null;
     return canonicalRecord(teamRecordOf(checked.team as unknown as Record<string, unknown> & { seats: object[] }));
   } catch {

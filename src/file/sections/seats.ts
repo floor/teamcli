@@ -7,6 +7,7 @@ import { FRONTS, REACH_ALIAS, REACH_MAX_SEATS, REACH_ROUTE } from '../../reach/r
 import { DELIVERY_LEGS, isLivenessSeconds, LIVENESS_KEYS, MESSAGING_STORES, SENDER_NAME_MODES, type LivenessThresholds } from '../../settings/inherit.ts';
 import type { YamlEntry } from '../../yaml.ts';
 import { insideProject, insideTrust, normalize } from '../paths.ts';
+import { insideEntityWorktrees } from '../seat-worktree.ts';
 import { seatFolderOf } from './seat_folder.ts';
 import { hasVersionToken } from '../signature.ts';
 import { seatNumberOf } from '../../seat-names.ts';
@@ -46,14 +47,17 @@ export const DAEMON_NAME = 'daemon';
 export const seats: Section = {
   name: 'seats',
   owner: false,
-  after: ['trust', 'budgets', 'project', 'in_project', 'seat_folder'],
+  after: ['trust', 'budgets', 'project', 'in_project', 'seat_folder', 'entity'],
   validate(entry, ctx) {
     const trust = valueOf<string[]>(ctx, 'trust');
     const team = valueOf<string>(ctx, 'project');
     const folder = { pattern: valueOf<string>(ctx, 'seat_folder'), team, project: valueOf<string | null>(ctx, 'in_project') ?? team };
     const accounts = valueOf<Budgeted>(ctx, 'budgets').declared;
     const marks: LeadMark[] = [];
-    const seats = readSeats(entry, ctx.check, trust, ctx.root.line, ctx.broken, accounts, marks, ctx.rootDir, folder);
+    const ownWorktree = (path: string): boolean => !ctx.check.signatureCwd && insideEntityWorktrees(path, {
+      root: ctx.rootDir, home: ctx.home ?? ctx.leadHome, entity: valueOf<string | null>(ctx, 'entity'), fs: ctx.fs,
+    });
+    const seats = readSeats(entry, ctx.check, trust, ctx.root.line, ctx.broken, accounts, marks, ctx.rootDir, folder, ownWorktree);
     ctx.leads = marks;
     return seats;
   },
@@ -184,6 +188,7 @@ export const seats: Section = {
 function readSeats(
   entry: YamlEntry | undefined, check: Check, trust: string[], topLine: number, broken: Set<string>, accounts: ReadonlySet<string>,
   marks: LeadMark[], root?: string, folder?: { pattern: string; project: string; team: string },
+  ownWorktree: (path: string) => boolean = () => false,
 ): DraftSeat[] {
   if (!entry) {
     check.fail(topLine, 'seats is required: at least the orchestrator\'s and the operator\'s seat');
@@ -279,7 +284,7 @@ function readSeats(
       && folder !== undefined && folder.team !== '' && name !== undefined;
     const place = ownFolder
       ? { cwd: normalize(seatFolderOf(folder.pattern, folder.project, folder.team, name)), outside: false }
-      : readCwd(fields.get('cwd'), at, trust, check, root);
+      : readCwd(fields.get('cwd'), at, trust, check, root, ownWorktree);
     const cwd = place.cwd;
     const mode = check.oneOf(fields.get('mode'), `${at}: mode`, MODES);
     const parked = check.flag(fields.get('parked'), `${at}: parked`);
@@ -634,7 +639,9 @@ function readVersion(entry: YamlEntry | undefined, at: string, line: number, che
   return undefined;
 }
 
-function readCwd(entry: YamlEntry | undefined, at: string, trust: string[], check: Check, root?: string): { cwd: string; outside: boolean } {
+function readCwd(entry: YamlEntry | undefined, at: string, trust: string[], check: Check, root?: string,
+  ownWorktree: (path: string) => boolean = () => false,
+): { cwd: string; outside: boolean } {
   const cwd = check.text(entry, `${at}: cwd`);
   if (cwd === undefined || !entry) return { cwd: '.', outside: false };
   if (/[\x00-\x1f\x7f`]/.test(cwd)) {
@@ -646,7 +653,7 @@ function readCwd(entry: YamlEntry | undefined, at: string, trust: string[], chec
   if (check.insideWordFolder(entry.value, cwd)) {
     const path = posix.normalize(cwd).replace(/(.)\/+$/, '$1');
     const inProject = root !== undefined && (path === root || path.startsWith(`${root}/`));
-    return { cwd: path, outside: !inProject && !insideTrust(path, trust, root) };
+    return { cwd: path, outside: !inProject && !insideTrust(path, trust, root) && !ownWorktree(path) };
   }
   if (cwd.startsWith('/') || cwd.startsWith('~') || /^[A-Za-z]:[\\/]/.test(cwd)) {
     check.fail(entry.value.line, `${at}: cwd must be relative to the project, never absolute and never "~"${check.wordNodes.has(entry.value) ? ", or inside the entity's folders where it names {root} or {worktrees}" : ''}`);
@@ -656,7 +663,7 @@ function readCwd(entry: YamlEntry | undefined, at: string, trust: string[], chec
   // An outside path no longer fails the file. The seat keeps it, marked, and up, add and check
   // refuse that seat unless the path is the worktree recorded for it. Trust is matched from the
   // team's own root, so a reader standing in another team's folder still sees this team's paths.
-  return { cwd: path, outside: !insideProject(path) && !insideTrust(path, trust, root) };
+  return { cwd: path, outside: !insideProject(path) && !insideTrust(path, trust, root) && !ownWorktree(path) };
 }
 
 function reportCollisions(seats: DraftSeat[], field: 'name', check: Check): void {
