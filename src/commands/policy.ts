@@ -806,7 +806,7 @@ function executePolicySet(
     const msg = entityMainKey ? `only the owner or placed entity main orchestrator may switch ${canonicalName}; this call is ${describeCaller(caller)}`
       : `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
     // The owner's dev-mode admission for exactly this gate, skipped for owner-only lifecycle keys and entity-main keys.
-    const lift = entityMainKey || isEntityLifecyclePolicyKey(rest[1] ?? '')
+    const lift = entityMainKey || canonicalName === 'bus-signed-history' || isEntityLifecyclePolicyKey(rest[1] ?? '')
       ? null
       : devModeOwnerLiftAtCwd(rawIo, { command: 'policy', gate: 'set', refusal: msg, home: options.home ?? homedir(), admitsOperator: true });
     // Without the owner terminal, the owner's device: once an owner seat exists, one Touch ID from it.
@@ -1077,7 +1077,7 @@ function executePolicyUnset(
     const msg = entityMainKey ? `only the owner or placed entity main orchestrator may switch ${canonicalName}; this call is ${describeCaller(caller)}`
       : `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
     // The owner's dev-mode admission for exactly this gate, skipped for owner-only lifecycle keys and entity-main keys.
-    const lift = entityMainKey || isEntityLifecyclePolicyKey(rest[1] ?? '')
+    const lift = entityMainKey || canonicalName === 'bus-signed-history' || isEntityLifecyclePolicyKey(rest[1] ?? '')
       ? null
       : devModeOwnerLiftAtCwd(rawIo, { command: 'policy', gate: 'unset', refusal: msg, home: options.home ?? homedir(), admitsOperator: true });
     // Without the owner terminal, the owner's device: once an owner seat exists, one Touch ID from it.

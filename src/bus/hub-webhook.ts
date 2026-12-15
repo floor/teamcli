@@ -9,6 +9,7 @@ import type { SeatWebhook, TeamFile } from '../file/types.ts';
 import { webhookRouteOf } from '../send/webhook.ts';
 import { withLock } from '../state.ts';
 import { messageKeyState, verifyDomain, type Json } from '../store/keys.ts';
+import { eventLogSettingsFor } from './log-settings.ts';
 import { processStartOf } from '../watch/process-adapter.ts';
 import { isEventKind } from './kinds.ts';
 import { EVENT_DOMAIN, readEventsFromCursorSliced, type SignedEventRecord } from './log.ts';
@@ -110,6 +111,7 @@ export function makeHubEventPoster(input: HubPosterOptions): HubPoster {
       if (Object.keys(record).some(key => key !== 'payload' && key !== 'signature')) return false;
       if (!hubPayloadAllowed(record.payload as unknown as Record<string, unknown>)
         || record.payload.session !== team.session || record.payload.project !== team.project) return false;
+      if (!eventLogSettingsFor(input.root, input.home).signedHistory) return true;
       const key = messageKeyState(input.home);
       return key.kind === 'key' && verifyDomain(EVENT_DOMAIN, record.payload as unknown as Json, record.signature, key.key);
     } catch { return false; }

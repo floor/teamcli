@@ -39,6 +39,7 @@ import {
   type EventKind,
 } from './kinds.ts';
 import { eventLogSettingsFor } from './log-settings.ts';
+import { eventOffsetsSteps, eventAt, offsetKey, type OffsetIndex } from './offsets.ts';
 import {
   INDEX_SUFFIX,
   SEAL_DOMAIN,
@@ -485,7 +486,16 @@ function rotateLive(
   storeDir: string,
   home: string,
   cause: 'age' | 'rotation',
+  signedHistory = true,
 ): { dropped: DroppedSegment | null; problem: string | null } {
+  if (!signedHistory) {
+    const dropped = captureOldestSlot(path, kept, home, cause, false);
+    try { return { dropped, problem: rotateEventLog(path, kept) }; }
+    catch (error) {
+      if (error instanceof RotationRemovedError) return { dropped, problem: error.message };
+      throw error;
+    }
+  }
   const predecessor = kept === 2 ? sealDigestOfSlot(path, 1, storeDir, home) : null;
   const dropped = captureOldestSlot(path, kept, home, cause);
   const keyState = messageKeyState(home);
@@ -554,7 +564,23 @@ type DroppedSegment = {
 function verifiedRangeOf(
   path: string,
   home: string,
+  signedHistory = true,
 ): { oldest: number; newest: number; declaredOldest: number | null } | null {
+  if (!signedHistory) {
+    try {
+      const index = drainSteps(eventOffsetsSteps([path], parsePlainEventLine));
+      if (index.entries.length === 0) return null;
+      let oldest = Infinity, newest = 0, declaredOldest: number | null = null;
+      for (const entry of index.entries) {
+        oldest = Math.min(oldest, entry.seq); newest = Math.max(newest, entry.seq);
+        if (entry.kind === 'team.event-log-dropped') {
+          const value = eventAt(index, entry, parsePlainEventLine)?.payload.dropped_oldest_seq;
+          if (value !== undefined) declaredOldest = Math.min(declaredOldest ?? value, value);
+        }
+      }
+      return { oldest, newest, declaredOldest };
+    } catch { return null; }
+  }
   const keyState = messageKeyState(home);
   if (keyState.kind !== 'key') return null;
   const text = readNoFollow(path);
@@ -586,11 +612,12 @@ function captureOldestSlot(
   kept: number,
   home: string,
   cause: 'age' | 'rotation',
+  signedHistory = true,
 ): DroppedSegment | null {
   const name = `${EVENT_LOG_FILE}.${String(kept - 1)}`;
   const slot = `${path}.${String(kept - 1)}`;
   if (heldAt(slot).kind !== 'file') return null;
-  const range = verifiedRangeOf(slot, home);
+  const range = verifiedRangeOf(slot, home, signedHistory);
   return {
     name,
     bytes: sizeOfFile(slot),
@@ -610,10 +637,11 @@ function sealIdleLiveFile(
   kept: number,
   cutoffMs: number,
   storeDir: string,
+  signedHistory = true,
 ): DroppedSegment | null {
   const writtenAt = writtenAtFile(path);
   if (writtenAt === null || writtenAt >= cutoffMs || sizeOfFile(path) === 0) return null;
-  const rotated = rotateLive(path, kept, storeDir, home, 'age');
+  const rotated = rotateLive(path, kept, storeDir, home, 'age', signedHistory);
   if (rotated.problem !== null && rotated.dropped === null) throw new Error(rotated.problem);
   return rotated.dropped;
 }
@@ -622,7 +650,7 @@ function sealIdleLiveFile(
  *  last written before the window, oldest first. The live file is kept: it holds the newest
  *  records and the next append. A dropped file is unlinked whole and a surviving one is never
  *  rewritten, so every record still read is byte for byte the one that was verified. */
-function pruneSealed(path: string, home: string, kept: number, options: EventLogRetention): DroppedSegment[] {
+function pruneSealed(path: string, home: string, kept: number, options: EventLogRetention, signedHistory = true): DroppedSegment[] {
   const retentionSeconds = options.retentionSeconds ?? DEFAULT_EVENT_RETENTION_SECONDS;
   const maxTotal = options.maxTotalBytes ?? EVENT_LOG_TOTAL_BYTES;
   const cutoff = Date.now() - retentionSeconds * 1_000;
@@ -642,7 +670,7 @@ function pruneSealed(path: string, home: string, kept: number, options: EventLog
     // Zero is the explicit keep-all word: no age bound, so the size cap alone drops.
     const tooOld = retentionSeconds > 0 && segment.writtenAt < cutoff;
     if (!overCap && !tooOld) break;
-    const range = verifiedRangeOf(segment.path, home);
+    const range = verifiedRangeOf(segment.path, home, signedHistory);
     try {
       unlinkSidecars(segment.path);
       unlinkSync(segment.path);
@@ -741,7 +769,8 @@ function declareDrop(
   const byAge = drops.some((drop) => drop.bounds.includes('age'));
   const bySize = drops.some((drop) => drop.bounds.includes('rotation') || drop.bounds.includes('total'));
   const reason = byAge && bySize ? 'age or size' : byAge ? 'age' : 'size';
-  const indexed = appendIndexOf(project, root, home, kept, 'all');
+  const indexed = eventLogSettingsFor(root, home).signedHistory
+    ? appendIndexOf(project, root, home, kept, 'all') : plainAppendIndexOf(project, root, home, kept, 'all');
   const retainedNewest = indexed.ok ? indexed.index.newestSeq : null;
   // The declared floor is the oldest sequence retention has dropped, carried forward from the
   // declaration records still retained and from those inside the segments this pass removes.
@@ -804,6 +833,7 @@ export function pruneEventLog(
   options: EventLogRetention & { kept?: number; session?: string; lockWaitMs?: number } = {},
 ): void {
   try {
+    const signedHistory = eventLogSettingsFor(root, home).signedHistory;
     // The team's words answer whatever the caller left out; a caller that names all three is
     // never sent through the policy store.
     const settings =
@@ -829,10 +859,10 @@ export function pruneEventLog(
       const drops: DroppedSegment[] = [];
       // Under keep-all there is no age to seal against; the live segment is bounded by its size.
       if (retentionSeconds > 0) {
-        const sealed = sealIdleLiveFile(path, home, kept, Date.now() - retentionSeconds * 1_000, storeDir);
+        const sealed = sealIdleLiveFile(path, home, kept, Date.now() - retentionSeconds * 1_000, storeDir, signedHistory);
         if (sealed !== null) drops.push(sealed);
       }
-      drops.push(...pruneSealed(path, home, kept, retention));
+      drops.push(...pruneSealed(path, home, kept, retention, signedHistory));
       // Sidecars whose segment a downgrade (or an older build's prune) removed stay behind in
       // slots retention never reaches; the sweep runs under this same lock so it cannot catch a
       // rotation between the segment rename and its sidecar moves.
@@ -973,6 +1003,77 @@ export function parseSignedEventLine(raw: string): SignedEventRecord | null {
   const payload = parseEventPayload(obj.payload);
   if (payload === null) return null;
   return { payload, signature: obj.signature };
+}
+
+/** Plain history accepts both old signed wrappers and new unsigned wrappers.
+ * This parser is never used to authenticate an arriving message. */
+export function parsePlainEventLine(raw: string): SignedEventRecord | null {
+  try {
+    const obj: unknown = JSON.parse(raw);
+    if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) return null;
+    const row = obj as Record<string, unknown>;
+    if (Object.keys(row).some(key => key !== 'payload' && key !== 'signature')) return null;
+    const payload = parseEventPayload(row.payload);
+    return payload === null ? null : { payload, signature: typeof row.signature === 'string' ? row.signature : '' };
+  } catch { return null; }
+}
+
+function* plainOffsetsOf(project: string, root: string, home: string, kept: number): Generator<void,
+  { ok: true; index: OffsetIndex; path: string } | { ok: false; reason: string }, void> {
+  const store = storePath(project, root, home);
+  // A policy change must release histories an earlier signed read retained.
+  for (const cache of [readCheckpoints, readIndexes, hydratedStores, appendIndexes, sealSetChecks, sealAppendChecks]) {
+    for (const key of cache.keys()) if (key.startsWith(`${store}\u0000`)) cache.delete(key);
+  }
+  for (const level of [dirname(storesFolder(home)), storesFolder(home), store]) {
+    const problem = ladderProblem(level);
+    if (problem !== null) return { ok: false, reason: problem };
+  }
+  const path = eventLogPath(project, root, home);
+  const files = Array.from({ length: kept }, (_, at) => at === kept - 1 ? path : `${path}.${String(kept - 1 - at)}`);
+  for (const file of files) {
+    const problem = fileProblem(file);
+    if (problem !== null) return { ok: false, reason: problem };
+  }
+  try { return { ok: true, index: yield* eventOffsetsSteps(files, parsePlainEventLine), path }; }
+  catch { return { ok: false, reason: 'the event log changed or could not be read' }; }
+}
+
+function* plainEventsSteps(project: string, root: string, home: string, kept: number,
+  wanted: (entry: EventBrief) => boolean = () => true): Generator<void, EventReadResult, void> {
+  const opened = yield* plainOffsetsOf(project, root, home, kept);
+  if (!opened.ok) return opened;
+  const events: SignedEventRecord[] = [];
+  let unverified = opened.index.unverified;
+  let count = 0;
+  try {
+    for (const entry of opened.index.entries) {
+      if (wanted(entry)) {
+        const record = eventAt(opened.index, entry, parsePlainEventLine);
+        if (record === null) throw new Error('the event log changed while reading a record');
+        events.push(record);
+      }
+      if (++count % READ_EVENTS_SLICE_LINES === 0) yield;
+    }
+  } catch { return { ok: false, reason: 'the event log changed or could not be read' }; }
+  return { ok: true, events, unverified, checked: 0, full: opened.index.full, path: opened.path,
+    oldestSeq: opened.index.entries[0]?.seq ?? null,
+    newestSeq: opened.index.entries.at(-1)?.seq ?? null };
+}
+
+function plainAppendIndexOf(project: string, root: string, home: string, kept: number, wanted: WantedKey | 'all' | null) {
+  const opened = drainSteps(plainOffsetsOf(project, root, home, kept));
+  if (!opened.ok) return opened;
+  const duplicates = new Map<string, SignedEventRecord>();
+  const entries = wanted === 'all' ? opened.index.entries.filter(entry => entry.kind === 'team.event-log-dropped')
+    : wanted === null ? [] : [opened.index.byKey.get(wanted.key)].filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
+  for (const entry of entries) {
+    const record = eventAt(opened.index, entry, parsePlainEventLine);
+    if (record === null) return { ok: false as const, reason: 'the event log changed while reading a duplicate' };
+    duplicates.set(offsetKey(record.payload), record);
+  }
+  return { ok: true as const, index: { duplicates, newestSeq: opened.index.entries.at(-1)?.seq ?? null,
+    path: opened.path, files: opened.index.stamps } };
 }
 
 export function verifySignedEvent(record: SignedEventRecord, home: string): boolean {
@@ -1601,6 +1702,7 @@ export function* sealUnsealedSegmentsSteps(
     sliceLines?: number;
   } = {},
 ): Generator<void, string[], void> {
+  if (!eventLogSettingsFor(root, home).signedHistory) return [];
   const settings =
     options.kept === undefined ? eventLogSettingsFor(root, home) : null;
   const kept = options.kept ?? settings!.kept;
@@ -2170,6 +2272,14 @@ export function* hydrateEventLogSteps(
   options: { kept?: number } = {},
 ): Generator<void, EventIndexReadResult, void> {
   const kept = options.kept ?? eventLogSettingsFor(root, home).kept;
+  if (!eventLogSettingsFor(root, home).signedHistory) {
+    const opened = yield* plainOffsetsOf(project, root, home, kept);
+    if (!opened.ok) return opened;
+    return { ok: true, entries: opened.index.entries.map(({ file: _file, offset: _offset, length: _length, attempt: _attempt, ...entry }) => entry), checked: 0, full: opened.index.full,
+      path: opened.path, oldestSeq: opened.index.entries[0]?.seq ?? null,
+      newestSeq: opened.index.entries.at(-1)?.seq ?? null, unverified: opened.index.unverified,
+      unsealed: 0, sealedNewestSeq: null };
+  }
   const checked = verifyEventLogSealsCached(project, root, home, { kept });
   if (!checked.ok) return checked;
 
@@ -2320,6 +2430,7 @@ export function* readEventsSteps(
   // A reader that was not told the set's bound reads the team's segment-size word the way an
   // append does; the count follows the same segment size, so both sides see the same files.
   const kept = options.kept ?? eventLogSettingsFor(root, home).kept;
+  if (!eventLogSettingsFor(root, home).signedHistory) return yield* plainEventsSteps(project, root, home, kept);
   const storeDir = storePath(project, root, home);
   const stateRoot = storesFolder(home);
   const configDir = dirname(stateRoot);
@@ -2615,6 +2726,7 @@ function* readEventsMatchingSteps(
   options: { kept?: number },
 ): Generator<void, EventReadResult, void> {
   const kept = options.kept ?? eventLogSettingsFor(root, home).kept;
+  if (!eventLogSettingsFor(root, home).signedHistory) return yield* plainEventsSteps(project, root, home, kept, filter);
   const checked = verifyEventLogSealsCached(project, root, home, { kept });
   if (!checked.ok) return checked;
 
@@ -2765,6 +2877,17 @@ export function* readEventsFromCursorSteps(
   options: { kept?: number } = {},
 ): Generator<void, CursorReadResult, void> {
   const kept = options.kept ?? eventLogSettingsFor(root, home).kept;
+  if (!eventLogSettingsFor(root, home).signedHistory) {
+    const read = yield* plainEventsSteps(project, root, home, kept, entry => entry.seq > cursor);
+    if (!read.ok) return read;
+    if (cursor > 0 && read.oldestSeq !== null && cursor + 1 < read.oldestSeq) {
+      return { ok: true, kind: 'gap', oldest_seq: read.oldestSeq, newest_seq: read.newestSeq ?? read.oldestSeq,
+        ...(declaredDropCovers(read.events, cursor + 1, read.oldestSeq - 1)
+          ? { reason: 'retention' as const, dropped_oldest_seq: cursor + 1, dropped_newest_seq: read.oldestSeq - 1 } : {}) };
+    }
+    const { path: _path, ...result } = read;
+    return { ...result, kind: 'events', cursor: Math.max(cursor, read.newestSeq ?? cursor) };
+  }
   const path = eventLogPath(project, root, home);
   let anySeal = false;
   for (let n = kept - 1; n >= 1; n--) {
@@ -3722,14 +3845,14 @@ export function appendEvent(
     lockWaitMs?: number;
   } = {},
 ): EventAppendResult {
-  // The team's words answer whatever the caller left out; a caller that names the size, the set
-  // and the window is never sent through the policy store. A record that performs no retention
-  // (`retain: false`) needs only the set bound, so its append skips the chain too.
+  // Retention overrides never override the owner's history policy.
   const settingsNeeded =
     options.kept === undefined ||
     (options.retain !== false &&
       (options.maxBytes === undefined || options.retentionSeconds === undefined));
-  const settings = settingsNeeded ? eventLogSettingsFor(root, home) : null;
+  const historySettings = eventLogSettingsFor(root, home);
+  const signedHistory = historySettings.signedHistory;
+  const settings = settingsNeeded ? historySettings : null;
   const maxBytes = options.maxBytes ?? settings?.segmentBytes ?? MAX_EVENT_LOG_BYTES;
   const kept = options.kept ?? settings?.kept ?? EVENT_LOG_KEPT;
   const retentionSeconds =
@@ -3818,7 +3941,7 @@ export function appendEvent(
           size >= maxBytes * 2 &&
           retainedLogBytes(project, root, home, { kept }) < maxTotal;
         if (size > 0 && size >= maxBytes && !unmigratedBelowCap) {
-          const rotated = rotateLive(path, kept, storeDir, home, 'rotation');
+          const rotated = rotateLive(path, kept, storeDir, home, 'rotation', signedHistory);
           if (rotated.dropped !== null) drops.push(rotated.dropped);
           if (rotated.problem !== null) {
             declare();
@@ -3844,7 +3967,8 @@ export function appendEvent(
   // verifies only the lines that can hold the record it is about to append — plus the newest
   // line, for the sequence — instead of every record retention kept.
   const wanted: WantedKey | null = deduplicate ? { key: eventKey(input), recordId: input.record_id } : null;
-  const indexed = appendIndexOf(project, root, home, kept, wanted);
+  const indexed = signedHistory ? appendIndexOf(project, root, home, kept, wanted)
+    : plainAppendIndexOf(project, root, home, kept, wanted);
   if (!indexed.ok) {
     declare();
     return indexed;
@@ -3869,8 +3993,7 @@ export function appendEvent(
 
   let signature: string;
   try {
-    const key = messageKeyOf(home);
-    signature = signDomain(EVENT_DOMAIN, validated as unknown as Json, key);
+    signature = signedHistory ? signDomain(EVENT_DOMAIN, validated as unknown as Json, messageKeyOf(home)) : '';
   } catch {
     declare();
     return { ok: false, reason: 'the event could not be signed with the message key' };
@@ -3883,7 +4006,7 @@ export function appendEvent(
     return { ok: false, reason: targetErr };
   }
 
-  const line = `${JSON.stringify(record)}\n`;
+  const line = `${JSON.stringify(signedHistory ? record : { payload: record.payload })}\n`;
   const bytes = Buffer.from(line, 'utf8');
 
   try {
@@ -3902,7 +4025,7 @@ export function appendEvent(
         // old one holds are dropped by the prune below as one past-the-window segment.
         try {
           if (retentionSeconds > 0) {
-            const sealed = sealIdleLiveFile(path, home, kept, Date.now() - retentionSeconds * 1_000, storeDir);
+            const sealed = sealIdleLiveFile(path, home, kept, Date.now() - retentionSeconds * 1_000, storeDir, signedHistory);
             if (sealed !== null) drops.push(sealed);
           }
         } catch {
@@ -3911,7 +4034,7 @@ export function appendEvent(
         if (heldAt(path).kind === 'file') {
           const size = statSync(path).size;
           if (size > 0 && size + bytes.length > maxBytes) {
-            const rotated = rotateLive(path, kept, storeDir, home, 'rotation');
+            const rotated = rotateLive(path, kept, storeDir, home, 'rotation', signedHistory);
             if (rotated.dropped !== null) drops.push(rotated.dropped);
             if (rotated.problem !== null) {
               declare();
@@ -3940,7 +4063,7 @@ export function appendEvent(
     }
     if (retain) {
       try {
-        drops.push(...pruneSealed(path, home, kept, retention));
+        drops.push(...pruneSealed(path, home, kept, retention, signedHistory));
       } catch {
         // Retention never fails an append: the record is written either way.
       }
