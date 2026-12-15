@@ -23,15 +23,17 @@ export function runExitHook(argv: readonly string[]): number {
     || values.get('--event') !== 'session-end' || !/^\d{1,3}$/.test(codeText) || code > 255) return 1;
   try {
     const record = readStateShared(dir).sessions[session]?.seats[seat];
-    if (!record || record.pane !== pane || record.presence_binding !== binding || record.exit_watch?.episode !== episode) return 1;
+    if (!record || record.pane !== pane || binding !== undefined && record.presence_binding !== binding || record.exit_watch?.episode !== episode) return 1;
     // A forged early return must not override a still-live recorded CLI. PID births fence reuse.
     if (record.launched?.cli.some((pid, index) => pidAlive(pid)
       && (record.launched!.cli_start?.[index] === undefined || processStartOf(pid) === record.launched!.cli_start[index]))) return 1;
     const at = new Date().toISOString();
     const exit = recordSeatExit({ dir, session, seat, record, source: 'launch', at, code, screen: paneRead(pane, 20, session) });
     if (!exit) return 1;
-    if (binding === undefined) return 0;
-    const staged = stagePresenceRecord(dir, { session, seat, binding, source: 'daemon-launch', event: 'session-end', ts: at, raw: `exit-code:${code}` });
+    // Startup can publish its presence successor after submitting the line. The unique exit
+    // episode and pane fence this return; its current binding is read, never supplied anew.
+    if (record.presence_binding === undefined) return 0;
+    const staged = stagePresenceRecord(dir, { session, seat, binding: record.presence_binding, source: 'daemon-launch', event: 'session-end', ts: at, raw: `exit-code:${code}` });
     return staged.kind === 'staged' ? 0 : 1;
   } catch { return 1; }
 }

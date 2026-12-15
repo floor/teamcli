@@ -8,6 +8,6 @@ export function withExitReturn(command: string, scope: { dir: string; session: s
   const runner = dropReadRunner();
   if (runner === null) throw new Error('the exit recorder is unavailable');
   const args = ['presence-hook', '--dir', scope.dir, '--session', scope.session, '--seat', scope.seat,
-    ...(scope.binding === undefined ? [] : ['--binding', scope.binding]), '--event', 'session-end', '--exit-episode', scope.episode, '--exit-pane', scope.pane].map(shellQuote).join(' ');
+    '--event', 'session-end', '--exit-episode', scope.episode, '--exit-pane', scope.pane].map(shellQuote).join(' ');
   return `if ${command}; then teamcli_exit_status=0; else teamcli_exit_status=$?; fi; ${runner} ${args} --exit-code "$teamcli_exit_status" >/dev/null 2>&1 || true; unset teamcli_exit_status`;
 }

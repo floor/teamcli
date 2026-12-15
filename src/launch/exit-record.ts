@@ -37,7 +37,7 @@ export function seatExitOf(record: SeatState | undefined): SeatExit | null {
     || !(exit.signal === null || typeof exit.signal === 'string' && /^SIG[A-Z0-9]{1,16}$/.test(exit.signal))
     || typeof exit.intentional !== 'boolean'
     || exit.notified !== undefined && (!Array.isArray(exit.notified) || exit.notified.some(to => to !== 'lead' && to !== 'main'))
-    || exit.pane !== record.pane || exit.binding !== record.presence_binding || !Array.isArray(exit.last_screen)
+    || exit.pane !== record.pane || record.exit_watch === undefined && exit.binding !== record.presence_binding || !Array.isArray(exit.last_screen)
     || exit.last_screen.length > 20 || exit.last_screen.some(line => typeof line !== 'string' || line.length > 512)) return null;
   if (record.exit_watch !== undefined && exit.episode !== record.exit_watch.episode) return null;
   if (exit.launch !== undefined && exit.launch !== exitLaunchKey(record)) return null;
