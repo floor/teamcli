@@ -50,6 +50,8 @@ export type PauseInput = {
   repairLine: string;
   /** The waiting record this run resumed into, when the seat was already recorded waiting. */
   recorded?: WaitingRecord;
+  /** The launch's existing proof, retained while its dialog is recorded. Never minted by a pause. */
+  launched?: LaunchedIdentity;
 };
 
 export type PauseResult =

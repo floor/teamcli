@@ -1,3 +1,4 @@
+import { waitIsOver } from '../launch/waiting-state.ts';
 import { catalogueHasNoEffort, type ModelCatalogue } from '../config/model-catalogue.ts';
 import { WATCH_MISSING_REPAIR } from '../daemon/watch_display.ts';
 import { homedir } from 'node:os';
@@ -150,14 +151,6 @@ export type Difference = {
 };
 
 export type Comparison = { rows: Row[]; differences: Difference[]; notes: string[] };
-
-/** A wait whose cause passes with the screen: nothing is owed to the dialog once the pane reads a
- *  free prompt. Every other classification keeps its waiting row. */
-function waitIsOver(waiting: SeatState['waiting'], kind: string): boolean {
-  if (waiting?.state !== 'waiting-owner') return false;
-  if (waiting.classification === 'question' || waiting.classification === 'confirmation') return kind === 'idle' || kind === 'working';
-  return (waiting.classification === 'provider error' || waiting.classification === 'rate limit') && kind === 'idle';
-}
 
 /** The one row a seat shows while it waits, ahead of the ordinary launch-stopped and unnamed rows. */
 function waitingView(
@@ -680,7 +673,7 @@ export function compare(
       // read "waiting for owner (provider error)" for as long as the record stood, while its
       // pane sat at a ready prompt. The live reading wins there, and a note names the stale
       // record. A resolved question or confirmation also clears; recovery receipts and
-      // trust or permission waits retain their existing handling.
+      // permission waits retain their existing handling; resolved trust waits no longer hold status.
       const held = waitedOn !== null && !shell && waitIsOver(recorded?.waiting, readScreen(seat.cli, live.screens[agent.pane]).kind)
         ? null
         : waitedOn;
@@ -928,7 +921,8 @@ export function compare(
     const agent = live.agents.find((candidate) => candidate.name === name);
     if (agent) {
       claimed.add(agent.pane);
-      const held = waitingView(name, recorded, trust);
+      const held = recorded.waiting?.classification === 'trust' && waitIsOver(recorded.waiting, readScreen(likeSeat?.cli ?? '', live.screens[agent.pane]).kind)
+        ? null : waitingView(name, recorded, trust);
       if (held) {
         rows.push({
           name,

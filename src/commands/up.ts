@@ -5733,7 +5733,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         // `change` itself still runs under the lock, against the record the write replaces.
         // `[o]`, `[s]`, a resumed `up` and `team answer` all refuse a pane whose process is gone
         // or replaced.
-        const identity = launchedIdentity(launch.processInfo?.(session, input.pane, true) ?? null);
+        const identity = input.launched ?? launchedIdentity(launch.processInfo?.(session, input.pane, true) ?? null);
         updateState(dir, (file) => {
           const current = (file.sessions[session] ??= emptySession());
           const prior = current.seats[input.seat] ?? { stage: 'launched' as const };

@@ -3355,8 +3355,12 @@ export function inspectSeat(
   const unlisted = matched.length === 0 && restored === undefined && recorded?.pane !== undefined && verdict === 'same';
   const own = unlisted ? ownLaunchOf(sources, session, name, declared.cli, recorded, agents, records) : undefined;
   const listing = agents.find((one) => one.pane === recorded?.pane);
+  const rename = listing === undefined ? undefined : ['herdr', '--session', session, 'agent', 'rename', listing.pane, name].map(shellQuote).join(' ');
+  const missingTrustProof = recorded?.waiting?.state === 'waiting-owner' && recorded.waiting.classification === 'trust'
+    && (recorded.launched?.cli_start === undefined || recorded.pane_shell_start === undefined);
   const byHand = listing === undefined ? 'look at the pane: close it by hand'
-    : `look at the pane: name it in the terminal host (herdr agent rename ${listing.pane} ${name}) if it is the seat's, then run this again, or close it by hand`;
+    : `${missingTrustProof ? 'the trust wait was recorded without process birth proof; ' : ''}after verifying this pane is the seat's, run ${rename}, then team restart ${shellQuote(name)}; otherwise leave it alone or have the owner close it`;
+
   // No flag closes a pane the host lists under no name: its name comes back first.
   if (abandon && (unlisted || (matched.length === 0 && restored !== undefined && restored.name === null))) {
     return { kind: 'busy', message: `${name}: --abandon never closes a pane the host lists under no name (${recorded?.pane ?? 'its pane'}); left as it is, nothing launched beside it (${own === undefined ? byHand : `team up --rebind ${name} names it, then run this again`})` };
