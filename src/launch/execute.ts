@@ -1371,7 +1371,7 @@ export async function executePlan(
             return { why: 'the exit recorder cannot prove an empty launch shell', shell: true };
           }
           try {
-            const watch = prepareExitWatch(options.exitStateDir, session, seat, pane);
+            const watch = prepareExitWatch(options.exitStateDir, session, seat, pane, launch?.cli ?? '', command);
             submittedLineText = withExitReturn(submittedLineText!, { dir: options.exitStateDir, session, seat, pane, ...watch });
             typedCommands.set(seat, submittedLineText);
             watchedExit = true;

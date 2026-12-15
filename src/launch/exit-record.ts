@@ -4,11 +4,15 @@ import { readStateShared, updateState, type SeatState } from '../state.ts';
 import { stagePresenceRecord } from '../daemon/presence/spool.ts';
 import { paneHoldsOnlyShell } from './identity.ts';
 import type { PaneProcesses } from '../herdr.ts';
+import { launchCliInstall, packageVersion, type CliInstall } from './cli-version.ts';
 
 export type SeatExit = {
   episode: string; at: string; observed_at: string; source: 'launch' | 'process' | 'presence';
   pane: string; binding?: string; launch?: string; code: number | null; signal: string | null;
   last_screen: string[]; intentional: boolean; notified?: ('lead' | 'main')[];
+  cli_at_launch: CliInstall | null; cli_at_exit: CliInstall | null;
+  same_minute?: { team: string; seat: string; at: string }[];
+  same_minute_count?: number;
 };
 export function exitLaunchKey(record: SeatState): string {
   return createHash('sha256').update(JSON.stringify([record.pane, record.presence_binding, record.launched, record.agent_session])).digest('hex');
@@ -42,7 +46,7 @@ export function exitScreen(text: string | null | undefined): string[] {
   return (text ?? '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').split(/\r?\n/).slice(-20)
     .map(line => line.replace(/[\x00-\x1f\x7f-\x9f]/g, '').slice(0, 512));
 }
-export function prepareExitWatch(dir: string, session: string, seat: string, pane: string): { episode: string; binding?: string } {
+export function prepareExitWatch(dir: string, session: string, seat: string, pane: string, cli: string, command: string): { episode: string; binding?: string } {
   const episode = `exit_${randomBytes(12).toString('hex')}`;
   let binding: string | undefined;
   updateState(dir, state => {
@@ -50,7 +54,7 @@ export function prepareExitWatch(dir: string, session: string, seat: string, pan
     if (!record || record.pane !== undefined && record.pane !== pane) throw new Error('the exit watcher cannot bind this launch');
     record.pane = pane;
     binding = record.presence_binding;
-    record.exit_watch = { episode, before_cli: JSON.stringify(record.launched ?? null) };
+    record.exit_watch = { episode, before_cli: JSON.stringify(record.launched ?? null), cli_install: launchCliInstall(cli, command) };
     delete record.exit;
     delete record.exit_intent;
   });
@@ -78,13 +82,17 @@ export function recordSeatExit(input: { dir: string; session: string; seat: stri
     if (!current || exitLaunchKey(current) !== key || current.exit_watch?.episode !== input.record.exit_watch?.episode) return;
     const old = seatExitOf(current);
     observed = old === null;
+    const installed = current.exit_watch?.cli_install;
+    const atExit = installed ? packageVersion(current.cli ?? '', installed.binary)
+      : current.cli && current.launch_line ? launchCliInstall(current.cli, current.launch_line) : null;
     const episode = current.exit_watch?.episode ?? `exit_${createHash('sha256').update(key).digest('hex').slice(0, 24)}`;
     result = old ?? { episode, at: input.at ?? now, observed_at: now, source: input.source, pane: current.pane!,
       ...(current.presence_binding ? { binding: current.presence_binding } : {}),
       // The launch token survives the subsequent ready/agent-session writes. Legacy seats
       // without that token are fenced by their recorded process identity instead.
       ...(current.exit_watch === undefined && current.launched ? { launch: key } : {}), code: input.code ?? null, signal: input.signal ?? null,
-      last_screen: exitScreen(input.screen), intentional: current.exit_intent === episode || current.exit_intent === key };
+      last_screen: exitScreen(input.screen), intentional: current.exit_intent === episode || current.exit_intent === key,
+      cli_at_launch: installed ?? null, cli_at_exit: atExit };
     if (old && input.code !== undefined) result = { ...old, code: input.code, source: input.source };
     if (old && input.signal !== undefined) result = { ...result, signal: input.signal };
     if (old && input.screen && !old.last_screen.length) result = { ...result, last_screen: exitScreen(input.screen) };

@@ -861,15 +861,16 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   let closed = false;
   let externalAlarm: ExternalAlarmIntake | null = null;
   let bootObservation: BootObservationEvents | null = null;
+  const exitRoute = (root: string) => {
+    const entry = routeTeams.get(root); if (!entry || closed || detachingRoots.has(root)) return null;
+    try {
+      const loaded = readRouteTeam(entry, home);
+      if (!loaded.ok || restoreLifecycleProblem(home, root, loaded.team) !== null) return null;
+      return { root, dir: dirname(entry.handle), session: loaded.team.session, team: loaded.team };
+    } catch { return null; }
+  };
   const seatExits = createSeatExitNotices({ home, signal: restoreAbort.signal, log: text => logLine(text),
-    route: root => {
-      const entry = routeTeams.get(root); if (!entry || closed || detachingRoots.has(root)) return null;
-      try {
-        const loaded = readRouteTeam(entry, home);
-        if (!loaded.ok || restoreLifecycleProblem(home, root, loaded.team) !== null) return null;
-        return { root, dir: dirname(entry.handle), session: loaded.team.session, team: loaded.team };
-      } catch { return null; }
-    },
+    route: exitRoute, routes: () => [...routeTeams.keys()].flatMap(root => { const route = exitRoute(root); return route ? [route] : []; }),
   });
   /** The daemon's own log writer. Like its state record, it stops once admission has closed: a
    *  probe or watch pass that settles afterwards must not recreate the machine folder to append
