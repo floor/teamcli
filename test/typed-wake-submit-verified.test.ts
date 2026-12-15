@@ -49,7 +49,7 @@ const fixture = (...parts: string[]): string => readFileSync(join(import.meta.di
 // `Enter:send  │  Shift+Enter/Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+.:shortcuts  [unified]`.
 const UNIFIED_IDLE = [
   '  ▾ Watchers 1',
-  '  ⁙ Poll Outside queue changed                                                             74h11m',
+  '  ⁙ Poll Fixture watcher                                                                   74h11m',
   '',
   '  ╭─────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮',
   '  │ ❯                                                                                                               │',
@@ -300,7 +300,7 @@ describe('Grok Build 2.0.15 [unified] cursor composer recognises Enter:send foot
       },
       wait: async () => {},
     };
-    const out = await deliverTypedWake(host, 'pane-vlist', LONG_UNIFIED_LINE, 'cursor', FAST);
+    const out = await deliverTypedWake(host, 'pane-unified', LONG_UNIFIED_LINE, 'cursor', FAST);
     expect(out.delivered).toBe(true);
     expect(out.tries).toBe(1);
     expect(out.submittedAt).toBeDefined();
@@ -440,15 +440,15 @@ describe('idle-by-design seats skip typed and live wakes (only daily digest appl
 
   test('typedPaneRefusal and serveWakeChild refuse assistant/standby/parked/watch_wake:off while allowing explicit send to reviewer', async () => {
     const made = world(['typed'], [
-      { name: 'iris', role: 'assistant', cli: 'grok', launch: 'grok' },
-      { name: 'rev', role: 'reviewer', cli: 'codex', launch: 'codex' },
+      { name: 'seat-a', role: 'assistant', cli: 'grok', launch: 'grok' },
+      { name: 'seat-b', role: 'reviewer', cli: 'codex', launch: 'codex' },
     ]);
     cleanups.push(made.cleanup);
-    const refusal = typedPaneRefusal(made.root, made.home, 'iris');
+    const refusal = typedPaneRefusal(made.root, made.home, 'seat-a');
     expect(refusal).not.toBeNull();
     expect(refusal).toContain('idle by design');
     expect(refusal).toContain('nothing was typed');
-    expect(typedPaneRefusal(made.root, made.home, 'rev')).toBeNull();
+    expect(typedPaneRefusal(made.root, made.home, 'seat-b')).toBeNull();
 
     const now = new Date('2026-12-15T23:00:00.000Z');
     const drops = join(made.dir, 'wake-drops');
@@ -464,7 +464,7 @@ describe('idle-by-design seats skip typed and live wakes (only daily digest appl
       {
         version: 1,
         id,
-        seat: 'iris',
+        seat: 'seat-a',
         session: 'acme',
         cli: 'grok',
         line: LINE,
@@ -479,7 +479,7 @@ describe('idle-by-design seats skip typed and live wakes (only daily digest appl
         stagedAt: now.getTime() - 1000,
       },
       {
-        agents: () => [{ name: 'iris', pane: 'pane-iris' }],
+        agents: () => [{ name: 'seat-a', pane: 'pane-seat-a' }],
         processes: () => null,
         wakeHost: () => { throw new Error('must not touch pane'); },
         walk: async () => { walked += 1; return { delivered: true, typed: true, tries: 1, reason: 'ok' }; },
@@ -493,8 +493,8 @@ describe('idle-by-design seats skip typed and live wakes (only daily digest appl
 
   test('wakeUnreadDrops and arrivalWakes skip idle-by-design seats even with overdue unread mail', async () => {
     const made = world(null, [
-      { name: 'iris', role: 'assistant', cli: 'grok', launch: 'grok' },
-      { name: 'watcher', role: 'reviewer', cli: 'antigravity', launch: 'agy' },
+      { name: 'seat-a', role: 'assistant', cli: 'grok', launch: 'grok' },
+      { name: 'seat-c', role: 'reviewer', cli: 'antigravity', launch: 'agy' },
     ]);
     cleanups.push(made.cleanup);
     const loaded = loadTeamFile(made.root, { home: made.home });
@@ -502,14 +502,14 @@ describe('idle-by-design seats skip typed and live wakes (only daily digest appl
 
     const at = Date.parse('2026-12-15T12:00:00Z');
     const id = '22222222-3333-4444-8555-666666666666';
-    const irisDrops = join(made.dir, 'send-drops', loaded.team.session, 'iris');
+    const seatADrops = join(made.dir, 'send-drops', loaded.team.session, 'seat-a');
     const rec = signRecord({
-      kind: 'message', id, to: 'iris', to_id: null, root: made.root,
+      kind: 'message', id, to: 'seat-a', to_id: null, root: made.root,
       session: loaded.team.session, at: new Date(at).toISOString(),
       body: 'old unread item', from: 'lead', from_id: null, rule: 'same team', thread: id,
     }, made.home);
-    dropMessage(irisDrops, id, `${JSON.stringify(rec)}\n`);
-    utimesSync(join(irisDrops, id), new Date(at), new Date(at));
+    dropMessage(seatADrops, id, `${JSON.stringify(rec)}\n`);
+    utimesSync(join(seatADrops, id), new Date(at), new Date(at));
 
     let typedCalls = 0;
     let textCalls = 0;
@@ -523,11 +523,11 @@ describe('idle-by-design seats skip typed and live wakes (only daily digest appl
       live: {
         running: true,
         agents: [
-          { name: 'iris', pane: 'pane-iris', workspace: 'ws', agent: 'grok', status: 'idle', cwd: null },
-          { name: 'watcher', pane: 'pane-watcher', workspace: 'ws', agent: 'agy', status: 'idle', cwd: null },
+          { name: 'seat-a', pane: 'pane-seat-a', workspace: 'ws', agent: 'grok', status: 'idle', cwd: null },
+          { name: 'seat-c', pane: 'pane-seat-c', workspace: 'ws', agent: 'agy', status: 'idle', cwd: null },
         ],
         workspaces: [],
-        screens: { 'pane-iris': GROK_IDLE, 'pane-watcher': AGY_IDLE },
+        screens: { 'pane-seat-a': GROK_IDLE, 'pane-seat-c': AGY_IDLE },
       },
       ownPane: null,
       now: new Date(at + 10 * 60_000),
@@ -546,7 +546,7 @@ describe('idle-by-design seats skip typed and live wakes (only daily digest appl
     expect(typedCalls).toBe(0);
     expect(textCalls).toBe(0);
     expect(enterCalls).toBe(0);
-    expect(arrivalWakes(made.root, loaded.team.session, made.home, 'watcher', at + 10 * 60_000)).toBe(false);
+    expect(arrivalWakes(made.root, loaded.team.session, made.home, 'seat-c', at + 10 * 60_000)).toBe(false);
   });
 });
 
