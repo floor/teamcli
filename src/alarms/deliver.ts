@@ -29,7 +29,7 @@ export function pinAlarmSource(home: string, node: string, publicKey: string, no
   catch { return { ok: false, pin, error: "the machine's key cannot be read" }; }
 }
 
-export function deliverAlarm(input: { home: string; node: string; key: KeyObject; raw: unknown; teams?: Record<string, TeamRecord> }):
+export function deliverAlarm(input: { home: string; node: string; key: KeyObject; raw: unknown; via?: 'stream' | 'pull'; teams?: Record<string, TeamRecord> }):
   | { ok: true; id: string; existing: boolean }
   | { ok: false; reason: string } {
   const { home, node, key, raw } = input;
@@ -54,7 +54,7 @@ export function deliverAlarm(input: { home: string; node: string; key: KeyObject
     body: `${alarm.payload.text} (from ${node}, alarm ${alarm.payload.id}; ${ALARM_PIN_STANDING})` });
   if (!written.ok) return { ok: false, reason: `${alarm.payload.id}: ${written.reason}` };
   if (written.existing !== true) recordPulledAlarm(home, { id: alarm.payload.id, node, entity: alarm.payload.entity,
-    team: alarm.payload.project, in_project: alarm.payload.in_project ?? null, seat: alarm.payload.seat,
+    via: input.via ?? 'pull', team: alarm.payload.project, in_project: alarm.payload.in_project ?? null, seat: alarm.payload.seat,
     recipient: `${recipient.seat}@${recipient.team}`, at: alarm.payload.at, text: alarm.payload.text });
   return { ok: true, id: alarm.payload.id, existing: written.existing === true };
 }
@@ -93,6 +93,8 @@ export function alarmRecipientOf(teams: Record<string, TeamRecord>, payload: Sig
 }
 
 export type PulledAlarmRecord = {
+  /** Local delivery provenance, outside the source signature. Absent for older imports. */
+  via?: 'stream' | 'pull';
   id: string;
   node: string;
   entity: string;
@@ -128,6 +130,7 @@ export function readPulledAlarms(home: string): PulledAlarmRecord[] {
         if (typeof parsed.id === 'string' && typeof parsed.node === 'string' && typeof parsed.recipient === 'string' && typeof parsed.text === 'string') {
           out.push({
             id: parsed.id,
+            ...(parsed.via === 'stream' || parsed.via === 'pull' ? { via: parsed.via } : {}),
             node: parsed.node,
             entity: typeof parsed.entity === 'string' ? parsed.entity : '',
             team: typeof parsed.team === 'string' ? parsed.team : '',

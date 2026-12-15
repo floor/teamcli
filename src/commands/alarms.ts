@@ -175,7 +175,7 @@ export async function runAlarms(argv: string[], io: Io, sources: AlarmsSources):
     if (words.length > 0) return invocation(out, `unexpected "${plainLine(words[0]!)}"`, json);
     const records = readPulledAlarms(sources.home);
     if (json) writeJson(out, 'team.alarms.list', { format: 1, alarms: records });
-    else out.stdout(records.length === 0 ? 'no alarms recorded\n' : `${records.map((r) => `${r.at} [${r.node}] ${r.id} -> ${r.recipient}: ${r.text}`).join('\n')}\n`);
+    else out.stdout(records.length === 0 ? 'no alarms recorded\n' : `${records.map((r) => `${r.at} [${r.node}${r.via === undefined ? '' : `, via ${r.via}`}] ${r.id} -> ${r.recipient}: ${r.text}`).join('\n')}\n`);
     // exit: alarms.list
     return 0;
   }
