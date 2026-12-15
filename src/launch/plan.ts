@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { operatorLaunchDirectories, vaultLaunchDirectories, type LaunchDirectoryRequest } from './allowed-dirs.ts';
+import { launchEffortPolicyProblem } from './effort-cap.ts';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ownStartFolderProblem, type StartFolder, type OwnStartFolderInput } from '../worktree/place.ts';
@@ -2182,6 +2183,14 @@ export function upPlan(input: UpInput): Step[] {
       continue;
     }
     command = launcher.command;
+    if (wouldLaunch) {
+      const why = launchEffortPolicyProblem({ home: input.home, root: input.root, team: input.team,
+        seat, command, resolvedLine: launchBase });
+      if (why !== null) {
+        steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+        continue;
+      }
+    }
     const submitted = !wouldLaunch || gitIdentity === undefined ? undefined
       : withGitIdentity(claudeToken ? `${claudeRouteWords().join(' ')} ${command}` : command, gitIdentity);
     if (submitted === null) {
