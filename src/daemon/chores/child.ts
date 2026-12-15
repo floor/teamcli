@@ -1,4 +1,5 @@
 import { setPriority } from 'node:os';
+import { childPool, withChildPool } from '../../child-pool.ts';
 import { paceStoreScan } from '../../file/scan-pacing.ts';
 import { createChildSteps, traceChildStep, withChildRoot } from '../../diagnostics/child-steps.ts';
 // The chores child's own loop: one process per group of roots, started by the machine daemon
@@ -190,7 +191,16 @@ export function choresConfigProblem(raw: unknown): string | null {
  * Serves one token's configuration until a stop or the end of the input. Resolves with the exit
  * code the command reports; never throws for a peer that left or a frame it could not read.
  */
-export async function serveChoresChild(input: ServeChoresChildInput): Promise<number> {
+// Source: the 2026-12-15 incident hosted twelve roots. One fixed process-wide allowance of
+// twelve read children covers scans, probes, recovery and sibling chores together; it is not
+// multiplied by route count or by phase. Non-host children using the shared runner count too.
+export const CHORES_READ_CHILD_LIMIT = 12;
+
+export function serveChoresChild(input: ServeChoresChildInput): Promise<number> {
+  return withChildPool(childPool(CHORES_READ_CHILD_LIMIT), () => servePooledChoresChild(input));
+}
+
+async function servePooledChoresChild(input: ServeChoresChildInput): Promise<number> {
   const { config } = input;
   const now = input.now ?? (() => new Date());
   // This child reads the same roots every beat: git names each once, not once per read.

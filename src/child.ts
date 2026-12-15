@@ -9,6 +9,7 @@ import { traceBeatWork } from './diagnostics/beat-work.ts';
 // after either. A plain non-zero exit reports `code: <status>` and `killed: false`, which is how
 // a refusal is told apart from a kill.
 import { execFile } from 'node:child_process';
+import { currentChildPool } from './child-pool.ts';
 
 /** The children one owner has started and not yet seen exit. A watch keeps one across its
  *  passes, so a pass can tell whether reads an earlier pass started are still running. */
@@ -45,6 +46,13 @@ export const DEFAULT_CHILD_TIMEOUT_MS = 10_000;
 
 /** One child, its stdout, or a rejection. Killed with SIGKILL at its deadline or at the stop. */
 export function execText(file: string, args: readonly string[], options: ChildOptions = {}): Promise<string> {
+  const pool = currentChildPool();
+  return pool === undefined ? execUnpooled(file, args, options)
+    : pool.run({ ...options, timeoutMs: options.timeoutMs ?? DEFAULT_CHILD_TIMEOUT_MS },
+      bounded => execUnpooled(file, args, bounded));
+}
+
+function execUnpooled(file: string, args: readonly string[], options: ChildOptions): Promise<string> {
   const run = () => new Promise<string>((resolve, reject) => {
     // Counted from the start until the child has exited (or never started): the exit, not the
     // answer, is what ends it in the ledger.
