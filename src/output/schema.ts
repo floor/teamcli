@@ -327,6 +327,20 @@ const SEAT_WAKE_SCHEMA: JsonSchema = {
     walk: { type: 'array', items: { type: 'string', enum: ['channel', 'drop'] } },
     unread: { type: ['integer', 'null'], minimum: 0 },
     oldest_unread_seconds: { type: ['integer', 'null'] },
+    unread_messages: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id', 'from', 'ts'],
+        properties: {
+          id: { type: 'string', minLength: 1 },
+          from: { type: ['string', 'null'] },
+          ts: { type: 'string', minLength: 1 },
+        },
+      },
+    },
+    unread_truncated: { type: 'boolean', const: true },
     legacy_unsigned: { type: 'integer', minimum: 1 },
   },
 };

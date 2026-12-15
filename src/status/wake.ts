@@ -23,6 +23,16 @@ import type { TeamFile } from '../file/types.ts';
 import { permittedEventLegs } from '../commands/send.ts';
 import { channelReconnectHint } from '../send/channel-health.ts';
 
+/** Cap on `seat_wake.unread_messages`: the console's first screen. */
+export const SEAT_WAKE_UNREAD_LIMIT = 20;
+
+/** One waiting unread message in `seat_wake`: sender and timestamp only, never body or subject. */
+export type SeatWakeUnreadMessage = {
+  id: string;
+  from: string | null;
+  ts: string;
+};
+
 /** What one row says about reaching its seat while it is idle. */
 export type SeatWake = {
   delivery?: 'drop only' | 'drop only: no listener';
@@ -48,6 +58,11 @@ export type SeatWake = {
   /** The age of the oldest unread drop in the seat's inbox, in seconds; null when nothing waits
    *  or the home that holds the read receipts could not be named. */
   oldest_unread_seconds: number | null;
+  /** Oldest unread messages waiting in the seat's inbox, capped at `SEAT_WAKE_UNREAD_LIMIT`.
+   *  Absent when the home that holds the read receipts could not be named. */
+  unread_messages?: SeatWakeUnreadMessage[];
+  /** Present and true when more than `SEAT_WAKE_UNREAD_LIMIT` unread messages wait. */
+  unread_truncated?: true;
   /** Plain-text drops an earlier build wrote: never served, counted apart from `unread`. */
   legacy_unsigned?: number;
   /** Seconds since a message to this seat last proved it can be reached: delivered, or read on
@@ -169,6 +184,8 @@ export function seatWakeReadingOf(input: SeatWakeInput): SeatWakeReading {
     }, input.now.getTime()) !== null;
   let oldest: number | null = null;
   let unreadCount: number | null = null;
+  let unreadMessages: SeatWakeUnreadMessage[] | undefined;
+  let unreadTruncated = false;
   let legacyCount = 0;
   if (input.home !== undefined) {
     const listed = listUnread(
@@ -189,6 +206,12 @@ export function seatWakeReadingOf(input: SeatWakeInput): SeatWakeReading {
     const unread = listed.filter((one) => one.legacy !== true);
     legacyCount = listed.length - unread.length;
     unreadCount = unread.length;
+    unreadMessages = unread.slice(0, SEAT_WAKE_UNREAD_LIMIT).map((one): SeatWakeUnreadMessage => ({
+      id: one.id,
+      from: one.from ?? null,
+      ts: one.ts,
+    }));
+    unreadTruncated = unread.length > SEAT_WAKE_UNREAD_LIMIT;
     const first = unread[0];
     if (first !== undefined) {
       const at = Date.parse(first.ts);
@@ -207,6 +230,8 @@ export function seatWakeReadingOf(input: SeatWakeInput): SeatWakeReading {
       listener,
       unread: unreadCount,
       oldest_unread_seconds: oldest,
+      ...(unreadMessages === undefined ? {} : { unread_messages: unreadMessages }),
+      ...(unreadTruncated ? { unread_truncated: true as const } : {}),
       ...(legacyCount > 0 ? { legacy_unsigned: legacyCount } : {}),
       ...(withdrawn ? { channel_not_proven: true as const } : {}),
       ...(input.history === undefined ? {} : wakeHealthOf(input.history, input.seat, input.now)),
