@@ -596,7 +596,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
         newEffortCheck = () => seatEffortPolicyProblem(loadAndResolvePolicyChain(
           { home, team: namesBefore.team, teamRoot: root, projectId: binding.kind === 'bound' ? binding.team.projectId : null },
           { now: sources.now?.() ?? new Date(), upToLevel: 'team' },
-        ), fresh, level, false);
+        ), fresh, level);
         const plan = newEffortCheck() ?? planSeatEffort(fresh, root, home, level, modelCatalogueFor(sources.modelCatalogue ?? readModelCatalogue));
         if (typeof plan === 'string') return usageRefused(io, json, `${fresh.name}: ${plan}`, usage);
         if (plan.line !== fresh.launch) {

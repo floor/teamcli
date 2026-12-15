@@ -202,13 +202,12 @@ async function seatEditActor(
 }
 
 export function seatEffortPolicyProblem(
-  policy: ReturnType<typeof loadAndResolvePolicyChain>, seat: Seat, level: string, owner: boolean,
+  policy: ReturnType<typeof loadAndResolvePolicyChain>, seat: Seat, level: string,
 ): string | null {
   if (effortRank(level) < 0) return 'the value must be a known effort level';
   if (!policy.ok) return `the effort policy cannot be verified (${policy.refusals[0]?.message ?? 'unreadable policy'})`;
   const cap = seatEffortCap(policy.policies['seat-effort-max']?.value, seat.role);
   if (effortRank(level) > effortRank(cap)) return `${level} exceeds the owner’s seat-effort-max of ${cap} for ${seat.role}`;
-  if (!owner && effortRank(level) > effortRank('high')) return `${level} needs the owner`;
   return null;
 }
 
@@ -243,7 +242,7 @@ export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io,
   // Remote-main supplies the editor's admission, not an owner override of model/effort policy.
   const isOwnerActor = (isOwner(actor.caller) && sources.remoteSeatConfig === undefined) || lite;
   const effortProblem = (policy: ReturnType<typeof chain>, seat: Seat, level: string) =>
-    lite ? (effortRank(level) < 0 ? 'the value must be a known effort level' : null) : seatEffortPolicyProblem(policy, seat, level, isOwnerActor);
+    lite ? (effortRank(level) < 0 ? 'the value must be a known effort level' : null) : seatEffortPolicyProblem(policy, seat, level);
   const modelProblem = (policy: ReturnType<typeof chain>, seat: Seat, model: ModelChange): string | null => {
     if (!lite) {
       const decision = checkSeatModelPolicy(model.model, model.id, seat, policy);
