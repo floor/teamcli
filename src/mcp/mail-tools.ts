@@ -34,8 +34,8 @@ export const MAIL_TOOL_SCHEMAS = [
     inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false } },
   { name: 'inbox_reply', description: 'Reply inline to one message delivered to this seat. Optional close closes its thread after the reply. At most 256 KiB of UTF-8 text; no files.',
     inputSchema: { type: 'object', properties: { id: { type: 'string' }, message: { type: 'string', maxLength: INLINE_MAIL_BYTES }, close: { type: 'boolean' } }, required: ['id', 'message'], additionalProperties: false } },
-  { name: 'inbox_send', description: 'Send inline as this seat through team send and all its ordinary admission gates. Declare Work-Kind in the body when required. At most 256 KiB of UTF-8 text; no files.',
-    inputSchema: { type: 'object', properties: { to: { type: 'string' }, message: { type: 'string', maxLength: INLINE_MAIL_BYTES }, subject: { type: 'string' } }, required: ['to', 'message'], additionalProperties: false } },
+  { name: 'inbox_send', description: 'Send inline to seat, seat@team or seat@team@node as this seat through team send and all its ordinary admission gates. The optional node selects an existing machine route, never new authority. Declare Work-Kind in the body when required. At most 256 KiB of UTF-8 text; no files.',
+    inputSchema: { type: 'object', properties: { to: { type: 'string', description: 'seat, seat@team or seat@team@node; node is a lowercase machine name (letters, digits, dots and dashes), at most 63 characters.' }, message: { type: 'string', maxLength: INLINE_MAIL_BYTES }, subject: { type: 'string' } }, required: ['to', 'message'], additionalProperties: false } },
 ];
 
 /** Only this seat's two mail trees and own archives are searched. A missing, foreign, malformed
@@ -71,7 +71,7 @@ export async function runInboxMail(name: MailTool, raw: unknown, context: MailCo
     }
   }
   if (name === 'inbox_send') {
-    if (typeof args.to !== 'string' || args.to.length > 512 || !/^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:@[A-Za-z0-9_][A-Za-z0-9_.-]*(?:@[a-z0-9][a-z0-9.-]{0,62})?)?$(?![\s\S])/.test(args.to)) return error('to must name one seat or seat@team, never a CLI option');
+    if (typeof args.to !== 'string' || args.to.length > 512 || !/^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:@[A-Za-z0-9_][A-Za-z0-9_.-]*(?:@[a-z0-9][a-z0-9.-]{0,62})?)?$(?![\s\S])/.test(args.to)) return error('to must name one seat, seat@team or seat@team@node, never a CLI option');
   } else {
     if (typeof args.id !== 'string' || !messageNameOk(args.id)) return unavailable();
     if (args.close !== undefined && typeof args.close !== 'boolean') return error('close must be a boolean');
