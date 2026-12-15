@@ -16,9 +16,10 @@ import { launchEffortWord } from './seat-effort.ts';
 import { verifiedModelClass } from './seat-model.ts';
 import { checkSeatModelPolicy } from './value.ts';
 
-function policySetHint(team: TeamFile, name: string, value: string): string {
-  const level = team.entity ? 'entity' : 'team';
-  const scope = team.entity ? ` --entity ${team.entity}` : '';
+function policySetHint(team: TeamFile, name: string, value: string, effectiveLevel?: string, projectId?: string | null): string {
+  const level = effectiveLevel && effectiveLevel !== 'default' ? effectiveLevel : team.entity ? 'entity' : 'team';
+  const scope = level === 'entity' && team.entity ? ` --entity ${team.entity}`
+    : level === 'project' && projectId ? ` --project ${projectId}` : '';
   return `team policy set ${level} ${name} ${value}${scope}`;
 }
 
@@ -119,7 +120,8 @@ export function isRetiredModelSuccessor(input: {
   return false;
 }
 
-export function seatInUseModelDefaultProblem(input: {
+/** Compatibility entry point: the former unset-model guard no longer restricts a seat. */
+export function seatInUseModelDefaultProblem(_input: {
   home: string;
   root: string;
   baselineTeam: TeamFile;
@@ -127,30 +129,17 @@ export function seatInUseModelDefaultProblem(input: {
   modelId: string | undefined;
   chain: Extract<ReturnType<typeof loadAndResolvePolicyChain>, { ok: true }>;
 }): string | null {
-  // The unset-policy guard is deliberate (eb64ebb6a, hardened by ba0ff02d7).
-  // An explicit owner wildcard bypasses it; the default wildcard does not.
-  if (input.chain.policies['allowed-models']?.level !== 'default') return null;
-  const inUse = entityInUseModelTuples(input.home, input.root, input.baselineTeam);
-  const tupleAllowed = inUse.tuples.has(seatModelTupleKey(input.seat));
-  const launchIdAllowed = input.modelId === undefined || inUse.modelIds.has(input.modelId.trim().toLowerCase());
-  if (tupleAllowed && launchIdAllowed) return null;
-  if (isRetiredModelSuccessor({ seat: input.seat, modelId: input.modelId, inUseSeats: inUse.seats })) return null;
-  const version = (input.seat.version ?? '').trim();
-  const requested = !tupleAllowed
-    ? `${input.seat.model}${version ? ` ${version}` : ''} (${input.seat.cli}/${input.seat.vendor})`
-    : `${input.modelId} (${input.seat.cli}/${input.seat.vendor})`;
-  const inUseList = [...new Set(inUse.tuples.values())].sort().join(', ') || 'none';
-  const modelHint = input.modelId ?? input.seat.model;
-  return `${requested} is outside entity limit allowed-models (in use: ${inUseList}); allowed-models is unset: its default "*" limits non-owner changes to entity in-use model tuples and verified launch IDs; an explicit owner "*" permits any model; owner widens: ${policySetHint(input.baselineTeam, 'allowed-models', modelHint)}`;
+  // OD-20261215-01 removed the deliberate in-use-only guard: an unset wildcard permits
+  // any model. Only an explicitly set allowed-models list restricts the model IDs.
+  return null;
 }
 
 export function seatDeclarationPolicyProblem(input: {
   home: string; root: string; team: TeamFile; seat: Seat; projectId?: string | null; now: Date;
   accountModels?: readonly string[];
-  /** Pre-edit team record used to compute the entity's in-use model tuples when `allowed-models` is unset. */
+  /** Pre-edit team record used to preserve unchanged roles when checking allowed-roles. */
   baselineTeam?: TeamFile;
-  /** When true and no explicit `allowed-models` policy is set, restrict non-owner leads to the
-   *  `(cli, vendor, model, version)` tuples already declared across the entity's teams (never `*`). */
+  /** Deprecated compatibility option; ignored under OD-20261215-01. */
   enforceInUseModelDefault?: boolean;
   /** True when adding a new seat (`team add`); false/omitted for in-place `swap` or `config set`. */
   isAdd?: boolean;
@@ -175,29 +164,20 @@ export function seatDeclarationPolicyProblem(input: {
   }
 
   const modelId = declarationModelId(seat, team, home);
-  if (input.enforceInUseModelDefault === true) {
-    const inUseProblem = seatInUseModelDefaultProblem({
-      home,
-      root,
-      baselineTeam: baseline,
-      seat,
-      modelId,
-      chain,
-    });
-    if (inUseProblem !== null) return inUseProblem;
-  }
-  if (!modelId && chain.policies['allowed-models']?.value !== '*') {
-    return `allowed-models in force requires a verifiable launch model ID; owner widens: ${policySetHint(team, 'allowed-models', '"*"')}`;
+  const modelPolicy = chain.policies['allowed-models'];
+  const modelHint = (value: string) => policySetHint(team, 'allowed-models', value, modelPolicy?.level, projectId);
+  // The default and explicit wildcards need no verifiable model ID. An explicit list does.
+  if (!modelId && modelPolicy?.value !== '*') {
+    return `allowed-models in force requires a verifiable launch model ID; owner widens: ${modelHint('"*"')}`;
   }
   const model = checkSeatModelPolicy(seat.model, modelId ?? 'unverified', seat, chain);
   if (!model.ok) {
-    const modelHint = modelId ? `${modelId}` : '<models>';
-    return `${model.refusal.why}; owner widens: ${policySetHint(team, 'allowed-models', modelHint)}`;
+    return `${model.refusal.why}; owner widens: ${modelHint(modelId ?? '<models>')}`;
   }
   for (const id of input.accountModels ?? []) {
     const alternate = checkSeatModelPolicy(id, id, seat, chain);
     if (!alternate.ok) {
-      return `${alternate.refusal.why}; owner widens: ${policySetHint(team, 'allowed-models', id)}`;
+      return `${alternate.refusal.why}; owner widens: ${modelHint(id)}`;
     }
   }
   const effortPolicy = chain.policies['seat-effort-max'];

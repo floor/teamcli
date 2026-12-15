@@ -79,7 +79,7 @@ export type StaffingLimitsInput = {
   temporary?: boolean;
   /** Team `.agents` directory to count rolling-1h lead add/swap churn against `limits.churn_per_hour`. */
   churnDir?: string;
-  /** Pre-edit team record for default `allowed-models` in-use tuple checks (defaults to `team`). */
+  /** Pre-edit team record for unchanged-role checks (defaults to `team`). */
   baselineTeam?: TeamFile;
 };
 
@@ -143,7 +143,6 @@ export function checkStaffingLimits(input: StaffingLimitsInput): string | null {
     now,
     ...(accountModels !== undefined ? { accountModels } : {}),
     ...(input.baselineTeam !== undefined ? { baselineTeam: input.baselineTeam } : {}),
-    enforceInUseModelDefault: true,
     isAdd: input.isAdd === true,
   });
   if (policyProblem !== null) return policyProblem;

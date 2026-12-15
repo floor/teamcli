@@ -26,7 +26,6 @@ import { recordLedger, storePath } from '../store/store.ts';
 import { parseYaml, toValue } from '../yaml.ts';
 import { applyLiveEffort, liveEffortAnchor } from './live-effort.ts';
 import { modelCatalogueFor, readModelCatalogue } from './model-catalogue.ts';
-import { seatInUseModelDefaultProblem } from './seat-limits.ts';
 import { planSeatModel, type ModelChange, type ModelInput } from './seat-model.ts';
 import { configEnvelopeDriftNotice } from './envelope-drift-notice.ts';
 import { editedRecordText, getAt, withValue } from './team-record.ts';
@@ -248,19 +247,6 @@ export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io,
     if (!lite) {
       const decision = checkSeatModelPolicy(model.model, model.id, seat, policy);
       if (!decision.ok) return decision.refusal.why;
-      if (!isOwnerActor && policy.ok) {
-        const afterSeat: Seat = {
-          ...seat,
-          model: model.model,
-          version: model.version,
-          launch: model.line,
-          ...(model.effort === undefined ? {} : { effort: model.effort }),
-        };
-        const inUseProblem = seatInUseModelDefaultProblem({
-          home, root, baselineTeam: team, seat: afterSeat, modelId: model.id, chain: policy,
-        });
-        if (inUseProblem !== null) return inUseProblem;
-      }
     }
     return model.effort === undefined ? null : effortProblem(policy, seat, model.effort);
   };
