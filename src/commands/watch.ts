@@ -2561,9 +2561,10 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             say(`read passes are paced at ${nextWatch}s: load ${load.toFixed(1)} per core is above ${team.machine.loadStart}`, false);
           }
         } else told.delete('read-load-backoff');
-        // The host's stall deadline must include this actual wait, rather than restart an
-        // honestly paced watch. Arrival nudges keep their existing early-wake behavior.
-        hosted.paced?.(nextWatch);
+        // Source: the 2026-12-15 06:36–06:43Z restart incident. Short startup-mail
+        // retries must not lower the ordinary stall allowance; longer load backoffs
+        // must still raise it. Arrival nudges keep their existing early-wake behavior.
+        hosted.paced?.(Math.max(nextWatch, inForce.interval));
         if (!(await sources.wait(nextWatch))) break;
         continue;
       }
