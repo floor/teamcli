@@ -197,7 +197,10 @@ export function choresConfigProblem(raw: unknown): string | null {
 export const CHORES_READ_CHILD_LIMIT = 12;
 
 export function serveChoresChild(input: ServeChoresChildInput): Promise<number> {
-  return withChildPool(childPool(CHORES_READ_CHILD_LIMIT), () => servePooledChoresChild(input));
+  // Two reader classes share the incident-derived allowance: long per-seat status waits may
+  // use half, leaving the other half for scans, proof reads and notices with short deadlines.
+  return withChildPool(childPool(CHORES_READ_CHILD_LIMIT, { longPollLimit: CHORES_READ_CHILD_LIMIT / 2 }),
+    () => servePooledChoresChild(input));
 }
 
 async function servePooledChoresChild(input: ServeChoresChildInput): Promise<number> {

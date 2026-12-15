@@ -6,12 +6,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { execText, type ChildLedger } from '../src/child.ts';
+import { execText, type ChildLedger, type ChildOptions } from '../src/child.ts';
 import { childPool, withChildPool } from '../src/child-pool.ts';
+import { agentList, setHerdrRun, setHerdrWaitExec, waitAgentStatus } from '../src/herdr.ts';
 import { serveChoresChild } from '../src/daemon/chores/child.ts';
 
 const cleanups: (() => void)[] = [];
-afterEach(() => { for (const clean of cleanups.splice(0)) clean(); });
+afterEach(() => { setHerdrWaitExec(null); setHerdrRun(null); for (const clean of cleanups.splice(0)) clean(); });
 
 test('one chores child caps simultaneous read children across twelve routes and still reads every route', async () => {
   const stdin = new PassThrough();
@@ -96,6 +97,25 @@ test('a slot released by another route restores the queued route context and cha
   expect(starts).toEqual(['first-root', 'second-root']);
 });
 
+test('a remaining synchronous host read defers when the shared allowance is full', async () => {
+  const pool = childPool(1);
+  let release!: () => void;
+  const unfinished = new Promise<void>(resolve => { release = resolve; });
+  let called = 0;
+  setHerdrRun(() => { called++; return { agents: [] }; });
+  await withChildPool(pool, async () => {
+    const pending = pool.run({ timeoutMs: 1000 }, async () => { await unfinished; });
+    expect(agentList('fixture-session')).toBeNull();
+    expect(called).toBe(0);
+    release();
+    await pending;
+    // Let the settled read release its slot before the next independent look.
+    await Promise.resolve();
+    expect(agentList('fixture-session')).toEqual([]);
+    expect(called).toBe(1);
+  });
+});
+
 test('an aborted physical read releases its slot only after its child ledger is empty', async () => {
   const pool = childPool(1);
   const controller = new AbortController();
@@ -116,3 +136,31 @@ test('an aborted physical read releases its slot only after its child ledger is 
     expect(live).toBe(0);
   });
 });
+
+test('the per-seat status-wait burst shares the cap and leaves capacity for normal readers', async () => {
+  let liveWaits = 0;
+  let peakWaits = 0;
+  let endedWaits = 0;
+  const ledger: ChildLedger = { running: () => liveWaits, start: () => {
+    liveWaits++;
+    peakWaits = Math.max(peakWaits, liveWaits);
+    let done = false;
+    return () => { if (!done) { done = true; liveWaits--; endedWaits++; } };
+  } };
+  setHerdrWaitExec(async (_args, _signal, options?: ChildOptions) => {
+    await execText(process.execPath, ['-e', 'await Bun.sleep(30)'], { ...options, ledger });
+    return { code: 1, stdout: '', stderr: 'timed out waiting for agent status change' };
+  });
+  // The incident held 43 live calls. Half of its twelve-root allowance remains available
+  // for ordinary reads even while every seat queues a long status wait.
+  await withChildPool(childPool(12, { longPollLimit: 6 }), async () => {
+    const waits = Array.from({ length: 43 }, (_, at) => waitAgentStatus(`fixture-pane-${at}`, 'working', 5000, 'fixture-session'));
+    const ordinary = await execText(process.execPath, ['-e', 'process.stdout.write("normal read")'], { timeoutMs: 2000 });
+    expect(ordinary).toBe('normal read');
+    expect(endedWaits).toBeLessThan(43);
+    expect((await Promise.all(waits)).every(one => one.outcome === 'timeout')).toBe(true);
+    expect(liveWaits).toBe(0);
+    console.log(JSON.stringify({ queuedSeatWaits: waits.length, peakWaitChildren: peakWaits }));
+    expect(peakWaits).toBeLessThanOrEqual(6);
+  });
+}, 10_000);

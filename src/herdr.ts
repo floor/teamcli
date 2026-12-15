@@ -10,6 +10,7 @@ import { fchmodSync, mkdirSync, openSync, renameSync, unlinkSync, writeFileSync 
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { execText, wasAborted, wasKilled, type ChildOptions } from './child.ts';
+import { currentChildPool } from './child-pool.ts';
 import { resolveForgeShim } from './settings/forge-shim.ts';
 import { assertNoLink, tomlString, writePrivate } from './launch/private-file.ts';
 import { orphanReapers } from './orphan-reaper.ts';
@@ -174,12 +175,14 @@ function runMeasured(args: string[], session?: string): unknown {
 }
 
 function measureSyncRead<T>(operation: () => T): T {
+  const pool = currentChildPool();
+  const bounded = pool === undefined ? operation : () => pool.runSync(operation);
   const charge = syncReadBudget.getStore()?.charge;
-  if (charge === undefined) return operation();
+  if (charge === undefined) return bounded();
   const started = performance.now();
   let timedOut = false;
   try {
-    return operation();
+    return bounded();
   } catch (error) {
     timedOut = error instanceof HerdrDirectTimeout || (error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
     throw error;
@@ -2137,46 +2140,23 @@ export type HerdrWaitOutcome =
 export type HerdrWaitExec = (
   args: string[],
   signal?: AbortSignal,
+  options?: ChildOptions,
 ) => Promise<{ code: number | null; stdout: string; stderr: string }>;
 
-const shellWaitExec: HerdrWaitExec = (args, signal) =>
-  new Promise((resolve) => {
-    if (signal?.aborted) {
-      resolve({ code: null, stdout: '', stderr: 'timed out waiting for agent status change' });
-      return;
+const shellWaitExec: HerdrWaitExec = async (args, signal, options) => {
+  try {
+    const stdout = await execText('herdr', args, { ...options, signal });
+    return { code: 0, stdout, stderr: '' };
+  } catch (error) {
+    const failure = error as { code?: unknown; stdout?: unknown; stderr?: unknown };
+    if (signal?.aborted || wasAborted(error) || wasKilled(error)) {
+      return { code: null, stdout: '', stderr: 'timed out waiting for agent status change' };
     }
-    let child;
-    try {
-      child = spawn('herdr', args, { stdio: ['ignore', 'pipe', 'pipe'], signal });
-    } catch (error) {
-      resolve({ code: 1, stdout: '', stderr: String(error) });
-      return;
-    }
-    let stdout = '';
-    let stderr = '';
-    child.stdout?.setEncoding('utf8');
-    child.stderr?.setEncoding('utf8');
-    child.stdout?.on('data', (chunk: string) => {
-      stdout += chunk;
-    });
-    child.stderr?.on('data', (chunk: string) => {
-      stderr += chunk;
-    });
-    child.on('error', (error: Error & { name?: string }) => {
-      if (signal?.aborted || error.name === 'AbortError') {
-        resolve({ code: null, stdout, stderr: 'timed out waiting for agent status change' });
-        return;
-      }
-      resolve({ code: 1, stdout, stderr: stderr || error.message });
-    });
-    child.on('close', (code) => {
-      if (signal?.aborted && code !== 0) {
-        resolve({ code, stdout, stderr: 'timed out waiting for agent status change' });
-        return;
-      }
-      resolve({ code, stdout, stderr });
-    });
-  });
+    return { code: typeof failure.code === 'number' ? failure.code : 1,
+      stdout: typeof failure.stdout === 'string' ? failure.stdout : '',
+      stderr: typeof failure.stderr === 'string' && failure.stderr !== '' ? failure.stderr : String(error) };
+  }
+};
 
 let waitExec: HerdrWaitExec = shellWaitExec;
 
@@ -2263,7 +2243,7 @@ export async function waitAgentStatus(
     String(Math.max(1, Math.round(timeoutMs))),
   ];
   try {
-    const { code, stdout, stderr } = await waitExec(args, signal);
+    const { code, stdout, stderr } = await waitExec(args, signal, { timeoutMs: Math.max(1, Math.round(timeoutMs)), longPoll: true });
     return parseWaitAgentStatusOutput(code, stdout, stderr, pane, statuses[0]!);
   } catch (error) {
     return {
