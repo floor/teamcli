@@ -954,7 +954,9 @@ function seatWorkPlans(
       continue;
     }
     const prior = episodes[obs.name];
-    const unread = waiting.has(obs.name) && obs.screen.kind !== 'working';
+    // Pending mail is not a failed wake while this seat is demonstrably doing work.
+    // Keep the unread records and every dialog/error check; only the can't-work claim ends.
+    const unread = waiting.has(obs.name) && !obs.working && !obs.backgroundWork && obs.screen.kind !== 'working';
     // "Wake not taken" is a claim about a wake: it stands only when one was tried for a record
     // this seat still has not read. A record with no attempt yet is queued, and the lead is told
     // that instead, with the route its wake will take.
