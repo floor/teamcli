@@ -24,6 +24,7 @@ import { readState, updateState } from '../state.ts';
 import { readAgentsComplete } from '../registry/agents.ts';
 import { readStoreSessions, sessionsPath } from '../sessions/registry.ts';
 import { CHANNEL_FLAG, CHANNEL_SERVER } from './channel.ts';
+import { ownBlockHookSettings } from '../launch/block-hooks.ts';
 import { inboxServeArgs } from './register.ts';
 import { installSeatProgram, seatRunner } from '../launch/seat-program.ts';
 import { seatTokenPath, talkySeatAddress } from '../send/talky-carrier.ts';
@@ -933,8 +934,11 @@ export function planChannelPair(input: ChannelPairScope, privateFolder = true): 
   const approval = channelDocument(join(approvalDir, 'settings.local.json'));
   approveChannel(approval.value); // Validate rejection switches and both approval lists first.
   if (privateFolder && approval.before !== undefined) {
-    const extraSettings = Object.keys(approval.value).filter((k) => k !== 'enabledMcpjsonServers');
-    if (extraSettings.length > 0) throw new ConfigRefusal('the private seat local settings may only hold enabledMcpjsonServers');
+    const extraSettings = Object.keys(approval.value).filter((k) => k !== 'enabledMcpjsonServers' && k !== 'hooks');
+    if (extraSettings.length > 0) throw new ConfigRefusal('the private seat local settings may only hold the inbox approval and generated block hooks');
+    if (approval.value.hooks !== undefined && !ownBlockHookSettings(approval.value.hooks, input.seat, input.session, teamIdOf(input.root), input.home ?? homedir())) {
+      throw new ConfigRefusal('the private seat local settings hold hooks other than the generated block hooks');
+    }
     const enabled = Array.isArray(approval.value.enabledMcpjsonServers) ? approval.value.enabledMcpjsonServers : [];
     if (enabled.some((name) => name !== CHANNEL_SERVER)) {
       throw new ConfigRefusal('the private seat local settings may only approve the team-inbox server');

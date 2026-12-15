@@ -39,6 +39,19 @@ export const PRESENCE_EVENTS = ['turn-start', 'turn-end', 'human-wait', 'session
 export const PRESENCE_SESSION_START_RAW = 'session-start';
 export type PresenceEvent = (typeof PRESENCE_EVENTS)[number];
 
+/** Observational hook detail only; never a permission decision. The text bound follows the
+ * existing watch excerpt allowance (eight rows of 160 characters). */
+export type PresencePrompt = { kind: 'permission' | 'trust' | 'question'; text?: string };
+export const PRESENCE_PROMPT_TEXT_MAX = 8 * 160;
+function promptOf(value: unknown): PresencePrompt | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const prompt = value as Record<string, unknown>;
+  if (Object.keys(prompt).some((key) => key !== 'kind' && key !== 'text')) return null;
+  if (prompt.kind !== 'permission' && prompt.kind !== 'trust' && prompt.kind !== 'question') return null;
+  if (prompt.text !== undefined && (typeof prompt.text !== 'string' || prompt.text.length > PRESENCE_PROMPT_TEXT_MAX)) return null;
+  return { kind: prompt.kind, ...(typeof prompt.text === 'string' ? { text: prompt.text } : {}) };
+}
+
 /** The one mapping from an event to the state it establishes. */
 export const PRESENCE_STATE_OF: Readonly<Record<PresenceEvent, PresenceState>> = {
   'turn-start': 'working',
@@ -82,6 +95,7 @@ export type PresenceRecord = {
   event: PresenceEvent;
   /** The runtime's own word, kept for the daemon log; the contract never keys on it. */
   raw?: string;
+  prompt?: PresencePrompt;
 };
 
 /** One line of the daemon-owned `events.jsonl`. `state` is the mapping of `event`; `observedAt`
@@ -105,6 +119,7 @@ export type PresenceReading = {
   source: PresenceWriterSource;
   event: PresenceEvent;
   raw?: string;
+  prompt?: PresencePrompt;
   binding: string;
   /** The winning event's own instant, never the ingest instant. */
   since: string;
@@ -178,6 +193,7 @@ export function presenceRecordOf(input: {
   source: PresenceWriterSource;
   event: PresenceEvent;
   raw?: string;
+  prompt?: PresencePrompt;
   id?: string;
 }): PresenceRecord | null {
   const id = input.id ?? presenceId(input.ts);
@@ -204,6 +220,11 @@ export function presenceRecordOf(input: {
   if (input.raw !== undefined) {
     if (typeof input.raw !== 'string' || input.raw === '' || input.raw.length > 80) return null;
     record.raw = input.raw;
+  }
+  if (input.prompt !== undefined) {
+    const prompt = promptOf(input.prompt);
+    if (input.event !== 'human-wait' || prompt === null) return null;
+    record.prompt = prompt;
   }
   return record;
 }
@@ -244,6 +265,11 @@ function commonOf(value: Record<string, unknown>): PresenceRecord | string {
     event: value.event,
   };
   if (value.raw !== undefined) record.raw = value.raw;
+  if (value.prompt !== undefined) {
+    const prompt = promptOf(value.prompt);
+    if (value.event !== 'human-wait' || prompt === null) return 'the record prompt is not a bounded human-wait observation';
+    record.prompt = prompt;
+  }
   return record;
 }
 
@@ -344,6 +370,11 @@ export function readPresenceReading(text: string): PresenceReadingRead {
     observedAt: value.observedAt,
   };
   if (value.raw !== undefined) reading.raw = value.raw;
+  if (value.prompt !== undefined) {
+    const prompt = promptOf(value.prompt);
+    if (value.event !== 'human-wait' || prompt === null) return { kind: 'bad', why: 'the projection prompt is not a bounded human-wait observation' };
+    reading.prompt = prompt;
+  }
   return { kind: 'ok', reading };
 }
 

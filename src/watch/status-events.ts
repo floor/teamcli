@@ -477,6 +477,8 @@ export type SeatStatusEngineInput = {
    *  authoritative idle source, and this event only speaks where native presence does not
    *  contradict it. Read afresh when an idle event is due, never cached across passes. */
   nativeHeld?: () => ReadonlySet<string>;
+  /** A native block already kept for the lead and main does not also raise a screen alarm. */
+  blockCovered?: (seat: string) => boolean;
   /** The seats a proven native presence says are mid-turn: the team-idle check counts them at work. */
   nativeWorking?: () => ReadonlySet<string>;
   /** Active quota screens read this pass, before the watch writes token marks. */
@@ -1170,6 +1172,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     atMs: number,
     ts: string,
   ): EmittedStatusEvent[] {
+    if (input.blockCovered?.(seatName) === true) return [];
     const spell = state.promptSpell;
     if (state.status !== 'blocked' || spell === undefined || spell.clearedAt !== undefined) return [];
     const out: EmittedStatusEvent[] = [];

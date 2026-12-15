@@ -24,7 +24,7 @@
 // A staged `human-wait` stays the seat's last observed state until a measured later event
 // (turn started or completed, or a status that is neither waiting flag) stages its own record;
 // this module infers no resume from a permission dialog closing.
-import { isPresenceBinding, type PresenceEvent } from './contract.ts';
+import { isPresenceBinding, type PresenceEvent, type PresencePrompt } from './contract.ts';
 import { stagePresenceRecord } from './spool.ts';
 
 /** The seat's bound Codex thread and the folder its records are staged under. */
@@ -38,7 +38,7 @@ export type CodexPresenceInput = {
 };
 
 export type CodexNotificationReading =
-  | { kind: 'event'; event: PresenceEvent; raw: string }
+  | { kind: 'event'; event: PresenceEvent; raw: string; prompt?: PresencePrompt }
   | { kind: 'other-thread' }
   | { kind: 'ignored'; why: string };
 
@@ -69,10 +69,10 @@ function readingOfStatus(status: unknown): CodexNotificationReading {
     return ignored('an active status carries no measured activeFlags array');
   }
   if (flags.includes('waitingOnApproval')) {
-    return { kind: 'event', event: 'human-wait', raw: 'waitingOnApproval' };
+    return { kind: 'event', event: 'human-wait', raw: 'waitingOnApproval', prompt: { kind: 'permission' } };
   }
   if (flags.includes('waitingOnUserInput')) {
-    return { kind: 'event', event: 'human-wait', raw: 'waitingOnUserInput' };
+    return { kind: 'event', event: 'human-wait', raw: 'waitingOnUserInput', prompt: { kind: 'question' } };
   }
   return { kind: 'event', event: 'turn-start', raw: 'active' };
 }
@@ -116,6 +116,7 @@ export function stageCodexPresence(input: CodexPresenceInput, notification: unkn
     source: 'runtime-event',
     event: reading.event,
     raw: reading.raw,
+    ...(reading.prompt === undefined ? {} : { prompt: reading.prompt }),
   });
   if (staged.kind === 'refused') return staged;
   return { kind: 'staged', event: reading.event, raw: reading.raw, path: staged.path };

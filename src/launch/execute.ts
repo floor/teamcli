@@ -1,3 +1,4 @@
+import { installVibeBlockHooks } from './vibe-block-hooks.ts';
 import { codexDirectoryCommand, existingLaunchDirectories, type LaunchDirectories } from './allowed-dirs.ts';
 import { grantCliHookDirectories } from './cli-hook.ts';
 import { namedLaunchDialog, signInStop, type NamedDialog } from './named-dialog.ts';
@@ -2303,6 +2304,13 @@ export async function executePlan(
           if (inbox?.ok && inbox.note !== undefined) {
             hold(op.seat, `${op.seat}: ${inbox.note}\n`);
             host.log(op.seat, inbox.note);
+          }
+        }
+        if (op.projectBlockHooks !== undefined && op.cwd !== undefined) {
+          const why = installVibeBlockHooks({ ...op.projectBlockHooks, cwd: op.cwd, session, seat: op.seat, home: host.home ?? homedir() });
+          if (why !== null) {
+            leftOut(op.seat, `its project block hooks could not be prepared: ${why}; nothing was launched`);
+            break;
           }
         }
         if (!guardStart(op)) break;

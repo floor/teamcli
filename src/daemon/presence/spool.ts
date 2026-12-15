@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { SEAT_NAME } from '../../file/sections/seats.ts';
 import {
-  presenceRecordOf, readPresenceRecord, type PresenceEvent, type PresenceWriterSource,
+  presenceRecordOf, readPresenceRecord, type PresenceEvent, type PresenceWriterSource, type PresencePrompt,
 } from './contract.ts';
 
 /** The four paths of one seat's presence state, under the team file's own folder (today
@@ -83,6 +83,7 @@ export type PresenceStageInput = {
   source: PresenceWriterSource;
   event: PresenceEvent;
   raw?: string;
+  prompt?: PresencePrompt;
   ts?: string;
   id?: string;
 };
@@ -105,6 +106,7 @@ export function stagePresenceRecord(stateDir: string, input: PresenceStageInput)
     source: input.source,
     event: input.event,
     ...(input.raw === undefined ? {} : { raw: input.raw }),
+    ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
     ts: input.ts ?? new Date().toISOString(),
     ...(input.id === undefined ? {} : { id: input.id }),
   });

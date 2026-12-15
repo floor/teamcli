@@ -126,6 +126,7 @@ import { defaultWatch } from '../file/validate.ts';
 import { createSequenceTracker, type EventAppendInput, type SignedEventRecord, type SequenceTracker } from '../bus/log.ts';
 import { OwnerDelivery, writeRuntimeMailboxRecord } from '../bus/owner.ts';
 import { readEntityOrchestrator } from '../bus/seats.ts';
+import { blockNoticeCovered } from '../daemon/presence/block-events.ts';
 import {
   publishToBus,
   subscribeBusOnce,
@@ -1563,6 +1564,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             graceMs: inForce.interval * 1000,
             publish: sources.busPublish,
             nativeHeld: () => nativeHeldNow,
+            blockCovered: (seat) => blockNoticeCovered(dir, session, seat),
             nativeWorking: () => new Set(workingSinceNow.keys()),
             quotaScreens: () => quotaScreensNow,
             blockingScreens: () => blockingScreensNow,
@@ -1590,6 +1592,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             const agent = live.agents.find((candidate) => candidate.name === seat.name);
             if (!agent) continue;
             panesBySeat[seat.name] = agent.pane;
+            if (blockNoticeCovered(dir, session, seat.name)) continue;
             const hasSidebarLabel = hosted !== undefined || Boolean(memory.seatLabels[seat.name]?.title);
             const readScreenNow = shouldReadScreenForStatus(seat, agent.status, hasSidebarLabel)
               || (state.seats[seat.name]?.waiting?.state === 'waiting-owner' && state.seats[seat.name]?.waiting?.classification === 'trust');
@@ -1675,12 +1678,10 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             statusWaiters?.stop();
             await statusWaiters?.done;
             statusWaitersKey = nextPanesKey;
-            statusWaiters = nextPanesKey === ''
-              ? undefined
-              // One client per seat waits for any other state, so a change lands at once and the
-              // timeout only bounds the process: a minute keeps idle spawns near zero. The pass
-              // still observes every seat, so a failing wait only backs off.
-              : statusEngine.startWaiters(panesBySeat, { timeoutMs: 60_000, errorBackoffMs: 5_000 });
+            // CLI hooks and managed runtime events feed the daemon's binding-fenced presence
+            // spool directly. No per-seat terminal-host waiter is started; this pass remains
+            // the screen backstop for a CLI without a proven prompt-open signal.
+            statusWaiters = undefined;
           }
         }
         // The check commands run here, outside the pass, at most every `check_every` (§ 5): the
@@ -3444,6 +3445,7 @@ async function sendSeatNotices(
       isHuman: (seat) => team.seats.find((one) => one.name === seat)?.human === true || readState(dir).seat_pauses?.[seat] !== undefined,
       unreadOf: (seat) => directUnreadSummary({ dir, root, home, session, seat, lead: team.orchestrator }),
       toldElsewhere: (seat, cause) => {
+        if (cause === 'dialog' && blockNoticeCovered(dir, session, seat)) return true;
         const held = cause === 'dialog' || cause === 'login' ? prompted?.[seat] : blocked?.[seat];
         return held?.sent === true ? true : held?.kept === true ? 'kept' : false;
       },
@@ -3559,6 +3561,7 @@ export async function sendHostedBlockedEpisodes(
   // while a can't-work episode for the same seat is open, so a seat that moves from a wake it did
   // not take to a dialog is told again, with what the dialog is. The same cause stays quiet.
   const deliverPrompt = async (seat: string, body: string, id: string): Promise<void> => {
+    if (blockNoticeCovered(dir, session, seat)) return;
     const held = prompts[seat];
     if (held !== undefined && held.id === id && (held.sent || held.kept === true || held.tries >= PROMPT_NOTICE_TRIES)) return;
     // The seat notice already told the lead of this dialog: one trouble, one message.
