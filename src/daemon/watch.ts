@@ -88,6 +88,8 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
   let why: string | null = input.standby ?? null;
   let lastCycleAt: string | null = null;
   let intervalSeconds = defaultWatch().interval;
+  let ordinaryIntervalSeconds = defaultWatch().interval;
+  let resetPace = true;
   let lastCycleOutcome: HostedWatchState['lastCycleOutcome'] = null;
   let cycles = 0;
   let failures = 0;
@@ -132,8 +134,14 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
   let nudged = false;
   const loop: HostedLoop = {
     signal: controller.signal,
-    paced(seconds) {
-      if (Number.isFinite(seconds) && seconds > 0) intervalSeconds = seconds;
+    paced(seconds, ordinarySeconds) {
+      if (ordinarySeconds !== undefined && Number.isFinite(ordinarySeconds) && ordinarySeconds > 0) ordinaryIntervalSeconds = ordinarySeconds;
+      if (!Number.isFinite(seconds) || seconds <= 0) return;
+      // Source: the 2026-12-15 08:28Z restart incident. The next pass's ordinary
+      // pace must not erase the longer wait served since the previous completion.
+      // Only a completed pass starts a new allowance with its next reported wait.
+      intervalSeconds = resetPace ? seconds : Math.max(intervalSeconds, seconds);
+      resetPace = false;
     },
     wait(ms, options) {
       const between = options?.between === true;
@@ -159,6 +167,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
       if (stopped || phase === 'standby' || terminalFailure) return;
       cycles += 1;
       lastCycleAt = at.toISOString();
+      resetPace = true;
       lastCycleOutcome = 'pass';
       // A completed pass answers the failure reason a restarted run was carrying.
       why = null;
@@ -268,6 +277,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
     phase = 'starting';
     startedAt = at.toISOString();
     startupProgressAt = at.getTime();
+    resetPace = true;
     input.onStartupState?.(state());
     let result: Promise<number>;
     try {
@@ -349,6 +359,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
       startedAt,
       lastCycleAt,
       intervalSeconds,
+      ordinaryIntervalSeconds,
       lastCycleOutcome,
       cycles,
       failures,
