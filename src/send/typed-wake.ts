@@ -71,7 +71,8 @@ export function typedWakeBudgetMs(cli: string): number {
     + call + WAKE_ENTER_SETTLE_MS + call // one return/skip key and its read
     + poll // working wait has the same elapsed bound and possible final overrun
     + idleSettle + call; // second idle read
-  const prompt = call + POLL_MS + call + poll; // prompt, ack settle/read, confirmation
+  // Prompt, ack settle/read, confirmation, plus one guarded retry Enter if the line stays in the box.
+  const prompt = call + POLL_MS + call + poll + call + call + POLL_MS + call + poll;
   // A typed line, its echo and bounded settle looks; each Enter may need a fresh retry read,
   // an ack read, a full confirmation and a following read. The final max-Enter branch can
   // make one last confirmation pass without sending another Enter.
@@ -80,15 +81,17 @@ export function typedWakeBudgetMs(cli: string): number {
     + MAX_WAKE_ENTERS * (call + POLL_MS + call + poll + call + call)
     + poll;
   let withdrawal = 0;
-  if (profile?.input != null) {
-    const keys = Math.max(profile.input.clear.length, profile.input.clearWorking?.length ?? 0);
+  const clearKeys = profile?.input != null
+    ? Math.max(profile.input.clear.length, profile.input.clearWorking?.length ?? 0)
+    : (profile?.exitClear != null && profile.exitClear !== 'backspace' ? 1 : 0);
+  if (clearKeys > 0) {
     // Generic take-back reads once more after its last allowed clear press.
     const ordinary = (MAX_WITHDRAW_PRESSES + 1) * call
-      + MAX_WITHDRAW_PRESSES * (keys * call + WAKE_ENTER_SETTLE_MS);
+      + MAX_WITHDRAW_PRESSES * (clearKeys * call + WAKE_ENTER_SETTLE_MS);
     // An exact own pointer has two initial reads, then a read before each clear key and one
     // after each round. Only Codex enters this branch; other lines use ordinary take-back.
     const pointer = call + WAKE_ENTER_SETTLE_MS + call
-      + MAX_OWN_POINTER_CLEAR_ROUNDS * (keys * (call + call) + WAKE_ENTER_SETTLE_MS + call);
+      + MAX_OWN_POINTER_CLEAR_ROUNDS * (clearKeys * (call + call) + WAKE_ENTER_SETTLE_MS + call);
     withdrawal = cli === 'codex' ? Math.max(ordinary, pointer) : ordinary;
   }
   return opening + (profile?.wake === 'agent-prompt' ? prompt : keyed) + withdrawal;
@@ -155,6 +158,9 @@ export type TypedWakeResult = {
   /** True when this wake put its own line into the pane (typed, or handed to the agent prompt):
    *  a navigation key alone (the return key, a survey skip) never sets it. */
   lineWritten?: true;
+  /** True when the wake ended undelivered with its text still sitting in the input box after
+   *  submit verification and retry (only populated when `reportStuck` is set). */
+  stuckInBox?: true;
 };
 
 export type TypedWakeOptions = {
@@ -173,6 +179,9 @@ export type TypedWakeOptions = {
   past?: LimitOverride;
   /** Set, the result says `lineWritten` when the wake put its own line into the pane. */
   reportLine?: true;
+  /** Set, the result says `stuckInBox` when the wake ended undelivered with text still in the box
+   *  after submit verification and retry. */
+  reportStuck?: true;
   /** The gap between the two idle reads. Defaults to the profile's own `typed_wake_settle_ms`,
    *  clamped at `WAKE_IDLE_SETTLE_FLOOR_MS`, and to the measured `WAKE_IDLE_SETTLE_MS` when the
    *  profile names none: the native `SETTLE_MS` was never measured for this path. */
@@ -219,7 +228,7 @@ export type TypedWakeOptions = {
 };
 
 /** The two marks one walk observed, filled in as its reads show them. */
-type WakeMarks = { submittedAt?: number; workingAt?: number; lineWritten?: true };
+type WakeMarks = { submittedAt?: number; workingAt?: number; lineWritten?: true; stuckInBox?: true };
 
 /** One word for the screen a read showed, for a reason line: the screen reading, or `unreadable`
  *  when the pane could not be read at all. */
@@ -333,8 +342,10 @@ async function submitByAgentPrompt(
     return { delivered: false, typed: keyedReturn, tries: 0, reason: 'the pane did not take the agent prompt; nothing was typed' };
   }
   marks.lineWritten = true;
-  const tries = 1;
+  let tries = 1;
+  let lastRead: string | null = null;
   const observe = (read: string | null): void => {
+    lastRead = read;
     if (read === null) return;
     const kind = readScreen(cli, read).kind;
     if (kind !== 'working' && kind !== 'idle') return;
@@ -358,6 +369,40 @@ async function submitByAgentPrompt(
   }
   if (ack === 'held') {
     return { delivered: false, typed: true, tries, reason: 'the working screen showed with the line still in the box after the agent prompt; the line was not submitted' };
+  }
+  // If the agent prompt left the exact wake line sitting unsubmitted in the box, verify with a
+  // fresh read and submit once more with Enter — never re-typing or re-prompting on top.
+  if (lastRead !== null && readScreen(cli, lastRead).kind === 'unsent' && holdsWakeLine(cli, line, lastRead)) {
+    const fresh = await host.read(pane);
+    observe(fresh);
+    if (fresh !== null && readScreen(cli, fresh).kind === 'working' && !holdsWakeLine(cli, line, fresh)) {
+      return { delivered: true, typed: true, tries, reason: 'the working screen showed after the agent prompt' };
+    }
+    if (fresh !== null && readScreen(cli, fresh).kind === 'unsent' && holdsWakeLine(cli, line, fresh)) {
+      if (!(await host.enter(pane))) {
+        return { delivered: false, typed: true, tries, reason: 'the pane did not take the retry Enter after the agent prompt; the line may still be in the box' };
+      }
+      tries += 1;
+      await host.wait(ackSettleMs);
+      const retryAfter = await host.read(pane);
+      observe(retryAfter);
+      if (retryAfter !== null && readScreen(cli, retryAfter).kind === 'working' && !holdsWakeLine(cli, line, retryAfter)) {
+        return { delivered: true, typed: true, tries, reason: 'the working screen showed after the agent prompt and 1 retry Enter' };
+      }
+      const retryAck = await pollSubmitted(host, pane, cli, line, pollMs, verifyMs, clock, observe, receipt);
+      if (retryAck === 'receipt') {
+        return { delivered: true, typed: true, tries, reason: 'the drop read receipt is there' };
+      }
+      if (retryAck === 'submitted') {
+        return { delivered: true, typed: true, tries, reason: 'the working screen showed after the agent prompt and 1 retry Enter' };
+      }
+      if (retryAck === 'held') {
+        return { delivered: false, typed: true, tries, reason: 'the working screen showed with the line still in the box after the agent prompt and 1 retry Enter; the line was not submitted' };
+      }
+      if (lastRead !== null && holdsWakeLine(cli, line, lastRead)) {
+        return { delivered: false, typed: true, tries, reason: 'the line stayed in the box after the agent prompt and 1 retry Enter; no working screen showed' };
+      }
+    }
   }
   return { delivered: false, typed: true, tries, reason: 'no working screen showed after the agent prompt' };
 }
@@ -516,19 +561,42 @@ export async function deliverTypedWake(
   host = readPastWall(host, cli, options.past);
   const fenced = options.beforeFirstKey === undefined && options.beforeEachKey === undefined ? host : keyFenced(host, options.beforeFirstKey, options.beforeEachKey);
   const result = await walkTypedWake(fenced, pane, line, cli, options, marks);
-  const { lineWritten, ...rest } = marks;
+  const { lineWritten, stuckInBox: markedStuck, ...rest } = marks;
   // The watch never leaves its own text in a composer: a line this wake wrote and did not see
   // submitted (or a receipt that came while it still sat) is taken back out of the box.
-  const back = options.emptyBoxOnly !== true && options.past === undefined && lineWritten === true && (!result.delivered || result.reason === RECEIPT_REASON)
+  const back = options.emptyBoxOnly !== true && options.past === undefined && lineWritten === true
+    && ((!result.delivered && rest.submittedAt === undefined) || result.reason === RECEIPT_REASON)
     ? await withdrawLine(fenced, pane, cli, line, options.enterSettleMs ?? WAKE_ENTER_SETTLE_MS)
     : null;
   const written = lineWritten === true && (result.delivered || back?.removed !== true);
+  const stuck = !result.delivered && (
+    markedStuck === true
+    || isWakeStuckInBox(result)
+    || (lineWritten === true && rest.submittedAt === undefined && back?.removed !== true)
+  );
   return {
     ...result,
     ...(back === null ? {} : { reason: `${result.reason}; ${back.note}` }),
     ...rest,
     ...(options.reportLine === true && written ? { lineWritten: true as const } : {}),
+    ...(options.reportStuck === true && stuck ? { stuckInBox: true as const } : {}),
   };
+}
+
+/** True when a typed wake ended undelivered with its text stuck in the input box after submit
+ *  verification and retry, so the caller should raise the one-per-episode undelivered notice. */
+export function isWakeStuckInBox(result: TypedWakeResult): boolean {
+  if (result.delivered) return false;
+  if (result.stuckInBox === true) return true;
+  const reason = result.reason;
+  if (
+    reason.includes('stayed in the box')
+    || reason.includes('already held the line')
+    || reason.includes('did not take the retry Enter')
+  ) {
+    return true;
+  }
+  return reason.includes('still in the box') && !reason.includes('the line was taken back out of the box');
 }
 
 const RECEIPT_REASON = 'the drop read receipt is there';
@@ -553,8 +621,13 @@ async function withdrawLine(
   if (cli === 'codex' && ownPointerSeat(line) !== null) {
     return clearLeftoverWake(host, pane, cli, [line], { settleMs });
   }
-  const input = profileFor(cli)?.input ?? null;
-  if (input === null || host.key === undefined) return null;
+  const profile = profileFor(cli);
+  const input = profile?.input ?? null;
+  // When a profile declares no `input` block, fall back to its measured idle clear key
+  // (`exit_clear`: e.g. ctrl+u on grok/antigravity/muse/vibe, ctrl+c on gemini) so abandoned
+  // wake text is cleared and verified empty instead of left in the box. Never used mid-turn.
+  const idleClear = input?.clear ?? (profile?.exitClear != null && profile.exitClear !== 'backspace' ? [profile.exitClear] : null);
+  if ((input?.clearWorking == null && idleClear === null) || host.key === undefined) return null;
   const flat = (text: string): string => text.replace(/\s+/g, '');
   /** Whether a refused per-key proof was already asked again during this take-back. */
   let reproved = false;
@@ -565,11 +638,11 @@ async function withdrawLine(
     const box = pressed === 0 ? null : readBox(cli, screen);
     const rest = box === null ? '' : flat([box.first, ...box.rows].join(''));
     const ours = pressed === 0 ? boxHoldsText(cli, line, screen) : rest !== '' && flat(line).startsWith(rest);
-    if (!ours) return { removed: false, note: 'the box holds other text than the line, so it was left as it is' };
+    if (!ours) return pressed === 0 ? null : { removed: false, note: 'the box holds other text than the line, so it was left as it is' };
     if (pressed >= MAX_WITHDRAW_PRESSES) return { removed: false, note: `the line stayed in the box through ${String(pressed)} clear presses` };
     const working = readScreen(cli, screen).kind === 'working';
-    const keys = input.clearWorking ?? (working ? null : input.clear);
-    if (keys === null || keys.length === 0) return { removed: false, note: 'no key is measured to clear the box on this screen; the line was left in it' };
+    const keys = input?.clearWorking ?? (working ? null : idleClear);
+    if (keys === null || keys.length === 0) return pressed === 0 ? null : { removed: false, note: 'no key is measured to clear the box on this screen; the line was left in it' };
     let refusedFirst = false;
     for (const [at, key] of keys.entries()) {
       if (await host.key(pane, key)) continue;
@@ -836,6 +909,7 @@ async function walkTypedWake(
   // frames still refuse, and the wait must end at an empty box that survives the second read.
   const grokMayWait = options.grokPaneKeys === true && first === 'working';
   if ((options.emptyBoxOnly === true || options.past !== undefined || (options.grokPaneKeys === true && !grokMayWait)) && first !== 'idle') {
+    if (first === 'unsent' && firstScreen !== null && holdsWakeLine(cli, line, firstScreen)) marks.stuckInBox = true;
     return { delivered: false, typed: false, tries: 0, reason: `the first read showed ${first}, not an empty idle prompt; nothing was typed` };
   }
   // The line may already be in the box — a wake child killed after typing, a wake asked twice,

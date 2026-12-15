@@ -52,18 +52,8 @@ export const NOTICE_TRIES = 3;
  *  sourced from `EVENT_THRESHOLDS.held_threshold_seconds` (600 s, `src/policy/events.ts:161`). */
 export const IDLE_UNREAD_STUCK_MS = EVENT_THRESHOLDS.held_threshold_seconds * 1000;
 
-/** Roles whose seats sit idle on demand between assignments (same read-only / on-demand set
- *  named in `src/file/types.ts`: reviewer, tester, assistant). They receive one daily digest
- *  per lead instead of per-seat stuck alerts. */
-const IDLE_BY_DESIGN_ROLES: ReadonlySet<string> = new Set(['tester', 'reviewer', 'assistant']);
-
-export function isIdleByDesignRole(role: string | undefined): boolean {
-  return role !== undefined && IDLE_BY_DESIGN_ROLES.has(role.trim().toLowerCase());
-}
-
-export function isStandbyRole(role: string | undefined): boolean {
-  return role !== undefined && role.trim().toLowerCase() === 'standby';
-}
+import { isIdleByDesignRole, isStandbyRole } from '../send/idle-by-design.ts';
+export { isIdleByDesignRole, isStandbyRole };
 
 /** Whether a project, entity, or session name marks a test team (e.g. `teamtest`, `demo-test`). */
 export function isTestTeamName(name: string | null | undefined): boolean {

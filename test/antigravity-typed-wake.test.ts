@@ -276,10 +276,17 @@ describe('the antigravity typed wake: the profile’s own screens gate the keys'
     expect(settleReads).toBe(0);
     expect(readScreen('antigravity', drawn).kind).toBe('unsent');
     expect(boxHoldsText('antigravity', LINE, drawn)).toBe(true);
-    expect(out).toEqual({ delivered: false, typed: true, tries: 1, reason: 'no working screen showed after the agent prompt' });
+    expect(out).toEqual({
+      delivered: true,
+      typed: true,
+      tries: 2,
+      reason: 'the working screen showed after the agent prompt and 1 retry Enter',
+      submittedAt: expect.any(Number),
+      workingAt: expect.any(Number),
+    });
     expect(pane.prompts).toEqual([LINE]);
     expect(pane.typed).toEqual([]);
-    expect(pane.enters).toBe(0);
+    expect(pane.enters).toBe(1);
   });
 
   test('the compacted-transcript idle frame still types: a long transcript is not a refusal', async () => {

@@ -103,7 +103,7 @@ for (const ownPointer of [false, true]) {
 // guards = 2 * SYNC_READ_LIMIT_MS = 20_000.
 // opening = 6 calls + reread 500 + 2 settles 250 + poll (10_000 + 200 + call)
 //   + idle settle 150 = 81_350. Optional opening branches are conservatively added.
-// agent prompt = call + ack wait 200 + call + poll = 40_400.
+// agent prompt = call + ack wait 200 + call + poll + retry (call + call + 200 + call + poll) = 90_800.
 // typed submit = 2 calls + 250 + 4*(250 + call)
 //   + 3*(4 calls + 200 + poll) + final poll = 262_650.
 // ordinary withdrawal = 9 calls + 8*(clear-key calls + 250): 172_000 for one key,
@@ -114,12 +114,12 @@ const BOUNDS = [
   ['claude-code', 262_650, 172_000, 536_000],
   ['codex', 262_650, 252_000, 616_000],
   ['cursor', 262_650, 172_000, 536_000],
-  ['grok', 40_400, 0, 141_750],
-  ['antigravity', 40_400, 0, 141_750],
-  ['gemini', 262_650, 0, 364_000],
-  ['muse', 262_650, 0, 364_000],
+  ['grok', 90_800, 172_000, 364_150],
+  ['antigravity', 90_800, 172_000, 364_150],
+  ['gemini', 262_650, 172_000, 536_000],
+  ['muse', 262_650, 172_000, 536_000],
   ['jules', 262_650, 0, 364_000],
-  ['vibe', 262_650, 0, 364_000],
+  ['vibe', 262_650, 172_000, 536_000],
 ] as const;
 
 for (const [cli, submit, withdrawal, total] of BOUNDS) {

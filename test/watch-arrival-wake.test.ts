@@ -34,7 +34,7 @@ seats:
     model: Claude Opus
     version: "5.5"
     launch: claude
-  - role: tester
+  - role: implementer
     name: tester
     cli: claude-code
     vendor: anthropic
@@ -55,6 +55,13 @@ seats:
     model: Gemini Neon
     version: "4"
     launch: agy
+  - role: reviewer
+    name: reviewer
+    cli: antigravity
+    vendor: google
+    model: Gemini Neon
+    version: "4"
+    launch: agy --reviewer
 `;
 const ID = '7a0b1c2d-0000-4000-8000-0000000aa001';
 
@@ -111,6 +118,7 @@ describe('which arrivals wake the hosted watch', () => {
     prove(at, 'lead', lead);
     expect(arrivalWakes(at.root, SESSION, at.home, 'lead', Date.now())).toBe(false);
     expect(arrivalWakes(at.root, SESSION, at.home, 'coder', Date.now())).toBe(false);
+    expect(arrivalWakes(at.root, SESSION, at.home, 'reviewer', Date.now())).toBe(false);
     expect(arrivalWakes(at.root, SESSION, at.home, 'nobody', Date.now())).toBe(false);
   });
 
