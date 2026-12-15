@@ -369,7 +369,20 @@ export function hasRunningLocalTeam(home: string, scope: string, now: Date): boo
  * orchestrator, or the entity lists no machine); a refusal when it is, but no one machine can be
  * named.
  */
-/** One refusal for a bare address with verified candidates on different machines. */
+/** A peer hint is diagnostic only: local resolution never depends on policy/cache reads. */
+export function localPeerAddressNote(home: string, entity: string | null, target: string, team: string, now: Date): string | null {
+  if (entity === null) return null;
+  try {
+    const sources = resolveAlarmSources(home, entity, now);
+    if (!sources.ok) return null;
+    const peers = [...new Set(sources.nodes.filter(one => one.node !== defaultMachineName()
+      && readRemoteTeams(home, one.node, entity)?.includes(team) === true).map(one => one.node))].sort();
+    if (peers.length === 0) return null;
+    return `note: ${plainLine(team)} also runs on ${peers.join(', ')}; use ${peers.map(node => `${plainLine(target)}@${plainLine(team)}@${node}`).join(' or ')} to reach ${peers.length === 1 ? 'it' : 'them'}`;
+  } catch { return null; }
+}
+
+/** One refusal for a bare address with verified candidates on different remote machines. */
 export function machineAddressAmbiguity(target: string, team: string, nodes: readonly string[]): { refused: string } {
   const addresses = [...new Set(nodes)].sort().map(node => `${target}@${team}@${node}`);
   return { refused: `${target}@${team}: ambiguous across machines; use ${addresses.join(' or ')}; nothing was sent` };
@@ -379,6 +392,11 @@ export function remoteRouteOf(home: string, io: Pick<Io, 'cwd' | 'env' | 'stdinI
   const parsed = parseSpec(spec);
   if ('error' in parsed || parsed.kind !== 'at') return null;
   if (parsed.node === defaultMachineName()) return null;
+  // Bare addresses retain the pre-selector local-first rule, for every caller.
+  if (parsed.node === undefined) {
+    try { if (hasRunningLocalTeam(home, parsed.scope, now)) return null; }
+    catch { return { refused: `${spec}: the local registry cannot be read; nothing was sent` }; }
+  }
   const main = placedEntityMain(home, io) ?? placedProjectGrandOrchestrator(home, io);
   if (main === null) return null;
   const sources = resolveAlarmSources(home, main.entity, now);
@@ -391,12 +409,7 @@ export function remoteRouteOf(home: string, io: Pick<Io, 'cwd' | 'env' | 'stdinI
       ? { refused: `${spec}: machine ${parsed.node} is not an alarm source of entity ${main.entity}; nothing was sent` }
       : { node: peer.node, target: peer.target, main };
   }
-  let local: boolean;
-  try { local = hasRunningLocalTeam(home, parsed.scope, now); }
-  catch { return { refused: `${spec}: the local registry cannot be read; nothing was sent` }; }
   const holding = sources.nodes.filter(one => readRemoteTeams(home, one.node, main.entity)?.includes(parsed.scope) === true);
-  if (local) return holding.length === 0 ? null
-    : machineAddressAmbiguity(parsed.target, parsed.scope, [defaultMachineName(), ...holding.map(one => one.node)]);
   if (holding.length === 1) return { node: holding[0]!.node, target: holding[0]!.target, main };
   if (holding.length > 1) return machineAddressAmbiguity(parsed.target, parsed.scope, holding.map(one => one.node));
   if (sources.nodes.length === 0) return null;

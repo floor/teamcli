@@ -1,3 +1,4 @@
+import { localPeerAddressNote } from '../remote-main/route.ts';
 import { defaultMachineName } from '../client/owner-pin.ts';
 import { MACHINE_NAME_PATTERN } from '../client/owner-pin.ts';
 // Send addressing: one spec — an agent id (`agt_…`), a `@<nickname>`, a `<target>@<team>` (a
@@ -162,7 +163,13 @@ export function resolveTarget(
       return { ...hit, notice };
     }
     if (found.length > 1) return ambiguousKey(spec, parsed.scope, found);
-    return lookupInTeam(home, spec, found[0] as TeamRecord, parsed.target, live, true);
+    const team = found[0] as TeamRecord;
+    const hit = lookupInTeam(home, spec, team, parsed.target, live, true);
+    if (!('error' in hit) && parsed.node === undefined && team.lifecycle === 'running') {
+      const note = localPeerAddressNote(home, team.entity, parsed.target, team.project, new Date());
+      if (note !== null) io.stderr?.(`${note}\n`);
+    }
+    return hit;
   }
   if (parsed.kind === 'nickname') return fromNickname(home, spec, parsed.nickname, io, live);
   // A placed caller keeps their own team. The folder's binding chooses the target only when

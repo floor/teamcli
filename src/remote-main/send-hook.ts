@@ -26,7 +26,7 @@ import { queueMainMessage } from './outbox.ts';
 import type { LeadSignerClient } from './lead-signer.ts';
 import { localLeadSigner } from './lead-client.ts';
 import { verifyRemoteMain, type RemoteMainClaim } from './record.ts';
-import { hasRunningLocalTeam, readRemoteTeams, machineAddressAmbiguity, LEAD_ROUTE_NOT_CONFIGURED, realRemoteMainRun, remoteRouteOf, remoteSendArgs, reportRemote, type RemoteMainRun } from './route.ts';
+import { hasRunningLocalTeam, readRemoteTeams, LEAD_ROUTE_NOT_CONFIGURED, realRemoteMainRun, remoteRouteOf, remoteSendArgs, reportRemote, type RemoteMainRun } from './route.ts';
 
 export type CrossMachineSend = {
   io: Io;
@@ -81,10 +81,8 @@ function crossingProblem(home: string, io: Io, now: Date): string | null {
 
 /** Before the lead gate can write its audit, hand a possible remote send back to the caller.
  *  The caller still resolves the route and proves its authority through the usual send path. */
-export function handBackRemoteSend(home: string, spec: string, _now: () => Date): void {
-  const parsed = parseSpec(spec);
-  // The caller must also check local/peer name collisions before any hosted owner door.
-  if (hostedRequest() !== null && !('error' in parsed) && parsed.kind === 'at' && parsed.node !== defaultMachineName()) {
+export function handBackRemoteSend(home: string, spec: string, now: () => Date): void {
+  if (hostedRequest() !== null && outsideLocalRegistry(home, spec, now()) !== null) {
     hostedFallbackPoint('a send outside the local team registry runs in the caller’s own process');
   }
 }
@@ -94,6 +92,11 @@ export async function crossMachineSend(input: CrossMachineSend): Promise<number 
   const parsed = parseSpec(spec);
   if ('error' in parsed) return spec.includes('@') ? refused(io, input.json, parsed.error) : null;
   if (parsed.kind !== 'at' || parsed.node === defaultMachineName()) return null;
+  // An unqualified local team always wins; explicit remote selectors keep the peer path.
+  if (parsed.node === undefined) {
+    try { if (hasRunningLocalTeam(home, parsed.scope, now)) return null; }
+    catch { return refused(io, input.json, `${spec}: the local registry cannot be read; nothing was sent`); }
+  }
   const route = remoteRouteOf(home, io, spec, now);
   if (route !== null) {
     // The ssh runs in the caller's own process, with its own ssh agent: never in the warm host.
@@ -106,20 +109,13 @@ export async function crossMachineSend(input: CrossMachineSend): Promise<number 
     const ran = (input.remoteRun ?? realRemoteMainRun)(route.target, remoteSendArgs(route.main, spec, { ...(input.subject === undefined ? {} : { subject: input.subject }), dryRun: input.dryRun === true, json: input.json }), body);
     return reportRemote(io, 'send', route.node, ran);
   }
-  let local: boolean;
-  try { local = parsed.node === undefined && hasRunningLocalTeam(home, parsed.scope, now); }
-  catch { return refused(io, input.json, `${spec}: the local registry cannot be read; nothing was sent`); }
   const placed = placedCallerTeam(home, io);
   const caller = placed === null ? null : callerOf(io, placed.session);
   const leads = placed?.roster.filter(entry => entry.leads === true) ?? [];
   const isLead = caller?.kind === 'seat' && leads.length === 1 && caller.name === leads[0]?.seat;
-  // Ordinary local seats retain local resolution; a machine selector grants them no route.
-  if (local && !isLead) return null;
   const mainOutbox = mainOutboxRoute(input, parsed);
-  if (mainOutbox !== null && (!local || !('refused' in mainOutbox))) {
+  if (mainOutbox !== null) {
     if ('refused' in mainOutbox) return refused(io, input.json, `${mainOutbox.refused}; nothing was sent`);
-    if (local) return refused(io, input.json,
-      machineAddressAmbiguity(parsed.target, parsed.scope, [defaultMachineName(), mainOutbox.claim.fromMachine]).refused);
     // The caller's process supplies placement; the send host has no standing of its own.
     hostedFallbackPoint('a send to the main orchestrator of another machine is kept in its outbox by the caller\'s own process');
     const closed = crossingProblem(home, io, now);
@@ -140,8 +136,6 @@ export async function crossMachineSend(input: CrossMachineSend): Promise<number 
   }
   const signer = input.leadSigner === undefined ? localLeadSigner(home) : input.leadSigner;
   const holding = peerNodes.filter(node => readRemoteTeams(home, node, placed.entity!)?.includes(parsed.scope));
-  if (local) return signer == null || holding.length === 0 ? null : refused(io, input.json,
-    machineAddressAmbiguity(parsed.target, parsed.scope, [defaultMachineName(), ...holding]).refused);
   if (signer == null) {
     return parsed.node !== undefined || (isLead && holding.length > 0)
       ? refused(io, input.json, `${spec}: ${LEAD_ROUTE_NOT_CONFIGURED}; nothing was sent`) : null;
