@@ -86,10 +86,22 @@ export const realRemoteMainRun: RemoteMainRun = (target, args, stdin) => {
   return { ok: true, code: run.status, stdout: run.stdout ?? '', stderr };
 };
 
+/** Cap on `seat_wake.unread_messages` carried through remote export: the console's first screen. */
+const REMOTE_SEAT_WAKE_UNREAD_LIMIT = 20;
+
+/** One waiting unread message summary in a remote team's `seat_wake`: sender and timestamp only. */
+export type RemoteTeamSeatWakeUnread = {
+  id: string;
+  from: string | null;
+  ts: string;
+};
+
 /** Wake fields exported per seat for remote read-only status views. */
 export type RemoteTeamSeatWake = {
   unread: number | null;
   oldest_unread_seconds: number | null;
+  unread_messages?: RemoteTeamSeatWakeUnread[];
+  unread_truncated?: true;
   last_wake_seconds?: number;
   wake_failed_seconds?: number;
   wakeable: boolean;
@@ -135,6 +147,14 @@ function parseSeatCondition(raw: unknown): SeatCondition | null {
   };
 }
 
+function parseRemoteTeamSeatWakeUnread(raw: unknown): RemoteTeamSeatWakeUnread | null {
+  if (!isRecord(raw)) return null;
+  if (typeof raw.id !== 'string' || raw.id === '') return null;
+  if (raw.from !== null && typeof raw.from !== 'string') return null;
+  if (typeof raw.ts !== 'string' || raw.ts === '') return null;
+  return { id: raw.id, from: raw.from, ts: raw.ts };
+}
+
 function parseRemoteTeamSeatWake(raw: unknown): RemoteTeamSeatWake | null {
   if (!isRecord(raw)) return null;
   if (typeof raw.wakeable !== 'boolean') return null;
@@ -142,9 +162,24 @@ function parseRemoteTeamSeatWake(raw: unknown): RemoteTeamSeatWake | null {
   if (raw.oldest_unread_seconds !== null && (typeof raw.oldest_unread_seconds !== 'number' || !Number.isFinite(raw.oldest_unread_seconds))) return null;
   if (raw.last_wake_seconds !== undefined && (typeof raw.last_wake_seconds !== 'number' || !Number.isFinite(raw.last_wake_seconds))) return null;
   if (raw.wake_failed_seconds !== undefined && (typeof raw.wake_failed_seconds !== 'number' || !Number.isFinite(raw.wake_failed_seconds))) return null;
+  if (raw.unread_truncated !== undefined && raw.unread_truncated !== true) return null;
+  let unreadMessages: RemoteTeamSeatWakeUnread[] | undefined;
+  let unreadTruncated = raw.unread_truncated === true;
+  if (raw.unread_messages !== undefined) {
+    if (!Array.isArray(raw.unread_messages)) return null;
+    if (raw.unread_messages.length > REMOTE_SEAT_WAKE_UNREAD_LIMIT) unreadTruncated = true;
+    unreadMessages = [];
+    for (const item of raw.unread_messages.slice(0, REMOTE_SEAT_WAKE_UNREAD_LIMIT)) {
+      const parsed = parseRemoteTeamSeatWakeUnread(item);
+      if (parsed === null) return null;
+      unreadMessages.push(parsed);
+    }
+  }
   return {
     unread: raw.unread,
     oldest_unread_seconds: raw.oldest_unread_seconds,
+    ...(unreadMessages === undefined ? {} : { unread_messages: unreadMessages }),
+    ...(unreadTruncated ? { unread_truncated: true as const } : {}),
     ...(raw.last_wake_seconds === undefined ? {} : { last_wake_seconds: raw.last_wake_seconds }),
     ...(raw.wake_failed_seconds === undefined ? {} : { wake_failed_seconds: raw.wake_failed_seconds }),
     wakeable: raw.wakeable,
