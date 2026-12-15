@@ -2051,7 +2051,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       if ('note' in lined) logLine(dir, 'add', who, lined.note, sources.now());
     }
     const addTalkyOn = isTalkyCarrierEnabled({ home: sources.home, root, team: prepared.team, env: out.env });
-    const report = await executePlan(plan, session, host, addTalkyOn ? { talkyCarrier: { root, team: prepared.team.project, lite, env: out.env } } : undefined);
+    const report = await executePlan(plan, session, host, { exitStateDir: dir, ...(addTalkyOn ? { talkyCarrier: { root, team: prepared.team.project, lite, env: out.env } } : {}) });
     // A binding is minted for a launch this run is about to type. A refusal that leaves the
     // seat before its line runs never gave the new settings file to a process, so the seat
     // keeps the incarnation it had: the rotation is undone, and a seat the install itself

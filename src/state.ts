@@ -80,6 +80,10 @@ export type BriefRecord = {
 };
 
 export type SeatState = {
+  /** One CLI incarnation's durable end evidence and delivery ledger. */
+  exit?: import('./launch/exit-record.ts').SeatExit;
+  exit_watch?: { episode: string; before_cli?: string; cli_install?: import('./launch/cli-version.ts').CliInstall | null };
+  exit_intent?: string;
   /** Write-before-key receipt: an uncertain permission answer is observed, never sent twice. */
   permissionAnswer?: { id: string; pane: string; option: string; at: string; confirmed?: true };
   /** Stable seat handle (`seat_<12 lowercase hex>`), minted when the seat is first recorded. */

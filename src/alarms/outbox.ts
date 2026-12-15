@@ -27,6 +27,8 @@ export const ALARM_PIN_STANDING = "signed by the server's machine key, pin not y
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/;
 
 export type AlarmPayload = {
+  /** Preserve an entity-main destination even when the source belongs to a project. */
+  entity_main?: true;
   v: 1;
   kind: 'alarm';
   /** The climb's own id: one per episode. */
@@ -73,6 +75,7 @@ export function isSignedAlarm(value: unknown): value is SignedAlarm {
   const { payload, signature } = value as { payload?: Record<string, unknown>; signature?: unknown };
   if (typeof signature !== 'string' || payload === undefined || payload === null || typeof payload !== 'object') return false;
   return payload.v === 1 && payload.kind === 'alarm' && typeof payload.id === 'string' && ID.test(payload.id)
+    && (payload.entity_main === undefined || payload.entity_main === true)
     && (payload.external_alarm === undefined || (payload.external_alarm !== null && typeof payload.external_alarm === 'object'
       && !Array.isArray(payload.external_alarm) && Object.keys(payload.external_alarm).join(',') === 'target'
       && typeof (payload.external_alarm as Record<string, unknown>).target === 'string'
@@ -89,6 +92,7 @@ export function isSignedAlarm(value: unknown): value is SignedAlarm {
 export function queueAlarm(home: string, input: Omit<AlarmPayload, 'v' | 'kind' | 'machine'> & { machine?: string }): 'queued' | 'exists' | 'failed' {
   if (!ID.test(input.id)) return 'failed';
   const payload: AlarmPayload = { v: 1, kind: 'alarm', id: input.id, entity: input.entity, project: input.project, seat: input.seat, text: input.text, at: input.at, machine: input.machine ?? hostname(),
+    ...(input.entity_main === undefined ? {} : { entity_main: true }),
     ...(input.external_alarm === undefined ? {} : { external_alarm: input.external_alarm }),
     ...(input.session === undefined ? {} : { session: input.session }),
     ...(input.in_project === undefined ? {} : { in_project: input.in_project }) };

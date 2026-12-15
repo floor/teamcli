@@ -151,6 +151,8 @@ export function seatReadingOf(
   recordedPaneRunsCli?: (seat: string) => boolean,
 ): SeatReading {
   if (seat.stopped || seat.parked) return { kind: 'off' };
+  // Persisted exit episodes have their own daemon fan-out to both lead and main.
+  if (seat.exit !== undefined) return { kind: 'off' };
   const absent: SeatReading = seat.machineRestarted === true
     ? { kind: 'stuck', cause: 'machine-restart', text: 'has not returned since the machine restarted' }
     : { kind: 'stuck', cause: 'exited', text: 'its CLI has exited' };

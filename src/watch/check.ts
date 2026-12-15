@@ -86,6 +86,7 @@ export type PaneModelReading = { model: string; version: string; lab: string };
 // Everything a seat check may read about the seat it is handed. One is built per seat per pass,
 // before any check runs; a check never reads the live team itself.
 export type SeatObservation = {
+  exit?: import('../launch/exit-record.ts').SeatExit;
   name: string;
   // The seat the file declares; undefined for a temporary seat, which signs with no file model.
   seat: { cli: string; model: string; version: string; display: string } | undefined;

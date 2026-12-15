@@ -43,6 +43,8 @@ import { managedHandoffDue } from '../launch/managed-restore.ts';
 import { managedRestoreReachDue } from '../launch/restore-relaunch.ts';
 import { changedRestoreSockets, createRestoreAttachWatch, restoreSocketGenerations, sessionsRunningMap, type RestoreHold, type RestorePending } from './restore/attach-watch.ts';
 import { createBootObservationEvents, type BootObservationEvents } from './restore/observe-events.ts';
+import { createSeatExitNotices } from './seat-exit.ts';
+import { seatExitOf } from '../launch/exit-record.ts';
 import { restoreLifecycleProblem } from '../launch/restore-lifecycle.ts';
 import { spawnWakeChild } from './wake/spawn.ts';
 import { pidAlive, readState, readStateShared, type State } from '../state.ts';
@@ -864,6 +866,17 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   let closed = false;
   let externalAlarm: ExternalAlarmIntake | null = null;
   let bootObservation: BootObservationEvents | null = null;
+  const exitRoute = (root: string) => {
+    const entry = routeTeams.get(root); if (!entry || closed || detachingRoots.has(root)) return null;
+    try {
+      const loaded = readRouteTeam(entry, home);
+      if (!loaded.ok || restoreLifecycleProblem(home, root, loaded.team) !== null) return null;
+      return { root, dir: dirname(entry.handle), session: loaded.team.session, team: loaded.team };
+    } catch { return null; }
+  };
+  const seatExits = createSeatExitNotices({ home, signal: restoreAbort.signal, log: text => logLine(text),
+    route: exitRoute, routes: () => [...routeTeams.keys()].flatMap(root => { const route = exitRoute(root); return route ? [route] : []; }),
+  });
   /** The daemon's own log writer. Like its state record, it stops once admission has closed: a
    *  probe or watch pass that settles afterwards must not recreate the machine folder to append
    *  a line. The close's own pending note is written deliberately, as its state record is. */
@@ -971,15 +984,17 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         // Sampled and reconciled at this reading's own instant: an event staged since the last
         // pass holds the seat now, not after the next pump.
         const verdict = seatVerdict(presence, seat, at, stateOf);
-        const serving = verdict.why === null;
+        const exit = seatExitOf(stateOf(presence.stateDir)?.sessions[route.session]?.seats[seat]);
+        const serving = verdict.why === null && exit === null;
         return {
           seat,
+          ...(exit ? { seat_condition: { state: 'exited' as const, reason: null, reason_text: 'CLI exit recorded', since: exit.at } } : {}),
           state: serving ? 'serving' as const : 'pending' as const,
           healthy: serving,
           source: verdict.source,
           binding: verdict.binding,
           appliedEventId: verdict.appliedEventId,
-          why: verdict.why,
+          why: exit ? 'CLI exited' : verdict.why,
         };
       });
       return {
@@ -2393,6 +2408,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       let why: string | null = null;
       try {
         const step = await one.ingester.step();
+        if (step.ingested.some(line => line.applied && line.event === 'session-end')) seatExits.request(one.route.root);
         one.blocks.observe(step.ingested);
         one.blocks.retry();
         // A resolved step is not a healthy channel: faults are reported in the step's own typed
@@ -3472,6 +3488,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     // (or cut a seat's wait), the stop pass closed what that run made, and ownership is released
     // only after the tracked run settles.
     await Promise.allSettled([
+      seatExits.drain(),
       ...presenceRuns.values(),
       ...retiringRoots.values(),
       ...(restoreSweepRun === null ? [] : [restoreSweepRun]),
@@ -3663,8 +3680,12 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
           return entry === undefined ? [] : [{ ...route, stateDir: dirname(entry.handle), file: entry.handle }];
         }),
         sessions: () => sessionListAsync({ signal: restoreAbort.signal, timeoutMs: 2_000 }),
-        liveSeats: async route => observeLiveSeatsForRoute(route),
+        liveSeats: async route => {
+          seatExits.request(route.root);
+          return observeLiveSeatsForRoute(route);
+        },
         observed: sessions => {
+          seatExits.retry();
           const hosted = new Set(routes.map(route => route.session));
           for (const session of restoreSockets.keys()) {
             if (!hosted.has(session)) { restoreSockets.delete(session); hostRestoreDue.delete(session); }

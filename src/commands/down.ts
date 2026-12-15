@@ -1722,7 +1722,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources, inte
       },
       log: (who, what) => logLine(dir, 'down', describeCaller(caller), `${who}: ${what}`, now()),
     };
-    const report = await executePlan(plan, session, host);
+    const report = await executePlan(plan, session, host, { exitStateDir: dir });
     // The record says what is true: a team with anything still up in its session stays running.
     const stillUp = seatsStillUp(plan, seats, (name) => readState(dir).sessions[session]?.seats[name] !== undefined);
     // A person's pane is never this run's to close, so it does not hold the team's state up.

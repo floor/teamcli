@@ -29,6 +29,8 @@ export type DaemonStuckRequest = { id: string; op: string; since: string; ageMs:
  */
 export type DaemonRootSeatPresenceHealth = {
   seat: string;
+  /** CLI lifecycle is distinct from the health of its still-running channel. */
+  seat_condition?: import('../status/seat-condition.ts').SeatCondition;
   state: 'serving' | 'pending';
   healthy: boolean;
   /**

@@ -124,7 +124,8 @@ export function createBootObservationEvents(input: {
     const state = readStateShared(route.stateDir).sessions[route.session];
     return JSON.stringify([state?.started, state?.stopped_seats,
       Object.entries(state?.seats ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([name, seat]) =>
-        [name, seat.presence_binding, seat.launched, seat.pane, seat.workspace, seat.pane_shell, seat.pane_shell_start, seat.agent_session])]);
+        [name, seat.presence_binding, seat.launched, seat.pane, seat.workspace, seat.pane_shell, seat.pane_shell_start, seat.agent_session,
+          seat.exit_watch?.episode, seat.exit?.episode, seat.exit?.at])]);
   };
 
   /** Watch the parent until a not-yet-created state/presence folder appears. No polling and

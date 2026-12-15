@@ -1,4 +1,5 @@
 import { waitIsOver } from '../launch/waiting-state.ts';
+import { seatExitOf } from '../launch/exit-record.ts';
 import { catalogueHasNoEffort, type ModelCatalogue } from '../config/model-catalogue.ts';
 import { WATCH_MISSING_REPAIR } from '../daemon/watch_display.ts';
 import { homedir } from 'node:os';
@@ -525,12 +526,20 @@ export function compare(
     const seatId = recorded?.id ?? state.retained_seats?.[seat.name]?.id;
     const idField = seatId ? { id: seatId } : {};
     const paused = pausedSeats.has(seat.name);
+    const exited = seatExitOf(recorded);
+    if (exited && declared.stopped !== true && !state.stopped_seats?.[seat.name]) {
+      rows.push({ name: seat.name, ...idField, state: `exited since ${exited.at}`, model: seat.display,
+        pane: recorded?.pane ?? '-', since: exited.at,
+        condition: { state: 'exited', reason: null, reason_text: exited.source === 'process' ? 'exit first observed by process check' : 'CLI exit recorded', since: exited.at } });
+      if (!paused) differences.push(notLaunched(seat, recorded?.pane ?? '-').difference);
+      continue;
+    }
     if (agent && binding) {
       const processes = live.processes?.[agent.pane] ?? null;
       const verdict = seatProcessVerdict(recorded?.launched, processes);
       // A pane back at its shell holds no CLI: the seat exited, whatever bound it here.
       if (verdict === 'gone') {
-        const found = notLaunched(seat, agent.pane);
+        const found = notLaunched(seat, agent.pane, now.toISOString());
         rows.push({ ...found.row, ...idField });
         if (!paused) differences.push(found.difference);
         continue;
@@ -815,7 +824,7 @@ export function compare(
     const verdict = seatProcessVerdict(recorded?.launched, paneProc);
     if (held && verdict === 'gone') {
       claimed.add(held);
-      const { row, difference } = notLaunched(seat, held);
+      const { row, difference } = notLaunched(seat, held, now.toISOString());
       rows.push({ ...row, ...idField });
       if (!paused) differences.push(difference);
       continue;
@@ -1286,9 +1295,10 @@ function restoredProcessWhat(
 function notLaunched(
   seat: Seat,
   pane: string,
+  since?: string,
 ): { row: Row; difference: Difference } {
   return {
-    row: { name: seat.name, state: 'exited', model: seat.display, pane },
+    row: { name: seat.name, state: since ? `exited since ${since}` : 'exited', model: seat.display, pane, ...(since ? { since } : {}) },
     difference: {
       what: `${seat.name}: its pane runs no CLI (the CLI ended or the session was restored)`,
       // The same repair `up` makes: it closes the pane without typing and launches the seat

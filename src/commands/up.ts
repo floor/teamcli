@@ -5840,6 +5840,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     const upTalkyOn = isTalkyCarrierEnabled({ home: sources.home, root, team, env: io.env });
     const upLiteOn = isLite({ home: sources.home, root, env: io.env, team });
     const report = await executePlan(plan, session, host, {
+      exitStateDir: dir,
       ...(upTalkyOn ? { talkyCarrier: { root, team: team.project, lite: upLiteOn, env: io.env } } : {}),
       restoreConversation: (name) => managedTargets.get(name)?.id,
       noFreshFallback: new Set(managedTargets.keys()),

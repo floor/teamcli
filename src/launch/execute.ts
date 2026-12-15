@@ -1,4 +1,7 @@
 import { installVibeBlockHooks } from './vibe-block-hooks.ts';
+import { expectSeatExit, prepareExitWatch, seatExitOf } from './exit-record.ts';
+import { withExitReturn } from './exit-command-adapter.ts';
+import { readStateShared } from '../state.ts';
 import { codexDirectoryCommand, existingLaunchDirectories, type LaunchDirectories } from './allowed-dirs.ts';
 import { grantCliHookDirectories } from './cli-hook.ts';
 import { namedLaunchDialog, signInStop, type NamedDialog } from './named-dialog.ts';
@@ -765,6 +768,8 @@ async function verifiedName(
 }
 
 export type ExecuteOptions = {
+  /** The real launch's state folder; synthetic execution hosts may omit it. */
+  exitStateDir?: string;
   /** A command-specific proof at the point the launch line can first be sent or retried. */
   beforeLaunchLine?: (seat: string, pane: string, command: string) => string | null;
   /** A restore which must confirm this exact conversation before recording the new CLI ready. */
@@ -850,10 +855,35 @@ export async function executePlan(
   source: Host,
   options?: ExecuteOptions,
 ): Promise<Report> {
-  const host = endpointCleanupHost(source, (seat, why) => {
+  const baseHost = endpointCleanupHost(source, (seat, why) => {
     held = true;
     hold(seat, `${seat}: ${why}\n`);
   });
+  // The intent is set only at an actual stop entry and undone on refusal. It also covers
+  // endpoint cleanup that can disconnect the UI before the final process stop.
+  const expect = (name: string, sessionName = session) => options?.exitStateDir ? expectSeatExit(options.exitStateDir, sessionName, name) : () => {};
+  const records = (sessionName: string) => options?.exitStateDir
+    ? readStateShared(options.exitStateDir).sessions[sessionName]?.seats ?? {}
+    : baseHost.seatStates?.(sessionName) ?? {};
+  const host: Host = {
+    ...baseHost,
+    closeWorkspace(sessionName, workspace) {
+      const names = Object.entries(records(sessionName)).filter(([, record]) => record.workspace === workspace).map(([name]) => name);
+      const undo = names.map(name => expect(name, sessionName));
+      try { const closed = baseHost.closeWorkspace(sessionName, workspace); if (!closed) undo.forEach(run => run()); return closed; }
+      catch (error) { undo.forEach(run => run()); throw error; }
+    },
+    ...(baseHost.endCli === undefined ? {} : { endCli: async (...args: Parameters<NonNullable<Host['endCli']>>) => {
+      const undo = expect(args[2], args[0]);
+      try { const result = await baseHost.endCli!(...args); if (!result.ok) undo(); return result; }
+      catch (error) { undo(); throw error; }
+    } }),
+    stopSession(sessionName) {
+      const undo = Object.keys(records(sessionName)).map(name => expect(name, sessionName));
+      try { const stopped = baseHost.stopSession(sessionName); if (!stopped) undo.forEach(run => run()); return stopped; }
+      catch (error) { undo.forEach(run => run()); throw error; }
+    },
+  };
   const concurrency = Math.max(1, options?.concurrency ?? 1);
   const parallel = concurrency > 1;
   const closing = options?.isClosing ?? (() => false);
@@ -1275,7 +1305,7 @@ export async function executePlan(
     ? `its shell in pane ${pane} ${refusal.why}, so nothing was typed there; clear it, then team restart ${seat}`
     : refusal.why;
   const sendLaunchLine = async (seat: string, pane: string, command: string, sessionId: string | undefined, checkLease?: () => void): Promise<LineRefusal | null> => {
-    const submittedLineText = submittedLine(seat, command);
+    let submittedLineText = submittedLine(seat, command);
     if (submittedLineText === null) return { why: 'its final launch line cannot be bound to the entity GitHub identity; nothing typed' };
     const reused = reusedPanes.has(seat);
     const launch = launches.get(seat);
@@ -1331,9 +1361,22 @@ export async function executePlan(
         expected = { shell: held.pane_shell, born: held.pane_shell_start };
       }
       const tries = reused ? SHELL_PROOF_TRIES : 1 + Math.ceil(PANE_RUN_PROMPT_WAIT_MS / SHELL_PROOF_MS);
+      let watchedExit = false;
       for (let attempt = 1; ; attempt++) {
         const refused = refusal();
         if (refused !== null) return refused;
+        if (options?.exitStateDir !== undefined && !watchedExit) {
+          if (!paneHoldsOnlyShell(host.processInfo?.(session, pane, true))) {
+            if (attempt < tries) { await host.sleep(SHELL_PROOF_MS); continue; }
+            return { why: 'the exit recorder cannot prove an empty launch shell', shell: true };
+          }
+          try {
+            const watch = prepareExitWatch(options.exitStateDir, session, seat, pane, launch?.cli ?? '', command);
+            submittedLineText = withExitReturn(submittedLineText!, { dir: options.exitStateDir, session, seat, pane, ...watch });
+            typedCommands.set(seat, submittedLineText);
+            watchedExit = true;
+          } catch (error) { return { why: `the exit recorder could not be prepared: ${error instanceof Error ? error.message : String(error)}` }; }
+        }
         beforeSendRefusal = null;
         const sent = host.seatLaunch(session, pane, submittedLineText, expected, beforeSend);
         if (sent.sent) break;
@@ -2953,6 +2996,13 @@ export async function executePlan(
         for (;;) {
           if (stopped || closing()) break;
           if (!guardRestore(op.seat)) return;
+          const returned = seatExitOf(host.seatStates?.(session)?.[op.seat]);
+          if (returned) {
+            outcome = 'ended';
+            endedRead = returned.last_screen.join('\n');
+            endedFor = Math.max(0, (host.now() - startedAt) / 1000);
+            break;
+          }
           if (parallel && !grokSubmissions.has(op.seat) && !identities.has(op.seat)) {
             const live = launchedIdentity(host.processInfo?.(session, here.pane, true) ?? null,
               ranLines.has(op.seat) ? bornOf : undefined,

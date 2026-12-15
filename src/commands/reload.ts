@@ -1079,7 +1079,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
         if ('note' in lined) logLine(dir, 'reload', who, lined.note, now());
       }
     }
-    const report = await executePlan(steps, session, host);
+    const report = await executePlan(steps, session, host, { exitStateDir: dir });
     // Reloaded only when this run typed the line and the seat reached ready: a seat the plan
     // refused keeps its old ready record, which is no reload.
     if (outcome.launched && !report.dropped.includes(seat.name)) {

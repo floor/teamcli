@@ -1,3 +1,4 @@
+import { processProvesExit, recordSeatExit, seatExitOf } from '../launch/exit-record.ts';
 import { clearResolvedTrustWaits } from '../watch/trust-wait.ts';
 import { runDialogBlockedEvents } from '../watch/dialog-blocked.ts';
 import { currentClaimIn, sealRecoveredRead } from '../mcp/inbox.ts';
@@ -1864,7 +1865,18 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           mailbox,
           queued,
           onUnsent: (name, since) => { unsentNotes.set(name, since); },
-          onObservations: (seats) => { passSeats = seats; },
+          onObservations: (seats) => { passSeats = seats.map(observation => {
+            const record = state.seats[observation.name];
+            const exit = seatExitOf(record);
+            if (exit) return { ...observation, exit };
+            const pane = record?.pane;
+            if (!record || !pane || observation.stopped || team.seats.find(seat => seat.name === observation.name)?.human
+              || !processProvesExit(record, (processes ?? live.processes)?.[pane], processStartOf)) return observation;
+            try {
+              const found = recordSeatExit({ dir, session, seat: observation.name, record, source: 'process', screen: live.screens[pane] });
+              return found ? { ...observation, exit: found, identity: 'gone' as const } : observation;
+            } catch { return observation; } // A busy writer is retried by the next pass.
+          }); },
           // The out-of-tokens mark lives beside the state, so a later send can skip the seat
           // after this pass has left the pane.
           agentsDir: dir,
