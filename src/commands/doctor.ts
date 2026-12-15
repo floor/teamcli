@@ -132,13 +132,15 @@ export type CommandRead = { status: number | null; stdout: string; stderr: strin
 
 export function run(binary: string, args: string[]): { status: number | null; stdout: string } | null {
   hostedCommit('node:child_process.spawnSync');
-  const result = spawnSync(binary, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000 });
+  // A vendor can trap SIGTERM. A synchronous probe does not return until the child exits,
+  // so its deadline must end and reap that child rather than leave the daemon's caller stuck.
+  const result = spawnSync(binary, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000, killSignal: 'SIGKILL' });
   return result.error ? null : { status: result.status, stdout: result.stdout };
 }
 
 /** `run` with standard error kept: the same spawn, both streams, for `--jules`'s two reads. */
 export function readCommand(binary: string, args: string[]): CommandRead | null {
-  const result = spawnSync(binary, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000 });
+  const result = spawnSync(binary, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, killSignal: 'SIGKILL' });
   return result.error ? null : { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
