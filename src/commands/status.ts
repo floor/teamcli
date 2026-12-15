@@ -327,6 +327,7 @@ export async function liveAsync(
   const call = (): HerdrReadOptions => ({
     timeoutMs: options.timeoutMs,
     ...(options.signal === undefined ? {} : { signal: options.signal }),
+    ...(options.ledger === undefined ? {} : { ledger: options.ledger }),
   });
   const completedRead = (): void => {
     if (options.signal?.aborted !== true) options.onRead?.();
