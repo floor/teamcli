@@ -27,6 +27,7 @@ import { placedCallerTeam } from '../registry/binding.ts';
 import { projectIdOf } from '../registry/projects.ts';
 import { findTeams, findTeamsByPreviousName, readTeams, teamIdOf } from '../registry/teams.ts';
 import { parseSpec } from '../send/resolve.ts';
+import { CONDITION_REASONS, CONDITION_STATES, type ConditionReason, type ConditionState, type SeatCondition } from '../status/seat-condition.ts';
 
 /** One `team remote-main` call on another machine: its exit and its two streams, or why the ssh
  *  itself failed (`sent: false`) or could not say how it ended (`sent: 'unknown'`). */
@@ -85,21 +86,142 @@ export const realRemoteMainRun: RemoteMainRun = (target, args, stdin) => {
   return { ok: true, code: run.status, stdout: run.stdout ?? '', stderr };
 };
 
+/** Wake fields exported per seat for remote read-only status views. */
+export type RemoteTeamSeatWake = {
+  unread: number | null;
+  oldest_unread_seconds: number | null;
+  last_wake_seconds?: number;
+  wake_failed_seconds?: number;
+  wakeable: boolean;
+};
+
+/** One seat row exported per team: same field names as `team status --json`, without message bodies. */
+export type RemoteTeamStatusRow = {
+  name: string;
+  seat_condition: SeatCondition;
+  seat_wake?: RemoteTeamSeatWake;
+};
+
+/** One team's status reading from another machine's export: rows when read succeeded, or reason when it failed. */
+export type RemoteTeamStatus =
+  | { read_at: string; rows: RemoteTeamStatusRow[] }
+  | { read_at: string; error: string };
+
+/** One entity's persisted entry in `remote-teams/<node>.json`. */
+export type RemoteTeamsEntityEntry = {
+  teams: string[];
+  at: string;
+  team_statuses?: Record<string, RemoteTeamStatus>;
+};
+
+const CONDITION_STATE_SET: ReadonlySet<string> = new Set(CONDITION_STATES);
+const CONDITION_REASON_SET: ReadonlySet<string> = new Set(CONDITION_REASONS);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseSeatCondition(raw: unknown): SeatCondition | null {
+  if (!isRecord(raw)) return null;
+  if (typeof raw.state !== 'string' || !CONDITION_STATE_SET.has(raw.state)) return null;
+  if (raw.reason !== null && (typeof raw.reason !== 'string' || !CONDITION_REASON_SET.has(raw.reason))) return null;
+  if (raw.reason_text !== null && typeof raw.reason_text !== 'string') return null;
+  if (raw.since !== null && typeof raw.since !== 'string') return null;
+  return {
+    state: raw.state as ConditionState,
+    reason: raw.reason as ConditionReason | null,
+    reason_text: raw.reason_text,
+    since: raw.since,
+  };
+}
+
+function parseRemoteTeamSeatWake(raw: unknown): RemoteTeamSeatWake | null {
+  if (!isRecord(raw)) return null;
+  if (typeof raw.wakeable !== 'boolean') return null;
+  if (raw.unread !== null && (typeof raw.unread !== 'number' || !Number.isFinite(raw.unread))) return null;
+  if (raw.oldest_unread_seconds !== null && (typeof raw.oldest_unread_seconds !== 'number' || !Number.isFinite(raw.oldest_unread_seconds))) return null;
+  if (raw.last_wake_seconds !== undefined && (typeof raw.last_wake_seconds !== 'number' || !Number.isFinite(raw.last_wake_seconds))) return null;
+  if (raw.wake_failed_seconds !== undefined && (typeof raw.wake_failed_seconds !== 'number' || !Number.isFinite(raw.wake_failed_seconds))) return null;
+  return {
+    unread: raw.unread,
+    oldest_unread_seconds: raw.oldest_unread_seconds,
+    ...(raw.last_wake_seconds === undefined ? {} : { last_wake_seconds: raw.last_wake_seconds }),
+    ...(raw.wake_failed_seconds === undefined ? {} : { wake_failed_seconds: raw.wake_failed_seconds }),
+    wakeable: raw.wakeable,
+  };
+}
+
+/** Projects one `team status --json` seat row to the bounded remote-export shape. */
+export function parseRemoteTeamStatusRow(raw: unknown): RemoteTeamStatusRow | null {
+  if (!isRecord(raw) || typeof raw.name !== 'string' || raw.name === '') return null;
+  const condition = parseSeatCondition(raw.seat_condition);
+  if (condition === null) return null;
+  let wake: RemoteTeamSeatWake | undefined;
+  if (raw.seat_wake !== undefined) {
+    const parsedWake = parseRemoteTeamSeatWake(raw.seat_wake);
+    if (parsedWake === null) return null;
+    wake = parsedWake;
+  }
+  return {
+    name: raw.name,
+    seat_condition: condition,
+    ...(wake === undefined ? {} : { seat_wake: wake }),
+  };
+}
+
+/** Validates per-team status entries from a remote export, stripping unexpected fields. */
+export function parseRemoteTeamStatuses(raw: unknown): Record<string, RemoteTeamStatus> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: Record<string, RemoteTeamStatus> = {};
+  for (const [team, value] of Object.entries(raw)) {
+    if (!isRecord(value) || typeof value.read_at !== 'string' || value.read_at === '') continue;
+    if (typeof value.error === 'string' && value.error !== '' && value.rows === undefined) {
+      out[team] = { read_at: value.read_at, error: value.error };
+      continue;
+    }
+    if (Array.isArray(value.rows) && value.error === undefined) {
+      const rows: RemoteTeamStatusRow[] = [];
+      let valid = true;
+      for (const item of value.rows) {
+        const row = parseRemoteTeamStatusRow(item);
+        if (row === null) {
+          valid = false;
+          break;
+        }
+        rows.push(row);
+      }
+      if (valid) out[team] = { read_at: value.read_at, rows };
+    }
+  }
+  return out;
+}
+
 /** Where the last pull of machine `node` left the names of its teams of each entity. */
 function remoteTeamsPath(home: string, node: string): string {
   return join(machineConfigDir(home), 'remote-teams', `${node}.json`);
 }
 
-/** Records the teams machine `node` holds for `entity`, as its last export said. Best effort. */
-export function writeRemoteTeams(home: string, node: string, entity: string, teams: readonly string[], at: string): void {
+/** Records the teams machine `node` holds for `entity` (and any per-team status snapshot), as its last export said. Best effort. */
+export function writeRemoteTeams(
+  home: string,
+  node: string,
+  entity: string,
+  teams: readonly string[],
+  at: string,
+  teamStatuses?: Record<string, RemoteTeamStatus>,
+): void {
   const path = remoteTeamsPath(home, node);
-  let held: Record<string, { teams: string[]; at: string }> = {};
+  let held: Record<string, RemoteTeamsEntityEntry> = {};
   try {
     held = JSON.parse(readFileSync(path, 'utf8')) as typeof held;
   } catch {
     held = {};
   }
-  held[entity] = { teams: [...teams].sort(), at };
+  held[entity] = {
+    teams: [...teams].sort(),
+    at,
+    ...(teamStatuses === undefined ? {} : { team_statuses: teamStatuses }),
+  };
   try {
     mkdirSync(join(machineConfigDir(home), 'remote-teams'), { recursive: true, mode: 0o700 });
     writeFileSync(`${path}.tmp`, `${JSON.stringify(held, null, 2)}\n`, { mode: 0o600 });
@@ -114,6 +236,15 @@ export function readRemoteTeams(home: string, node: string, entity: string): str
     const held = JSON.parse(readFileSync(remoteTeamsPath(home, node), 'utf8')) as Record<string, { teams?: unknown }>;
     const teams = held[entity]?.teams;
     return Array.isArray(teams) && teams.every((one) => typeof one === 'string') ? teams : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readRemoteTeamStatuses(home: string, node: string, entity: string): Record<string, RemoteTeamStatus> | null {
+  try {
+    const held = JSON.parse(readFileSync(remoteTeamsPath(home, node), 'utf8')) as Record<string, { team_statuses?: unknown }>;
+    return parseRemoteTeamStatuses(held[entity]?.team_statuses) ?? null;
   } catch {
     return null;
   }

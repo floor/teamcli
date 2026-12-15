@@ -28,7 +28,7 @@ import { dropMessage } from '../send/native.ts';
 import { readRecord, sameFolder, signRecord, verifyRecord, type RecordPayload } from '../send/record.ts';
 import { messageKeyState } from '../store/keys.ts';
 import { isSignedMainMessage, verifyMainMessage, type SignedMainMessage } from './outbox.ts';
-import { writeRemoteTeams, type RemoteMainRun } from './route.ts';
+import { parseRemoteTeamStatuses, writeRemoteTeams, type RemoteMainRun } from './route.ts';
 
 /** The rule a pulled message carries in the orchestrator's mailbox. */
 export const REMOTE_PULL_RULE = "a seat of the entity's team on another machine, pulled by the alarm pull";
@@ -228,7 +228,7 @@ export function pullMainOutbox(input: { home: string; node: string; target: stri
   const who = ['--entity', entity, '--as', `${main.seat}@${main.project}`, '--from-machine', defaultMachineName()];
   const read = run(target, ['export', ...who, '--json'], '');
   if (!read.ok) return { ...result, error: `the main orchestrator outbox could not be read: ${read.why}` };
-  let doc: { allowed?: unknown; public_key?: unknown; teams?: unknown; messages?: unknown; error?: { message?: unknown } };
+  let doc: { allowed?: unknown; public_key?: unknown; teams?: unknown; team_statuses?: unknown; messages?: unknown; error?: { message?: unknown } };
   try {
     doc = JSON.parse(read.stdout) as typeof doc;
   } catch {
@@ -251,7 +251,9 @@ export function pullMainOutbox(input: { home: string; node: string; target: stri
   } catch {
     return { ...result, error: "the machine's key cannot be read" };
   }
-  if (Array.isArray(doc.teams) && doc.teams.every((one) => typeof one === 'string')) writeRemoteTeams(home, node, entity, doc.teams as string[], new Date().toISOString());
+  if (Array.isArray(doc.teams) && doc.teams.every((one) => typeof one === 'string')) {
+    writeRemoteTeams(home, node, entity, doc.teams as string[], new Date().toISOString(), parseRemoteTeamStatuses(doc.team_statuses));
+  }
   const taken: string[] = [];
   for (const raw of doc.messages as unknown[]) {
     if (!isSignedMainMessage(raw) || !verifyMainMessage(raw, key)) {
