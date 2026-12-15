@@ -300,7 +300,11 @@ screen:
     # characters: escape sequences are refused by the dialect.
     - any:
         - '^\s*[⠀-⣿].*\[stop\]'
-        - '^\s*Shift\+Tab:mode.*Ctrl\+c:cancel'
+        # Non-unified 1.0.x builds draw Ctrl+c:cancel only during an active turn; unified 2.0.15
+        # builds with an active Watchers panel keep Ctrl+c:cancel on the [unified] idle footer.
+        - match: '^\s*Shift\+Tab:mode.*Ctrl\+c:cancel'
+          except:
+            - '\[unified\]\s*$'
   # Where the answer widget's question sits, so a report can quote it: the bare `┃` row it
   # draws, then the question on the `┃` rows under it (`grok/1.0.52/question.txt`). A question
   # the pane wraps over two rows is read whole (`grok/1.0.52/permission.txt`); the bare `┃`
