@@ -205,12 +205,12 @@ screen:
           - '^\s*Help improve Grok\s+\[Opt out\]\s+\[Opt in\]\s*$'
           - '^\s*Off by default\. Opt-in to allow SpaceXSI to retain coding data, e\.g\., prompts, traces, & metrics, for training and debugging purposes\. Change anytime via settings\.\s*$'
           - '^\s*Read Terms and Privacy Policy\.\s*$'
-  # Grok Build 2.0.9 restores to this chooser when it needs a sign-in method.
+  # Grok Build 2.0.9 and 2.0.15 [unified] restore to this chooser when sign-in is required.
   login:
     - all:
         - '^\s*Choose a sign-in method\s*$'
-        - '^\s*(?:▶\s+)?Sign in with Grok(?:\s+last used)?\s*$'
-        - '^\s*Select ↑/↓ \| Continue Enter \| Quit Ctrl\+q\s*$'
+        - '^\s*(?:▶\s+)?Sign in with (?:Grok|Cursor)(?:\s+last used)?\s*$'
+        - '^\s*Select ↑/↓ \| Continue Enter (?:\| Continue signed out Esc )?\| Quit Ctrl\+q\s*$'
   # Grok Build 2.0.15 opens its session-resume picker when `-r <id>` does not find the
   # recorded session id ("No session found with ID: <id>" or "No sessions found").
   # Never answered with keys; restart treats it as non-resumable (fresh under dev mode).

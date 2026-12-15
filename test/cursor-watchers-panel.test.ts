@@ -109,6 +109,46 @@ describe('Cursor Watchers panel above an idle prompt is not a dialog', () => {
     expect(reconcileStatusWithScreen('cursor', 'done', workingFrame)).toBe('working');
   });
 
+  test('captured Grok Build 2.0.15 unified idle frames (raw model id, Auto, blank line before [unified]) read idle', () => {
+    const rawModelFrame = [
+      '  ╭─────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮',
+      '  │ ❯                                                                                                               │',
+      '  ╰──────────────────────────────────────────────────────────────────────────────── grok-4.7-high · always-approve ─╯',
+      '',
+      '                                                                                                            [unified]',
+    ].join('\n');
+    const autoFrame = [
+      '  ╭─────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮',
+      '  │ ❯                                                                                                               │',
+      '  ╰──────────────────────────────────────────────────────────────────────────────────────────── Auto · auto-review ─╯',
+      '',
+      '                                                                                                            [unified]',
+    ].join('\n');
+    const fastDontAskFrame = [
+      '  ╭────────────────────────────────────────────────────────────────────────────────────────────╮',
+      '  │ ❯                                                                                          │',
+      '  ╰────────────────────────────────────────────────── Grok 4.7 Fast (high) · dontAsk ──────────╯',
+      '',
+      '  Shift+Tab:mode  │  Ctrl+.:shortcuts',
+    ].join('\n');
+    for (const frame of [rawModelFrame, autoFrame, fastDontAskFrame]) {
+      expect(readScreen('cursor', frame).kind).toBe('idle');
+      expect(readScreen('grok', frame).kind).toBe('idle');
+      expect(reconcileStatusWithScreen('cursor', 'blocked', frame)).toBe('idle');
+    }
+    expect(readScreen('cursor', rawModelFrame.replace('  │ ❯    ', '  │ ❯ hi ')).kind).toBe('unsent');
+
+    const signInFrame = [
+      '                                                Choose a sign-in method',
+      '                                  ▶ Sign in with Cursor',
+      '                                    For Cursor and unified accounts, and work SSO',
+      '                                    Sign in with Grok',
+      '    Select ↑/↓ | Continue Enter | Continue signed out Esc | Quit Ctrl+q',
+    ].join('\n');
+    expect(readScreen('cursor', signInFrame).kind).toBe('login');
+    expect(readScreen('grok', signInFrame).kind).toBe('login');
+  });
+
   test('an unrecognized screen with herdr status=blocked still fails closed as blocked', () => {
     const unknownFrame = [
       ' ┌─ Unexpected modal ───────────────────────┐',
