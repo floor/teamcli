@@ -70,7 +70,10 @@ export function readStateFile(path: string, limit = 4 * 1024 * 1024, root?: stri
   try {
     const opened = fstatSync(fd);
     if (!regular(opened) || !unchanged(before, opened)) refuse();
-    check(); const bytes = Buffer.alloc(limit + 1); let length = 0;
+    // The descriptor's proven size, not the admission ceiling, determines allocation. The
+    // daemon memory incident (2026-12-15) reproduced 4 MiB allocations for each ~1 KiB ledger
+    // read. Keep one overflow byte and the unchanged-file checks below: growth still refuses.
+    check(); const bytes = Buffer.alloc(opened.size + 1); let length = 0;
     while (length < bytes.length) {
       const count = readSync(fd, bytes, length, bytes.length - length, length);
       if (count === 0) break;
