@@ -10,6 +10,7 @@ import { realHost } from '../commands/send.ts';
 import { sendDaemonDirect } from '../reminder/direct-send.ts';
 import type { HostedRoute } from './routes.ts';
 import type { ExternalAlarmStatus } from './state.ts';
+import { httpRuntime, type BunHttpServer } from '../runtime/bun-http.ts';
 
 export type ExternalAlarmIntake = { status(): ExternalAlarmStatus; kick(): void; close(): Promise<void> };
 type Options = { home: string; now(): Date; routes(): readonly HostedRoute[]; log(line: string): void; changed(): void };
@@ -42,7 +43,7 @@ async function bodyOf(request: Request): Promise<unknown> {
 
 export function createExternalAlarmIntake(options: Options): ExternalAlarmIntake {
   const { home, now, log } = options;
-  let closed = false, listener: ReturnType<typeof Bun.serve> | null = null, watcher: FSWatcher | null = null;
+  let closed = false, listener: BunHttpServer | null = null, watcher: FSWatcher | null = null;
   let state: ExternalAlarmStatus = { state: 'disabled', port: null, why: 'no active external-alarm grant' };
   let expiry: ReturnType<typeof setTimeout> | null = null, retry: ReturnType<typeof setTimeout> | null = null;
   let refreshQueued = false, delivering = false, deliveryAgain = false, retryMs = 1_000;
@@ -154,6 +155,7 @@ export function createExternalAlarmIntake(options: Options): ExternalAlarmIntake
     const until = Math.min(...grants.map(grant => Date.parse(grant.expires))) - now().getTime();
     expiry = setTimeout(scheduleRefresh, Math.min(2_147_483_647, Math.max(1, until))); expiry.unref?.();
     if (listener === null) {
+      const Bun = httpRuntime();
       listener = Bun.serve({ hostname: '127.0.0.1', port: EXTERNAL_ALARM_PORT, maxRequestBodySize: MAX_BODY, idleTimeout: 5,
         async fetch(request, server) {
           if (closed || server.requestIP(request)?.address !== '127.0.0.1' || request.headers.has('origin')) return reply(403, 'loopback external alarm requests only');
