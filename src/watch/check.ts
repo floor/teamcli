@@ -99,6 +99,8 @@ export type SeatObservation = {
   // Whether the session answered at all: false is every seat absent for the same reason.
   herdr: boolean;
   screen: Screen;
+  /** Sanitised last non-empty lines captured when `screen.kind === 'unknown'`. */
+  screenTail?: readonly string[];
   /** Captured footer against this seat's recorded launch; null is an unread half. */
   permissionMode?: { recorded: PermissionMode | null; measured: PermissionMode | null };
   cli: string;

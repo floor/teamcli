@@ -3,6 +3,8 @@
 // work drops and the ring. A check never reads herdr, a screen or the file itself — only the
 // observation it is handed (RFC 0002 § 4.2).
 import { createHash } from 'node:crypto';
+import { stripSgr } from '../ansi.ts';
+import { plainLine } from '../launch/plain.ts';
 import { readPermissionPrompt } from '../permissions/permission-dialog.ts';
 import { observe, observeCheck, type Seen } from '../budgets/readings.ts';
 import type { CheckOutcome } from '../budgets/run.ts';
@@ -271,6 +273,20 @@ export function attentionOf(
 // position, not a status row, and a pane herdr could not read gives none either — no figure is
 // invented where the CLI was not seen. (`down` and `remove` read that same null the other way at
 // their departure wait; not knowing must not end a wait.)
+const SECRET_TOKEN = /\b(?:sk-[A-Za-z0-9_-]{12,}|xai-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|Bearer\s+[A-Za-z0-9._~+/=-]{12,})\b/g;
+
+/** Last non-empty screen lines for an unrecognised-screen notice: plain text, bounded, tokens redacted. */
+export function sanitisedScreenTail(rawScreen: string | undefined, maxLines = 4, maxChars = 100): string[] {
+  if (rawScreen === undefined || rawScreen === '') return [];
+  return rawScreen
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => plainLine(stripSgr(line)).replace(SECRET_TOKEN, '[redacted]').trim())
+    .filter((line) => line.length > 0)
+    .slice(-maxLines)
+    .map((line) => (line.length > maxChars ? `${line.slice(0, maxChars - 1)}…` : line));
+}
+
 function quotaOf(cli: string, screen: Screen, pane: string | undefined, runs: boolean, patterns: readonly QuotaPattern[]): QuotaFigure[] {
   if (pane === undefined || !runs) return [];
   if (screen.kind !== 'idle' && screen.kind !== 'unsent' && screen.kind !== 'working') return [];
@@ -641,6 +657,7 @@ export function pass({
       && (verdict !== 'replaced' || continuity === 'restored');
     const modeCli = signed?.cli ?? state.seats[name]?.cli ?? cli;
     const modeLaunch = signing !== undefined && signed === null ? undefined : signed?.launch ?? state.seats[name]?.launch_line;
+    const screenTail = screen.kind === 'unknown' ? sanitisedScreenTail(pane) : [];
     observations.push({
       name,
       seat,
@@ -649,6 +666,7 @@ export function pass({
       agent,
       herdr: live.running,
       screen,
+      ...(screenTail.length > 0 ? { screenTail } : {}),
       ...(modeProven ? { permissionMode: {
         recorded: launchPermissionMode(modeCli, modeLaunch), measured: runningPermissionMode(modeCli, pane),
       } } : {}),

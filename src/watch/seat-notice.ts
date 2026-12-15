@@ -126,7 +126,7 @@ export function directUnreadSummary(input: {
   }
 }
 
-export type StuckCause = 'unsent' | 'dialog' | 'login' | 'limit' | 'api-error' | 'exited' | 'machine-restart' | 'idle-unread' | 'dead-connection';
+export type StuckCause = 'unsent' | 'dialog' | 'login' | 'limit' | 'api-error' | 'exited' | 'machine-restart' | 'idle-unread' | 'dead-connection' | 'unknown-screen';
 
 const CLI_ABSENT: ReadonlySet<StuckCause> = new Set(['exited', 'machine-restart']);
 
@@ -210,6 +210,15 @@ export function seatReadingOf(
     const status = screen.status === undefined ? '' : ` (${screen.status})`;
     return { kind: 'stuck', cause: 'api-error', text: `its turns end in a repeated API error${status}` };
   }
+  // An unrecognised screen keeps holding wakes (fail-closed: a real dialog may be unrecognised)
+  // and alerts the lead after one check with the last few sanitised screen lines.
+  if (screen.kind === 'unknown' && seat.screenTail !== undefined && seat.screenTail.length > 0) {
+    return {
+      kind: 'stuck',
+      cause: 'unknown-screen',
+      text: `screen not recognised; last lines: ${seat.screenTail.join(' | ')}`,
+    };
+  }
   if (!seat.quiet) return { kind: 'other' };
   if (screen.kind === 'unsent') {
     // The box still holds text and must be left alone. Its exact TeamCLI pointer is neither a
@@ -232,7 +241,7 @@ export type SeatEntry = {
   quietAt?: number;
   idleSince?: number;
   told?: true;
-  stuck?: { cause: StuckCause; text: string; since: number; told?: true };
+  stuck?: { cause: StuckCause; text: string; since: number; told?: true; checks?: number };
   tries?: number;
   /** A lasting trouble the lead already heard of, carried through the seat's later turns. */
   kept?: { cause: StuckCause; text: string };
@@ -374,11 +383,14 @@ function stepPhase(entry: SeatEntry | undefined, reading: SeatReading, now: numb
         ? entry.stuck : undefined;
       // A seat that came back from an exit starts afresh: its restart is not a finished turn.
       const turnFrom = CLI_ABSENT.has(reading.cause) ? undefined : entry?.turnFrom;
+      const checks = reading.cause === 'unknown-screen' ? (same === undefined ? 1 : (same.checks ?? 1) + 1) : undefined;
       return {
         phase: 'stuck',
         ...(turnFrom === undefined ? {} : { turnFrom }),
         quietAt: now,
-        stuck: same === undefined ? { cause: reading.cause, text: reading.text, since: reading.draftSince ?? now } : { ...same, text: reading.text },
+        stuck: same === undefined
+          ? { cause: reading.cause, text: reading.text, since: reading.draftSince ?? now, ...(checks === undefined ? {} : { checks }) }
+          : { ...same, text: reading.text, ...(checks === undefined ? {} : { checks }) },
         ...(same === undefined || entry?.tries === undefined ? {} : { tries: entry.tries }),
         ...boot,
       };
@@ -615,10 +627,11 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       }
       return false;
     }
-    if (one.stuck.cause === 'unsent' || one.stuck.cause === 'limit' || CLI_ABSENT.has(one.stuck.cause)) {
+    if (one.stuck.cause === 'unsent' || one.stuck.cause === 'limit' || one.stuck.cause === 'unknown-screen' || CLI_ABSENT.has(one.stuck.cause)) {
       const current = readings.get(name);
       if (current?.kind !== 'stuck' || current.cause !== one.stuck.cause) return false;
     }
+    if (one.stuck.cause === 'unknown-screen' && (one.stuck.checks ?? 1) >= 2) return true;
     const confirm = one.stuck.cause === 'unsent' ? DRAFT_CONFIRM_MS
       : CLI_ABSENT.has(one.stuck.cause) ? EXITED_CONFIRM_MS : STUCK_CONFIRM_MS;
     if (input.now - one.stuck.since >= confirm) return true;
@@ -773,8 +786,8 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
         if (one.quota !== undefined) one.quota.told = true;
         continue;
       }
-      // The older notice names no restart command, so an exited seat always gets this one.
-      const elsewhere = stuck.cause === 'exited' || one.dialogNotice !== undefined ? false : input.toldElsewhere?.(name, stuck.cause) ?? false;
+      // The older notice names no restart command or screen lines, so exited and unknown-screen always get this one.
+      const elsewhere = stuck.cause === 'exited' || stuck.cause === 'unknown-screen' || one.dialogNotice !== undefined ? false : input.toldElsewhere?.(name, stuck.cause) ?? false;
       if (elsewhere === true) {
         stuck.told = true;
         if (stuck.cause === 'limit' && one.quota !== undefined) one.quota.told = true;
@@ -810,7 +823,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
           : `stuck:${name}:${stuck.cause}:${String(stuck.since)}`,
         line: stuck.cause === 'unsent' ? `${name} has had unsent text for ${Math.floor((input.now - stuck.since) / 60_000)} min.`
           : stuck.cause === 'machine-restart' ? `${name} ${stuck.text}.`
-            : `${name} is stuck since ${clock(stuck.since)}: ${plainLine(stuck.text).slice(0, 256)}.${restart === '' ? '' : ` ${restart}`}${detail}`,
+            : `${name} is stuck since ${clock(stuck.since)}: ${plainLine(stuck.text).slice(0, stuck.cause === 'unknown-screen' ? 450 : 256)}.${restart === '' ? '' : ` ${restart}`}${detail}`,
         mark: (entry) => {
           if (entry.stuck !== undefined) entry.stuck.told = true;
           if (entry.dialogNotice !== undefined) {
