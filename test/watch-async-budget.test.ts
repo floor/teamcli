@@ -453,3 +453,133 @@ describe('a stop and two roots', () => {
     await hostedB.host.stop('test end');
   });
 });
+
+describe('reads that outlast their pass', () => {
+  const HELD = 'reads from the last pass are still running';
+  const BUDGET = 'the read pass ran out of its 2000 ms budget';
+
+  /** A synthetic whole-session reader. Each call starts one "child" and tells the watch through
+   *  the read's ledger, the way the real child runner does. `outlast` leaves that child running
+   *  after the call has answered (a kill that has not landed yet); otherwise it ends before the
+   *  answer. `spend` moves the scene's clock past the pass's budget. */
+  function syntheticReader(clock: { at: number }, plan: (call: number) => { read: AsyncLiveRead; outlast: boolean; spend: boolean }) {
+    const world = { calls: 0, running: 0, most: 0, open: [] as (() => void)[] };
+    const liveAsync = async (_session: string, _team: unknown, options: AsyncLiveOptions): Promise<AsyncLiveRead> => {
+      world.calls += 1;
+      world.running += 1;
+      world.most = Math.max(world.most, world.running);
+      const close = options.ledger?.start();
+      let ended = false;
+      const end = (): void => {
+        if (ended) return;
+        ended = true;
+        world.running -= 1;
+        close?.();
+      };
+      const step = plan(world.calls);
+      if (step.spend) clock.at += 2000;
+      if (step.outlast) world.open.push(end);
+      else end();
+      return step.read;
+    };
+    const endAll = (): void => {
+      for (const end of world.open.splice(0)) end();
+    };
+    return { world, liveAsync, endAll };
+  }
+
+  function unreadWorker(): AsyncLiveRead {
+    const worker = agent('worker-1', 'pane-worker');
+    return {
+      live: { running: true, agents: [worker], workspaces: [workspaceOf(worker)], screens: {}, processes: {}, foreground: {} },
+      next: 1,
+      cut: true,
+    };
+  }
+
+  test('a pass starts no reads while the last pass\'s reads still run; reads at once never pass one pass\'s worth', async () => {
+    const world = makeWorld('outlast');
+    const clock = { at: NOW };
+    const reader = syntheticReader(clock, () => ({ read: unreadWorker(), outlast: true, spend: true }));
+    const hosted = hostedOf(world, clock, baseSources(world, clock, { liveAsync: reader.liveAsync }));
+    await until(() => hosted.asked.length >= 1);
+
+    for (let index = 0; index < 4; index += 1) await oneMorePass(hosted, clock);
+    // Five passes, one read: the four after the first found it still running and started none.
+    expect(reader.world.most).toBe(1);
+    expect(reader.world.calls).toBe(1);
+    expect(linesMatching(hosted.log, HELD)).toHaveLength(1);
+    // Today's overrun line is still said for the pass whose read ran out of its budget.
+    expect(linesMatching(hosted.log, BUDGET)).toHaveLength(1);
+    // A skipped pass is a cut pass: it backs off like one.
+    expect(hosted.asked).toEqual([5000, 10_000, 20_000, 40_000, 80_000]);
+
+    // Once the read has ended, the next pass reads again.
+    reader.endAll();
+    await oneMorePass(hosted, clock);
+    expect(reader.world.calls).toBe(2);
+    expect(reader.world.most).toBe(1);
+
+    await hosted.host.stop('test end');
+  });
+
+  test('control: a fast reader reads every pass, says neither line and waits the plain interval', async () => {
+    const world = makeWorld('fast');
+    const clock = { at: NOW };
+    const reader = syntheticReader(clock, () => ({ read: { live: fullLive(), next: 0, cut: false }, outlast: false, spend: false }));
+    const pushes: WorkPushRequest[] = [];
+    const hosted = hostedOf(world, clock, baseSources(world, clock, { liveAsync: reader.liveAsync }), async (request) => {
+      pushes.push(request);
+      return { ok: true, outcome: 'typed (unconfirmed)' };
+    });
+    await until(() => hosted.asked.length >= 1);
+    for (let index = 0; index < 2; index += 1) await oneMorePass(hosted, clock);
+
+    expect(reader.world.calls).toBe(3);
+    expect(reader.world.most).toBe(1);
+    expect(linesMatching(hosted.log, HELD)).toEqual([]);
+    expect(linesMatching(hosted.log, BUDGET)).toEqual([]);
+    expect(hosted.asked).toEqual([120_000, 120_000, 120_000]);
+    expect(hosted.host.state().cycles).toBe(3);
+    expect(pushes.map((request) => request.seat)).toEqual(['worker-1']);
+
+    await hosted.host.stop('test end');
+  });
+
+  test('control: an overrun whose read has ended prints today\'s line and the next pass reads again', async () => {
+    const world = makeWorld('overrun');
+    const clock = { at: NOW };
+    const reader = syntheticReader(clock, () => ({ read: { live: fullLive(), next: 0, cut: true }, outlast: false, spend: true }));
+    const hosted = hostedOf(world, clock, baseSources(world, clock, { liveAsync: reader.liveAsync }));
+    await until(() => hosted.asked.length >= 1);
+    await oneMorePass(hosted, clock);
+
+    expect(reader.world.calls).toBe(2);
+    expect(linesMatching(hosted.log, BUDGET)).toHaveLength(1);
+    expect(linesMatching(hosted.log, HELD)).toEqual([]);
+
+    await hosted.host.stop('test end');
+  });
+
+  test('control: no wake is typed from an unfinished read; the first full read after it pushes once', async () => {
+    const world = makeWorld('unfinished');
+    const clock = { at: NOW };
+    const reader = syntheticReader(clock, (call) => call === 1
+      ? { read: unreadWorker(), outlast: true, spend: true }
+      : { read: { live: fullLive(), next: 0, cut: false }, outlast: false, spend: false });
+    const pushes: WorkPushRequest[] = [];
+    const hosted = hostedOf(world, clock, baseSources(world, clock, { liveAsync: reader.liveAsync }), async (request) => {
+      pushes.push(request);
+      return { ok: true, outcome: 'typed (unconfirmed)' };
+    });
+    await until(() => hosted.asked.length >= 1);
+    for (let index = 0; index < 2; index += 1) await oneMorePass(hosted, clock);
+    expect(pushes).toEqual([]);
+
+    reader.endAll();
+    await oneMorePass(hosted, clock);
+    expect(pushes.map((request) => request.seat)).toEqual(['worker-1']);
+
+    await hosted.host.stop('test end');
+  });
+});

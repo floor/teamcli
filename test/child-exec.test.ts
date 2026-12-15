@@ -10,7 +10,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_CHILD_TIMEOUT_MS, execText, wasAborted, wasKilled } from '../src/child.ts';
+import { DEFAULT_CHILD_TIMEOUT_MS, childLedger, execText, wasAborted, wasKilled } from '../src/child.ts';
 
 const made: string[] = [];
 
@@ -160,5 +160,39 @@ describe('a read past its budget is ended before it settles', () => {
     const error = await outcome;
     expect(wasKilled(error)).toBe(true);
     expect(pidGone(pid)).toBe(true);
+  });
+});
+
+describe('the ledger of a watch\'s read children', () => {
+  test('counts a child from its start until it has exited, and a finished read leaves none', async () => {
+    const ledger = childLedger();
+    const { path: quick } = script('echo done');
+    expect(await execText(quick, [], { ledger })).toBe('done\n');
+    expect(ledger.running()).toBe(0);
+
+    const { path, dir } = script(LONG_SLEEPER);
+    const pidfile = join(dir, 'pid');
+    const controller = new AbortController();
+    const outcome = execText(path, [pidfile], { signal: controller.signal, timeoutMs: 30_000, ledger })
+      .then(() => null, (caught: unknown) => caught);
+    expect(ledger.running()).toBe(1);
+    await until(() => {
+      try {
+        return readFileSync(pidfile, 'utf8').trim() !== '';
+      } catch {
+        return false;
+      }
+    });
+    expect(ledger.running()).toBe(1);
+    controller.abort();
+    expect(wasAborted(await outcome)).toBe(true);
+    expect(ledger.running()).toBe(0);
+  });
+
+  test('a child that never starts is not left counted', async () => {
+    const ledger = childLedger();
+    const outcome = await execText('/nonexistent/team-child-exec-missing', [], { ledger }).then(() => null, (caught: unknown) => caught);
+    expect(outcome).not.toBeNull();
+    expect(ledger.running()).toBe(0);
   });
 });

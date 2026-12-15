@@ -10,9 +10,35 @@ import { traceBeatWork } from './diagnostics/beat-work.ts';
 // a refusal is told apart from a kill.
 import { execFile } from 'node:child_process';
 
-/** What one awaited child takes: its own kill after `timeoutMs`, the loop's stop, and the
- *  environment it runs in (a check command gets PATH and HOME and nothing else). */
-export type ChildOptions = { timeoutMs?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv };
+/** The children one owner has started and not yet seen exit. A watch keeps one across its
+ *  passes, so a pass can tell whether reads an earlier pass started are still running. */
+export type ChildLedger = {
+  /** One child started; the returned call marks it ended (calling it again does nothing). */
+  start(): () => void;
+  /** How many started children have not ended. */
+  running(): number;
+};
+
+export function childLedger(): ChildLedger {
+  let running = 0;
+  return {
+    start() {
+      running += 1;
+      let ended = false;
+      return () => {
+        if (ended) return;
+        ended = true;
+        running -= 1;
+      };
+    },
+    running: () => running,
+  };
+}
+
+/** What one awaited child takes: its own kill after `timeoutMs`, the loop's stop, the
+ *  environment it runs in (a check command gets PATH and HOME and nothing else), and the ledger
+ *  its start and exit are counted in. */
+export type ChildOptions = { timeoutMs?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; ledger?: ChildLedger };
 
 /** The timeout a read gets when its caller names none: the terminal host's own, as before. */
 export const DEFAULT_CHILD_TIMEOUT_MS = 10_000;
@@ -20,6 +46,9 @@ export const DEFAULT_CHILD_TIMEOUT_MS = 10_000;
 /** One child, its stdout, or a rejection. Killed with SIGKILL at its deadline or at the stop. */
 export function execText(file: string, args: readonly string[], options: ChildOptions = {}): Promise<string> {
   const run = () => new Promise<string>((resolve, reject) => {
+    // Counted from the start until the child has exited (or never started): the exit, not the
+    // answer, is what ends it in the ledger.
+    const ended = options.ledger?.start();
     const child = execFile(file, [...args], {
       encoding: 'utf8',
       timeout: options.timeoutMs ?? DEFAULT_CHILD_TIMEOUT_MS,
@@ -27,6 +56,7 @@ export function execText(file: string, args: readonly string[], options: ChildOp
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       ...(options.env === undefined ? {} : { env: options.env }),
     }, (error, stdout) => {
+      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) ended?.();
       if (error === null) {
         resolve(stdout);
         return;
@@ -42,6 +72,7 @@ export function execText(file: string, args: readonly string[], options: ChildOp
       }
       reject(error);
     });
+    if (ended !== undefined) child.once('exit', ended);
   });
   return file === 'herdr' ? traceBeatWork('terminal-host read (wall)', run) : run();
 }

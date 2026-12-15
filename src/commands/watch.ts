@@ -21,7 +21,7 @@ import { callerOf, describeCaller, fileOwnerRefusal, isOwner, type Caller } from
 import { isLite, noteLiteOnce } from '../lite.ts';
 import { loadReadings, overlayReadings, saveSpendReadings, updateReadings, type Seen, type SpendReading } from '../budgets/readings.ts';
 import { runChecksOf, runChecksOfAsync, type CheckOutcome } from '../budgets/run.ts';
-import type { ChildOptions } from '../child.ts';
+import { childLedger, type ChildLedger, type ChildOptions } from '../child.ts';
 import { daemonHealth } from '../daemon/health.ts';
 import { canonicalRoot } from '../daemon/routes.ts';
 import { watchCycleStalled, watchStalledLine, type WatchCycleReading } from '../watch/cycle-health.ts';
@@ -394,36 +394,67 @@ type ReadGate = {
   take(): ChildOptions | null;
   /** A read that stopped at its own cut (a partial whole-session read) marks the pass cut too. */
   noteCut(): void;
+  /** True when reads an earlier pass started are still running: the read about to start is
+   *  skipped, and the pass is marked cut and held. */
+  hold(): boolean;
+  /** A second gate of the same pass skipped a read for that reason: this pass is held too. */
+  noteHeld(): void;
+  /** The watch's own ledger of read children, handed to every read the gate allows. */
+  readonly ledger: ChildLedger | undefined;
+  /** Any read skipped or stopped short: the pass backs off. */
   readonly cut: boolean;
+  /** The budget ran out, the loop stopped, or a read stopped at its own cut. */
+  readonly overran: boolean;
+  /** A read was skipped because an earlier pass's reads were still running. */
+  readonly held: boolean;
 };
 
-function readGate(clock: () => number, limits: ReadLimits, signal: AbortSignal | undefined): ReadGate {
+function readGate(clock: () => number, limits: ReadLimits, signal: AbortSignal | undefined, ledger?: ChildLedger): ReadGate {
   const started = clock();
-  let cut = false;
+  let overran = false;
+  let held = false;
   const left = () => Math.max(0, limits.budgetMs - (clock() - started));
+  const hold = (): boolean => {
+    if (ledger === undefined || ledger.running() === 0) return false;
+    held = true;
+    return true;
+  };
   return {
     left,
     until: () => clock() + left(),
     take() {
       if (signal?.aborted === true) {
-        cut = true;
+        overran = true;
         return null;
       }
       const remaining = left();
       if (remaining <= 0) {
-        cut = true;
+        overran = true;
         return null;
       }
+      if (hold()) return null;
       return {
         timeoutMs: Math.min(limits.timeoutMs, remaining),
         ...(signal === undefined ? {} : { signal }),
+        ...(ledger === undefined ? {} : { ledger }),
       };
     },
     noteCut() {
-      cut = true;
+      overran = true;
     },
+    hold,
+    noteHeld() {
+      held = true;
+    },
+    ledger,
     get cut() {
-      return cut;
+      return overran || held;
+    },
+    get overran() {
+      return overran;
+    },
+    get held() {
+      return held;
     },
   };
 }
@@ -463,12 +494,14 @@ const BLOCKED_SCREEN_READS_PER_PASS_MS = 10_000;
 
 /** One blocked seat's read, under one absolute deadline that covers every attempt the read makes
  *  (its styled read and the plain retry), and the loop's stop. */
-async function blockedScreenRead(sources: WatchSources, pane: string, session: string, stop: AbortSignal | undefined, budgetMs: number): Promise<string | null> {
+async function blockedScreenRead(sources: WatchSources, gate: ReadGate, pane: string, session: string, stop: AbortSignal | undefined, budgetMs: number): Promise<string | null> {
   if (stop?.aborted === true || budgetMs <= 0) return null;
+  // Outside the budget, but never on top of an earlier pass's reads that are still running.
+  if (gate.hold()) return null;
   const deadline = AbortSignal.timeout(budgetMs);
   const signal = stop === undefined ? deadline : AbortSignal.any([stop, deadline]);
   return sources.screenAsync !== undefined
-    ? await sources.screenAsync(pane, session, { timeoutMs: budgetMs, signal })
+    ? await sources.screenAsync(pane, session, { timeoutMs: budgetMs, signal, ...(gate.ledger === undefined ? {} : { ledger: gate.ledger }) })
     : sources.screen(pane, session);
 }
 
@@ -1160,6 +1193,10 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
   // Where the awaited whole-session read resumes its pane rotation after a cut: one cursor per
   // watch process, so one per root. A read that took every pane leaves it at the start.
   let readCursor = 0;
+  // Every read child this watch starts, counted until it exits. A pass starts no read while one
+  // an earlier pass started is still running: under load a read can outlive its pass, and new
+  // reads on top of it would pile up pass after pass.
+  const readChildren = childLedger();
   // Consecutive passes whose read phase was cut short by its budget: the retry backs off by
   // doubling from five seconds up to the watch's interval, and resets when a read completes.
   let cutPasses = 0;
@@ -1351,7 +1388,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           ? { home: '', root, team: null }
           : { home: sources.home, root, team, now: sources.now() },
       );
-      const gate = readGate(() => sources.now().getTime(), limits, hosted?.signal);
+      const gate = readGate(() => sources.now().getTime(), limits, hosted?.signal, readChildren);
       // Before the one whole-session read: a beat overdue from the last pass lands here, so the
       // other hosted routes are renewed going into a call that can hold the loop for seconds.
       await yieldBeat();
@@ -1533,7 +1570,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               && (extra === undefined || extra === null || extra === '') && blockedReadsLeftMs > 0
             ) {
               const began = Date.now();
-              extra = await blockedScreenRead(sources, agent.pane, session, hosted?.signal, Math.min(BLOCKED_SCREEN_READ_MS, blockedReadsLeftMs));
+              extra = await blockedScreenRead(sources, gate, agent.pane, session, hosted?.signal, Math.min(BLOCKED_SCREEN_READ_MS, blockedReadsLeftMs));
               blockedReadsLeftMs -= Date.now() - began;
               // A stop that cut the read ends the pass here: nothing is observed or escalated
               // from a read the stop aborted.
@@ -2283,7 +2320,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           // the delivery walk. Reserve their own bounded phase so a cut scan cannot starve
           // every retry, and slow proofs cannot take the presence child's whole turn.
           const recoveryGate = hosted === undefined ? null
-            : readGate(() => sources.now().getTime(), limits, hosted.signal);
+            : readGate(() => sources.now().getTime(), limits, hosted.signal, readChildren);
           const recoveryReadOptions = recoveryGate === null ? readOptions : () => recoveryGate.take();
           const proofBudget = hosted === undefined ? null
             : herdrRecoveryReadBudget(limits.budgetMs, limits.timeoutMs, hosted.signal);
@@ -2348,7 +2385,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             await traceChildStep('watch unread recovery', recoverUnread);
           } else {
             await traceChildStep('watch unread recovery', () => withHerdrReadBudget(proofBudget.take, recoverUnread, proofBudget.charge));
-            if (recoveryGate?.cut || proofBudget.cut()) gate.noteCut();
+            if (recoveryGate?.overran || proofBudget.cut()) gate.noteCut();
+            if (recoveryGate?.held) gate.noteHeld();
           }
         }
         if (!foreign && sources.home !== undefined && current.ok && current.notice === undefined) {
@@ -2451,13 +2489,18 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       // pass prints is deduplicated by `told`, and the cut line is one of them.
       if (gate.cut) {
         cutPasses += 1;
-        if (!told.has('read-cut')) {
+        if (gate.overran && !told.has('read-cut')) {
           told.add('read-cut');
           say(`the read pass ran out of its ${limits.budgetMs} ms budget; the panes it did not reach are read on the next pass`, false);
+        }
+        if (gate.held && !told.has('read-held')) {
+          told.add('read-held');
+          say('reads from the last pass are still running; this pass started none, and its panes are read on a later pass', false);
         }
       } else {
         cutPasses = 0;
         told.delete('read-cut');
+        told.delete('read-held');
       }
       finishWatchPass();
       afterCycle?.();
