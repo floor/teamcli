@@ -11,7 +11,7 @@
 //    retried on the next pass; nothing is guessed and nothing is dropped. A route settles only
 //    when its server is up (the session reads running after the start) or was already running.
 // 3. Observe: once the queue is durable (or there is no boot work), the running hosted routes
-//    are written for the next restart every few seconds.
+//    are written for the next restart on TeamCLI lifecycle changes.
 import {
   planBootQueue,
   startProblem,
@@ -22,6 +22,7 @@ import {
   type StartFacts,
 } from './boot-sessions.ts';
 import type { StoppedServerHooks, StoppedServerStart } from '../../herdr.ts';
+import type { BootObservationChange, BootObservationSnapshot } from './observe-events.ts';
 
 export type BootRunDeps = {
   bootId: () => Promise<string | null>;
@@ -63,7 +64,11 @@ export type BootRunDeps = {
   gapMs: number;
   retryMs: number;
   budgetMs: number;
-  observeEveryMs: number;
+  /** Shared, event-driven production observation and notification cursor. */
+  observation?: () => Promise<BootObservationSnapshot>;
+  observationChanged?: BootObservationChange;
+  /** Legacy injected scheduler; production supplies observationChanged instead. */
+  observeEveryMs?: number;
 };
 
 type Plan = { kind: 'none' } | { kind: 'work'; boot: string; queue: BootQueue } | { kind: 'no-boot' } | { kind: 'unwritten'; boot: string; queue: BootQueue };
@@ -247,13 +252,14 @@ export async function workBootQueue(deps: BootRunDeps, queue: BootQueue): Promis
  *  and whose registered team is not stopped. A failed write is said once per failing streak. */
 export async function observeRunning(deps: BootRunDeps, boot: string): Promise<void> {
   let failing = false;
-  while (await deps.wait(deps.observeEveryMs)) {
-    const sessions = await deps.sessions();
+  while (await (deps.observationChanged?.() ?? deps.wait(deps.observeEveryMs ?? 300_000))) {
+    const snapshot = deps.observation === undefined ? undefined : await deps.observation();
+    const sessions = snapshot === undefined ? await deps.sessions() : snapshot.sessions;
     if (sessions === null) continue;
     const active = deps.hosted().filter((route) => sessions.get(route.session) === true && deps.lifecycleProblem(route.root, route.team) === null);
     const running: BootRoute[] = [];
     for (const route of active) {
-      const liveSeats = deps.liveSeatsOf ? await deps.liveSeatsOf(route) : route.liveSeats;
+      const liveSeats = snapshot !== undefined ? snapshot.liveSeats.get(route.root) : deps.liveSeatsOf ? await deps.liveSeatsOf(route) : route.liveSeats;
       running.push(liveSeats !== undefined ? { ...route, liveSeats } : route);
     }
     const ok = deps.writeObserved({ boot, at: deps.now(), running });

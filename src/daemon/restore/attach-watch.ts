@@ -7,15 +7,15 @@
 // on them, and then gave up, so a session attached after that got no pass at all (labels and
 // model lines missing, restored seats left untied; 16 Nov reboot).
 //
-// This watch holds those routes instead. It reads the terminal host's session list once per poll
-// (one async call for every watched route, never a restore child), and a route is attempted
-// only when its own session reads running. A stopped session is watched for the daemon's life:
-// the poll is one cheap read. A held attempt is retried on that poll, inside a shared wait budget.
-// The pending row names the current hold and says when retries end.
+// This watch holds those routes instead. TeamCLI lifecycle notifications wake it with the
+// shared session observation; a route is attempted only when its own session reads running.
+// A stopped route parks without a timer. Only a known held attempt or its once-only retry
+// arms a bounded retry delay. The pending row names the hold and when retries end.
 import { lstatSync } from 'node:fs';
 import type { HerdrSession } from '../../herdr.ts';
 import type { HostedRoute } from '../routes.ts';
 import type { DaemonRootRestore } from '../state.ts';
+import type { BootObservationChange } from './observe-events.ts';
 
 export type RestoreHold = { reason: 'load' | 'prerequisite'; detail?: string };
 /** What one attempt at a watched route came to. */
@@ -26,7 +26,7 @@ export type RestoreAttachAttempt =
   | 'not-running'
   /** A guard or another prerequisite held the pass: retry within the existing budget. */
   | RestoreHold
-  /** The pass ran and asked for one more (a seat timed out): run it at the next poll. The caller
+  /** The pass ran and asked for one more (a seat timed out): run it on the next change/retry. The caller
    *  owns the once-only limit. */
   | 'retry';
 
@@ -34,8 +34,10 @@ export type RestoreAttachAttempt =
 export type RestorePending = DaemonRootRestore;
 
 export type RestoreAttachWatchInput = {
-  /** Wait between session-list reads. */
+  /** Retry delay for a known load/prerequisite hold, not a session-list poll. */
   pollMs: number;
+  /** Production lifecycle cursor; an injected legacy scheduler can omit it. */
+  changed?: BootObservationChange;
   /** How long a held route is retried, from its first consecutive hold. */
   loadBudgetMs: number;
   /** One read of the terminal host's sessions: name to running. Null when the host did not answer. */
@@ -49,7 +51,7 @@ export type RestoreAttachWatchInput = {
   onPending: (route: HostedRoute, pending: RestorePending | null) => void;
 };
 
-type Watched = { route: HostedRoute; heldSince: number | null; pending?: RestorePending };
+type Watched = { route: HostedRoute; heldSince: number | null; retry?: boolean; pending?: RestorePending };
 
 export type RestoreAttachWatch = {
   /** Starts watching a route whose session was not running. A route already watched stays once. */
@@ -93,14 +95,20 @@ export function createRestoreAttachWatch(input: RestoreAttachWatchInput): Restor
         await idle();
         continue;
       }
-      if (!(await input.wait(input.pollMs)) || input.closing()) return;
+      const retrying = [...watched.values()].some(entry => entry.heldSince !== null || entry.retry);
+      const interrupt = new AbortController();
+      wake = () => interrupt.abort();
+      const changed = await (input.changed?.(retrying ? input.pollMs : undefined, interrupt.signal) ?? input.wait(input.pollMs));
+      wake = null;
+      if (!changed || input.closing()) return;
       const running = await input.sessionsRunning();
-      // An unanswered read says nothing: every route stays watched for the next poll.
+      // An unanswered read says nothing: every route stays watched for the next change.
       if (running === null) continue;
       for (const entry of [...watched.values()]) {
         if (input.closing()) return;
         const { route } = entry;
         if (running.get(route.session) !== true) continue;
+        entry.retry = false;
         let outcome: RestoreAttachAttempt;
         try {
           outcome = await input.attempt(route);
@@ -112,6 +120,7 @@ export function createRestoreAttachWatch(input: RestoreAttachWatchInput): Restor
           watched.delete(route.root);
           input.onPending(route, null);
         } else if (outcome === 'retry') {
+          entry.retry = true;
           entry.heldSince = null;
           delete entry.pending;
           input.onPending(route, null);

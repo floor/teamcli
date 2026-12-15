@@ -41,6 +41,7 @@ import { ownerChannelRestoreDue } from '../launch/owner-channel-restore.ts';
 import { managedHandoffDue } from '../launch/managed-restore.ts';
 import { managedRestoreReachDue } from '../launch/restore-relaunch.ts';
 import { changedRestoreSockets, createRestoreAttachWatch, restoreSocketGenerations, sessionsRunningMap, type RestoreHold, type RestorePending } from './restore/attach-watch.ts';
+import { createBootObservationEvents, type BootObservationEvents } from './restore/observe-events.ts';
 import { restoreLifecycleProblem } from '../launch/restore-lifecycle.ts';
 import { spawnWakeChild } from './wake/spawn.ts';
 import { pidAlive, readState, readStateShared, type State } from '../state.ts';
@@ -112,9 +113,6 @@ export const RESTORE_RETRY_BUDGET_MS = 30 * 60_000;
 export const BOOT_SESSION_LOAD_PER_CORE = 3;
 /** The wait after one restarted session before the next is started. */
 export const BOOT_SESSION_GAP_MS = 20_000;
-/** How often the running-routes record is rewritten: the window in which a session stopped by
- *  hand just before a power-off is not yet seen as stopped. */
-export const BOOT_OBSERVE_EVERY_MS = 10_000;
 
 /** One checkout as hosted by this process; the state record keeps the same shape. */
 export type MachineRootStatus = DaemonRootState;
@@ -353,14 +351,14 @@ export type StartMachineDaemonInput = {
   restoreRetryBudgetMs?: number;
   /**
    * A route whose session is not running (after a machine restart the owner attaches most
-   * sessions later) is watched instead of retried: one terminal-host session list every
-   * `restoreAttachPollMs` (30 s default), and the route's restore runs once its session reads
-   * running. A test shortens it.
+   * sessions later) waits on lifecycle file notifications and the shared observation. This
+   * delay (30 s default) retries only an already-running route held on a prerequisite/load,
+   * or its once-only timeout retry; a stopped session arms no timer. A test shortens it.
    */
   restoreAttachPollMs?: number;
   /**
-   * The session read the restore's attach watch polls: name to running, or null when the
-   * terminal host did not answer. Production reads the terminal host's session list. With an
+   * An injected session reading for restore: name to running, or null when the terminal
+   * host did not answer. Production uses the shared event-driven observation. With an
    * injected `restoreSweep` and no reader, the watch lets the injected runner answer.
    */
   restoreSessions?: () => Promise<ReadonlyMap<string, boolean> | null>;
@@ -860,6 +858,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   let heartbeatAt = since;
   let closed = false;
   let externalAlarm: ExternalAlarmIntake | null = null;
+  let bootObservation: BootObservationEvents | null = null;
   /** The daemon's own log writer. Like its state record, it stops once admission has closed: a
    *  probe or watch pass that settles afterwards must not recreate the machine folder to append
    *  a line. The close's own pending note is written deliberately, as its state record is. */
@@ -1445,6 +1444,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       routes.push(route);
       externalAlarm?.kick();
       routeTeams.set(canonical, { root: full.root, file: launchTeamFile(full), handle: full.path });
+      bootObservation?.refresh();
     } else {
       logLine(`root ${canonical}: hosting send and bus only: ${full.errors[0]?.message ?? 'the launch configuration cannot be read'}`);
     }
@@ -2991,17 +2991,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     if (lookAt - handoffsLookedAt < HANDOFF_POLL_MS) return;
     handoffsLookedAt = lookAt;
     const run = (async (): Promise<void> => {
-      if (typeof input.restoreSweep !== 'function' && routes.length > 0) {
-        const sessions = await sessionListAsync({ signal: restoreAbort.signal, timeoutMs: 2_000 });
-        const hosted = new Set(routes.map((route) => route.session));
-        for (const session of restoreSockets.keys()) {
-          if (!hosted.has(session)) { restoreSockets.delete(session); hostRestoreDue.delete(session); }
-        }
-        if (sessions !== null) {
-          const current = restoreSocketGenerations(sessions.filter((one) => hosted.has(one.name)));
-          for (const session of changedRestoreSockets(restoreSockets, current)) hostRestoreDue.set(session, lookAt);
-        }
-      }
+      // Host generations arrive from the shared lifecycle observation. This targeted
+      // handoff retry never lists sessions itself.
       for (const route of routes) {
         const entry = routeTeams.get(route.root);
         if (closed || entry === undefined) continue;
@@ -3295,6 +3286,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       if (matches.length === 0) return;
       detachingRoots.add(root);
       for (const route of routes.filter((one) => one.root === root)) removeItem(routes, route);
+      bootObservation?.refresh();
       for (const sweep of sweepRoots.filter((one) => one.root === root)) removeItem(sweepRoots, sweep);
       routeTeams.delete(root);
       teams.delete(root);
@@ -3656,6 +3648,26 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       }
       return { boot, hosted, registry };
     };
+    if (typeof input.restoreSweep !== 'function') {
+      bootObservation = createBootObservationEvents({
+        home, signal: restoreAbort.signal, log: logLine,
+        routes: () => routes.flatMap(route => {
+          const entry = routeTeams.get(route.root);
+          return entry === undefined ? [] : [{ ...route, stateDir: dirname(entry.handle), file: entry.handle }];
+        }),
+        sessions: () => sessionListAsync({ signal: restoreAbort.signal, timeoutMs: 2_000 }),
+        liveSeats: async route => observeLiveSeatsForRoute(route),
+        observed: sessions => {
+          const hosted = new Set(routes.map(route => route.session));
+          for (const session of restoreSockets.keys()) {
+            if (!hosted.has(session)) { restoreSockets.delete(session); hostRestoreDue.delete(session); }
+          }
+          const current = restoreSocketGenerations(sessions.filter(session => hosted.has(session.name)));
+          for (const session of changedRestoreSockets(restoreSockets, current)) hostRestoreDue.set(session, now().getTime());
+        },
+      });
+    }
+    const bootChanged = bootObservation?.changes();
     const bootDeps = (): BootRunDeps => ({
       bootId: () => bootId(),
       readObserved: () => readSessionsRunning(home),
@@ -3664,7 +3676,11 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       writeObserved: (record) => writeSessionsRunning(home, record),
       dropObserved: () => dropSessionsRunning(home),
       sessions: () => sessionsRunningMap(() => sessionListAsync({ signal: restoreAbort.signal })),
-      start: (session, hooks) => startStoppedServer(session, { signal: restoreAbort.signal }, hooks, processStartOf),
+      start: async (session, hooks) => {
+        const result = await startStoppedServer(session, { signal: restoreAbort.signal }, hooks, processStartOf);
+        if (result.kind === 'started') bootObservation?.request();
+        return result;
+      },
       // Gone only on proof: no such process, or a different start time read (a reused pid). A
       // live pid whose start time does not read, or was never read, is not gone.
       childState: (child) => {
@@ -3689,7 +3705,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       facts: async (root): Promise<StartFacts> => factsNow(root, await bootId()),
       factsNow: (root, boot) => factsNow(root, boot),
       hosted: () => routes.map((route) => ({ root: route.root, team: route.team, session: route.session })),
-      liveSeatsOf: async (route) => observeLiveSeatsForRoute(route),
+      ...(bootObservation === null ? {} : { observation: () => bootObservation!.snapshot(), observationChanged: bootChanged }),
       lifecycleProblem: routeLifecycleProblem,
       loadPerCore: () => (loadavg()[0] ?? 0) / Math.max(1, cpus().length),
       wait: (ms) => waitAbortable(ms),
@@ -3699,7 +3715,6 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       gapMs: BOOT_SESSION_GAP_MS,
       retryMs: 15_000,
       budgetMs: RESTORE_RETRY_BUDGET_MS,
-      observeEveryMs: BOOT_OBSERVE_EVERY_MS,
     });
     restoreSweepRun = (async (): Promise<void> => {
       // A machine restart: the registered sessions that ran when it went down come back first,
@@ -3759,12 +3774,13 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       const watch = createRestoreAttachWatch({
         pollMs: Math.max(1, input.restoreAttachPollMs ?? 30_000),
         loadBudgetMs: Math.max(0, input.restoreRetryBudgetMs ?? RESTORE_RETRY_BUDGET_MS),
+        ...(bootObservation === null ? {} : { changed: bootObservation.changes() }),
         // Without a session reader (an injected test runner), the runner answers for the session.
-        sessionsRunning: restoreSessions
+        sessionsRunning: bootObservation === null ? restoreSessions
           ?? (async () => new Map(watch.roots().flatMap((root) => {
             const route = routes.find((one) => one.root === root);
             return route === undefined ? [] : [[route.session, true] as const];
-          }))),
+          }))) : () => bootObservation!.sessions(),
         attempt: async (route) => {
           if (await legacySweepStandsDown()) return 'done';
           const entry = routeTeams.get(route.root);
@@ -3787,16 +3803,16 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
           if (result.kind === 'ran') logLine(`restore ${route.root}: ${result.summary.line}`);
           const hold = holdOf(result);
           if (hold !== null) {
-            if (result.kind === 'lock-held') logLine(`restore ${route.root}: ${hold.detail}; tried again at a later poll`);
+            if (result.kind === 'lock-held') logLine(`restore ${route.root}: ${hold.detail}; tried again on a lifecycle change or bounded retry`);
             else if (hold.detail !== undefined) logLine(`restore ${route.root}: ${hold.detail}`);
             return hold;
           }
           noteHandoff(route.root, result);
           if (timedOut(route, result)) {
-            // The same one extra pass the start-up schedule gives; the next poll runs it.
+            // The same one extra pass the start-up schedule gives; only this retry arms a delay.
             timeoutRetry.delete(route.root);
             timeoutRetried.add(route.root);
-            logLine(`restore ${route.root}: a seat timed out; one more pass at the next poll`);
+            logLine(`restore ${route.root}: a seat timed out; one more pass on a lifecycle change or bounded retry`);
             return 'retry';
           }
           if (result.kind === 'unreadable') logLine(`restore ${route.root}: ${result.reason}`);
