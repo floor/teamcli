@@ -131,7 +131,7 @@ import { wakeRefusalOf } from '../quota/wake-refusal.ts';
 import { endHold, firstHold, firstHoldOfPause, heldScreenKey, wakePauseOf, wakePauseWords, wakeScreenWords } from './wake-pause.ts';
 import { grokWakePaneProof, grokWakePaneProofAsync, seatProcessVerdict, typedPaneProof, typedPaneProofAsync, type AsyncTypedPaneSources, type TypedPaneSources } from '../launch/identity.ts';
 import { READ_LIMITS_DEFAULT_MS } from './read-limits.ts';
-import { readScreen } from './screen.ts';
+import { hasBackgroundWork, readScreen } from './screen.ts';
 import { seatDropDir, seatMailDirIn } from '../queue/mail-tree.ts';
 import { backoffMs } from '../queue/handover.ts';
 import { claimLineClear, settleLineClear, wakeHoldOf, wakeLimitOf, wakeLimitWords, wakeLinesPath, type WakeLimit } from './wake-limit.ts';
@@ -1713,7 +1713,14 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         // its alarm waits. Only the snapshot is read here (no extra pane or status read), so the
         // wake below takes exactly the reads it took before.
         const leadAgents = scene.live.agents.filter((agent) => agent.name === seat.name);
-        const leadWorking = leadAgents.length === 1 && leadAgents[0]?.status === 'working';
+        const leadAgent = leadAgents.length === 1 ? leadAgents[0] : undefined;
+        const leadFrame = leadAgent === undefined ? null : passPaneScreen(scene, leadAgent.pane);
+        // Status already recognises foreground and background turns independently of the
+        // host's word. Use that same positive evidence to re-arm the unread clock too.
+        const leadWorking = leadAgent !== undefined && (leadAgent.status === 'working'
+          || scene.nativeWorking?.has(seat.name) === true
+          || (leadFrame !== null && (readScreen(seat.cli, leadFrame).kind === 'working'
+            || hasBackgroundWork(seat.cli, leadFrame, { agentCounts: false }))));
         // The clock starts once the oldest message is past its window, whatever route this pass
         // takes or cannot take: a dead channel's re-offer, a held-drop marker the retry owns, or a
         // pane no pointer may reach all leave the typed wake below unreached, and the lead must
