@@ -8,6 +8,7 @@ import { labOfModel } from '../policy/model-rule.ts';
 import { DEFAULT_ALLOWED_ROLES } from '../policy/types.ts';
 import { effortRank, seatEffortCap } from '../profiles/efforts.ts';
 import { profileFor } from '../profiles/index.ts';
+import { canonicalProviderModel } from '../profiles/provider-model.ts';
 import { retiredModelId, retiredModelReplacement } from '../profiles/model-retirements.ts';
 import { explicitSeatModel, supportsEffortLaunch } from '../profiles/profile.ts';
 import { readTeams } from '../registry/teams.ts';
@@ -22,14 +23,16 @@ function entityFlag(team: TeamFile): string {
 function seatModelTupleKey(seat: Pick<Seat, 'cli' | 'vendor' | 'model' | 'version'>): string {
   const cli = seat.cli.trim().toLowerCase();
   const vendor = seat.vendor.trim().toLowerCase();
-  const model = seat.model.trim().toLowerCase();
-  const version = (seat.version ?? '').trim().toLowerCase();
+  const declared = canonicalProviderModel(seat) ?? seat;
+  const model = declared.model.trim().toLowerCase();
+  const version = (declared.version ?? '').trim().toLowerCase();
   return `${cli}\0${vendor}\0${model}\0${version}`;
 }
 
 function seatModelTupleLabel(seat: Pick<Seat, 'cli' | 'vendor' | 'model' | 'version'>): string {
-  const version = (seat.version ?? '').trim();
-  return `${seat.cli}/${seat.vendor}/${seat.model}${version ? `@${version}` : ''}`;
+  const declared = canonicalProviderModel(seat) ?? seat;
+  const version = (declared.version ?? '').trim();
+  return `${seat.cli}/${seat.vendor}/${declared.model}${version ? `@${version}` : ''}`;
 }
 
 const EFFORT_SUFFIX = /-(?:low|medium|high|xhigh|max)(?:-fast)?$/i;

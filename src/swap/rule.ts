@@ -14,7 +14,9 @@ import { resolve } from 'node:path';
 import { readTeamConfig } from '../file/team-config.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
 import { readEntityModelRule } from '../policy/entity-rule.ts';
-import { modelRuleAllows, type ModelRuleEntry } from '../policy/model-rule.ts';
+import { labOfModel, modelRuleAllows, type ModelRuleEntry } from '../policy/model-rule.ts';
+import { canonicalProviderModel } from '../profiles/provider-model.ts';
+import { profileFor, resolveModelOverride } from '../profiles/profile.ts';
 import { readTeams, type TeamRecord } from '../registry/teams.ts';
 
 /** The model fields a seat takes when it moves to another vendor's model. */
@@ -179,7 +181,12 @@ export function findRecipe(
   want: { cli: string; model: string },
 ): RecipeLookup {
   const cli = want.cli.trim().toLowerCase();
-  const model = want.model.trim().toLowerCase();
+  const profile = profileFor(cli);
+  const parsed = profile ? resolveModelOverride(profile, want.model) : null;
+  // Only an explicit wire ID selects a version/vendor; bare family names keep donor ranking.
+  const resolved = parsed?.id.toLowerCase() === want.model.trim().toLowerCase() ? parsed : null;
+  const model = (resolved?.model ?? want.model).trim().toLowerCase();
+  const vendor = resolved ? resolved.vendor ?? labOfModel(resolved.model) : undefined;
   type Candidate = { donor: RuleDonor; seat: Seat; rank: number };
   const candidates: Candidate[] = [];
   const self = listing.teams[0];
@@ -187,7 +194,10 @@ export function findRecipe(
     if (self && team.visibility !== self.visibility) continue;
     for (const seat of team.file.seats) {
       if (team.root === self?.root && seat.name === target.name) continue;
-      if (seat.cli.toLowerCase() !== cli || seat.model.trim().toLowerCase() !== model) continue;
+      const declared = canonicalProviderModel(seat) ?? seat;
+      if (seat.cli.toLowerCase() !== cli || declared.model.trim().toLowerCase() !== model) continue;
+      if (resolved && declared.version.trim().toLowerCase() !== resolved.version.trim().toLowerCase()) continue;
+      if (vendor !== undefined && seat.vendor.trim().toLowerCase() !== vendor.toLowerCase()) continue;
       if (!modelRuleAllows(listing.entries, { name: target.name, role: target.role, vendor: seat.vendor })) continue;
       const rank = (team.root === self?.root ? 0 : 2) + (seat.cli === target.cli ? 0 : 1);
       candidates.push({ donor: { team: team.name, root: team.root, seat: seat.name }, seat, rank });
@@ -246,11 +256,12 @@ function propose(
 
 /** The target's model fields, taken from the donor; the account never widens. */
 function recipeOf(donor: Seat, target: { account?: string }): ModelRecipe {
+  const declared = canonicalProviderModel(donor) ?? donor;
   return {
     cli: donor.cli,
     vendor: donor.vendor,
-    model: donor.model,
-    version: donor.version,
+    model: declared.model,
+    version: declared.version,
     display: donor.display,
     launch: donor.launch,
     ...(donor.modelFrom ? { modelFrom: donor.modelFrom } : {}),
