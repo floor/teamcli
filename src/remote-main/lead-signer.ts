@@ -37,7 +37,10 @@ export function createLeadSeal(input: LeadSignerSetup) {
     if (request.kind === 'send') {
       const parsed = splitSeatAddress(request.to);
       if (parsed === null) return { ok: false, why: 'a remote lead address is required' };
-      target = parsed;
+      if (parsed.node !== undefined && parsed.node !== outgoing.localMachine) {
+        return { ok: false, why: `the signed lead route names machine ${outgoing.localMachine}, not ${parsed.node}` };
+      }
+      target = { seat: parsed.seat, team: parsed.team };
       subject = request.subject;
     } else {
       const origin = readLeadOrigin(home, request.id, incoming)?.payload;
