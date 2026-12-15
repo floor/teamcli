@@ -15,6 +15,9 @@ export class Check {
    *  value's absolute path when it lies inside one of those folders. */
   wordNodes: ReadonlySet<YamlNode> = new Set();
   wordFolders: readonly string[] = [];
+  /** Signature canonicalization keeps the original derived cwdOutside bytes. Live placement
+   * and drift comparison classify ordinary entity worktrees with the current reader. */
+  signatureCwd = false;
 
   /** Whether `node` came from a word and its absolute `path` lies inside the entity's folders. */
   insideWordFolder(node: YamlNode | undefined, path: string): boolean {

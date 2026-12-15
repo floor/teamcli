@@ -11,6 +11,7 @@ import { protectedLanding } from '../worktree/place.ts';
 import { canonicalLanding, fixedFolder, isLegacyTrust, isMigratedTrust } from './paths.ts';
 import type { LoadResult, Problem, TeamFile } from './types.ts';
 import { validateTeamFile } from './validate.ts';
+import { insideEntityWorktrees } from './seat-worktree.ts';
 import { readPolicyChain } from '../policy/sources.ts';
 import { fileDeclaresWorkspaceMode, resolveWorkSettings } from '../policy/work-settings.ts';
 import { ofTeam as projectOfTeam } from '../registry/projects.ts';
@@ -827,7 +828,7 @@ export function placedProblems(
       // (`cwdOutside`) and judged per seat. A worktree recorded for that seat is
       // accepted there; anything else refuses only that seat at up, add, and check.
       // Failing the file here rejected the recorded worktree and every other seat.
-      if (!trusted && seat.cwdOutside !== true) {
+      if (!trusted && seat.cwdOutside !== true && !insideEntityWorktrees(seat.cwd, { root, home, entity: team.entity, fs })) {
         problems.push({ line: seat.line, message: `seat ${seat.name}: cwd "${seat.cwd}" is outside trust` });
       }
     }

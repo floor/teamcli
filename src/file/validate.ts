@@ -24,7 +24,7 @@ export { defaultBudgets } from './sections/budgets.ts';
 // `root` is the project root when the caller knows it: trust entries are then checked against it.
 // `lead` pins the seat a stored copy is read as naming, in place of the default chain: an approval
 // carries the lead it approved, and a copy read again for verification is not re-resolved.
-export function validateTeamFile(text: string, options: { home?: string; lead?: string; leadHome?: string; fs?: FsReader; root?: string; workspaceMode?: 'worktree' | 'shared' } & FillOptions = {}): ValidateResult {
+export function validateTeamFile(text: string, options: { home?: string; lead?: string; leadHome?: string; fs?: FsReader; root?: string; workspaceMode?: 'worktree' | 'shared'; signatureCwd?: true } & FillOptions = {}): ValidateResult {
   let root: YamlNode;
   try {
     root = parseYaml(text);
@@ -40,6 +40,7 @@ export function validateTeamFile(text: string, options: { home?: string; lead?: 
   });
   if (filled.problems.length > 0) return { ok: false, errors: filled.problems };
   const check = new Check();
+  check.signatureCwd = options.signatureCwd === true;
   check.wordNodes = filled.nodes;
   check.wordFolders = filled.folders;
   const secrets = findSecrets(root, options.fs);

@@ -165,7 +165,28 @@ export function approvedFingerprints(record: ApprovalRecord, home: string = home
       }
     }
   }
-  const seats = checked.ok ? adoptLegacyDigests(stored.seats, checked.team) : stored.seats;
+  let seats = checked.ok ? adoptLegacyDigests(stored.seats, checked.team) : stored.seats;
+  if (checked.ok) {
+    const currentSeats = fingerprints(checked.team).seats;
+    if (Object.entries(seats).some(([name, digest]) => currentSeats[name] !== digest)) {
+      // Only a digest of the signed snapshot's original cwd classification may be adopted.
+      // Both sides come from that snapshot, never the live file, so an actual seat edit stays
+      // drift while ordinary worktrees no longer acquire an outside-folder privilege.
+      const frozen = validateTeamFile(record.file, {
+        home, root: record.approval.root, signatureCwd: true,
+        ...(record.approval.lead !== undefined ? { lead: record.approval.lead } : {}),
+      });
+      if (frozen.ok) {
+        const previousSeats = fingerprints(frozen.team).seats;
+        for (const [name, digest] of Object.entries(seats)) {
+          const current = currentSeats[name];
+          if (current !== undefined && current !== digest && previousSeats[name] === digest) {
+            seats = { ...seats, [name]: current };
+          }
+        }
+      }
+    }
+  }
   if (sections === stored.sections && seats === stored.seats) return stored;
   return { sections, seats };
 }
