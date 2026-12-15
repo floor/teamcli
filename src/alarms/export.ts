@@ -13,10 +13,10 @@ const MAIL = /^([A-Za-z0-9][A-Za-z0-9._-]*) \(unread mail(?:, out of quota)?\)$/
 
 /** The source can still see the signed drops and receipts. Check the named mail on
  * every export. An unavailable source is held for retry, never treated as empty. */
-export function alarmsForExport(home: string, now: Date, key: KeyObject): SignedAlarm[] {
+export function alarmsForExport(home: string, now: Date, key: KeyObject, ids?: readonly string[]): SignedAlarm[] {
   let teams: ReturnType<typeof readTeams> | undefined;
   const exported: SignedAlarm[] = [];
-  for (const alarm of waitingAlarms(home)) {
+  for (const alarm of waitingAlarms(home, ids)) {
     const { payload } = alarm;
     const split = payload.text.indexOf(WORK);
     const detail = split < 0 ? [] : payload.text.slice(split + WORK.length).split('; ');

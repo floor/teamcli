@@ -638,6 +638,10 @@ function buildGates(): Record<string, Gate> {
       kind: 'any-caller',
       why: 'it marks alarms another machine took; the command refuses a seat, so a seat cannot silence its own team\'s alarms',
     },
+    'alarms:follow': {
+      kind: 'any-caller',
+      why: 'the same seat-refused export and acknowledgement path over one stream; main-outbox reads and acknowledgements retain their existing remote-main admission',
+    },
     'alarms:pull': {
       kind: 'any-caller',
       why: 'it reads another machine\'s alarm outbox over this user\'s own ssh access and writes only alarms whose signature verifies against the pinned machine key, as runtime records in the project grand orchestrator\'s or entity orchestrator\'s mailbox',

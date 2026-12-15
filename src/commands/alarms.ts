@@ -1,3 +1,7 @@
+import { deliverAlarm, pinAlarmSource, readPulledAlarms } from '../alarms/deliver.ts';
+import { followAlarms } from '../alarms/follow.ts';
+import { mainFollowSource, parseMainFollowSelectors } from '../remote-main/follow.ts';
+export { alarmNoticeId, type PulledAlarmRecord } from '../alarms/deliver.ts';
 // `team alarms`: alarms between machines (first slice).
 //
 // On a machine whose teams' entity has its main orchestrator elsewhere, a climb is kept in the
@@ -11,7 +15,7 @@
 // acknowledges what it took. An alarm already in the inbox is acknowledged and not written twice. The
 // pin is not yet signed by the owner, and the output says so.
 import { execFileSync } from 'node:child_process';
-import { createHash, createPublicKey } from 'node:crypto';
+import { createPublicKey } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readArgs } from '../args.ts';
@@ -38,11 +42,14 @@ import { realRemoteMainRun, type RemoteMainRun } from '../remote-main/route.ts';
 import { homedir, hostname } from 'node:os';
 
 export const USAGE = `Usage: team alarms export [--json]
+       team alarms follow [--main <selectors>]
        team alarms ack <id...> [--json]
        team alarms pull [--node <name>] [--from <ssh-target>] [--json]
        team alarms list [--json]
 
 export  the alarms this machine keeps for an entity orchestrator on another machine, signed
+follow  streams signed alarms and accepts acknowledgements on standard input;
+        --main carries encoded existing remote-main identities for main-outbox traffic
 ack     marks alarms another machine took
 pull    reads each configured machine's alarms over ssh into each project grand orchestrator's
         mailbox (or the entity orchestrator's when the team has no project grand orchestrator);
@@ -88,11 +95,11 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/;
 export async function runAlarms(argv: string[], io: Io, sources: AlarmsSources): Promise<number> {
   const out = cleanedIo(io);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['node', 'from'], ['json']);
+  const args = readArgs(argv, ['node', 'from', 'main'], ['json']);
   if (args.error) return invocation(out, args.error, json);
   const verb = args.rest[0];
   const words = args.rest.slice(1);
-  if (verb === 'export' || verb === 'ack') {
+  if (verb === 'export' || verb === 'ack' || verb === 'follow') {
     const caller = callerOf(io);
     if (caller.kind === 'seat') {
       const message = `a seat neither reads nor acknowledges its machine's alarms; this call is ${describeCaller(caller)}`;
@@ -102,6 +109,15 @@ export async function runAlarms(argv: string[], io: Io, sources: AlarmsSources):
       return 1;
     }
   }
+  if (verb === 'follow') {
+    if (words.length > 0 || Object.keys(args.values).some(key => key !== 'main') || args.flags.size > 0) return invocation(out, 'follow accepts only --main', json);
+    const selectors = args.values.main === undefined ? [] : parseMainFollowSelectors(args.values.main);
+    if (selectors === null) return invocation(out, '--main is not an encoded list of remote-main identities', json);
+    return followAlarms({ home: sources.home, now: sources.now, stdin: process.stdin, stdout: process.stdout,
+      ...(selectors.length === 0 ? {} : { main: mainFollowSource({ home: sources.home, now: sources.now, io, selectors }) }),
+      log: line => out.stderr(`team alarms: ${line}\n`) });
+  }
+  if (args.values.main !== undefined) return invocation(out, '--main is accepted only by follow', json);
   if (verb === 'export') {
     if (words.length > 0) return invocation(out, `unexpected "${plainLine(words[0]!)}"`, json);
     const now = sources.now();
@@ -163,7 +179,7 @@ export async function runAlarms(argv: string[], io: Io, sources: AlarmsSources):
     // exit: alarms.list
     return 0;
   }
-  return invocation(out, verb === undefined ? 'a verb is required: export, ack, pull or list' : `unknown verb "${plainLine(verb)}"`, json);
+  return invocation(out, verb === undefined ? 'a verb is required: export, follow, ack, pull or list' : `unknown verb "${plainLine(verb)}"`, json);
 }
 
 /** The machines every entity on this machine names in its alarm-sources policy, once each. */
@@ -211,23 +227,10 @@ export function pullOne(sources: AlarmsSources, node: string, target: string): P
     return { ...result, error: 'the machine answered with something that is not its alarm export' };
   }
   if (typeof doc.public_key !== 'string' || !Array.isArray(doc.alarms)) return { ...result, error: 'the machine answered with something that is not its alarm export' };
-  const pinned = readPin(sources.home, node);
-  if (pinned === null) {
-    if (!writePin(sources.home, node, { public_key: doc.public_key, pinned_at: sources.now().toISOString(), owner_signed: false })) {
-      return { ...result, error: 'the machine key could not be pinned' };
-    }
-    result.pin = 'pinned';
-  } else if (pinned.public_key.trim() !== doc.public_key.trim()) {
-    return { ...result, pin: 'mismatch', error: `the machine's key is not the one pinned on ${pinned.pinned_at}: nothing was taken` };
-  } else {
-    result.pin = 'matched';
-  }
-  let key;
-  try {
-    key = createPublicKey(doc.public_key);
-  } catch {
-    return { ...result, error: "the machine's key cannot be read" };
-  }
+  const pinned = pinAlarmSource(sources.home, node, doc.public_key, sources.now());
+  if (!pinned.ok) return { ...result, pin: pinned.pin, error: pinned.error };
+  result.pin = pinned.pin;
+  const key = pinned.key;
   let teams: ReturnType<typeof readTeams>;
   try {
     teams = readTeams(sources.home);
@@ -236,53 +239,11 @@ export function pullOne(sources: AlarmsSources, node: string, target: string): P
   }
   const taken: string[] = [];
   for (const raw of doc.alarms as unknown[]) {
-    if (!isSignedAlarm(raw) || !verifyAlarm(raw, key)) {
-      result.refused.push(`${isSignedAlarm(raw) ? raw.payload.id : 'a record'}: the signature does not verify`);
-      continue;
-    }
-    const alarm: SignedAlarm = raw;
-    const recipient = alarmRecipientOf(teams, alarm.payload);
-    if (recipient === null) {
-      result.refused.push(`${alarm.payload.id}: no main team of the entity ${alarm.payload.entity} is registered on this machine`);
-      continue;
-    }
-    if (alarm.payload.external_alarm !== undefined) {
-      const loaded = readTeamConfigForMail(recipient.root, { home: sources.home });
-      const seats = loaded.ok ? loaded.team.seats.filter(seat => seat.name === recipient.seat) : [];
-      if (`${recipient.seat}@${recipient.team}` !== alarm.payload.external_alarm.target || alarm.payload.in_project !== undefined
-        || !loaded.ok || loaded.team.entity !== alarm.payload.entity || loaded.team.session !== recipient.session
-        || loaded.team.project !== recipient.team || seats.length !== 1 || seats[0]!.human || seats[0]!.role === 'owner' || recipient.seat === 'owner') {
-        result.refused.push(`${alarm.payload.id}: the exact external alarm recipient is unavailable or owner-reserved`);
-        continue;
-      }
-    }
-    // The recipient's real inbox: the signed runtime notice its watch wakes it for, named by a
-    // UUID that is the same for the same alarm, so a second pull finds the first.
-    const written = writeRuntimeNotice({
-      home: sources.home, root: recipient.root, session: recipient.session, lead: recipient.seat, id: alarmNoticeId(node, alarm.payload.id), at: alarm.payload.at,
-      importedAlarm: true,
-      body: `${alarm.payload.text} (from ${node}, alarm ${alarm.payload.id}; ${ALARM_PIN_STANDING})`,
-    });
-    if (!written.ok) {
-      result.refused.push(`${alarm.payload.id}: ${written.reason}`);
-      continue;
-    }
-    if (written.existing === true) result.already += 1;
-    else {
-      result.imported += 1;
-      recordPulledAlarm(sources.home, {
-        id: alarm.payload.id,
-        node,
-        entity: alarm.payload.entity,
-        team: alarm.payload.project,
-        in_project: alarm.payload.in_project ?? null,
-        seat: alarm.payload.seat,
-        recipient: `${recipient.seat}@${recipient.team}`,
-        at: alarm.payload.at,
-        text: alarm.payload.text,
-      });
-    }
-    taken.push(alarm.payload.id);
+    const delivered = deliverAlarm({ home: sources.home, node, key, raw, teams });
+    if (!delivered.ok) { result.refused.push(delivered.reason); continue; }
+    if (delivered.existing) result.already += 1;
+    else result.imported += 1;
+    taken.push(delivered.id);
   }
   if (taken.length > 0) {
     const ack = sources.remote(target, ['ack', ...taken, '--json']);
@@ -295,101 +256,6 @@ export function pullOne(sources: AlarmsSources, node: string, target: string): P
     }
   }
   return result;
-}
-
-type AlarmRecipient = { root: string; session: string; seat: string; team: string };
-
-/** Routes a pulled alarm to its project's grand orchestrator on this machine when `in_project`
- *  names a project with a local grand team (team name equals the project, unique lead); falls back
- *  to the entity's main orchestrator when the team has no project, is an old-format alarm with no
- *  `in_project`, or no grand orchestrator runs on this machine. */
-function alarmRecipientOf(teams: Record<string, TeamRecord>, payload: SignedAlarm['payload']): AlarmRecipient | null {
-  if (payload.in_project !== undefined && payload.in_project !== '') {
-    let wantProjectId: string | null = null;
-    try { wantProjectId = projectIdOf(payload.in_project); } catch { wantProjectId = null; }
-    if (wantProjectId !== null) {
-      const grandMatches = Object.values(teams).filter((t) => {
-        if (t.entity !== payload.entity) return false;
-        let teamSlug: string | null = null;
-        try { teamSlug = projectIdOf(t.project); } catch { teamSlug = null; }
-        if (t.project !== payload.in_project && teamSlug !== wantProjectId) return false;
-        if (t.projectId !== null && t.projectId !== wantProjectId) return false;
-        return t.roster.filter((entry) => entry.leads === true).length === 1;
-      });
-      if (grandMatches.length === 1) {
-        const hit = grandMatches[0]!;
-        const lead = hit.roster.find((entry) => entry.leads === true)!;
-        return { root: hit.root, session: hit.session, seat: lead.seat, team: hit.project };
-      }
-    }
-  }
-  const memberId = Object.keys(teams).find((id) => teams[id]?.entity === payload.entity);
-  const main = memberId === undefined ? null : entityOrchestratorOf(teams, memberId);
-  if (main === null) return null;
-  const teamName = teams[main.team]?.project ?? payload.entity;
-  return { root: main.root, session: main.session, seat: main.seat, team: teamName };
-}
-
-export type PulledAlarmRecord = {
-  id: string;
-  node: string;
-  entity: string;
-  team: string;
-  in_project: string | null;
-  seat: string;
-  recipient: string;
-  at: string;
-  text: string;
-};
-
-function alarmLogPath(home: string): string {
-  return join(machineConfigDir(home), 'alarm-log.jsonl');
-}
-
-function recordPulledAlarm(home: string, entry: PulledAlarmRecord): void {
-  try {
-    mkdirSync(machineConfigDir(home), { recursive: true, mode: 0o700 });
-    appendFileSync(alarmLogPath(home), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
-  } catch {
-    // Best-effort index for `team alarms list`; delivery to the recipient's inbox already succeeded.
-  }
-}
-
-function readPulledAlarms(home: string): PulledAlarmRecord[] {
-  try {
-    const raw = readFileSync(alarmLogPath(home), 'utf8');
-    const out: PulledAlarmRecord[] = [];
-    for (const line of raw.split('\n')) {
-      if (line.trim() === '') continue;
-      try {
-        const parsed = JSON.parse(line) as Partial<PulledAlarmRecord>;
-        if (typeof parsed.id === 'string' && typeof parsed.node === 'string' && typeof parsed.recipient === 'string' && typeof parsed.text === 'string') {
-          out.push({
-            id: parsed.id,
-            node: parsed.node,
-            entity: typeof parsed.entity === 'string' ? parsed.entity : '',
-            team: typeof parsed.team === 'string' ? parsed.team : '',
-            in_project: typeof parsed.in_project === 'string' ? parsed.in_project : null,
-            seat: typeof parsed.seat === 'string' ? parsed.seat : '',
-            recipient: parsed.recipient,
-            at: typeof parsed.at === 'string' ? parsed.at : '',
-            text: parsed.text,
-          });
-        }
-      } catch {
-        continue;
-      }
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
-
-/** The notice id for one alarm from one machine: UUID-shaped, the same every time. */
-export function alarmNoticeId(node: string, alarmId: string): string {
-  const hex = createHash('sha256').update(`alarm\0${node}\0${alarmId}`).digest('hex');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 function pullLine(one: PullResult & { main?: MainPullResult[] }): string {

@@ -103,11 +103,11 @@ export function queueAlarm(home: string, input: Omit<AlarmPayload, 'v' | 'kind' 
 }
 
 /** The alarms not yet acknowledged, oldest first. An unreadable record is left out. */
-export function waitingAlarms(home: string): SignedAlarm[] {
+export function waitingAlarms(home: string, ids?: readonly string[]): SignedAlarm[] {
   const dir = alarmOutboxDir(home);
   let names: string[];
   try {
-    names = readdirSync(dir);
+    names = ids === undefined ? readdirSync(dir) : ids.filter(id => ID.test(id)).map(id => `${id}.json`);
   } catch {
     return [];
   }

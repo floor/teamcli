@@ -236,20 +236,48 @@ export function pullMainOutbox(input: { home: string; node: string; target: stri
     return { ...result, error: `the machine answered with something that is not its main orchestrator outbox (exit ${String(read.code)})` };
   }
   if (read.code !== 0) return { ...result, error: `the machine refused the main orchestrator outbox: ${typeof doc.error?.message === 'string' ? doc.error.message : `exit ${String(read.code)}`}` };
-  if (doc.allowed === false) return { ...result, allowed: false };
-  if (doc.allowed !== true || typeof doc.public_key !== 'string' || !Array.isArray(doc.messages)) return { ...result, error: 'the machine answered with something that is not its main orchestrator outbox' };
+  const accepted = receiveMainExport({ home, node, entity, pin, doc, teams, main });
+  Object.assign(result, accepted.result);
+  const taken = accepted.taken;
+  if (taken.length > 0) {
+    const ack = run(target, ['ack', ...taken, ...who, '--json'], '');
+    if (!ack.ok || ack.code !== 0) return { ...result, error: `the messages were written but not acknowledged${ack.ok ? '' : `: ${ack.why}`}; the next pull finds them already written` };
+    try {
+      const parsed = JSON.parse(ack.stdout) as { acked?: unknown };
+      result.acked = typeof parsed.acked === 'number' ? parsed.acked : 0;
+    } catch {
+      result.acked = 0;
+    }
+  }
+  return result;
+}
+
+export type MainExportDocument = { allowed?: unknown; public_key?: unknown; teams?: unknown; team_statuses?: unknown; messages?: unknown; error?: { message?: unknown } };
+
+/** The same checked main-outbox import for one-shot pull and the persistent stream. */
+export function receiveMainExport(input: { home: string; node: string; entity: string; pin: MachinePin; doc: MainExportDocument;
+  teams?: Record<string, TeamRecord>; main?: ReturnType<typeof localMain> }): { result: MainPullResult; taken: string[] } {
+  const { home, node, entity, pin, doc } = input;
+  const result: MainPullResult = { entity, imported: 0, already: 0, acked: 0, refused: [], allowed: null, error: null };
+  let teams: Record<string, TeamRecord>;
+  try { teams = input.teams ?? readTeams(home); }
+  catch (error) { return { result: { ...result, error: `this machine's registry cannot be read: ${(error as Error).message}` }, taken: [] }; }
+  const main = input.main ?? localMain(teams, entity);
+  if (main === null) return { result: { ...result, error: `no main team of the entity ${entity} is registered on this machine` }, taken: [] };
+  if (doc.allowed === false) return { result: { ...result, allowed: false }, taken: [] };
+  if (doc.allowed !== true || typeof doc.public_key !== 'string' || !Array.isArray(doc.messages)) return { result: { ...result, error: 'the machine answered with something that is not its main orchestrator outbox' }, taken: [] };
   result.allowed = true;
   const pinned = pin.read();
   if (pinned === null) {
-    if (!pin.make(doc.public_key)) return { ...result, error: 'the machine key could not be pinned' };
+    if (!pin.make(doc.public_key)) return { result: { ...result, error: 'the machine key could not be pinned' }, taken: [] };
   } else if (pinned.trim() !== doc.public_key.trim()) {
-    return { ...result, error: "the machine's key is not the one pinned for it: nothing was taken" };
+    return { result: { ...result, error: "the machine's key is not the one pinned for it: nothing was taken" }, taken: [] };
   }
   let key: KeyObject;
   try {
     key = createPublicKey(doc.public_key);
   } catch {
-    return { ...result, error: "the machine's key cannot be read" };
+    return { result: { ...result, error: "the machine's key cannot be read" }, taken: [] };
   }
   if (Array.isArray(doc.teams) && doc.teams.every((one) => typeof one === 'string')) {
     writeRemoteTeams(home, node, entity, doc.teams as string[], new Date().toISOString(), parseRemoteTeamStatuses(doc.team_statuses));
@@ -280,15 +308,11 @@ export function pullMainOutbox(input: { home: string; node: string; target: stri
     else result.imported += 1;
     taken.push(raw.payload.id);
   }
-  if (taken.length > 0) {
-    const ack = run(target, ['ack', ...taken, ...who, '--json'], '');
-    if (!ack.ok || ack.code !== 0) return { ...result, error: `the messages were written but not acknowledged${ack.ok ? '' : `: ${ack.why}`}; the next pull finds them already written` };
-    try {
-      const parsed = JSON.parse(ack.stdout) as { acked?: unknown };
-      result.acked = typeof parsed.acked === 'number' ? parsed.acked : 0;
-    } catch {
-      result.acked = 0;
-    }
-  }
-  return result;
+  return { result, taken };
+}
+
+/** The existing main identity, used to request the same admitted export over a stream. */
+export function mainPullIdentity(home: string, entity: string): { entity: string; as: string; fromMachine: string } | null {
+  const main = localMain(readTeams(home), entity);
+  return main === null ? null : { entity, as: `${main.seat}@${main.project}`, fromMachine: defaultMachineName() };
 }
