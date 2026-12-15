@@ -14,6 +14,7 @@ import type { PaneProcesses } from '../herdr.ts';
 import { reportedLiveAgent } from '../launch/agent.ts';
 import { boxHoldsText } from '../launch/deliver.ts';
 import { replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
+import { seatExitOf } from '../launch/exit-record.ts';
 import { continuitySessionOf } from '../registry/resume.ts';
 import { usesLauncher } from '../launch/line.ts';
 import { herdrUnreliable, profileFor, quotaFor as shippedQuota } from '../profiles/profile.ts';
@@ -535,6 +536,7 @@ export function pass({
         ? unnamed.pane
         : undefined;
       observations.push({
+        ...(seatExitOf(held) ? { exit: seatExitOf(held)! } : {}),
         ...(unnamedPane === undefined ? {} : { unnamedPane }),
         ...(unnamedPane === undefined && predatesBoot ? { machineRestarted: true } : {}),
         name,
@@ -623,7 +625,8 @@ export function pass({
       history.idleSince ??= now;
     }
 
-    const verdict = seatProcessVerdict(state.seats[name]?.launched, processes?.[agent.pane] ?? null);
+    const exited = seatExitOf(held);
+    const verdict = exited ? 'gone' : seatProcessVerdict(state.seats[name]?.launched, processes?.[agent.pane] ?? null);
     const continuity = replacedSeat(verdict, {
       asked: true,
       namedOnPane: state.seats[name]?.pane === agent.pane,
@@ -654,6 +657,7 @@ export function pass({
       account,
       quota: quotaOf(cli, screen, pane, reportedLiveAgent(foreground?.[agent.pane] ?? null, profileFor(cli)?.processNames ?? []), patternsOf(cli)),
       identity: verdict,
+      ...(exited ? { exit: exited } : {}),
       ...(verdict === 'gone' && predatesBoot ? { machineRestarted: true } : {}),
       launcher: seat ? usesLauncher(seat) : false,
       continuity,

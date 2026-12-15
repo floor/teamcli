@@ -66,7 +66,7 @@ type AlarmRecipient = { root: string; session: string; seat: string; team: strin
  *  to the entity's main orchestrator when the team has no project, is an old-format alarm with no
  *  `in_project`, or no grand orchestrator runs on this machine. */
 export function alarmRecipientOf(teams: Record<string, TeamRecord>, payload: SignedAlarm['payload']): AlarmRecipient | null {
-  if (payload.in_project !== undefined && payload.in_project !== '') {
+  if (payload.entity_main !== true && payload.in_project !== undefined && payload.in_project !== '') {
     let wantProjectId: string | null = null;
     try { wantProjectId = projectIdOf(payload.in_project); } catch { wantProjectId = null; }
     if (wantProjectId !== null) {

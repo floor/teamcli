@@ -21,7 +21,7 @@ export function alarmsForExport(home: string, now: Date, key: KeyObject, ids?: r
     const split = payload.text.indexOf(WORK);
     const detail = split < 0 ? [] : payload.text.slice(split + WORK.length).split('; ');
     const enrichProject = (candidate: SignedAlarm): SignedAlarm => {
-      if (candidate.payload.external_alarm !== undefined || candidate.payload.in_project !== undefined || !verifyAlarm(candidate, key)) return candidate;
+      if (candidate.payload.entity_main === true || candidate.payload.external_alarm !== undefined || candidate.payload.in_project !== undefined || !verifyAlarm(candidate, key)) return candidate;
       try {
         teams ??= readTeams(home);
         const matches = Object.values(teams).filter((t) => t.entity === candidate.payload.entity && t.project === candidate.payload.project);

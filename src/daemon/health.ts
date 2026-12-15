@@ -283,6 +283,7 @@ function freshSeatsOf(
     seen.add(entry.seat);
     seats.push({
       seat: entry.seat,
+      ...(exitConditionOf(entry.seat_condition) === undefined ? {} : { seat_condition: exitConditionOf(entry.seat_condition) }),
       state: entry.state,
       healthy: entry.healthy,
       source: entry.source,
@@ -292,6 +293,13 @@ function freshSeatsOf(
     });
   }
   return seats;
+}
+
+function exitConditionOf(raw: unknown): import('../status/seat-condition.ts').SeatCondition | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const condition = raw as Record<string, unknown>;
+  if (condition.state !== 'exited' || typeof condition.since !== 'string' || !Number.isFinite(Date.parse(condition.since))) return undefined;
+  return { state: 'exited', reason: null, reason_text: 'CLI exit recorded', since: condition.since };
 }
 
 function runningFromState(state: DaemonState, socket: string, probe: DaemonProbe): DaemonHealth {

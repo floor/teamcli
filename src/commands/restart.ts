@@ -2511,6 +2511,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const resumeRefused = new Set<string>();
     const restartTalkyOn = isTalkyCarrierEnabled({ home, root, team, env: out.env });
     const report = await executePlan(plan, session, host, {
+      exitStateDir: dir,
       ...(restartTalkyOn ? { talkyCarrier: { root, team: team.project, lite: liteMode, env: out.env } } : {}),
       restoreGuard: () => { const hold = quotaHoldOf(); return hold === undefined ? bindings.guard(name) : accountQuotaWords(hold); },
       ...(deadShell === undefined ? {} : { beforeLaunchLine: (_seat, pane) => {
