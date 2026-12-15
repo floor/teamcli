@@ -1,3 +1,4 @@
+import { noteWakeDelivery } from '../send/wake-delivery-notice.ts';
 // Delivering the drops a held send left behind, once the seat is free.
 //
 // The watch is the only long-lived reader with a live view of every seat, so it is where a held
@@ -70,6 +71,8 @@ import { liveRecordPath } from '../send/drop-folder.ts';
 
 /** What a retry reads and types through: the watch's own sources, narrowed to the pane calls. */
 export type RetrySources = {
+  /** The managed endpoint's bounded loaded-thread read, injectable for synthetic scenes. */
+  codexThreads?(endpoint: string): Promise<import('../daemon/presence/codex-source.ts').CodexLoadedThreadsRead>;
   screen(pane: string, session: string): string | null;
   screenAsync?(pane: string, session: string, options: ChildOptions): Promise<string | null>;
   status(pane: string, session: string): string | null;
@@ -99,6 +102,8 @@ export type RetrySources = {
 };
 
 export type RetryScene = {
+  /** Synthetic delivery endpoints for wake status notices; production uses the existing daemon notice route. */
+  wakeNotice?: import('../send/wake-delivery-notice.ts').WakeDeliveryNoticeDeps;
   proofReadOptions?: () => ChildOptions | null;
   proofReadCharge?: (ms: number, timedOut: boolean) => void;
   /** A guarded wake proved a submission/working screen or receipt after the pass snapshot.
@@ -488,6 +493,9 @@ async function retryOne(scene: RetryScene, seat: Seat, pane: string, dropDir: st
       dropPath: liveRecordPath(dropDir, drop.id),
       receipt,
     });
+    if (home !== undefined) await noteWakeDelivery({ home, root: scene.root, session: scene.session, seat: seat.name,
+      id: drop.id, since: drop.ts, at: scene.now, delivered: result.outcome === 'delivered', reason: result.reason ?? result.outcome },
+      { log: line => scene.say(line, false), ...scene.wakeNotice });
     noteWake(scene, drop, {
       via: 'typed',
       outcome: result.outcome,

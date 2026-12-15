@@ -1,3 +1,4 @@
+import { noteWakeDelivery } from '../../send/wake-delivery-notice.ts';
 import { clearUnrecognisedScreen, leadOfRoot, noteUnrecognisedScreen } from '../../send/unrecognised-screen.ts';
 import { recordDeliveredBody } from '../../send/readable-wake.ts';
 // The wake child: one daemon-admitted typed wake, run in its own process.
@@ -76,7 +77,7 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
   const sinceStaged = (at: number | undefined): number | undefined =>
     at === undefined ? undefined : Math.max(0, at - request.stagedAt);
 
-  const record = (reason: string, delivered: boolean, ms: number, walked?: TypedWakeResult): void => {
+  const record = async (reason: string, delivered: boolean, ms: number, walked?: TypedWakeResult): Promise<void> => {
     const at = deps.now().toISOString();
     const queued = !delivered && walked?.deferred === true && !walked.typed;
     const outcome = delivered ? 'delivered (typed wake)' : queued ? 'queued, not woken' : 'unreachable';
@@ -129,6 +130,9 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
     } catch {
       // A missing trace line is a missing record, never a failed wake.
     }
+    if (!queued) await noteWakeDelivery({ home: request.home, root: request.root, session: request.session,
+      seat: request.seat, id: request.id, at: new Date(at), delivered, reason,
+      since: new Date(request.stagedAt).toISOString() }, { durableOnly: true, log: line => logLine(request.dir, 'send', request.from, line, deps.now()) });
     logLine(
       request.dir,
       'send',
@@ -143,9 +147,9 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
 
   /** A guard refused before the walk could type: the reason is the line, and the reservation
    *  goes back so the message keeps its one wake. */
-  const refuse = (reason: string): WakeChildOutcome => {
+  const refuse = async (reason: string): Promise<WakeChildOutcome> => {
     releaseWake(marker);
-    record(reason, false, Math.max(0, deps.now().getTime() - request.stagedAt));
+    await record(reason, false, Math.max(0, deps.now().getTime() - request.stagedAt));
     return { outcome: 'failed', reason };
   };
 
@@ -158,7 +162,7 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
     const reason = existsSync(marker)
       ? 'the wake reservation could not be read; nothing was typed'
       : 'the wake reservation for this id was not found; nothing was typed';
-    record(reason, false, Math.max(0, deps.now().getTime() - request.stagedAt));
+    await record(reason, false, Math.max(0, deps.now().getTime() - request.stagedAt));
     return { outcome: 'failed', reason };
   }
   if (before.state !== 'reserved') {
@@ -188,7 +192,7 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
     if (!walk.delivered) {
       if (walk.deferred === true && !walk.typed) {
         releaseWake(marker);
-        record(walk.reason, false, ms, walk);
+        await record(walk.reason, false, ms, walk);
         return { outcome: 'queued', reason: walk.reason };
       }
       // An unrecognised screen, refused before any key: the seat's lead hears it once.
@@ -198,11 +202,11 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
       // A key that went out, with no proof the line is still unsent, may already have been
       // submitted. The reservation stays, and a second request for this id cannot reserve it.
       if (submissionUnproven(walk)) {
-        record(walk.reason, false, ms, walk);
+        await record(walk.reason, false, ms, walk);
         return { outcome: 'failed', reason: walk.reason };
       }
       releaseWake(marker);
-      record(walk.reason, false, ms, walk);
+      await record(walk.reason, false, ms, walk);
       return { outcome: 'failed', reason: walk.reason };
     }
     clearUnrecognisedScreen(seatDrops);
@@ -213,7 +217,7 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
       state: 'sent',
       evidence: 'typed-wake',
     });
-    record(walk.reason, true, ms, walk);
+    await record(walk.reason, true, ms, walk);
     return { outcome: 'delivered', reason: walk.reason };
   } finally {
     lock.release();
