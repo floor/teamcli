@@ -120,7 +120,8 @@ import {
 import { bindPane, deliverTrigger, draftNote, showsTranscriptToken, TRIGGER_TAKEN_NOTE, type DeliverResult } from '../send/deliver.ts';
 import { clearEndpointBlocked, endpointBlockedLine, writeEndpointBlockedNotice, writeRuntimeNotice } from '../send/endpoint-notice.ts';
 import { dropMessage, readTriggerLine, TRIGGER_MAX, type NativePane } from '../send/native.ts';
-import { deliverTypedWake, herdrTypedWakeHost, pointerLine, type TypedWakeHost, type TypedWakeOptions } from '../send/typed-wake.ts';
+import { skipsAllTypedWakes } from '../send/idle-by-design.ts';
+import { deliverTypedWake, herdrTypedWakeHost, isWakeStuckInBox, pointerLine, type TypedWakeHost, type TypedWakeOptions } from '../send/typed-wake.ts';
 import { isMainOrchestrator, SEAT_BLOCKED_RULE, SEAT_STATUS_RULE, STUCK_CHILD_RULE, typedPaneRefusal } from '../send/main-pane-fallback.ts';
 import { claimBindingIn, currentClaimIn, inboxLive, INBOX_POLL_MS, receiptHeld, type InboxLiveness } from '../mcp/inbox.ts';
 import { channelLaunchEnabled, channelNotified, recordChannelHeld, reserveChannelFallback, CHANNEL_HELD_RECEIPT, CHANNEL_LOOK_MS, CHANNEL_PUSH_GRACE_MS, CHANNEL_UNCONFIRMED_REASON } from '../mcp/channel.ts';
@@ -3807,7 +3808,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
           if (!loaded.ok) return { ok: false, why: `${to.seat}: its declaration cannot be read now` };
           // The declaration as it stands now must still let this seat, on this CLI, take keys.
           const declaredNow = loaded.team.seats.find((one) => one.name === to.seat);
-          if (declaredNow === undefined || declaredNow.stopped === true || declaredNow.human === true || declaredNow.cli !== to.cli) {
+          if (declaredNow === undefined || declaredNow.stopped === true || declaredNow.human === true || skipsAllTypedWakes(declaredNow) || declaredNow.cli !== to.cli) {
             return { ok: false, why: `${to.seat}: its declaration no longer lets it take keys` };
           }
           if (permittedEventLegs({ dir: to.dir, root: to.root, home: host.home, session: to.session, seat: to.seat, team: loaded.team, now: host.now }).pointer !== true) {
@@ -5886,10 +5887,12 @@ async function deliverTypedWakeSeat(
         receipt: () => host.wakeReceipt!({ dropDir, id: payload.id, seat: seatName, root, session, home: host.home }),
       }),
       draftFile: join(dropDir, `${payload.id}.draft`),
+      reportStuck: true,
       ...wakeOptions,
     });
     if (!wake.deferred || wake.typed) await noteWakeDelivery({ home: host.home, root, session, seat: seatName,
-      id: payload.id, at: host.now(), delivered: wake.delivered, reason: wake.reason, since: payload.at, attempt: `send:${payload.id}` });
+      id: payload.id, at: host.now(), delivered: wake.delivered, reason: wake.reason, since: payload.at, attempt: `send:${payload.id}`,
+      ...(isWakeStuckInBox(wake) ? { retried: true } : {}) });
     if (!wake.delivered) {
       settleLegBody(typedBody, wake.typed ? 'unknown' : 'no');
       if (wake.unrecognised === true) {

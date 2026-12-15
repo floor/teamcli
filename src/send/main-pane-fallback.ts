@@ -16,6 +16,7 @@ import { readTeamConfigForMail } from '../file/team-config.ts';
 import type { TeamFile } from '../file/types.ts';
 import { renameSync, writeFileSync } from '../host/guarded-fs.ts';
 import { readScreen } from '../watch/screen.ts';
+import { skipsAllTypedWakes } from './idle-by-design.ts';
 import type { HistoryEntry } from './history.ts';
 
 /** How long a push may stay unconfirmed before the last resort: the channel's own overdue bound
@@ -50,7 +51,18 @@ export function typedPaneRefusal(root: string, home: string, seat: string): stri
   } catch {
     return `${seat}: its team file cannot be read, so its pane is treated as protected; nothing was typed`;
   }
-  if (team.seats.find((one) => one.name === seat)?.human === true) return `${seat}: the pane is a person's; nothing was typed`;
+  const declared = team.seats.find((one) => one.name === seat);
+  if (declared?.human === true) return `${seat}: the pane is a person's; nothing was typed`;
+  if (skipsAllTypedWakes(declared)) {
+    const label = declared!.watchWake === false
+      ? 'watch_wake: off'
+      : declared!.assistant === true
+        ? 'assistant'
+        : declared!.parked === true
+          ? 'parked'
+          : declared!.role;
+    return `${seat}: the seat is idle by design (${label}); only the daily digest applies, nothing was typed`;
+  }
   if (isMainOrchestrator(team, seat)) {
     return `${seat}: the main orchestrator's pane takes a typed line only as the watch's last resort, once its push stays unconfirmed; nothing was typed`;
   }

@@ -473,8 +473,10 @@ screen:
       - '^  Gemini \d+(?:\.\d+)* Argon(?: 256K| 272K)?(?: (?:None|Minimal|Low|Medium|High|Extra High|Max))?(?: · \d+(?:\.\d+)?%)?(?: · \d+ files? edited)?  +Run Everything$'
       - '^  Composer \d+(?:\.\d+)*(?: 256K| 272K)?(?: (?:None|Minimal|Low|Medium|High|Extra High|Max))?(?: · \d+(?:\.\d+)?%)?(?: · \d+ files? edited)?  +Run Everything$'
       - '^\s*╰─+\s+\S.*─+╯\s*$'
+    # Grok Build 2.0.15 [unified] switches its footer to `Enter:send  │  Shift+Enter/Opt+Enter:newline … [unified]`
+    # the moment text enters the rounded box, and back to `Shift+Tab:mode … [unified]` once submitted.
     status_below:
-      line: '^  (?:<workspace>|~?/)|^\s*(?:Shift\+Tab:mode\b.*|\[unified\])\s*$'
+      line: '^  (?:<workspace>|~?/)|^\s*(?:Enter:send|Shift\+Tab:mode)\b|\[unified\]\s*$'
       except: '^  Grok\s+\d|^\s*╰─+'
     # The input row carries the prompt at the pane's second column — unsent.txt and
     # follow-up-queue-typed.txt draw `  → Plan, search, build anything` there, continuations at

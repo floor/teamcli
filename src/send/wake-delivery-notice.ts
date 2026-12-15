@@ -14,6 +14,7 @@ import { readEntityOrchestrator } from '../bus/seats.ts';
 import { teamIdOf } from '../registry/teams.ts';
 import { plainLine } from '../launch/plain.ts';
 import type { NoticeTarget } from '../watch/seat-notice.ts';
+import { skipsAllTypedWakes } from './idle-by-design.ts';
 
 /** Existing watch seat-notice allowance (commands/watch.ts): five channel-push grace windows
  * per route. There are exactly two destinations, the team lead and the entity main. */
@@ -26,6 +27,9 @@ type Episode = {
 export type WakeDeliveryNoticeInput = {
   home: string; root: string; session: string; seat: string; id: string; at: Date;
   delivered: boolean; reason: string; since?: string; attempt?: string;
+  /** True when this failed wake already performed its own submit retry (e.g. text stayed in the
+   *  composer through retry Enter), satisfying the initial + retry threshold in one episode. */
+  retried?: boolean;
 };
 export type WakeDeliveryNoticeDeps = {
   /** Wake children keep their existing host-call ceiling; queue arrival owns recipient wakes. */
@@ -84,6 +88,7 @@ export async function noteWakeDelivery(input: WakeDeliveryNoticeInput, deps: Wak
             failures: 0, attempt: '', phase: 'failed', reason: '', failedTo: [], clearedTo: [] };
         }
         if (attempt !== one.attempt) { one.failures += 1; one.attempt = attempt; }
+        if (input.retried === true && one.failures < 2) one.failures = 2;
         one.reason = plainLine(input.reason).slice(0, 400);
       }
       if (JSON.stringify(one) !== before) save(one);
@@ -97,7 +102,7 @@ export async function noteWakeDelivery(input: WakeDeliveryNoticeInput, deps: Wak
     };
     const loaded = readTeamConfigForMail(input.root, { home: input.home });
     if (!loaded.ok || loaded.root !== input.root || loaded.team.session !== input.session
-      || !loaded.team.seats.some(seat => seat.name === input.seat && seat.human !== true)) return;
+      || !loaded.team.seats.some(seat => seat.name === input.seat && seat.human !== true && !skipsAllTypedWakes(seat))) return;
     const lead = loaded.team.orchestrator || loaded.team.operator;
     const main = readEntityOrchestrator(input.home, teamIdOf(input.root));
     const targets: { role: string; target: NoticeTarget | null }[] = [

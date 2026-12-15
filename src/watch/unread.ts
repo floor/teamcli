@@ -4,6 +4,7 @@ import { readLoadedCodexThreads } from '../daemon/presence/codex-source.ts';
 import { inspectRecordedCodexEndpoint } from '../daemon/presence/endpoint-record.ts';
 import { CODEX_PREPROBE_TIMEOUT_MS } from '../send/push-adapters/codex-relay.ts';
 import { clearUnrecognisedScreen, noteUnrecognisedScreen } from '../send/unrecognised-screen.ts';
+import { isIdleByDesignSeat } from '../send/idle-by-design.ts';
 import { recordStampAt } from '../send/record.ts';
 // Waking an idle seat whose message is still unread, and telling the sender and the lead.
 //
@@ -435,6 +436,7 @@ async function reofferOnEventLegs(
  *  bound. Off when the CLI's profile declares no typed wake, or the profile or the seat's own
  *  word turns the retry off. */
 function watchRetryOf(seat: Seat): { tries: number } | null {
+  if (isIdleByDesignSeat(seat)) return null;
   const profile = profileFor(seat.cli);
   if (profile === null || profile.typedWake === null) return null;
   return (seat.watchWake ?? profile.watchWake) ? { tries: profile.watchWakeTries } : null;
@@ -1405,7 +1407,7 @@ async function probeHeldSeat(
 ): Promise<void> {
   const wake = scene.sources.typedWake;
   const pointerPermitted = (): boolean => scene.eventLegs?.(seat.name)?.pointer !== false;
-  if (wake === undefined || seat.watchWake === false || isMainOrchestrator(scene.team, seat.name)
+  if (wake === undefined || seat.watchWake === false || isIdleByDesignSeat(seat) || isMainOrchestrator(scene.team, seat.name)
     || !pointerPermitted() || mail.unread(seat.name).length === 0) return;
   const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
   const pane = agents.length === 1 ? agents[0]?.pane : undefined;
@@ -1553,6 +1555,9 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // A stopped seat keeps its unread messages until its next start; a stale pane sighting does
     // not turn a stopped roster entry into an invitation to wake it.
     if (seat.stopped === true) continue;
+    // An idle-by-design seat (tester, reviewer, assistant, standby, parked, watch_wake: off) sits
+    // idle on demand; skip periodic live and typed wakes so only the daily digest applies.
+    if (isIdleByDesignSeat(seat)) continue;
     const waitingForNotice = mail.unread(seat.name);
     const wakeDelivery = async (delivered: boolean, reason: string, id = waitingForNotice[0]?.id ?? 'settled') => {
       await noteWakeDelivery({ home, root: scene.root, session: scene.session, seat: seat.name, id, at: scene.now,

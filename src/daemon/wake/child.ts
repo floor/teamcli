@@ -26,7 +26,7 @@ import { appendHistory } from '../../send/history.ts';
 import { noteTypedWake } from '../../send/fallback-events.ts';
 import { legStep } from '../../send/steps.ts';
 import { typedPaneRefusal } from '../../send/main-pane-fallback.ts';
-import type { TypedWakeHost, TypedWakeResult } from '../../send/typed-wake.ts';
+import { isWakeStuckInBox, type TypedWakeHost, type TypedWakeResult } from '../../send/typed-wake.ts';
 import { markWake, releaseWake, wakeMarkAt, wakePath } from '../../send/wake-marker.ts';
 import { findSeatAgent, isBareShellPane, type SeatAgents } from '../seat-live.ts';
 import type { WakeChildRequest } from './token.ts';
@@ -132,7 +132,9 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
     }
     if (!queued) await noteWakeDelivery({ home: request.home, root: request.root, session: request.session,
       seat: request.seat, id: request.id, at: new Date(at), delivered, reason,
-      since: new Date(request.stagedAt).toISOString() }, { durableOnly: true, log: line => logLine(request.dir, 'send', request.from, line, deps.now()) });
+      since: new Date(request.stagedAt).toISOString(),
+      ...(walked !== undefined && isWakeStuckInBox(walked) ? { retried: true } : {}) },
+      { durableOnly: true, log: line => logLine(request.dir, 'send', request.from, line, deps.now()) });
     logLine(
       request.dir,
       'send',

@@ -21,7 +21,7 @@ const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 
 function scene() {
-  const w = world(null, [{ name: 'worker', role: 'reviewer', cli: 'antigravity', launch: 'agy' }]);
+  const w = world(null, [{ name: 'worker', role: 'implementer', cli: 'antigravity', launch: 'agy' }]);
   cleanups.push(w.cleanup);
   const loaded = loadTeamFile(w.root, { home: w.home });
   if (!loaded.ok) throw new Error('synthetic team did not load');

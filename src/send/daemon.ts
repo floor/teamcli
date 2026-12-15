@@ -4,6 +4,7 @@ import { recordStampAt } from './record.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { exposeBody, exposurePointer } from '../queue/exposure.ts';
 import { recordDeliveredBody, RUNTIME_WAKE_MAX } from './readable-wake.ts';
+import { skipsAllTypedWakes } from './idle-by-design.ts';
 import { typedWakeMaxFor } from './readable-wake.ts';
 import { refuseTyping } from './no-pane-messaging.ts';
 // The `team send` delivery daemon (`<storeDir>/send/daemon.sock` and `daemon.lock`).
@@ -840,6 +841,9 @@ export async function startSendDaemon(input: StartSendDaemonInput): Promise<Star
         detail,
         ...(direct === true ? { direct: true as const } : {}),
       });
+      if (skipsAllTypedWakes(configured)) {
+        return Promise.resolve(refuseTyped(`${seatName}: the seat is idle by design; only the daily digest applies, nothing was typed`));
+      }
       if (request.wait === true) {
         return Promise.resolve(refuseTyped(`${seatName}: a typed wake cannot wait for a reply; nothing was typed here`));
       }

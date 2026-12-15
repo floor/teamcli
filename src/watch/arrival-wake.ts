@@ -15,6 +15,7 @@ import { join, sep } from 'node:path';
 import { readTeamConfigForMail } from '../file/team-config.ts';
 import { seatDropDir, sessionMailDir } from '../queue/mail-tree.ts';
 import { channelUnproven } from '../queue/resend.ts';
+import { isIdleByDesignSeat } from '../send/idle-by-design.ts';
 import { messageKeyState } from '../store/keys.ts';
 
 /** At most one wake in this window; one that lands inside it is carried to its end. */
@@ -61,7 +62,7 @@ export function arrivalWakes(root: string, session: string, home: string, seat: 
     const loaded = readTeamConfigForMail(root, { home });
     if (!loaded.ok || loaded.team.session !== session) return false;
     const declared = loaded.team.seats.find((one) => one.name === seat);
-    if (declared === undefined || (declared.cli !== 'claude-code' && declared.cli !== 'antigravity') || declared.stopped || declared.human === true || declared.webhook !== undefined) return false;
+    if (declared === undefined || (declared.cli !== 'claude-code' && declared.cli !== 'antigravity') || declared.stopped || declared.human === true || isIdleByDesignSeat(declared) || declared.webhook !== undefined) return false;
     const key = messageKeyState(home);
     if (key.kind !== 'key') return false;
     if (declared.cli === 'antigravity') return true;
