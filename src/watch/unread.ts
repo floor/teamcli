@@ -1,3 +1,4 @@
+import { noteWakeDelivery, wakeDeliveryMessage } from '../send/wake-delivery-notice.ts';
 import { bindCodexSeatThread, codexEmptyEndpointCurrent, type CodexEmptyEndpoint } from '../launch/codex-thread-binding.ts';
 import { readLoadedCodexThreads } from '../daemon/presence/codex-source.ts';
 import { inspectRecordedCodexEndpoint } from '../daemon/presence/endpoint-record.ts';
@@ -352,6 +353,13 @@ function eventLadderDue(dropDir: string, message: { id: string; ts: string }, no
  * seat's own signed receipt is still the one proof of a read. Returns whether any message was
  * offered, so the caller types nothing more for the seat this pass.
  */
+async function noteSceneWake(scene: RetryScene, seat: string, message: { id: string; ts?: string }, delivered: boolean, reason: string): Promise<void> {
+  if (scene.home === undefined) return;
+  await noteWakeDelivery({ home: scene.home, root: scene.root, session: scene.session, seat, id: message.id, at: scene.now,
+    delivered, reason, since: message.ts, attempt: `${scene.now.toISOString()}:${message.id}` },
+    { log: line => scene.say(line, false), ...scene.wakeNotice });
+}
+
 async function reofferOnEventLegs(
   scene: RetryScene,
   seat: Seat,
@@ -404,7 +412,8 @@ async function reofferOnEventLegs(
     recordWakeTry(dropDir, message.id, route === null
       ? { tries, typed: false, next_at: nextAt, reason }
       : { tries, typed: false, next_at: nextAt, route });
-    if (route === null) continue;
+    if (route === null) { await noteSceneWake(scene, seat.name, message, false, reason); continue; }
+    if (route === 'socket') await noteSceneWake(scene, seat.name, message, true, 'the socket took the wake');
     offered = true;
     appendHistory(scene.team.project, scene.root, home, {
       ts: at,
@@ -975,9 +984,11 @@ async function resendStampedDrops(scene: RetryScene, seat: Seat, key: KeyObject,
     }
     // No leg took it and no copy went out: nothing was offered, so the line does not say it was.
     if (one.via === null && one.copy === null) {
+      await noteSceneWake(scene, seat.name, one, false, 'endpoint refused: no delivery route took the wake');
       scene.say(`${seat.name}: message ${one.id} is not acknowledged; nothing was offered this pass (no route took it)`, false);
       continue;
     }
+    if (one.via !== null) await noteSceneWake(scene, seat.name, one, true, `the ${one.via} route took the wake`);
     const carried = one.copy === null ? 'no copy was carried' : `delivery ${String(one.copy)}`;
     const leg = one.via === null ? '' : ` on the ${one.via}`;
     scene.say(`${seat.name}: message ${one.id} is not acknowledged; offered again${leg} (${carried})`, false);
@@ -1263,6 +1274,7 @@ async function offerLastResortPointer(
       beforeFirstKey: () => (spent = spendLastResort(dropDir, oldest.id, scene.now.getTime())),
       reportLine: true,
     });
+    if (!typed.deferred || typed.typed) await noteSceneWake(scene, seat.name, oldest, typed.delivered, typed.reason);
     if (!spent) return;
     appendHistory(scene.team.project, scene.root, home, {
       ts: scene.now.toISOString(),
@@ -1541,6 +1553,18 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // A stopped seat keeps its unread messages until its next start; a stale pane sighting does
     // not turn a stopped roster entry into an invitation to wake it.
     if (seat.stopped === true) continue;
+    const waitingForNotice = mail.unread(seat.name);
+    const wakeDelivery = async (delivered: boolean, reason: string, id = waitingForNotice[0]?.id ?? 'settled') => {
+      await noteWakeDelivery({ home, root: scene.root, session: scene.session, seat: seat.name, id, at: scene.now,
+        delivered, reason, since: waitingForNotice[0]?.ts, attempt: `${scene.now.toISOString()}:${id}` },
+        { log: line => scene.say(line, false), ...scene.wakeNotice });
+    };
+    if (waitingForNotice.length === 0 && !mail.partial(seat.name)) {
+      const earlier = wakeDeliveryMessage(scene.root, scene.session, seat.name);
+      const folder = seatMailDirIn(scene.dir, scene.session, seat.name);
+      if (earlier !== null && receiptHeld(folder, earlier, { to: seat.name, root: scene.root, session: scene.session, lead: scene.team.orchestrator }, home,
+        claimBindingIn(scene.root, scene.session, seat.name, earlier))) await wakeDelivery(true, 'the signed read receipt is present', earlier);
+    }
     const scope = quotaSeat(scene.root, scene.session, seat);
     const account = accountQuotaHold(home, scope, nowMs);
     const refusal = quotaRefusalOf(home, scope, heldWakeRefusal(scene.dir, scene.session, seat.name));
@@ -1558,7 +1582,8 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // A ready endpoint can precede its loaded thread, and saved bindings can outlast an
     // emptied endpoint after restart. Retry only its owned endpoint; keep every binder fence.
     let emptyEndpoint: CodexEmptyEndpoint | undefined;
-    const codexHeld = seat.cli === 'codex' && mail.unread(seat.name).length > 0
+    let bindingFailure: string | null = null;
+    const codexHeld = seat.cli === 'codex' && waitingForNotice.length > 0
       ? readState(scene.dir).sessions[scene.session]?.seats[seat.name] : undefined;
     if (codexHeld?.stage === 'ready' && (scene.nativeHeld?.has(seat.name) === true || !codexHeld.agent_session)
       && inspectRecordedCodexEndpoint(codexHeld.codex_endpoint, codexHeld.presence_binding).kind === 'ok'
@@ -1566,7 +1591,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       const held = codexHeld;
       const bound = await bindCodexSeatThread({ home, root: scene.root, dir: scene.dir, session: scene.session, seat, state: held,
         read: endpoint => (scene.sources.codexThreads ?? (url => readLoadedCodexThreads({ endpoint: url, timeoutMs: CODEX_PREPROBE_TIMEOUT_MS })))(endpoint) });
-      if (bound.kind === 'unbound') emptyEndpoint = bound.screenFallback;
+      if (bound.kind === 'unbound') { emptyEndpoint = bound.screenFallback; bindingFailure = bound.why; }
     }
     const emptyEndpointCurrent = (): boolean => emptyEndpoint !== undefined
       && scene.nativeWorking?.has(seat.name) !== true
@@ -1586,7 +1611,18 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       if (isLeadSeat(scene, seat.name) && scene.nativeWorking?.has(seat.name) === true) {
         rearmLeadEpisodes(seatMailDirIn(scene.dir, scene.session, seat.name), scene.now.getTime(), mail.waitingIds(seat.name));
       }
-      if (!(await unackedPastBusyWord(scene, seat, mail, home, nowMs))) continue;
+      if (!(await unackedPastBusyWord(scene, seat, mail, home, nowMs))) {
+        if (scene.nativeWorking?.has(seat.name) !== true && waitingForNotice.length > 0
+          && options.rung?.has(seat.name) !== true
+          && wakePauseOf(pauseState(), seat.name, isLeadSeat(scene, seat.name) || isMainOrchestrator(scene.team, seat.name)) === null) {
+          const candidate = scene.live.agents.find(agent => agent.name === seat.name);
+          const screen = candidate ? passPaneScreen(scene, candidate.pane) : null;
+          const kind = screen === null ? 'unknown' : readScreen(seat.cli, screen).kind;
+          if (kind === 'idle' || kind === 'unknown') await wakeDelivery(false, bindingFailure === null
+            ? 'runtime presence unproven; the screen cannot authorise a wake' : `no bound conversation: ${bindingFailure}`);
+        }
+        continue;
+      }
       heldByWord = true;
     }
     if (options.rung?.has(seat.name) === true) continue;
@@ -1870,7 +1906,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     const shown = await passPaneScreenAsync(scene, pane);
     // A box that cannot be read is not typed into. The delivery below reads it again; this is
     // only the pass's own look, so a dialog is never entered and a busy seat is not nudged.
-    if (shown === null) continue;
+    if (shown === null) { await wakeDelivery(false, 'screen unknown: the pane could not be read'); continue; }
     // A wall past its own reset takes one wake, and this pass reads the pane without it. The wake
     // is spent at its first key (`spendLimitWake`); once it ran, the wall holds as it did before.
     const limits = limitContextOf(scene.dir, scene.session, seat.name, nowMs, seat.vendor);
@@ -1908,6 +1944,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     if (heldByWord && !pastBusyWord) continue;
     const pointerOnly = heldByWord || (pastBusyWord && status !== 'idle' && status !== 'done');
     if (kind === 'unknown') {
+      await wakeDelivery(false, 'screen unknown: the profile cannot classify its prompt');
       // The capture request, once per episode, beside the per-message blocked report below: the
       // lead learns the seat needs a capture even when no message is due for that report yet.
       noteUnrecognisedScreen({ dropDir, root: scene.root, session: scene.session, home, seat: seat.name, pane, lead: scene.team.orchestrator !== '' ? scene.team.orchestrator : scene.team.operator, at: scene.now });
@@ -2138,7 +2175,10 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
               reportLine: true,
               ...(past === undefined ? {} : { past }),
             });
-        if (typed !== null) leadHandle?.settle(typed);
+        if (typed !== null) {
+          leadHandle?.settle(typed);
+          if (!typed.deferred || typed.typed) await wakeDelivery(typed.delivered, typed.reason, message.id);
+        }
         settleTypedRequest(pointerIds, typed, leadLine !== line, at);
         // Every lead wake outcome is one line with its reason: a typed wake the module could not
         // confirm is told here, and only a confirmed one is told as delivered below.
@@ -2305,6 +2345,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
             scene.say(`${seat.name}: queued while a background task runs; no wake line was typed`, false);
             continue;
           }
+          if (!proofDeferred) await wakeDelivery(false, typed.reason, message.id);
           // A lead's wake outcome is always told, as a delivered one is below: an undelivered
           // pointer whose line may sit in the box was the one outcome the log never named.
           if (leadSeat) scene.say(`${seat.name}: a message from ${payload.from} was unread and the typed wake line was not delivered (${typed.reason})`, false);
@@ -2331,6 +2372,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           }
           continue;
         }
+        await wakeDelivery(true, typed.reason, message.id);
         // The working screen showed after an Enter this wake pressed. The trigger is the seat's
         // own receipt-writing read, so a receipt already at the message is the read itself.
         const read = receipt();
@@ -2393,6 +2435,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // spent — no later pass types the line again, and the report at twice the window is the only
       // voice left. `unreachable` keeps the reservation only when something was typed — an attempt
       // the seat may have acted on is spent rather than repeated.
+      await wakeDelivery(result.outcome === 'delivered', result.outcome, message.id);
       if (result.outcome === 'held' || result.outcome === 'not-submitted' || result.typed !== true) {
         for (const id of reserved) {
           if (result.typed === true && linesNow().get(id)?.via === 'socket') continue;

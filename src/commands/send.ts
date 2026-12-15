@@ -1,3 +1,4 @@
+import { noteWakeDelivery } from '../send/wake-delivery-notice.ts';
 import { routeAdmittedSendViaTalky } from '../send/talky-route.ts';
 import { talkySeatAddress } from '../send/talky-carrier.ts';
 import { attemptLedger, copyHistory, deliveryHeader, EXPOSURES, MAX_RESEND_ATTEMPTS, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
@@ -5887,6 +5888,8 @@ async function deliverTypedWakeSeat(
       draftFile: join(dropDir, `${payload.id}.draft`),
       ...wakeOptions,
     });
+    if (!wake.deferred || wake.typed) await noteWakeDelivery({ home: host.home, root, session, seat: seatName,
+      id: payload.id, at: host.now(), delivered: wake.delivered, reason: wake.reason, since: payload.at, attempt: `send:${payload.id}` });
     if (!wake.delivered) {
       settleLegBody(typedBody, wake.typed ? 'unknown' : 'no');
       if (wake.unrecognised === true) {
@@ -8889,7 +8892,7 @@ function scheduledDeliveryOf(report: Report, host: SendHost): number | null {
  *  A missing route is queued instead when the re-send scheduler owns the durable record
  *  (`scheduledDeliveryOf`): `sent`, `delivered` and `read` keep their meaning. Exit 1 when not
  *  delivered, exit 0 when queued. */
-function notDelivered(
+async function notDelivered(
   io: Io,
   dir: string,
   who: string,
@@ -8900,7 +8903,13 @@ function notDelivered(
   /** The recipient's store is `none`: nothing was written, and the line says so. */
   unstored = false,
   detail?: string,
-): number {
+): Promise<number> {
+  const scope = report.holdScope;
+  if (!unstored && report.sent && report.seat && scope && !scope.dry) {
+    await noteWakeDelivery({ home: host.home, root: scope.root, session: scope.session, seat: report.seat,
+      id: report.sent, at: host.now(), delivered: false, attempt: `send:${report.sent}`,
+      reason: detail ?? report.endpointBlocked ?? `${reason}${report.deliveryWords ? `; ${report.deliveryWords}` : ''}` });
+  }
   const next = reason === 'no live route' && !unstored ? scheduledDeliveryOf(report, host) : null;
   const held = reason === 'no live route' && !unstored && report.heldWithoutRoute === true;
   const reconnect = reason === 'no live route' && report.missingListenerSeat ? `; ${channelReconnectHint(report.missingListenerSeat)}` : '';
