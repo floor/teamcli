@@ -192,10 +192,11 @@ own team's orchestrator; or an owner-signed grant naming send. The record is sig
 with the checkout's message key, and its payload names the sender and the rule that
 admitted it. A recipient may be <seat>@<team>@<node> to select an existing
 machine route; node uses lower case letters, digits, dots and dashes (at most
-63 characters). This machine's node selects the local team. For callers with
-cross-machine routes, a bare <seat>@<team> that names both a local and a known
-remote team is refused with both qualified forms. The selector grants no
-additional authority. --list sends nothing: it prints
+63 characters). This machine's node selects the local team. A bare <seat>@<team>
+selects a running local team first. When a known peer has the same team name,
+a note on stderr gives the explicit @node address for reaching that peer.
+Without a local team the existing cross-machine routes apply. The selector
+grants no additional authority. --list sends nothing: it prints
 the file's seats and the seats of the other teams of the same entity, each
 with the project its team sits in — another team's seat reads <seat>@<team> —
 and needs no caller check. --request records this send for the owner seat and sends nothing;
