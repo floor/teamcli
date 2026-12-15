@@ -1,3 +1,4 @@
+import type { AlarmStreamsStatus } from './alarm-stream-status.ts';
 import { createBeatWork, observeBeatWork, traceBeatWork } from '../diagnostics/beat-work.ts';
 // The one machine-wide daemon process: it serves the machine socket (protocol v1, health only
 // until the verified-principal binding lands) and hosts the existing per-clone send and bus
@@ -172,6 +173,8 @@ export type NextPrincipalCheck = (input: {
 export type NextDispatchHandler = (input: NextHandlerInput) => Promise<NextAnswer>;
 
 export type StartMachineDaemonInput = {
+  /** The source receivers share the live health answer and persisted heartbeat. */
+  alarmStreams?: () => AlarmStreamsStatus;
   /** A test's stand-in for the kernel lock; production uses the shared flock binding. */
   kernelLock?: DaemonKernelLock;
   home?: string;
@@ -597,6 +600,7 @@ export function appendDaemonLog(home: string, line: string, now: Date = new Date
 
 function snapshotOf(fields: {
   externalAlarm?: import('./state.ts').ExternalAlarmStatus;
+  alarmStreams?: AlarmStreamsStatus;
   pid: number;
   uid: number;
   since: string;
@@ -612,6 +616,7 @@ function snapshotOf(fields: {
 }): DaemonHealthSnapshot {
   return {
     pid: fields.pid,
+    ...(fields.alarmStreams === undefined ? {} : { alarmStreams: fields.alarmStreams }),
     ...(fields.externalAlarm === undefined ? {} : { externalAlarm: fields.externalAlarm }),
     uid: fields.uid,
     since: fields.since,
@@ -997,6 +1002,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     const withRoots = options?.roots !== false;
     return snapshotOf({
       ...(externalAlarm === null ? {} : { externalAlarm: externalAlarm.status() }),
+      ...(input.alarmStreams === undefined ? {} : { alarmStreams: input.alarmStreams() }),
       pid,
       uid,
       since,
@@ -1066,6 +1072,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     }
     return queueStateWrite(serializeDaemonState({
       ...(externalAlarm === null ? {} : { externalAlarm: externalAlarm.status() }),
+      ...(input.alarmStreams === undefined ? {} : { alarmStreams: input.alarmStreams() }),
       format: 1,
       pid,
       uid,

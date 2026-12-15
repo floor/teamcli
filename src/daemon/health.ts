@@ -1,3 +1,4 @@
+import { alarmStreamsStatusOf, type AlarmStreamsStatus } from './alarm-stream-status.ts';
 // One health reading of the machine-wide TeamCLI daemon, for `team status`, `team check` and
 // every other reader (the consumer contract: running, pid, since, startedBy, a probe that just
 // answered, the heartbeat time, and any stuck request). A crash is the system service manager's
@@ -35,6 +36,7 @@ export type DaemonProbe =
 /** The one reading every consumer uses. `running` is null when the reading cannot tell. */
 export type DaemonHealth = {
   externalAlarm?: ExternalAlarmStatus;
+  alarmStreams?: AlarmStreamsStatus;
   daemon: 'teamcli';
   socket: string;
   state: 'running' | 'not-running' | 'unknown';
@@ -152,6 +154,7 @@ export async function daemonHealth(home: string = homedir(), options: DaemonHeal
       state: 'running',
       running: true,
       pid: health.pid,
+      ...(alarmStreamsStatusOf(health.alarmStreams) === undefined ? {} : { alarmStreams: alarmStreamsStatusOf(health.alarmStreams) }),
       ...(externalAlarmStatusOf(health.externalAlarm) === undefined ? {} : { externalAlarm: externalAlarmStatusOf(health.externalAlarm) }),
       uid: health.uid,
       since: health.since,
@@ -301,6 +304,7 @@ function runningFromState(state: DaemonState, socket: string, probe: DaemonProbe
     state: 'running',
     running: true,
     pid: state.pid,
+    ...(state.alarmStreams === undefined ? {} : { alarmStreams: state.alarmStreams }),
     ...(state.externalAlarm === undefined ? {} : { externalAlarm: state.externalAlarm }),
     uid: state.uid,
     since: state.since,

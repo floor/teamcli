@@ -39,7 +39,7 @@ export type MainPullResult = { entity: string; imported: number; already: number
 export type MachinePin = { read(): string | null; make(publicKey: string): boolean };
 
 /** Where a pulled message came from, by the id it has in the orchestrator's mailbox. */
-export type PulledOrigin = { node: string; entity: string; id: string; seat: string; project: string; toSeat?: string; toTeam?: string };
+export type PulledOrigin = { via?: 'stream' | 'pull'; node: string; entity: string; id: string; seat: string; project: string; toSeat?: string; toTeam?: string };
 
 function originPath(home: string, localId: string): string {
   return join(machineConfigDir(home), 'remote-main-inbox', `${localId}.json`);
@@ -51,6 +51,7 @@ export function readPulledOrigin(home: string, localId: string): PulledOrigin | 
     const raw = JSON.parse(readFileSync(originPath(home, localId), 'utf8')) as Partial<PulledOrigin>;
     return typeof raw.node === 'string' && typeof raw.entity === 'string' && typeof raw.id === 'string' && typeof raw.seat === 'string' && typeof raw.project === 'string'
       ? {
+          ...(raw.via === 'stream' || raw.via === 'pull' ? { via: raw.via } : {}),
           node: raw.node, entity: raw.entity, id: raw.id, seat: raw.seat, project: raw.project,
           ...(typeof raw.toSeat === 'string' && typeof raw.toTeam === 'string' ? { toSeat: raw.toSeat, toTeam: raw.toTeam } : {}),
         }
@@ -84,7 +85,7 @@ export function pulledSender(seat: string, project: string, node: string): strin
 }
 
 /** Writes one pulled message into the orchestrator's mailbox, once. */
-export function writePulledMessage(input: { home: string; node: string; main: { root: string; session: string; seat: string }; message: SignedMainMessage }): { ok: true; existing: boolean; id: string } | { ok: false; reason: string } {
+export function writePulledMessage(input: { home: string; node: string; main: { root: string; session: string; seat: string }; message: SignedMainMessage; via?: 'stream' | 'pull' }): { ok: true; existing: boolean; id: string } | { ok: false; reason: string } {
   const { home, node, main, message } = input;
   const p = message.payload;
   const id = pulledMessageId(node, p.id);
@@ -120,6 +121,7 @@ export function writePulledMessage(input: { home: string; node: string; main: { 
     const existing = readRecord(join(dir, id), id);
     if (!existing.ok) return { ok: false, reason: existing.reason };
     if (!writeOrigin(home, id, {
+      ...(existing.record === null ? { via: input.via ?? 'pull' } : { via: readPulledOrigin(home, id)?.via }),
       node, entity: p.entity, id: p.id, seat: p.seat, project: p.project,
       ...(p.to_seat !== undefined && p.to_team !== undefined ? { toSeat: p.to_seat, toTeam: p.to_team } : {}),
     })) return { ok: false, reason: 'where the message came from could not be recorded' };
@@ -256,7 +258,7 @@ export type MainExportDocument = { allowed?: unknown; public_key?: unknown; team
 
 /** The same checked main-outbox import for one-shot pull and the persistent stream. */
 export function receiveMainExport(input: { home: string; node: string; entity: string; pin: MachinePin; doc: MainExportDocument;
-  teams?: Record<string, TeamRecord>; main?: ReturnType<typeof localMain> }): { result: MainPullResult; taken: string[] } {
+  via?: 'stream' | 'pull'; teams?: Record<string, TeamRecord>; main?: ReturnType<typeof localMain> }): { result: MainPullResult; taken: string[] } {
   const { home, node, entity, pin, doc } = input;
   const result: MainPullResult = { entity, imported: 0, already: 0, acked: 0, refused: [], allowed: null, error: null };
   let teams: Record<string, TeamRecord>;
@@ -299,7 +301,7 @@ export function receiveMainExport(input: { home: string; node: string; entity: s
       result.refused.push(`${raw.payload.id}: no project grand orchestrator ${raw.payload.to_seat}@${raw.payload.to_team} of entity ${entity} is registered on this machine`);
       continue;
     }
-    const written = writePulledMessage({ home, node, main: recipient, message: raw });
+    const written = writePulledMessage({ home, node, main: recipient, message: raw, via: input.via });
     if (!written.ok) {
       result.refused.push(`${raw.payload.id}: ${written.reason}`);
       continue;

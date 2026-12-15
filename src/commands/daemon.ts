@@ -999,7 +999,11 @@ function statusLine(health: Awaited<ReturnType<typeof daemonHealth>>): string {
     if (health.externalAlarm !== undefined) parts.push(health.externalAlarm.state === 'listening'
       ? `external alarms http://127.0.0.1:${health.externalAlarm.port}/v1/external-alarm`
       : `external alarms ${health.externalAlarm.state} (${health.externalAlarm.why ?? 'no endpoint'})`);
-    return `team daemon: ${parts.join('; ')}; socket ${health.socket}`;
+    const streamLines = health.alarmStreams === undefined ? ['alarm streams: not reported by this daemon']
+      : [...(health.alarmStreams.configurationError === null ? [] : [`alarm streams: ${plainLine(health.alarmStreams.configurationError)}`]),
+        ...(health.alarmStreams.sources.length === 0 ? ['alarm streams: no sources configured'] : health.alarmStreams.sources.map(source =>
+          `alarm source ${plainLine(source.node)}: ${source.state}; connected since ${source.connectedSince ?? 'never'}; last frame ${source.lastFrameAt ?? 'never'}; delivered via stream ${source.alarmsDelivered} alarms, ${source.mainMessagesDelivered} main messages; last error ${plainLine(source.lastError ?? 'none')}`))];
+    return `team daemon: ${parts.join('; ')}; socket ${health.socket}\n${streamLines.join('\n')}`;
   }
   if (health.state === 'unknown') {
     return `team daemon: unknown (${health.why ?? 'the daemon cannot be read'}); socket ${health.socket}`;
@@ -1735,7 +1739,9 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
     // The process a closed pane's orphans are handed to besides pid 1, recorded once at the
     // start so every `team` command that closes a workspace can end its own orphans there.
     const reaper = sources.reaper !== undefined ? sources.reaper : daemonReaperAtStart(startedBy);
+    let alarmStreams: ReturnType<typeof import('../daemon/alarm-stream.ts').startAlarmStreams> | null = null;
     const started = await (sources.start ?? startMachineDaemon)({
+      alarmStreams: () => alarmStreams?.status() ?? { sources: [], configurationError: 'the source supervisor is starting' },
       home,
       roots,
       ...(reaper === null ? {} : { reaper }),
@@ -1812,10 +1818,10 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
           log: (line) => appendDaemonLog(home, line, sources.now?.() ?? new Date()),
         })
       : null;
-    // Alarms kept on another machine for an entity orchestrator here, pulled while an
-    // entity names that machine in its alarm-sources policy. Nothing runs without one.
+    // One receiver per configured alarm source, carrying alarms and the existing main outbox.
+    // Nothing connects without an entity alarm-sources declaration.
     const { startAlarmStreams } = await import('../daemon/alarm-stream.ts');
-    const alarmPuller = startAlarmStreams({
+    alarmStreams = startAlarmStreams({
       home, now: () => sources.now?.() ?? new Date(),
       log: (line) => appendDaemonLog(home, line, sources.now?.() ?? new Date()),
     });
@@ -1831,7 +1837,7 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
       io.stderr(`team daemon: ${fatalWhy}\n`);
     }
     disarm();
-    await alarmPuller.stop();
+    await alarmStreams.stop();
     leadLink?.stop();
     await sendServer?.stop();
     await machine.close();

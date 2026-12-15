@@ -1,3 +1,4 @@
+import { readPulledOrigin } from '../remote-main/pull.ts';
 import { directoryEntriesSteps } from '../file/directory-snapshot.ts';
 import { finishReadSteps } from '../file/read-steps.ts';
 import { copyFor } from '../queue/handover.ts';
@@ -764,6 +765,8 @@ function writeReadReceipt(home: string, candidate: Candidate, root: string, sess
  *  shown. `from`, `to` and `sent` come from the payload when one can be read, and are null when
  *  the file is not a message at all. */
 type MailboxRow = {
+  /** Local import route; not an assertion carried by the signed sender. */
+  via?: 'stream' | 'pull';
   id: string;
   seat: string;
   from: string | null;
@@ -1199,6 +1202,11 @@ export async function runMessages(argv: string[], io: Io, sources: MessagesSourc
     shownCount += 1;
     if (candidate.store === 'legacy') legacyShown.push(candidate);
   }
+  for (const row of rows) {
+    if (row.status === 'refused') continue;
+    const via = readPulledOrigin(sources.home, row.id)?.via;
+    if (via !== undefined) row.via = via;
+  }
   const notes = briefSeats.map(
     (seat) => `${seat}: the general seat brief is not shown here; the seat's own turn-start reader serves it.`,
   );
@@ -1215,6 +1223,7 @@ export async function runMessages(argv: string[], io: Io, sources: MessagesSourc
         sent: row.sent,
         sent_display: row.sent_display,
         status: row.status,
+        ...(row.via === undefined ? {} : { via: row.via }),
         sender_attribution: row.sender_attribution,
         ...(row.body !== undefined ? { body: row.body } : {}),
       })),
@@ -1274,7 +1283,7 @@ function renderMailbox(
   lines.push(
     ...renderTable({
       headers: ['ID', 'FROM', 'TO', 'SENT', 'STATUS'],
-      rows: rows.map((row) => [row.id, readableFrom(row), row.to, row.sent_display, row.status]),
+      rows: rows.map((row) => [row.id, readableFrom(row), row.to, row.sent_display, row.via === undefined ? row.status : `${row.status} (via ${row.via})`]),
       indent: '  ',
       style,
     }),
