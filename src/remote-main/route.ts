@@ -369,29 +369,47 @@ export function hasRunningLocalTeam(home: string, scope: string, now: Date): boo
  * orchestrator, or the entity lists no machine); a refusal when it is, but no one machine can be
  * named.
  */
+/** One refusal for a bare address with verified candidates on different machines. */
+export function machineAddressAmbiguity(target: string, team: string, nodes: readonly string[]): { refused: string } {
+  const addresses = [...new Set(nodes)].sort().map(node => `${target}@${team}@${node}`);
+  return { refused: `${target}@${team}: ambiguous across machines; use ${addresses.join(' or ')}; nothing was sent` };
+}
+
 export function remoteRouteOf(home: string, io: Pick<Io, 'cwd' | 'env' | 'stdinIsTTY' | 'caller' | 'callerSources'>, spec: string, now: Date): RemoteRoute | { refused: string } | null {
   const parsed = parseSpec(spec);
   if ('error' in parsed || parsed.kind !== 'at') return null;
-  try {
-    if (hasRunningLocalTeam(home, parsed.scope, now)) return null;
-  } catch {
-    return null;
-  }
+  if (parsed.node === defaultMachineName()) return null;
   const main = placedEntityMain(home, io) ?? placedProjectGrandOrchestrator(home, io);
   if (main === null) return null;
   const sources = resolveAlarmSources(home, main.entity, now);
-  if (!sources.ok || sources.nodes.length === 0) return null;
-  const holding = sources.nodes.filter((one) => readRemoteTeams(home, one.node, main.entity)?.includes(parsed.scope) === true);
+  if (!sources.ok) return parsed.node === undefined ? null : { refused: `${spec}: ${sources.why}; nothing was sent` };
+  if (parsed.node !== undefined) {
+    // The selector chooses only among the admitted entity's existing peer routes. It never
+    // supplies a transport target, caller identity or a new admission rule.
+    const peer = sources.nodes.find(one => one.node === parsed.node);
+    return peer === undefined
+      ? { refused: `${spec}: machine ${parsed.node} is not an alarm source of entity ${main.entity}; nothing was sent` }
+      : { node: peer.node, target: peer.target, main };
+  }
+  let local: boolean;
+  try { local = hasRunningLocalTeam(home, parsed.scope, now); }
+  catch { return { refused: `${spec}: the local registry cannot be read; nothing was sent` }; }
+  const holding = sources.nodes.filter(one => readRemoteTeams(home, one.node, main.entity)?.includes(parsed.scope) === true);
+  if (local) return holding.length === 0 ? null
+    : machineAddressAmbiguity(parsed.target, parsed.scope, [defaultMachineName(), ...holding.map(one => one.node)]);
   if (holding.length === 1) return { node: holding[0]!.node, target: holding[0]!.target, main };
-  if (holding.length > 1) return { refused: `${spec}: team ${parsed.scope} is on more than one machine of entity ${main.entity} (${holding.map((one) => one.node).join(', ')}); nothing was sent` };
+  if (holding.length > 1) return machineAddressAmbiguity(parsed.target, parsed.scope, holding.map(one => one.node));
+  if (sources.nodes.length === 0) return null;
   if (sources.nodes.length === 1) return { node: sources.nodes[0]!.node, target: sources.nodes[0]!.target, main };
   return { refused: `${spec}: no machine of entity ${main.entity} has said it holds team ${parsed.scope} yet (the alarm pull learns each machine's teams); nothing was sent` };
 }
 
 /** The arguments of a remote send, as the other machine's `team remote-main send` reads them. */
 export function remoteSendArgs(main: PlacedMain, spec: string, options: { subject?: string; dryRun?: boolean; json: boolean }): string[] {
+  const parsed = parseSpec(spec);
+  const destination = !('error' in parsed) && parsed.kind === 'at' ? `${parsed.target}@${parsed.scope}` : spec;
   return [
-    'send', spec, '--entity', main.entity, '--as', `${main.seat}@${main.team}`, '--from-machine', main.machine,
+    'send', destination, '--entity', main.entity, '--as', `${main.seat}@${main.team}`, '--from-machine', main.machine,
     ...(main.origin === undefined ? [] : ['--for', `${main.origin.seat}@${main.origin.team}`]),
     '--stdin',
     ...(options.subject === undefined || options.subject === '' ? [] : ['--subject', options.subject]),
