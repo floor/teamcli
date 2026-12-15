@@ -23,6 +23,7 @@
 import { guardHookProblem, guardProblemWords } from './guard-check.ts';
 import { claudeDirectorySettings, type LaunchDirectories } from './allowed-dirs.ts';
 import { logLine } from '../log.ts';
+import { blockHookSettings, blockHookCommand } from './block-hooks.ts';
 import { ANTHROPIC_ENDPOINT, PROVIDER_SWITCHES, claudeRouteEnv, routedSettingsText } from '../settings/claude-auth.ts';
 import { claudeProviderEnv, shippedClaudeSettings } from '../launchers/shipped.ts';
 import { CLAUDE_TEAM_ALLOW } from './confinement.ts';
@@ -444,9 +445,15 @@ export function cliHookSettings(
   if (guard !== undefined) hooks.PreToolUse = [commandGuardEntry(guard)];
   if (presence !== undefined && cli !== null) {
     hooks.Notification = [{ hooks: [{ type: 'command', command: presenceHookCommand(presence, 'human-wait', cli) }] }];
+    // PermissionRequest is immediate; Notification permission_prompt is the vendor's delayed
+    // fallback (including sandbox network prompts). Observers never answer either prompt.
+    Object.assign(hooks, blockHookSettings(presence, cli, 'claude-code'));
   }
   hooks.UserPromptSubmit = start;
   hooks.Stop = stop;
+  if (presence !== undefined && cli !== null) {
+    stop.push({ hooks: [{ type: 'command', command: blockHookCommand(presence, cli, 'claude-turn-end'), timeout: STOP_HOOK_TIMEOUT_SECONDS }] });
+  }
   // The CLI's own word on its model, at session start and at every /model switch (2026-11-13: a
   // lead the owner switched with /model kept its old model on record and every send carried a
   // drift notice). Written beside the state file; nothing here reads the screen.
@@ -476,7 +483,7 @@ export function cliHookSettings(
 export function plannedCliHooks(dir: string, session: string, seats: readonly CliHookSeat[]): Record<string, string> {
   const planned: Record<string, string> = {};
   for (const seat of seats) {
-    if (seat.human === true || !supportsCliHook(seat.cli) || setsSettings(seat.cli, seat.launch)) continue;
+    if (seat.human === true || (!supportsCliHook(seat.cli) && seat.cli !== 'gemini' && seat.cli !== 'vibe') || setsSettings(seat.cli, seat.launch)) continue;
     const path = cliHookSettingsPath(dir, session, seat.name);
     if (path !== null) planned[seat.name] = path;
   }
@@ -849,7 +856,11 @@ function writeCliHooks(
       ? recordPresenceBinding(dir, session, seat)
       : presenceBindingAt(dir, session, seat);
     const presence = binding === null ? undefined : { dir, session, seat, binding };
-    const base = cliHookSettings(statePath, drops, command, inbound, presence, cli);
+    const base = byName.get(seat)?.cli === 'vibe'
+      ? JSON.stringify({ v: 1, cli: 'vibe', ...presence })
+      : byName.get(seat)?.cli === 'gemini'
+      ? JSON.stringify({ hooks: presence !== undefined && cli !== null ? blockHookSettings(presence, cli, 'gemini') : {} })
+      : cliHookSettings(statePath, drops, command, inbound, presence, cli);
     const shipped = shippedClaudeSettings(byName.get(seat)?.launcher, byName.get(seat)?.role, byName.get(seat)?.access, byName.get(seat)?.permissionMode);
     // A seat whose `desktop_control` is set false is denied the computer-use, browser-control and
     // claude.ai connector MCP tools in this same file: the CLI reads one --settings.

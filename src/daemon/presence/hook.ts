@@ -1,14 +1,11 @@
-// The settings-file half of the Claude adapter: one turn event, staged under the launch's
+// The settings-file half of the runtime adapters: one event, staged under the launch's
 // binding. The command is hidden — it is written into a seat's per-launch settings file, never
 // typed by a person and never listed in the help text.
 //
-// Every word comes from argv, written there at install time. The turn commands read nothing from
-// the CLI's stdin, so a turn's prompt bytes never pass through this process. The one command that
-// reads stdin is the notification filter: Claude Code hands a Notification hook its payload
-// there, and only the exact measured pair — `hook_event_name` `Notification` with
-// `notification_type` `permission_prompt` — stages `human-wait`; every other notification type
-// declines and writes nothing. The settings entry carries no matcher, because no matcher was
-// measured; the exact payload filter is the whole condition.
+// Identity comes from argv, baked into the private launch settings. Native block adapters read
+// bounded hook JSON and require their documented exact event/type pair. Only bounded prompt
+// detail is retained; no transcript or session file is opened, and no permission is answered.
+// Legacy Notification filtering remains intact for existing Claude settings.
 //
 // The hook writes nothing but the seat's spool record: the daemon's ingester owns the log, the
 // projection and the rejection folders. Arguments are revalidated here because a settings file
@@ -18,6 +15,7 @@
 // file also discards its output and ignores its exit, so a presence fault can never break the
 // turn it observes; the honest record of a refused stage is the missing spool file.
 import { readSync } from 'node:fs';
+import { BLOCK_HOOKS, blockHookPayload, blockHookEvent, type BlockHook } from './block-hook-payload.ts';
 import { PRESENCE_SESSION_START_RAW, isPresenceBinding, isPresenceEvent, type PresenceEvent } from './contract.ts';
 import { stagePresenceRecord } from './spool.ts';
 import { nativeHookEnabled, stageNativeHook } from './native-feed.ts';
@@ -45,9 +43,10 @@ type Parsed = {
   notification?: typeof PERMISSION_PROMPT;
   /** Present only on the session-start command: the payload must name an at-prompt start. */
   start?: typeof SESSION_START;
+  hook?: BlockHook;
 };
 
-const FLAGS = new Set(['--dir', '--session', '--seat', '--binding', '--event', '--notification', '--start']);
+const FLAGS = new Set(['--dir', '--session', '--seat', '--binding', '--event', '--notification', '--start', '--hook']);
 
 function parse(argv: readonly string[]): Parsed | null {
   const found = new Map<string, string>();
@@ -64,6 +63,10 @@ function parse(argv: readonly string[]): Parsed | null {
   const event = found.get('--event');
   const notification = found.get('--notification');
   const start = found.get('--start');
+  const hook = found.get('--hook');
+  if (hook !== undefined && !BLOCK_HOOKS.includes(hook as BlockHook)) return null;
+  if (hook !== undefined && (notification !== undefined || start !== undefined
+    || event !== blockHookEvent(hook as BlockHook))) return null;
   if (dir === undefined || dir === '' || session === undefined || session === '') return null;
   if (seat === undefined || seat === '') return null;
   if (binding === undefined || !isPresenceBinding(binding)) return null;
@@ -72,13 +75,14 @@ function parse(argv: readonly string[]): Parsed | null {
   // permission prompt, and the measured permission prompt is only ever `human-wait`.
   if (notification !== undefined && notification !== PERMISSION_PROMPT) return null;
   if (notification !== undefined && event !== 'human-wait') return null;
-  if (notification === undefined && event === 'human-wait') return null;
+  if (notification === undefined && hook === undefined && event === 'human-wait') return null;
   // The session-start filter only ever stages the at-prompt word, and never with a notification.
   if (start !== undefined && (start !== SESSION_START || event !== 'turn-end' || notification !== undefined)) return null;
   return {
     dir, session, seat, binding, event,
     ...(notification !== undefined ? { notification } : {}),
     ...(start !== undefined ? { start } : {}),
+    ...(hook !== undefined ? { hook: hook as BlockHook } : {}),
   };
 }
 
@@ -191,7 +195,7 @@ export default function run(argv: readonly string[], readInput: () => string = r
   // against the daemon's marker, so placement (ps + herdr) is skipped and nativeHookEnabled runs once.
   const identity = { stateDir: parsed.dir, session: parsed.session, seat: parsed.seat, binding: parsed.binding };
   const skipPlacement = parsed.event === 'turn-end';
-  const native = io !== undefined && nativeHookEnabled(identity, io, undefined, nativeHome, { skipPlacement });
+  const native = parsed.hook === undefined && io !== undefined && nativeHookEnabled(identity, io, undefined, nativeHome, { skipPlacement });
   // The session-start bootstrap is a presence word only: it is filtered before any write and never
   // feeds the native advisory channel, so a `compact` start (or any other shape) writes nothing.
   // exit: team.presence-hook-ignored
@@ -201,6 +205,8 @@ export default function run(argv: readonly string[], readInput: () => string = r
   }
   // exit: team.presence-hook-ignored
   if (parsed.notification !== undefined && !isPermissionPromptPayload(input())) return 0;
+  const observed = parsed.hook === undefined ? undefined : blockHookPayload(parsed.hook, input());
+  if (observed === null) return 0;
   const staged = stagePresenceRecord(parsed.dir, {
     session: parsed.session,
     seat: parsed.seat,
@@ -209,6 +215,7 @@ export default function run(argv: readonly string[], readInput: () => string = r
     event: parsed.event,
     ...(parsed.notification !== undefined ? { raw: parsed.notification } : {}),
     ...(parsed.start !== undefined ? { raw: parsed.start } : {}),
+    ...observed,
   });
   // exit: team.presence-hook-staged
   // exit: team.presence-hook-refused
@@ -227,8 +234,9 @@ export async function runWithBoundedStdin(
   if (parsed === null) return 1;
   const identity = { stateDir: parsed.dir, session: parsed.session, seat: parsed.seat, binding: parsed.binding };
   const skipPlacement = parsed.event === 'turn-end';
-  const native = io !== undefined && nativeHookEnabled(identity, io, undefined, nativeHome, { skipPlacement });
+  const native = parsed.hook === undefined && io !== undefined && nativeHookEnabled(identity, io, undefined, nativeHome, { skipPlacement });
   const needsStdin = parsed.start !== undefined
+    || parsed.hook !== undefined
     || parsed.notification !== undefined
     || (native && parsed.start === undefined);
   const payload = needsStdin ? await readPayloadBounded(deadlineMs) : '';
@@ -237,6 +245,8 @@ export async function runWithBoundedStdin(
     stageNativeHook(identity, payload, io!, nativeHome, { verified: true, skipPlacement });
   }
   if (parsed.notification !== undefined && !isPermissionPromptPayload(payload)) return 0;
+  const observed = parsed.hook === undefined ? undefined : blockHookPayload(parsed.hook, payload);
+  if (observed === null) return 0;
   const staged = stagePresenceRecord(parsed.dir, {
     session: parsed.session,
     seat: parsed.seat,
@@ -245,6 +255,7 @@ export async function runWithBoundedStdin(
     event: parsed.event,
     ...(parsed.notification !== undefined ? { raw: parsed.notification } : {}),
     ...(parsed.start !== undefined ? { raw: parsed.start } : {}),
+    ...observed,
   });
   return staged.kind === 'staged' ? 0 : 1;
 }

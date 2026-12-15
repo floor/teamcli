@@ -8,6 +8,9 @@ import { historicalSeatRunner, seatProgramPath, seatRunner } from '../launch/sea
 import { isLite } from '../lite.ts';
 import { assertNoDuplicateJsonKeys } from '../mcp/json-text.ts';
 import { shippedStartupReads } from '../profiles/profile.ts';
+import { ownBlockHookSettings } from '../launch/block-hooks.ts';
+import { ownVibeBlockHooks } from '../launch/vibe-block-hooks.ts';
+import { readStateFile } from '../file-write.ts';
 
 /** The machine-global lobby path for a given user home: `<home>/.config/team/lobby`. This is the
  *  lobby a team that sets neither `entity` nor `lobby` uses, the shape every team used before
@@ -377,7 +380,8 @@ function isOwnGeneratedChannelPair(
   const settings = readOwnedRegularJson(approvalPath, myUid, fs);
   if (settings === null) return false;
   const settingKeys = Object.keys(settings);
-  if (settingKeys.some((key) => key !== 'enabledMcpjsonServers')) return false;
+  if (settingKeys.some((key) => key !== 'enabledMcpjsonServers' && key !== 'hooks')) return false;
+  if (settings.hooks !== undefined && !ownBlockHookSettings(settings.hooks, seat, args[6]!, scope.team as string, home)) return false;
   const enabled = settings.enabledMcpjsonServers;
   if (otherSeat && (!Array.isArray(enabled) || enabled.length !== 1 || enabled[0] !== 'team-inbox')) return false;
   if (enabled !== undefined && (!Array.isArray(enabled) || enabled.length > 1 || enabled.some((name) => name !== 'team-inbox'))) return false;
@@ -514,6 +518,12 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
       // Name the refusing children; an empty startup-read directory is named itself.
       const clis = checkReads && !ownCheckout && findings.length === before ? readBy(childRel, reads, anchored) : [];
       if (clis.length) {
+        if (childRel.endsWith('.vibe/hooks.toml') && stat.isFile() && stat.uid === myUid) {
+          try {
+            const text = readStateFile(full, undefined, lobby);
+            if (text !== null && ownVibeBlockHooks(text, home, options?.projectRoot)) continue;
+          } catch { /* The ordinary startup-file refusal below remains authoritative. */ }
+        }
         const seat = childRel.split('/')[0]!;
         if (options?.launchingSeats !== undefined
           && !options.launchingSeats.includes(seat)

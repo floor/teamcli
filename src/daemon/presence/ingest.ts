@@ -162,6 +162,7 @@ function readingOf(line: PresenceLogLine): PresenceReading {
     observedAt: line.observedAt,
   };
   if (line.raw !== undefined) reading.raw = line.raw;
+  if (line.prompt !== undefined) reading.prompt = line.prompt;
   return reading;
 }
 
@@ -174,7 +175,8 @@ function sameReading(reading: PresenceReading, line: PresenceLogLine): boolean {
     && reading.binding === line.binding
     && reading.since === line.ts
     && reading.observedAt === line.observedAt
-    && reading.raw === line.raw;
+    && reading.raw === line.raw
+    && JSON.stringify(reading.prompt) === JSON.stringify(line.prompt);
 }
 
 /** Replaces `current.json` atomically, 0600. */
