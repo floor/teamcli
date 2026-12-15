@@ -1556,7 +1556,13 @@ export async function executePlan(
   const dialogIdentity = (seat: string, pane: string): LaunchedIdentity | undefined => {
     const recorded = identities.get(seat) ?? host.seatStates?.(session)?.[seat]?.launched;
     if (recorded) return recorded;
-    const live = launchedIdentity(host.processInfo?.(session, pane, true) ?? null) ?? undefined;
+    // Only the launch this invocation submitted may gain new birth/anchor proof.
+    // A dialog often arrives before recordIdle; without this capture its unnamed pane
+    // later has pids but no birth proof, so restart must refuse it.
+    const cli = launches.get(seat)?.cli ?? '';
+    const live = launchedIdentity(host.processInfo?.(session, pane, true) ?? null,
+      ranLines.has(seat) ? bornOf : undefined,
+      ranLines.has(seat) ? { processNames: profileFor(cli)?.processNames ?? [], read: host.readProcess ?? readWithPs } : undefined) ?? undefined;
     if (live) identities.set(seat, live);
     return live;
   };
@@ -1623,12 +1629,13 @@ export async function executePlan(
             label,
             repairLine,
             ...(here.workspace ? { workspace: here.workspace } : {}),
+            ...(identity === undefined ? {} : { launched: identity }),
           }),
         );
       });
     }
     if (dialog?.mode === 'keep') {
-      host.recordWaiting?.(seat, { state: 'waiting-owner', classification }, here.pane, here.workspace, identity?.grok === undefined ? undefined : identity);
+      host.recordWaiting?.(seat, { state: 'waiting-owner', classification }, here.pane, here.workspace, identity);
       dropped.add(seat);
       final(seat, { kind: 'left out', reason: stoppedBy }, named === null ? `  a lead finishes it with \`team up\`\n` : ownerStep);
       return 'settled';
@@ -1768,6 +1775,7 @@ export async function executePlan(
             repairLine: op.repairLine,
             ...(op.workspace ? { workspace: op.workspace } : {}),
             recorded: op.record,
+            ...(op.launched === undefined ? {} : { launched: op.launched }),
           }),
         );
       });
@@ -2938,7 +2946,9 @@ export async function executePlan(
           if (stopped || closing()) break;
           if (!guardRestore(op.seat)) return;
           if (parallel && !grokSubmissions.has(op.seat) && !identities.has(op.seat)) {
-            const live = launchedIdentity(host.processInfo?.(session, here.pane, true) ?? null);
+            const live = launchedIdentity(host.processInfo?.(session, here.pane, true) ?? null,
+              ranLines.has(op.seat) ? bornOf : undefined,
+              ranLines.has(op.seat) ? { processNames, read: host.readProcess ?? readWithPs } : undefined);
             if (live) identities.set(op.seat, live);
           }
           const submitted = grokSubmissions.get(op.seat);

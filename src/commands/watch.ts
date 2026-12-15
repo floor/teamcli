@@ -1,3 +1,4 @@
+import { clearResolvedTrustWaits } from '../watch/trust-wait.ts';
 import { runDialogBlockedEvents } from '../watch/dialog-blocked.ts';
 import { currentClaimIn, sealRecoveredRead } from '../mcp/inbox.ts';
 import { permissionPolicy } from '../permissions/permission-dialog.ts';
@@ -1423,6 +1424,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       const driftFences = !foreign && sources.home !== undefined && current.ok && current.notice === undefined
         ? captureModelDriftFences({ dir, root, home: sources.home, session, team })
         : new Map();
+      const trustWaits = !foreign && current.ok && current.notice === undefined
+        ? readState(dir).sessions[session]?.seats : undefined;
       const observedAt = sources.now().getTime();
       const liveCall = gate.take();
       let live: Live | null = null;
@@ -1470,6 +1473,15 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           if (seat.human !== true) continue;
           const humanAgent = live.agents.find((candidate) => candidate.name === seat.name);
           if (humanAgent) delete live.screens[humanAgent.pane];
+        }
+        if (trustWaits !== undefined) {
+          try {
+            for (const name of clearResolvedTrustWaits({ dir, session, team, live, before: trustWaits })) {
+              logLine(dir, 'watch', 'watch', `${name}: cleared the recorded trust wait; its pane shows a ready prompt or running turn`, sources.now());
+            }
+          } catch {
+            tellOnce(told, 'trust-wait-clear', 'A resolved trust wait could not be recorded; the watch will try again.', tell);
+          }
         }
         noteWorked(dir, session, live, sources.now());
         const whole = readState(dir);
@@ -1579,7 +1591,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             if (!agent) continue;
             panesBySeat[seat.name] = agent.pane;
             const hasSidebarLabel = hosted !== undefined || Boolean(memory.seatLabels[seat.name]?.title);
-            const readScreenNow = shouldReadScreenForStatus(seat, agent.status, hasSidebarLabel);
+            const readScreenNow = shouldReadScreenForStatus(seat, agent.status, hasSidebarLabel)
+              || (state.seats[seat.name]?.waiting?.state === 'waiting-owner' && state.seats[seat.name]?.waiting?.classification === 'trust');
             const liveScreen = live.screens[agent.pane];
             // The fallback read is the same bounded, awaited call when the source supplies one:
             // a pane whose screen the whole-session read could not take is asked once more,
