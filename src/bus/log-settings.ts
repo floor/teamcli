@@ -26,6 +26,8 @@ import { DEFAULT_EVENT_RETENTION_SECONDS, EVENT_LOG_KEPT, EVENT_LOG_TOTAL_BYTES 
 
 /** The log's settings in force, and why the release defaults stand in when they do. */
 export type EventLogSettings = {
+  /** History verification is owner-controlled; delivery authentication is separate. */
+  signedHistory: boolean;
   /** The most the open segment may hold before an append rotates it. */
   segmentBytes: number;
   /** The age after which a sealed segment is dropped; `0` is the explicit keep-all word. */
@@ -38,6 +40,7 @@ export type EventLogSettings = {
 
 /** A store with no team configuration keeps today's constants exactly. */
 const UNCONFIGURED: EventLogSettings = {
+  signedHistory: false,
   segmentBytes: EVENT_LOG_TOTAL_BYTES,
   retentionSeconds: DEFAULT_EVENT_RETENTION_SECONDS,
   kept: EVENT_LOG_KEPT,
@@ -73,6 +76,7 @@ export function eventLogSettingsOf(
 ): EventLogSettings {
   if (team === null) return { ...UNCONFIGURED };
   const defaults: EventLogSettings = {
+    signedHistory: true,
     segmentBytes: EVENT_SEGMENT_BYTES,
     retentionSeconds: DEFAULT_EVENT_RETENTION_SECONDS,
     kept: retainedSlotsFor(EVENT_SEGMENT_BYTES),
@@ -103,7 +107,8 @@ export function eventLogSettingsOf(
       typeof days === 'number' && Number.isInteger(days) && days >= 0
         ? days * 86_400
         : DEFAULT_EVENT_RETENTION_SECONDS;
-    return { segmentBytes, retentionSeconds, kept: retainedSlotsFor(segmentBytes) };
+    return { segmentBytes, retentionSeconds, kept: retainedSlotsFor(segmentBytes),
+      signedHistory: resolved.policies['bus-signed-history']?.value === 'on' };
   } catch (error) {
     return { ...defaults, unknown: error instanceof Error ? error.message : String(error) };
   }
@@ -186,6 +191,7 @@ function resolveEventLogSettings(
     loaded = readTeamConfigForMail(root, { home });
   } catch (error) {
     return {
+      signedHistory: true,
       segmentBytes: EVENT_SEGMENT_BYTES,
       retentionSeconds: DEFAULT_EVENT_RETENTION_SECONDS,
       kept: retainedSlotsFor(EVENT_SEGMENT_BYTES),
@@ -196,6 +202,7 @@ function resolveEventLogSettings(
     if (loaded.errors.length > 0 && loaded.errors.every(noTeamProblem)) return { ...UNCONFIGURED };
     const why = loaded.errors.map((problem) => problem.message).join('; ');
     return {
+      signedHistory: true,
       segmentBytes: EVENT_SEGMENT_BYTES,
       retentionSeconds: DEFAULT_EVENT_RETENTION_SECONDS,
       kept: retainedSlotsFor(EVENT_SEGMENT_BYTES),

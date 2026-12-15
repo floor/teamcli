@@ -181,6 +181,7 @@ export const ENFORCED_POLICY_NAMES = [
   'lead-orchestrator-edit',
   'down-grant-required',
   'cycle',
+  'bus-signed-history',
   'codex-thread-isolation',
 ] as const;
 
@@ -1521,6 +1522,18 @@ function parseWakeLimit(raw: unknown): number | 'off' | null {
 }
 
 export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<any>>> = {
+  // Owner decision, 2026-12-15: signed, verifiable bus history is optional.
+  // This changes stored history only, never live message authentication.
+  'bus-signed-history': {
+    name: 'bus-signed-history',
+    kind: 'enforced',
+    levels: ['entity', 'project', 'team'],
+    defaultValue: 'off',
+    gateLifting: false,
+    needsOwner: true,
+    parseValue: parseOnOff,
+    isWithin: (lower: 'on' | 'off', higher: 'on' | 'off') => lower === higher || lower === 'on',
+  },
   // Existing teams retain their release default. Unverifiable chains are closed separately
   // by teamCyclePhase; a lower level may close a milestone but cannot reopen a build phase.
   cycle: {

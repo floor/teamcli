@@ -12,7 +12,8 @@
 import { closeSync, constants, lstatSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import type { KeyObject } from 'node:crypto';
-import { eventLogPath, parseSignedEventLine, readEventsFromCursor, verifySignedEvent, type EventPayload } from '../bus/log.ts';
+import { eventLogPath, parsePlainEventLine, parseSignedEventLine, readEventsFromCursor, verifySignedEvent, type EventPayload } from '../bus/log.ts';
+import { eventLogSettingsFor } from '../bus/log-settings.ts';
 import { actionRequestsFolder } from '../client/team-create.ts';
 import { grantRequestsFolder } from '../client/emission.ts';
 import { readTeamConfig } from '../file/team-config.ts';
@@ -142,10 +143,11 @@ export function drainLog(team: FeedTeam, position: TeamPosition, home: string): 
   const end = chunk === null ? -1 : chunk.lastIndexOf(0x0a);
   if (chunk === null || end < 0) return { records, gap, more: false };
   position.off += end + 1;
+  const signedHistory = eventLogSettingsFor(team.root, home).signedHistory;
   for (const text of chunk.subarray(0, end).toString('utf8').split('\n')) {
-    const record = parseSignedEventLine(text);
+    const record = signedHistory ? parseSignedEventLine(text) : parsePlainEventLine(text);
     if (record === null || record.payload.seq <= position.log) continue;
-    if (!verifySignedEvent(record, home)) continue;
+    if (signedHistory && !verifySignedEvent(record, home)) continue;
     records.push(record.payload);
     position.log = record.payload.seq;
   }
