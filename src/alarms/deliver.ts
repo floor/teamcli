@@ -15,7 +15,7 @@ import { readTeams, type TeamRecord } from '../registry/teams.ts';
 
 export function pinAlarmSource(home: string, node: string, publicKey: string, now: Date):
   | { ok: true; key: KeyObject; pin: 'pinned' | 'matched' }
-  | { ok: false; pin: 'mismatch' | null; error: string } {
+  | { ok: false; pin: 'pinned' | 'matched' | 'mismatch' | null; error: string } {
   const pinned = readAlarmPin(home, node);
   let pin: 'pinned' | 'matched';
   if (pinned === null) {
@@ -26,7 +26,7 @@ export function pinAlarmSource(home: string, node: string, publicKey: string, no
     return { ok: false, pin: 'mismatch', error: `the machine's key is not the one pinned on ${pinned.pinned_at}: nothing was taken` };
   } else pin = 'matched';
   try { return { ok: true, key: createPublicKey(publicKey), pin }; }
-  catch { return { ok: false, pin: null, error: "the machine's key cannot be read" }; }
+  catch { return { ok: false, pin, error: "the machine's key cannot be read" }; }
 }
 
 export function deliverAlarm(input: { home: string; node: string; key: KeyObject; raw: unknown; teams?: Record<string, TeamRecord> }):

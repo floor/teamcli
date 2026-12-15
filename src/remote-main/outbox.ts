@@ -140,11 +140,11 @@ export function queueMainMessage(home: string, input: { entity: string; seat: st
 }
 
 /** The messages for `entity` not yet acknowledged, oldest first. An unreadable record is left out. */
-export function waitingMainMessages(home: string, entity: string): SignedMainMessage[] {
+export function waitingMainMessages(home: string, entity: string, ids?: readonly string[]): SignedMainMessage[] {
   const dir = mainOutboxDir(home);
   let names: string[];
   try {
-    names = readdirSync(dir);
+    names = ids === undefined ? readdirSync(dir) : ids.filter(id => ID.test(id)).map(id => `${id}.json`);
   } catch {
     return [];
   }

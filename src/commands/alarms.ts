@@ -1,5 +1,6 @@
 import { deliverAlarm, pinAlarmSource, readPulledAlarms } from '../alarms/deliver.ts';
 import { followAlarms } from '../alarms/follow.ts';
+import { mainFollowSource, parseMainFollowSelectors } from '../remote-main/follow.ts';
 export { alarmNoticeId, type PulledAlarmRecord } from '../alarms/deliver.ts';
 // `team alarms`: alarms between machines (first slice).
 //
@@ -41,13 +42,14 @@ import { realRemoteMainRun, type RemoteMainRun } from '../remote-main/route.ts';
 import { homedir, hostname } from 'node:os';
 
 export const USAGE = `Usage: team alarms export [--json]
-       team alarms follow
+       team alarms follow [--main <selectors>]
        team alarms ack <id...> [--json]
        team alarms pull [--node <name>] [--from <ssh-target>] [--json]
        team alarms list [--json]
 
 export  the alarms this machine keeps for an entity orchestrator on another machine, signed
-follow  streams signed alarms and accepts acknowledgements on standard input
+follow  streams signed alarms and accepts acknowledgements on standard input;
+        --main carries encoded existing remote-main identities for main-outbox traffic
 ack     marks alarms another machine took
 pull    reads each configured machine's alarms over ssh into each project grand orchestrator's
         mailbox (or the entity orchestrator's when the team has no project grand orchestrator);
@@ -93,7 +95,7 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/;
 export async function runAlarms(argv: string[], io: Io, sources: AlarmsSources): Promise<number> {
   const out = cleanedIo(io);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['node', 'from'], ['json']);
+  const args = readArgs(argv, ['node', 'from', 'main'], ['json']);
   if (args.error) return invocation(out, args.error, json);
   const verb = args.rest[0];
   const words = args.rest.slice(1);
@@ -108,10 +110,14 @@ export async function runAlarms(argv: string[], io: Io, sources: AlarmsSources):
     }
   }
   if (verb === 'follow') {
-    if (words.length > 0 || Object.keys(args.values).length > 0 || args.flags.size > 0) return invocation(out, 'follow takes no arguments', json);
+    if (words.length > 0 || Object.keys(args.values).some(key => key !== 'main') || args.flags.size > 0) return invocation(out, 'follow accepts only --main', json);
+    const selectors = args.values.main === undefined ? [] : parseMainFollowSelectors(args.values.main);
+    if (selectors === null) return invocation(out, '--main is not an encoded list of remote-main identities', json);
     return followAlarms({ home: sources.home, now: sources.now, stdin: process.stdin, stdout: process.stdout,
+      ...(selectors.length === 0 ? {} : { main: mainFollowSource({ home: sources.home, now: sources.now, io, selectors }) }),
       log: line => out.stderr(`team alarms: ${line}\n`) });
   }
+  if (args.values.main !== undefined) return invocation(out, '--main is accepted only by follow', json);
   if (verb === 'export') {
     if (words.length > 0) return invocation(out, `unexpected "${plainLine(words[0]!)}"`, json);
     const now = sources.now();

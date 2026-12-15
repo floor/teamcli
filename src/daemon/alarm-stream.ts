@@ -6,6 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { configuredMachines } from '../commands/alarms.ts';
 import { deliverAlarm, pinAlarmSource } from '../alarms/deliver.ts';
 import { readAlarmPin } from '../alarms/pin.ts';
+import { isSignedAlarm } from '../alarms/outbox.ts';
+import { isSignedMainMessage } from '../remote-main/outbox.ts';
+import { mainPullIdentity, receiveMainExport, type MainExportDocument } from '../remote-main/pull.ts';
+import type { MainFollowSelector } from '../remote-main/follow.ts';
+import { readRemoteTeamStatuses } from '../remote-main/route.ts';
 import { readAlarmFrames, writeAlarmFrame } from '../alarms/protocol.ts';
 import { entitiesPath } from '../entities.ts';
 import { teamsFile } from '../registry/teams.ts';
@@ -31,7 +36,7 @@ export function alarmFollowArgv(target: string, args: readonly string[] = []): s
     `PATH="$HOME/.local/node/bin:$HOME/.bun/bin:$HOME/.local/bin:$PATH" team alarms follow${args.map(word => ` ${shellWord(word)}`).join('')}`];
 }
 
-type Source = ReturnType<typeof configuredMachines>[number];
+type Source = ReturnType<typeof configuredMachines>[number] & { main: MainFollowSelector[] };
 type Slot = { source: Source; stopped: boolean; legacy: boolean; delay: number;
   child: ChildProcessWithoutNullStreams | null; timer: ReturnType<typeof setTimeout> | null; closed: Promise<void> };
 
@@ -44,7 +49,12 @@ export function startAlarmStreams(input: { home: string; now?: () => Date; log: 
   let watcher: FSWatcher | null = null;
   let stopped = false;
   let refreshRun: Promise<void> | null = null;
+  let configRetry: ReturnType<typeof setTimeout> | null = null;
+  let configWait = FIRST_WAIT_MS;
   let dirty = false;
+  const configured = (): Source[] => configuredMachines(home, now()).map(source => ({ ...source,
+    main: source.entities.flatMap(entity => { const identity = mainPullIdentity(home, entity); return identity === null ? [] : [identity]; }),
+  }));
   const sayOnce = (key: string, line: string) => { if (!refused.has(key)) { refused.add(key); log(line); } };
   const schedule = (slot: Slot, ms: number) => {
     if (stopped || slot.stopped) return;
@@ -67,7 +77,8 @@ export function startAlarmStreams(input: { home: string; now?: () => Date; log: 
       const cli = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../cli.ts' : '../cli.js', import.meta.url));
       child = slot.legacy
         ? spawn(process.execPath, [cli, 'alarms', 'pull', '--node', slot.source.node, '--from', slot.source.target], { env: { ...process.env, HOME: home }, stdio: 'pipe' })
-        : spawn('ssh', alarmFollowArgv(slot.source.target), { stdio: 'pipe' });
+        : spawn('ssh', alarmFollowArgv(slot.source.target, slot.source.main.length === 0 ? []
+          : ['--main', Buffer.from(JSON.stringify(slot.source.main)).toString('base64url')]), { stdio: 'pipe' });
     } catch { schedule(slot, slot.delay); return; }
     slot.child = child;
     let hello: Extract<ReturnType<typeof pinAlarmSource>, { ok: true }> | null = null;
@@ -86,8 +97,10 @@ export function startAlarmStreams(input: { home: string; now?: () => Date; log: 
         if (stopped || slot.stopped) return;
         if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('invalid stream frame');
         const frame = raw as Record<string, unknown>;
-        if (!configuredMachines(home, now()).some(source => source.node === slot.source.node
-          && source.target === slot.source.target)) throw new Error('the alarm source is no longer configured');
+        const current = configured().find(source => source.node === slot.source.node);
+        if (current === undefined || JSON.stringify(current) !== JSON.stringify(slot.source)) {
+          refresh(); throw new Error('the alarm source configuration changed');
+        }
         if (frame.v !== 1) throw new Error('unsupported stream version');
         if (hello === null) {
           if (frame.type !== 'hello' || typeof frame.machine !== 'string' || typeof frame.public_key !== 'string') throw new Error('missing stream hello');
@@ -103,10 +116,31 @@ export function startAlarmStreams(input: { home: string; now?: () => Date; log: 
           if (!Number.isInteger(frame.count) || Number(frame.count) < 0) throw new Error('invalid ack result');
           return;
         }
+        if (frame.type === 'main-state' || frame.type === 'main-message') {
+          if (typeof frame.entity !== 'string' || !slot.source.main.some(selector => selector.entity === frame.entity)) throw new Error('unrequested main-outbox entity');
+          let doc: MainExportDocument;
+          if (frame.type === 'main-state') {
+            if (frame.document === null || typeof frame.document !== 'object' || Array.isArray(frame.document)) throw new Error('invalid main-outbox metadata');
+            doc = frame.document as MainExportDocument;
+            if (!Array.isArray(doc.messages) || doc.messages.length !== 0
+              || (doc.allowed === true && doc.public_key !== pem)) throw new Error('invalid main-outbox metadata');
+            // Routing snapshots do not pretend to be fresh status measurements. Retain the
+            // old per-team reading timestamps until the read-only status path refreshes them.
+            if (doc.team_statuses === undefined) doc = { ...doc, team_statuses: readRemoteTeamStatuses(home, slot.source.node, frame.entity) ?? undefined };
+          } else doc = { allowed: true, public_key: pem, messages: [frame.message] };
+          const accepted = receiveMainExport({ home, node: slot.source.node, entity: frame.entity, doc,
+            pin: { read: () => readAlarmPin(home, slot.source.node)?.public_key ?? null, make: () => false } });
+          for (const reason of [...accepted.result.refused, ...(accepted.result.error ? [accepted.result.error] : [])]) {
+            const id = isSignedMainMessage(frame.message) ? frame.message.payload.id : `${frame.entity}:${reason}`;
+            sayOnce(`${slot.source.node}:main:${id}`, `main outbox source ${slot.source.node}: ${reason}`);
+          }
+          if (accepted.taken.length > 0) await writeAlarmFrame(child.stdin, { type: 'ack', stream: 'main', entity: frame.entity, ids: accepted.taken });
+          return;
+        }
         if (frame.type !== 'alarm') throw new Error('unknown alarm stream frame');
         const delivered = deliverAlarm({ home, node: slot.source.node, key: hello.key, raw: frame.alarm });
         if (!delivered.ok) {
-          const id = createHash('sha256').update(JSON.stringify(frame.alarm) ?? '').digest('hex');
+          const id = isSignedAlarm(frame.alarm) ? frame.alarm.payload.id : createHash('sha256').update(JSON.stringify(frame.alarm) ?? '').digest('hex');
           sayOnce(`${slot.source.node}:${id}`, `alarm source ${slot.source.node}: ${delivered.reason}`); return;
         }
         await writeAlarmFrame(child.stdin, { type: 'ack', ids: [delivered.id] });
@@ -140,9 +174,22 @@ export function startAlarmStreams(input: { home: string; now?: () => Date; log: 
     if (stopped) return;
     if (refreshRun !== null) { dirty = true; return; }
     refreshRun = (async () => {
+      if (watcher === null) {
+        const current = watch(machineConfigDir(home), (_event, file) => {
+          if (file === null || String(file) === basename(entitiesPath(home)) || String(file) === basename(teamsFile(home))) refresh();
+        });
+        watcher = current;
+        current.on('error', () => {
+          if (watcher !== current) return;
+          current.close(); watcher = null;
+          sayOnce('configuration-feed', 'the alarm-source configuration change feed stopped; reconnecting');
+          refresh();
+        });
+        current.unref();
+      }
       do {
         dirty = false;
-        const sources = configuredMachines(home, now());
+        const sources = configured();
         for (const [node, slot] of slots) {
           const next = sources.find(source => source.node === node);
           if (next !== undefined && JSON.stringify(next) === JSON.stringify(slot.source)) continue;
@@ -154,16 +201,18 @@ export function startAlarmStreams(input: { home: string; now?: () => Date; log: 
           slots.set(source.node, slot); launch(slot);
         }
       } while (dirty && !stopped);
-    })().catch(() => log('alarm sources could not be refreshed; existing source checks remain in force'))
+      configWait = FIRST_WAIT_MS;
+    })().catch(() => {
+      sayOnce('configuration-read', 'alarm sources could not be refreshed; retrying with reconnect backoff');
+      if (!stopped) {
+        if (configRetry !== null) clearTimeout(configRetry);
+        configRetry = setTimeout(refresh, configWait);
+        configRetry.unref();
+        configWait = Math.min(LAST_WAIT_MS, configWait * 2);
+      }
+    })
       .finally(() => { refreshRun = null; if (dirty) refresh(); });
   };
-  try {
-    watcher = watch(machineConfigDir(home), (_event, file) => {
-      if (String(file) === basename(entitiesPath(home)) || String(file) === basename(teamsFile(home))) refresh();
-    });
-    watcher.on('error', () => log('the alarm-source configuration change feed stopped'));
-    watcher.unref();
-  } catch { log('the alarm-source configuration change feed is unavailable'); }
   refresh(); // Watch first, then resolve configuration: replacements cannot fall in a startup gap.
-  return { async stop() { stopped = true; watcher?.close(); await refreshRun; await Promise.all([...slots.values()].map(retire)); } };
+  return { async stop() { stopped = true; watcher?.close(); if (configRetry !== null) clearTimeout(configRetry); await refreshRun; await Promise.all([...slots.values()].map(retire)); } };
 }

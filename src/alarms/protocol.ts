@@ -38,5 +38,6 @@ export async function writeAlarmFrame(output: Writable, value: unknown): Promise
 
 export function alarmAckIds(value: unknown): value is string[] {
   return Array.isArray(value) && value.length > 0 && value.length <= ALARM_ACK_BATCH
-    && value.every(id => typeof id === 'string' && ALARM_ACK_ID.test(id));
+    // `$` alone also matches before a final newline; acknowledgements require the whole id.
+    && value.every(id => typeof id === 'string' && ALARM_ACK_ID.exec(id)?.[0] === id);
 }
