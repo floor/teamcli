@@ -1092,7 +1092,13 @@ export function prepareChannelConfig(
       stillCurrent();
       return publishChannelPair(planChannelPair(scope, false), stillCurrent);
     }
-    const gate = verifyLobby(home, { lobby, create: false, projectRoot: loaded.root, lite: liteProject, seatFolders: loaded.team.seats.map((s) => s.name), ...(input.env === undefined ? {} : { env: input.env }) });
+    // A channel seat can start outside the lobby, so up/add/restart may have had
+    // no lobby start to create it. This effectful preparation already proved its
+    // registered root, lobby trust and start folder; verify the claim before the
+    // existing guarded gate creates the lobby's owned directory chain.
+    const claimed = currentBriefClaim(readState(dirname(loaded.path)).sessions[input.session]?.briefs?.[input.seat]);
+    if (claimed === null || claimed.epoch !== epoch) throw new ConfigRefusal('the channel launch epoch is no longer its current claim');
+    const gate = verifyLobby(home, { lobby, create: true, projectRoot: loaded.root, lite: liteProject, seatFolders: loaded.team.seats.map((s) => s.name), ...(input.env === undefined ? {} : { env: input.env }) });
     if (!gate.ok || !('path' in gate)) throw new ConfigRefusal('the registered channel lobby is unsafe or missing');
     const lobbySeen = channelDirectory(lobby);
     const claimMatches = () => {
