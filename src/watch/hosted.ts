@@ -14,8 +14,8 @@ export type HostedLoop = {
   wait(ms: number, options?: { between?: true }): Promise<boolean>;
   /** One completed pass, at the pass's own clock. */
   cycled(at: Date): void;
-  /** The actual in-force interval chosen by this pass, including its resolved pace. */
-  paced?(seconds: number): void;
+  /** The resolved pace and ordinary interval; the host retains the longest pace until completion. */
+  paced?(seconds: number, ordinarySeconds?: number): void;
   /** A live pane watch owns the session: leave at the next seam without touching anything. */
   standby(why: string): void;
   /** A synchronous seam a pass calls between seats. A due daemon beat lands here, so a pass
@@ -45,8 +45,10 @@ export type HostedWatchState = {
   startedAt: string;
   /** The last completed pass's own clock; null until a pass completes, never guessed. */
   lastCycleAt: string | null;
-  /** In-force seconds between passes. Absent in older daemon records. */
+  /** Longest reported wait since the last completion. Absent in older daemon records. */
   intervalSeconds?: number;
+  /** Ordinary configured interval, used as the pass runtime margin; absent in older records. */
+  ordinaryIntervalSeconds?: number;
   lastCycleOutcome: 'pass' | 'failed' | null;
   cycles: number;
   failures: number;

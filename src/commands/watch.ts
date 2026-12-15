@@ -1320,7 +1320,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       const watchPace = watchPaceOf({ team, root, home: sources.home, standing, now: sources.now() });
       const paceVerified = watchPace.unknown === undefined;
       const inForce = watchInForceWithPace(standing, team, watchPace);
-      hosted?.paced?.(inForce.interval);
+      hosted?.paced?.(inForce.interval, inForce.interval);
       for (const line of watchPaceNotes(watchPace)) {
         tellOnce(told, `watch-pace:${line}`, line, tell);
       }
@@ -2564,7 +2564,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // Source: the 2026-12-15 06:36–06:43Z restart incident. Short startup-mail
         // retries must not lower the ordinary stall allowance; longer load backoffs
         // must still raise it. Arrival nudges keep their existing early-wake behavior.
-        hosted.paced?.(Math.max(nextWatch, inForce.interval));
+        hosted.paced?.(Math.max(nextWatch, inForce.interval), inForce.interval);
         if (!(await sources.wait(nextWatch))) break;
         continue;
       }

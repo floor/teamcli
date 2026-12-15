@@ -272,6 +272,8 @@ export function readWatchState(raw: unknown): HostedWatchState | null {
   if (!(entry.lastCycleAt === null || (typeof entry.lastCycleAt === 'string' && entry.lastCycleAt !== ''))) return null;
   if (entry.intervalSeconds !== undefined && !(typeof entry.intervalSeconds === 'number'
     && Number.isFinite(entry.intervalSeconds) && entry.intervalSeconds > 0)) return null;
+  if (entry.ordinaryIntervalSeconds !== undefined && !(typeof entry.ordinaryIntervalSeconds === 'number'
+    && Number.isFinite(entry.ordinaryIntervalSeconds) && entry.ordinaryIntervalSeconds > 0)) return null;
   if (!(entry.lastCycleOutcome === null || entry.lastCycleOutcome === 'pass' || entry.lastCycleOutcome === 'failed')) return null;
   if (!Number.isInteger(entry.cycles) || (entry.cycles as number) < 0) return null;
   if (!Number.isInteger(entry.failures) || (entry.failures as number) < 0) return null;
@@ -288,6 +290,8 @@ export function readWatchState(raw: unknown): HostedWatchState | null {
     lastCycleAt: entry.lastCycleAt as string | null,
     ...(typeof entry.intervalSeconds === 'number' && Number.isFinite(entry.intervalSeconds) && entry.intervalSeconds > 0
       ? { intervalSeconds: entry.intervalSeconds } : {}),
+    ...(typeof entry.ordinaryIntervalSeconds === 'number' && Number.isFinite(entry.ordinaryIntervalSeconds) && entry.ordinaryIntervalSeconds > 0
+      ? { ordinaryIntervalSeconds: entry.ordinaryIntervalSeconds } : {}),
     lastCycleOutcome: entry.lastCycleOutcome as HostedWatchState['lastCycleOutcome'],
     cycles: entry.cycles as number,
     failures: entry.failures as number,
