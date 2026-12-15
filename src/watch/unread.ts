@@ -129,7 +129,8 @@ import { claimLimitWake, heldWakeRefusal, limitContextOf, limitStateOf, pastWall
 import { accountQuotaHold, accountQuotaProbeDue, claimAccountQuotaProbe, quotaRefusalOf, quotaSeat, type AccountQuotaHold } from '../quota/account-hold.ts';
 import { wakeRefusalOf } from '../quota/wake-refusal.ts';
 import { endHold, firstHold, firstHoldOfPause, heldScreenKey, wakePauseOf, wakePauseWords, wakeScreenWords } from './wake-pause.ts';
-import { grokWakePaneProof, seatProcessVerdict, typedPaneProof } from '../launch/identity.ts';
+import { grokWakePaneProof, grokWakePaneProofAsync, seatProcessVerdict, typedPaneProof, typedPaneProofAsync, type AsyncTypedPaneSources, type TypedPaneSources } from '../launch/identity.ts';
+import { READ_LIMITS_DEFAULT_MS } from './read-limits.ts';
 import { readScreen } from './screen.ts';
 import { seatDropDir, seatMailDirIn } from '../queue/mail-tree.ts';
 import { backoffMs } from '../queue/handover.ts';
@@ -438,10 +439,23 @@ function payloadOf(dropDir: string, id: string, home: string): RecordPayload | n
   return looked.record.payload;
 }
 
+/** A fresh non-key read uses the pass allowance; a key proof has its own read-only budget. */
+async function freshScreen(scene: RetryScene, pane: string): Promise<string | null> {
+  if (scene.sources.screenAsync === undefined) return scene.sources.screen(pane, scene.session);
+  const options = typeof scene.readOptions === 'function' ? scene.readOptions() : scene.readOptions ?? { timeoutMs: READ_LIMITS_DEFAULT_MS.timeout };
+  return options === null ? null : scene.sources.screenAsync(pane, scene.session, options);
+}
+
+async function freshProcesses(scene: RetryScene, pane: string) {
+  if (scene.sources.processesAsync === undefined) return scene.sources.processes?.(pane, scene.session) ?? null;
+  const options = typeof scene.readOptions === 'function' ? scene.readOptions() : scene.readOptions ?? { timeoutMs: READ_LIMITS_DEFAULT_MS.timeout };
+  return options === null ? null : scene.sources.processesAsync(pane, scene.session, options);
+}
+
 /** The watch's sources as the typed wake sees one pane. */
 function leadWakeHost(scene: RetryScene, pane: string): TypedWakeHost {
   return {
-    read: () => scene.sources.screen(pane, scene.session),
+    read: () => freshScreen(scene, pane),
     type: (_id, text) => scene.sources.typeText(pane, text, scene.session),
     enter: () => scene.sources.pressEnter(pane, scene.session),
     ...(scene.sources.sendKey
@@ -978,11 +992,22 @@ async function resendStampedDrops(scene: RetryScene, seat: Seat, key: KeyObject,
  * nothing is typed and the message stays due. A source set that binds no owner reader (a test
  * host) keeps today's path.
  */
-function paneStillSeats(scene: RetryScene, seatName: string, pane: string, proofMode: boolean | 'anchored' = false, refused?: (why: string) => void): boolean {
-  const owner = scene.sources.keyOwner;
+function proofOwner(scene: RetryScene): TypedPaneSources | AsyncTypedPaneSources | undefined {
+  // Hosted recovery supplies a read-only proof budget: its redraw waits are not charged.
+  // Minimal and ordinary synchronous sources keep their existing metadata path.
+  return scene.proofReadOptions !== undefined && scene.sources.keyOwnerAsync !== undefined
+    ? scene.sources.keyOwnerAsync(scene.proofReadOptions, scene.proofReadCharge)
+    : scene.sources.keyOwner;
+}
+
+async function paneStillSeats(scene: RetryScene, seatName: string, pane: string, proofMode: boolean | 'anchored' = false, refused?: (why: string) => void): Promise<boolean> {
+  const owner = proofOwner(scene);
   if (owner === undefined) return true;
   try {
-    const proof = typedPaneProof(readState(scene.dir).sessions[scene.session]?.seats[seatName], seatName, pane, scene.session, owner, proofMode);
+    const held = readState(scene.dir).sessions[scene.session]?.seats[seatName];
+    const proof = scene.proofReadOptions !== undefined && scene.sources.keyOwnerAsync !== undefined
+      ? await typedPaneProofAsync(held, seatName, pane, scene.session, owner as AsyncTypedPaneSources, proofMode)
+      : typedPaneProof(held, seatName, pane, scene.session, owner as TypedPaneSources, proofMode);
     if (!proof.ok) refused?.(proof.why);
     return proof.ok;
   } catch {
@@ -993,11 +1018,11 @@ function paneStillSeats(scene: RetryScene, seatName: string, pane: string, proof
 
 /** The terminal host's own agent list, read fresh, names exactly this seat on exactly this pane,
  *  and the seat on no other pane. */
-function paneNamesSeat(scene: RetryScene, seatName: string, pane: string): boolean {
-  const owner = scene.sources.keyOwner;
+async function paneNamesSeat(scene: RetryScene, seatName: string, pane: string): Promise<boolean> {
+  const owner = proofOwner(scene);
   if (owner === undefined) return true;
   try {
-    const agents = owner.agents(scene.session);
+    const agents = await owner.agents(scene.session);
     if (agents === null) return false;
     const onPane = agents.filter((agent) => agent.pane === pane);
     return onPane.length === 1 && onPane[0]?.name === seatName && agents.filter((agent) => agent.name === seatName).length === 1;
@@ -1010,13 +1035,13 @@ function paneNamesSeat(scene: RetryScene, seatName: string, pane: string): boole
  *  seat, still runs the very process the seat's launch recorded: its recorded shell, and its
  *  recorded CLI pids at their recorded births. The proof a pane that lost its host name still
  *  gives; no conversation id is read. */
-function paneRunsRecordedLaunch(scene: RetryScene, seatName: string, pane: string): boolean {
-  const owner = scene.sources.keyOwner;
+async function paneRunsRecordedLaunch(scene: RetryScene, seatName: string, pane: string): Promise<boolean> {
+  const owner = proofOwner(scene);
   if (owner === undefined) return true;
   try {
     const held = readState(scene.dir).sessions[scene.session]?.seats[seatName];
     if (held?.pane !== pane || held.launched === undefined) return false;
-    const agents = owner.agents(scene.session);
+    const agents = await owner.agents(scene.session);
     if (agents === null) return false;
     const onPane = agents.filter((agent) => agent.pane === pane);
     // The live owner reading spells an unnamed pane `''` (src/commands/watch.ts `keyOwner`), the
@@ -1026,12 +1051,15 @@ function paneRunsRecordedLaunch(scene: RetryScene, seatName: string, pane: strin
     const unnamed = nameOnPane === null || nameOnPane === undefined || nameOnPane === '';
     if (onPane.length !== 1 || (!unnamed && nameOnPane !== seatName)) return false;
     if (agents.some((agent) => agent.name === seatName && agent.pane !== pane)) return false;
-    const processes = owner.processes(pane, scene.session);
+    const processes = await owner.processes(pane, scene.session);
     if (processes === null || seatProcessVerdict(held.launched, processes) !== 'same') return false;
-    if (held.pane_shell_start !== undefined && owner.processStart(processes.shell) !== held.pane_shell_start) return false;
+    if (held.pane_shell_start !== undefined && (await owner.processStart(processes.shell)) !== held.pane_shell_start) return false;
     const starts = held.launched.cli_start;
     if (starts === undefined || starts.length !== held.launched.cli.length) return false;
-    return held.launched.cli.every((pid, at) => !processes.foreground.includes(pid) || owner.processStart(pid) === starts[at]);
+    for (const [at, pid] of held.launched.cli.entries()) {
+      if (processes.foreground.includes(pid) && (await owner.processStart(pid)) !== starts[at]) return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -1134,9 +1162,9 @@ async function clearLeftoverExit(scene: RetryScene, seat: Seat, dropDir: string,
     // naming exactly this seat on exactly this pane. The box holds only TeamCLI's text either way.
     let refusedWhy: string | null = null;
     const clearing = {
-      beforeEachKey: () => paneStillSeats(scene, seat.name, pane, adapterSeat, (why) => { refusedWhy = why; })
-        || paneNamesSeat(scene, seat.name, pane)
-        || paneRunsRecordedLaunch(scene, seat.name, pane),
+      beforeEachKey: async () => await paneStillSeats(scene, seat.name, pane, adapterSeat, (why) => { refusedWhy = why; })
+        || await paneNamesSeat(scene, seat.name, pane)
+        || await paneRunsRecordedLaunch(scene, seat.name, pane),
       claim: (one: string) => claimLineClear(dropDir, one),
       // The CLI's own frame may leave empty rows in the box under the line (Codex 6.1).
       emptyRows: true as const,
@@ -1216,7 +1244,7 @@ async function offerLastResortPointer(
     if (isBareShellPane(scene.dir, scene.session, seat.name, passPaneProcesses(scene, pane))) return;
     const waiting = scene.mail?.freshUnread(dropDir, context) ?? listUnread(dropDir, context, home);
     if (!waiting.some((one) => one.id === oldest.id)) return;
-    const fresh = scene.sources.screen(pane, scene.session);
+    const fresh = await freshScreen(scene, pane);
     if (refusalOf(oldest.id, fresh) !== null) return;
     const payload = payloadOf(dropDir, oldest.id, home);
     if (payload === null) return;
@@ -1226,8 +1254,8 @@ async function offerLastResortPointer(
     const started = Date.now();
     const typed = await wake(pane, line, seat.cli, scene.session, {
       emptyBoxOnly: true,
-      beforeEachKey: () => accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), nowMs) === undefined
-        && paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
+      beforeEachKey: async () => accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), nowMs) === undefined
+        && await paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
       beforeFirstKey: () => (spent = spendLastResort(dropDir, oldest.id, scene.now.getTime())),
       reportLine: true,
     });
@@ -1390,8 +1418,8 @@ async function probeHeldSeat(
     const result = await wake(pane, line, seat.cli, scene.session, {
       ...(past === undefined ? {} : { past }),
       emptyBoxOnly: true,
-      beforeEachKey: () => accountQuotaHold(home, scope, now)?.since === ('account' in hold ? hold.account.since : undefined)
-        && pointerPermitted() && paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
+      beforeEachKey: async () => accountQuotaHold(home, scope, now)?.since === ('account' in hold ? hold.account.since : undefined)
+        && pointerPermitted() && await paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
       beforeFirstKey: () => {
         if ('account' in hold) return claimAccountQuotaProbe(home, scope, hold.account.since, now);
         const held = quotaRefusalOf(home, scope, heldWakeRefusal(scene.dir, scene.session, seat.name));
@@ -1778,7 +1806,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     };
     const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
     const agent = agents.length === 1 ? agents[0] : undefined;
-    const owner = scene.sources.keyOwner;
+    const owner = proofOwner(scene);
     const linuxGrok = seat.cli === 'grok' && owner?.grok !== undefined;
     const held = linuxGrok ? pauseState()?.sessions[scene.session]?.seats[seat.name] : undefined;
     const grok = held?.launched?.grok;
@@ -1787,7 +1815,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     const pane = found === scene.ownPane ? undefined : found;
     if (pane === undefined) continue;
     const status = passPaneStatus(scene, pane, agent?.pane === pane ? agent.status : undefined);
-    const ownsWakePane = (conversationFallback = false, refused?: (why: string) => void): boolean => {
+    const ownsWakePane = async (conversationFallback = false, refused?: (why: string) => void): Promise<boolean> => {
       if (accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), nowMs) !== undefined) return false;
       if (grok === undefined || owner === undefined) {
         return paneStillSeats(scene, seat.name, pane, seat.cli === 'antigravity' ? 'anchored' : conversationFallback, refused);
@@ -1801,7 +1829,9 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           refused?.('the Grok pane is protected now');
           return false;
         }
-        const proof = grokWakePaneProof(current, grok, seat.name, pane, scene.session, owner);
+        const proof = scene.proofReadOptions !== undefined && scene.sources.keyOwnerAsync !== undefined
+          ? await grokWakePaneProofAsync(current, grok, seat.name, pane, scene.session, owner as AsyncTypedPaneSources)
+          : grokWakePaneProof(current, grok, seat.name, pane, scene.session, owner as TypedPaneSources);
         if (!proof.ok) refused?.(proof.why);
         return proof.ok;
       } catch {
@@ -1853,7 +1883,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // The capture request, once per episode, beside the per-message blocked report below: the
       // lead learns the seat needs a capture even when no message is due for that report yet.
       noteUnrecognisedScreen({ dropDir, root: scene.root, session: scene.session, home, seat: seat.name, pane, lead: scene.team.orchestrator !== '' ? scene.team.orchestrator : scene.team.operator, at: scene.now });
-      reportBlockedScreenToLead(scene, seat, pane, dropDir, context, typedDue, unreadAfter, kind, failedLeg, home);
+      await reportBlockedScreenToLead(scene, seat, pane, dropDir, context, typedDue, unreadAfter, kind, failedLeg, home);
       continue;
     }
     // A screen the profile places again ends the episode.
@@ -2190,13 +2220,13 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         let proofDeferred = false;
         let typed = await scene.sources.typedWake?.(pane, typedLine, seat.cli, scene.session, {
           ...(leadSeam ? { emptyBoxOnly: true as const } : {}),
-          beforeEachKey: () => {
+          beforeEachKey: async () => {
             // The newest proof decides: a refusal the wake asked again and that passed now is not
             // the wake's reason, and does not strand the pointer.
             refusal = undefined;
             ownership = undefined;
             proofDeferred = false;
-            if (!ownsWakePane(adapterPointer, why => { refusal = why; ownership = why; })) {
+            if (!(await ownsWakePane(adapterPointer, why => { refusal = why; ownership = why; }))) {
               if (scene.proofReadDeferred?.() === true) {
                 proofDeferred = true;
                 refusal = 'the fresh pane proof is deferred to the next watch pass';
@@ -2560,7 +2590,7 @@ function catchUpBlockedSeatEvents(scene: RetryScene, home: string): void {
  * is what keeps the notice single: a blocked report already standing for this seat and screen
  * kind is the one later messages join, and it does not make a second report of its own.
  */
-function reportBlockedScreenToLead(
+async function reportBlockedScreenToLead(
   scene: RetryScene,
   seat: Seat,
   pane: string,
@@ -2571,7 +2601,7 @@ function reportBlockedScreenToLead(
   kind: string,
   failedLeg: (id: string) => { failed?: string[] },
   home: string,
-): void {
+): Promise<void> {
   const leadName = scene.team.orchestrator !== '' ? scene.team.orchestrator : scene.team.operator;
   if (leadName === '') return;
   const lead: ReportTarget = { root: scene.root, session: scene.session, to: leadName, label: leadName };
@@ -2584,7 +2614,7 @@ function reportBlockedScreenToLead(
   // reader of the pass sees.
   const mail = scene.mail ?? new MailPass({ dir: scene.dir, root: scene.root, session: scene.session, home, lead: scene.team.orchestrator });
   try {
-    if (isBareShellPane(scene.dir, scene.session, seat.name, scene.sources.processes?.(pane, scene.session) ?? null)) return;
+    if (isBareShellPane(scene.dir, scene.session, seat.name, await freshProcesses(scene, pane))) return;
     const unreadListing = listUnread(dropDir, context, home);
     const unreadNow = new Set(unreadListing.map((one) => one.id));
     const eligible: { message: { id: string; ts: string }; payload: RecordPayload; age: number }[] = [];

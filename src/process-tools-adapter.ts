@@ -11,6 +11,7 @@ import {
   type SpawnSyncReturns,
 } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
+import { execText, type ChildOptions } from './child.ts';
 
 export type ProcessTool = 'ps' | 'lsof' | 'pgrep' | 'getconf';
 
@@ -71,6 +72,10 @@ export function createProcessToolsAdapter(
     throw Object.assign(new Error(`the trusted process tool ${tool} is unavailable`), { code: 'ENOENT' });
   }
   return {
+    /** Same trusted path, fixed environment and root cwd; the shared runner waits for reap. */
+    execAwaited(tool: ProcessTool, args: string[], options: Omit<ChildOptions, 'env' | 'cwd'>): Promise<string> {
+      return execText(requireTool(tool), args, { ...options, env: processToolEnv(), cwd: '/' });
+    },
     /** Missing trusted tools throw; evidence readers catch that as unreadable, never a match. */
     execSync(tool: ProcessTool, args: string[], options: SyncOptions): string {
       return traceBeatWork(`process read (sync):${tool}`, () => execFileSync(requireTool(tool), args, {
@@ -99,5 +104,6 @@ export function createProcessToolsAdapter(
 
 const systemProcessTools = createProcessToolsAdapter();
 export const execProcessToolSync = systemProcessTools.execSync;
+export const execProcessToolAwaited = systemProcessTools.execAwaited;
 export const spawnProcessToolSync = systemProcessTools.spawnSync;
 export const execProcessTool = systemProcessTools.exec;
