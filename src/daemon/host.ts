@@ -43,7 +43,7 @@ import { managedRestoreReachDue } from '../launch/restore-relaunch.ts';
 import { changedRestoreSockets, createRestoreAttachWatch, restoreSocketGenerations, sessionsRunningMap, type RestoreHold, type RestorePending } from './restore/attach-watch.ts';
 import { restoreLifecycleProblem } from '../launch/restore-lifecycle.ts';
 import { spawnWakeChild } from './wake/spawn.ts';
-import { pidAlive, readState, type State } from '../state.ts';
+import { pidAlive, readState, readStateShared, type State } from '../state.ts';
 import { processStartOf } from '../launch/codex-endpoint.ts';
 import { dialing, socketRuntime } from '../runtime/bun-socket.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
@@ -82,6 +82,10 @@ import type { BrokerWorkSource } from '../idle_work.ts';
 import { sendWatchDirect } from '../watch/direct-send.ts';
 import { sendDaemonDirect } from '../reminder/direct-send.ts';
 import { createExternalAlarmIntake, type ExternalAlarmIntake } from './external-alarm.ts';
+import { createSeatBlockEvents } from './presence/block-events.ts';
+import { watchPresenceSpool } from './presence/spool-watch.ts';
+import { readEntityOrchestrator } from '../bus/seats.ts';
+import { queueRemoteAlarm } from '../watch/status-events.ts';
 import { realHost } from '../commands/send.ts';
 import { logLine as teamLogLine } from '../log.ts';
 import { createStuckBook, type StuckFacts } from './stuck-child.ts';
@@ -809,6 +813,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     /** The team file's folder; the seat's current binding is read from its state record. */
     stateDir: string;
     ingester: PresenceIngester;
+    blocks: ReturnType<typeof createSeatBlockEvents>;
+    spoolWatch?: ReturnType<typeof watchPresenceSpool>;
     activity: PresenceActivityStep;
     publisher: PresencePublisherStep;
     native: NativeFeed;
@@ -1561,6 +1567,50 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         route,
         stateDir,
         native,
+        blocks: createSeatBlockEvents({
+          stateDir, session: loaded.team.session, seats: loaded.team.seats.map((seat) => seat.name),
+          eligible: (name, binding) => {
+            if (closed || detachingRoots.has(canonical)) return null;
+            const file = launchTeamFile(full);
+            const current = readTeamConfig(canonical, { home, ...(file === undefined ? {} : { file }) });
+            if (!current.ok || current.team.session !== loaded.team.session || current.team.project !== loaded.team.project
+              || restoreLifecycleProblem(home, canonical, full.team) !== null) return null;
+            const seat = current.team.seats.find((seat) => seat.name === name);
+            const state = readStateShared(stateDir);
+            const held = state.sessions[loaded.team.session];
+            const record = held?.seats[name];
+            if (!seat || seat.human || seat.stopped || state.pause || state.seat_pauses?.[name]
+              || held?.stopped_seats?.[name] || record?.presence_binding !== binding) return null;
+            return { ...(record.pane ? { pane: record.pane } : {}) };
+          },
+          subscribers: () => ['lead', 'main'],
+          deliver: async (event, subscriber) => {
+            if (closed || detachingRoots.has(canonical)) return false;
+            const text = `${loaded.team.project}: ${event.seat}${event.pane ? ` (${event.pane})` : ''}: ${event.kind} ${event.state}${event.text ? `\n${event.text}` : ''}`;
+            const main = readEntityOrchestrator(home, teamIdOf(canonical));
+            const target = subscriber === 'lead'
+              ? { root: canonical, session: loaded.team.session, seat: loaded.team.orchestrator }
+              : main;
+            if (subscriber === 'main' && target === null) {
+              // Existing signed alarm outbox: the main's machine pulls every 20 s; failures
+              // back off up to five minutes (daemon/alarm-pull.ts). This is not immediate RPC.
+              return queueRemoteAlarm({ home, root: canonical, project: loaded.team.project,
+                session: loaded.team.session, seat: event.seat, id: event.id, text, at: event.at });
+            }
+            if (target === null || !target.seat) return false;
+            // A main that is already this team's lead gets exactly one copy.
+            if (subscriber === 'main' && target.root === canonical && target.session === loaded.team.session
+              && target.seat === loaded.team.orchestrator) return true;
+            const result = await sendDaemonDirect(
+              { reminder: 'seat-notice', due: event.at, recipients: [target], notice: 'seat-status' },
+              { root: target.root, seat: target.seat, body: text, id: event.id },
+              { ...realHost, home },
+              { stdout: () => {}, stderr: (line) => logLine(line.trimEnd()) },
+            );
+            return result.ok || result.staged;
+          },
+          log: (why) => logLine(`presence ${canonical}: ${why}`),
+        }),
         ingester: input.presenceIngest?.(route, stateDir)
           ?? createPresenceIngester({ stateDir, session: loaded.team.session }),
         activity: input.presenceActivity?.(route, stateDir)
@@ -2336,6 +2386,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       let why: string | null = null;
       try {
         const step = await one.ingester.step();
+        one.blocks.observe(step.ingested);
+        one.blocks.retry();
         // A resolved step is not a healthy channel: faults are reported in the step's own typed
         // outcome, and an absent or unconvincing answer is not known, which is not healthy.
         healthy = presenceStepHealth(step);
@@ -2426,8 +2478,16 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       }
     })().finally(() => {
       if (presenceRuns.get(one.route.root) === run) presenceRuns.delete(one.route.root);
+      if (presenceDirty.delete(one.route.root) && !closed && !one.detaching) requestPresence(one);
     }));
     return run;
+  };
+
+  const presenceDirty = new Set<string>();
+  const requestPresence = (one: (typeof presenceWork)[number]): void => {
+    if (closed || one.detaching) return;
+    if (presenceRuns.has(one.route.root)) { presenceDirty.add(one.route.root); return; }
+    presenceRuns.set(one.route.root, runPresence(one));
   };
 
   // One presence timer for every hosted route, beside the 5 s heartbeat and never merged with it.
@@ -2435,11 +2495,15 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // and a route whose previous pass is still in flight is skipped, never queued.
   let presenceTimer: ReturnType<typeof setInterval> | null = null;
   if (input.presenceHosting === true && presenceWork.length > 0) {
+    for (const one of presenceWork) {
+      one.spoolWatch = watchPresenceSpool(one.stateDir, () => requestPresence(one),
+        () => logPresenceOnce(one.route, 'the presence file-change feed is unavailable; the ingest backstop remains active')) ?? undefined;
+    }
     presenceTimer = setInterval(() => {
       if (closed) return;
       for (const one of presenceWork) {
         if (one.detaching || presenceRuns.has(one.route.root)) continue;
-        presenceRuns.set(one.route.root, runPresence(one));
+        requestPresence(one);
       }
     }, input.presenceEveryMs ?? PRESENCE_EVERY_MS);
     presenceTimer.unref();
@@ -3239,6 +3303,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       const presence = presenceWork[presenceIndex];
       if (presence !== undefined) {
         presence.detaching = true;
+        presence.spoolWatch?.close();
+        presence.blocks.close();
         presence.native.close();
       }
       const stop = Promise.allSettled([
@@ -3248,6 +3314,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         }),
         choresFleet?.retireRoot(root),
         presence === undefined ? undefined : closeSources(presenceIndex),
+        presence?.blocks.drain(),
       ]);
       // A refresh already in flight can still install a replacement handle.
       await Promise.allSettled(matches.map((one) => endpointRefreshes.get(one)));
@@ -3312,6 +3379,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       restoreAbort.abort();
       clearInterval(timer);
       if (presenceTimer !== null) clearInterval(presenceTimer);
+      for (const one of presenceWork) { one.spoolWatch?.close(); one.blocks.close(); }
       // Admission first, and every stop is started before the first await: a watch pass that is
       // slow to drain must not leave send or bus admitting beside it. The machine endpoint stops
       // answering at once through the `closed` guard; its listener stays bound until release,
@@ -3324,6 +3392,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       // non-quiesced ingester does.
       for (let index = 0; index < presenceWork.length; index += 1) {
         presenceWork[index]?.native.close();
+        admissions.push(presenceWork[index]!.blocks.drain());
         admissions.push(closeSources(index).catch(() => undefined));
       }
       for (const one of hostedWatches) {
