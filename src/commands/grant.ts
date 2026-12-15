@@ -1,3 +1,4 @@
+import { runExternalAlarmGrant } from '../client/external-alarm-cli.ts';
 import { homedir } from 'node:os';
 import { readArgs, type Args } from '../args.ts';
 import { runAuthorityEdit, type AuthorityEditOptions } from '../authority-edit.ts';
@@ -14,6 +15,7 @@ export const USAGE = `Usage: team grant <seat> --scope <act,...> [--dry-run] [--
        team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] [--dry-run] [--json]
        team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --request [--reason <text>] [--json]
        team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --approval <request-id> [--dry-run] [--json]
+       team grant --client <source-id> --entity <entity> --public-key <file> --external-alarm --targets <seat@team,...> --kinds <kind,...> [--max-text-bytes <1..240>] [--expires <ISO>] [--request [--reason <text>] | --approval <id>] [--dry-run] [--json]
        team grant --client <client-id> --entity <entity> --public-key <file> [--team <team>] [--seat <seat>] [--expires <ISO|never>] [--inbox] [--allow-grant] [--grant-entity <entity,...>] [--grant-project <project-id,...>] [--grant-team <team,...>] [--json]
        team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --request [--reason <text>] [--json]
        team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --approval <request-id> [--dry-run] [--json]
@@ -55,7 +57,7 @@ export default grant;
 export async function runGrant(argv: string[], rawIo: Io, options: AuthorityEditOptions & GrantApprovalOptions = {}): Promise<number> {
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['placed-seat', 'ops', 'scope', 'capabilities', 'expires', 'name', 'from', 'to', 'client', 'entity', 'public-key', 'seat', 'team', 'via', 'key', 'grant-entity', 'grant-project', 'grant-team', 'execute', 'code', 'approve', 'deny', 'revoke-approval', 'answer', 'approve-as-owner-seat', 'signer', 'type', 'signer-public-key', 'credential-id', 'rp-id', 'assertion', 'at', 'bundle', 'approval', 'reason'], ['dry-run', 'inbox', 'json', 'allow-grant', 'client-request', 'request', 'approvals', 'add-owner-seat', 'owner-seat-inbox', 'add-owner-signer', 'up', 'down', 'send', 'events']);
+  const args = readArgs(argv, ['placed-seat', 'ops', 'scope', 'capabilities', 'expires', 'name', 'from', 'to', 'client', 'entity', 'public-key', 'seat', 'team', 'via', 'key', 'grant-entity', 'grant-project', 'grant-team', 'execute', 'code', 'approve', 'deny', 'revoke-approval', 'answer', 'approve-as-owner-seat', 'signer', 'type', 'signer-public-key', 'credential-id', 'rp-id', 'assertion', 'at', 'bundle', 'approval', 'reason', 'targets', 'kinds', 'max-text-bytes'], ['dry-run', 'inbox', 'json', 'allow-grant', 'client-request', 'request', 'approvals', 'add-owner-seat', 'owner-seat-inbox', 'add-owner-signer', 'up', 'down', 'send', 'events', 'external-alarm']);
   const dryRun = args.flags.has('dry-run');
   let result: 'ok' | 'refused' | 'invalid';
   const approval: GrantApprovalOptions = {
@@ -65,6 +67,8 @@ export async function runGrant(argv: string[], rawIo: Io, options: AuthorityEdit
     ...(options.present !== undefined ? { present: options.present } : {}),
   };
   const home = options.home ?? homedir();
+  if (args.flags.has('external-alarm')) return runExternalAlarmGrant(args, io, { home, ...approval });
+  if (['targets', 'kinds', 'max-text-bytes'].some(key => args.values[key] !== undefined)) return invocationFailure(rawIo, io, json, '--targets, --kinds and --max-text-bytes belong to --external-alarm');
   if (args.values['placed-seat'] !== undefined) {
     const at = options.now;
     return runPlacedSeatGrant(argv, args, io, { home, ...(at === undefined ? {} : { now: () => at }) });

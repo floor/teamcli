@@ -1,3 +1,4 @@
+import { readExternalAlarmGrant } from './external-alarm-grant.ts';
 // Owner-signed client grants: the record that admits one external client principal (its own app
 // key, never a seat, never the owner) to one operation, sending to its entity's orchestrator.
 //
@@ -1434,7 +1435,7 @@ export function appendClientRevocation(
   const now = options.now ?? new Date();
   if (!CLIENT_GRANT_ID_PATTERN.test(grantId)) return refusal(`"${grantId}" is not a client grant id`);
   const canonical = readClientGrant(home, grantId);
-  if (!canonical.ok && !readClientUpGrant(home, grantId).ok) return refusal(`there is no canonical client grant ${grantId}: ${canonical.why}`);
+  if (!canonical.ok && !readClientUpGrant(home, grantId).ok && !readExternalAlarmGrant(home, grantId, now).ok) return refusal(`there is no canonical client grant ${grantId}: ${canonical.why}`);
   return withClientGrantLock(home, () => {
     const key = options.key ?? keyOf(home);
     const folder = clientGrantsFolder(home);
