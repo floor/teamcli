@@ -1,4 +1,5 @@
 import { deliverAlarm, pinAlarmSource, readPulledAlarms } from '../alarms/deliver.ts';
+import { followAlarms } from '../alarms/follow.ts';
 export { alarmNoticeId, type PulledAlarmRecord } from '../alarms/deliver.ts';
 // `team alarms`: alarms between machines (first slice).
 //
@@ -40,11 +41,13 @@ import { realRemoteMainRun, type RemoteMainRun } from '../remote-main/route.ts';
 import { homedir, hostname } from 'node:os';
 
 export const USAGE = `Usage: team alarms export [--json]
+       team alarms follow
        team alarms ack <id...> [--json]
        team alarms pull [--node <name>] [--from <ssh-target>] [--json]
        team alarms list [--json]
 
 export  the alarms this machine keeps for an entity orchestrator on another machine, signed
+follow  streams signed alarms and accepts acknowledgements on standard input
 ack     marks alarms another machine took
 pull    reads each configured machine's alarms over ssh into each project grand orchestrator's
         mailbox (or the entity orchestrator's when the team has no project grand orchestrator);
@@ -94,7 +97,7 @@ export async function runAlarms(argv: string[], io: Io, sources: AlarmsSources):
   if (args.error) return invocation(out, args.error, json);
   const verb = args.rest[0];
   const words = args.rest.slice(1);
-  if (verb === 'export' || verb === 'ack') {
+  if (verb === 'export' || verb === 'ack' || verb === 'follow') {
     const caller = callerOf(io);
     if (caller.kind === 'seat') {
       const message = `a seat neither reads nor acknowledges its machine's alarms; this call is ${describeCaller(caller)}`;
@@ -103,6 +106,11 @@ export async function runAlarms(argv: string[], io: Io, sources: AlarmsSources):
       // exit: alarms.refused
       return 1;
     }
+  }
+  if (verb === 'follow') {
+    if (words.length > 0 || Object.keys(args.values).length > 0 || args.flags.size > 0) return invocation(out, 'follow takes no arguments', json);
+    return followAlarms({ home: sources.home, now: sources.now, stdin: process.stdin, stdout: process.stdout,
+      log: line => out.stderr(`team alarms: ${line}\n`) });
   }
   if (verb === 'export') {
     if (words.length > 0) return invocation(out, `unexpected "${plainLine(words[0]!)}"`, json);
@@ -165,7 +173,7 @@ export async function runAlarms(argv: string[], io: Io, sources: AlarmsSources):
     // exit: alarms.list
     return 0;
   }
-  return invocation(out, verb === undefined ? 'a verb is required: export, ack, pull or list' : `unknown verb "${plainLine(verb)}"`, json);
+  return invocation(out, verb === undefined ? 'a verb is required: export, follow, ack, pull or list' : `unknown verb "${plainLine(verb)}"`, json);
 }
 
 /** The machines every entity on this machine names in its alarm-sources policy, once each. */
