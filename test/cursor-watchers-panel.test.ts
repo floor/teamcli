@@ -109,6 +109,59 @@ describe('Cursor Watchers panel above an idle prompt is not a dialog', () => {
     expect(reconcileStatusWithScreen('cursor', 'done', workingFrame)).toBe('working');
   });
 
+  test('captured Grok Build 2.0.15 unified idle frames (live Watchers + Ctrl+c:cancel, varying model/mode, blank line before [unified]) read idle', () => {
+    // Live idle footer relayed by the entity main (2026-12-15): active Watchers panel, blank line
+    // between bottom border and key-hint footer containing Ctrl+c:cancel and ending in [unified].
+    const liveWatchersIdle = [
+      '  ▾ Watchers 1',
+      '  ⁙ Poll Outside queue changed                                                             74h11m',
+      '',
+      '  ╭────────────────────────────────────────────────────────────────────────────────────────────╮',
+      '  │ ❯                                                                                          │',
+      '  ╰───────────────────────────────────────────────────────── Grok 4.7 (high) · always-approve ─╯',
+      '',
+      '  Shift+Tab:mode │ Ctrl+c:cancel │ Ctrl+.:shortcuts                                    [unified]',
+    ].join('\n');
+    const rawModelFrame = [
+      '  ╭─────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮',
+      '  │ ❯                                                                                                               │',
+      '  ╰──────────────────────────────────────────────────────────────────────────────── grok-4.7-high · always-approve ─╯',
+      '',
+      '                                                                                                            [unified]',
+    ].join('\n');
+    const autoFrame = [
+      '  ╭─────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮',
+      '  │ ❯                                                                                                               │',
+      '  ╰──────────────────────────────────────────────────────────────────────────────────────────── Auto · auto-review ─╯',
+      '',
+      '                                                                                                            [unified]',
+    ].join('\n');
+    const variedModelModeFrame = [
+      '  ╭────────────────────────────────────────────────────────────────────────────────────────────╮',
+      '  │ ❯                                                                                          │',
+      '  ╰────────────────────────────────────────────────── Custom Model v9 (xhigh) · custom-mode ───╯',
+      '',
+      '  Shift+Tab:mode  │  Ctrl+.:shortcuts                                                  [unified]',
+    ].join('\n');
+    for (const frame of [liveWatchersIdle, rawModelFrame, autoFrame, variedModelModeFrame]) {
+      expect(readScreen('cursor', frame).kind).toBe('idle');
+      expect(readScreen('grok', frame).kind).toBe('idle');
+      expect(reconcileStatusWithScreen('cursor', 'blocked', frame)).toBe('idle');
+    }
+    expect(readScreen('cursor', liveWatchersIdle.replace('  │ ❯    ', '  │ ❯ hi ')).kind).toBe('unsent');
+    expect(readScreen('grok', liveWatchersIdle.replace('  │ ❯    ', '  │ ❯ hi ')).kind).toBe('unsent');
+
+    const signInFrame = [
+      '                                                Choose a sign-in method',
+      '                                  ▶ Sign in with Cursor',
+      '                                    For Cursor and unified accounts, and work SSO',
+      '                                    Sign in with Grok',
+      '    Select ↑/↓ | Continue Enter | Continue signed out Esc | Quit Ctrl+q',
+    ].join('\n');
+    expect(readScreen('cursor', signInFrame).kind).toBe('login');
+    expect(readScreen('grok', signInFrame).kind).toBe('login');
+  });
+
   test('an unrecognized screen with herdr status=blocked still fails closed as blocked', () => {
     const unknownFrame = [
       ' ┌─ Unexpected modal ───────────────────────┐',

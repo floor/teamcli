@@ -994,3 +994,41 @@ describe('stopped-seat race on team down', () => {
     expect(w.sent[0]!.body).toContain('its CLI has exited');
   });
 });
+
+describe('unrecognised screen seat-status notice', () => {
+  test('alerts the lead after one check with unknown, once per episode, with sanitised tail lines', async () => {
+    const w = world();
+    const unknownObs = () => seat('worker', {
+      quiet: false,
+      screen: { kind: 'unknown' },
+      screenTail: ['╭───╮', '│ ❯ │', '╰───╯', '[unified]'],
+    });
+    // First check with unknown: holds without notifying so a single redraw blip does not spam.
+    await w.at(T0, [seat('lead'), unknownObs()]);
+    expect(w.sent).toEqual([]);
+    // Second check still unknown (even inside 5 s): alerts lead via seat-status notice.
+    await w.at(T0 + 1_000, [seat('lead'), unknownObs()]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.target).toEqual({ root: '/r', session: 's', seat: 'lead' });
+    expect(w.sent[0]!.body).toContain('worker is stuck');
+    expect(w.sent[0]!.body).toContain('screen not recognised');
+    expect(w.sent[0]!.body).toContain('last lines: ╭───╮ | │ ❯ │ | ╰───╯ | [unified]');
+    // Subsequent checks in the same episode stay silent.
+    await w.at(T0 + 2_000, [seat('lead'), unknownObs()]);
+    await w.at(T0 + 10_000, [seat('lead'), unknownObs()]);
+    expect(w.sent).toHaveLength(1);
+    // Recovering to idle ends the episode; a later unknown episode notifies again after one check.
+    await w.at(T0 + 11_000, [seat('lead'), seat('worker', { screen: { kind: 'idle' } })]);
+    await w.at(T0 + 12_000, [seat('lead'), unknownObs()]);
+    expect(w.sent).toHaveLength(1);
+    await w.at(T0 + 13_000, [seat('lead'), unknownObs()]);
+    expect(w.sent).toHaveLength(2);
+  });
+
+  test('a single-check unknown blip that clears sends nothing', async () => {
+    const w = world();
+    await w.at(T0, [seat('lead'), seat('worker', { quiet: false, screen: { kind: 'unknown' }, screenTail: ['transient line'] })]);
+    await w.at(T0 + 1_000, [seat('lead'), seat('worker', { screen: { kind: 'idle' } })]);
+    expect(w.sent).toEqual([]);
+  });
+});

@@ -235,7 +235,11 @@ export function classify(cli: string | ScreenData, lines: string[], options?: Sc
     // when the recent window holds solely that legend/footer (and optional trust choices), so a
     // live composer, draft, or other dialog always wins.
     const tail = recent.map((line) => stripSgr(line).trim()).filter(Boolean);
-    if (cli === 'grok' && tail.length === 1 && tail[0] === 'Select ↑/↓ | Continue Enter | Quit Ctrl+q') {
+    if (
+      tail.length === 1
+      && (tail[0] === 'Select ↑/↓ | Continue Enter | Quit Ctrl+q'
+        || tail[0] === 'Select ↑/↓ | Continue Enter | Continue signed out Esc | Quit Ctrl+q')
+    ) {
       const chooser = classifyLines(data, lines.slice(-96), options);
       if (chooser.kind === 'login') return chooser;
     }

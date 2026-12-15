@@ -121,6 +121,13 @@ function statusRowAt(
  * The classification and the quota read both take their line from here, so the two cannot
  * disagree about which line the composer's status line is.
  */
+/** First footer line beneath a unified rounded closing border (0 or 1 blank separator line). */
+function unifiedFooterIndex(lines: string[], status: number): number {
+  if ((lines[status + 1] ?? '').trim() !== '') return status + 1;
+  if ((lines[status + 2] ?? '').trim() !== '') return status + 2;
+  return -1;
+}
+
 function statusIndex(
   composer: Extract<ScreenData['composer'], { mode: 'status-last' | 'status-then-one' }>,
   lines: string[],
@@ -141,7 +148,8 @@ function statusIndex(
     // compiled prompt starts `^ {2}\u2192`. The workspace line is still required under that
     // row. Every other except keeps the grammar-only reading it had.
     if (composer.statusBelow && composer.prompt.source.startsWith('^ {2}\\u2192')) {
-      const under = lines[i + 1] ?? '';
+      const footerAt = /^\s*╰─+.*─+╯\s*$/u.test(lines[i] ?? '') ? unifiedFooterIndex(lines, i) : i + 1;
+      const under = footerAt < 0 ? '' : (lines[footerAt] ?? '');
       if (!composer.statusBelow.line.test(under)) continue;
     }
     const trailing = lines.slice(i + 1).filter((line) => line.trim());
@@ -1559,15 +1567,16 @@ function statusLast(
   const unifiedBox = input > 0
     && /^\s*╭─+╮\s*$/u.test(above)
     && /^\s*╰─+.*─+╯\s*$/u.test(statusLine)
-    && above.trimEnd().length === statusLine.trimEnd().length;
+    && [...above.trimEnd()].length === [...statusLine.trimEnd()].length;
   let end = status;
   if (unifiedBox) {
     if (!composer.statusLine.some((re) => anchored(re.source) && re.test(statusLine))) {
       return { kind: 'unknown' };
     }
-    const workspace = lines[status + 1];
+    const footerAt = unifiedFooterIndex(lines, status);
+    const workspace = footerAt < 0 ? undefined : lines[footerAt];
     if (!composer.statusBelow || workspace === undefined || !composer.statusBelow.line.test(workspace)) return { kind: 'unknown' };
-    for (let i = status + 2; i < lines.length; i++) {
+    for (let i = footerAt + 1; i < lines.length; i++) {
       if ((lines[i] ?? '').trim() !== '') return { kind: 'unknown' };
     }
     end = status;
