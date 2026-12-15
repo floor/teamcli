@@ -125,6 +125,8 @@ export function seatInUseModelDefaultProblem(input: {
   modelId: string | undefined;
   chain: Extract<ReturnType<typeof loadAndResolvePolicyChain>, { ok: true }>;
 }): string | null {
+  // The unset-policy guard is deliberate (eb64ebb6a, hardened by ba0ff02d7).
+  // An explicit owner wildcard bypasses it; the default wildcard does not.
   if (input.chain.policies['allowed-models']?.level !== 'default') return null;
   const inUse = entityInUseModelTuples(input.home, input.root, input.baselineTeam);
   const tupleAllowed = inUse.tuples.has(seatModelTupleKey(input.seat));
@@ -138,7 +140,7 @@ export function seatInUseModelDefaultProblem(input: {
     : `${input.modelId} (${input.seat.cli}/${input.seat.vendor})`;
   const inUseList = [...new Set(inUse.tuples.values())].sort().join(', ') || 'none';
   const modelHint = input.modelId ?? input.seat.model;
-  return `${requested} is outside entity limit allowed-models (in use: ${inUseList}); owner widens: team policy set ${scope} allowed-models ${modelHint}`;
+  return `${requested} is outside entity limit allowed-models (in use: ${inUseList}); allowed-models is unset: its default "*" limits non-owner changes to entity in-use model tuples and verified launch IDs; an explicit owner "*" permits any model; owner widens: team policy set ${scope} allowed-models ${modelHint}`;
 }
 
 export function seatDeclarationPolicyProblem(input: {
