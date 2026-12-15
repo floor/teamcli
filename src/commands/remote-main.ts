@@ -51,6 +51,7 @@ import { LEAD_EXCHANGE_BATCH, type LeadReceiver } from '../remote-main/lead.ts';
 import { readLeadMachineConfig } from '../remote-main/lead-config.ts';
 import { createPublicKey } from 'node:crypto';
 import { allowWords, answeredRequestOf, claimProblem, remoteMainDir, revokeRemoteMainRecord, splitSeatAddress, verifyRemoteMain, writeRemoteMainRecord, type RemoteMainClaim } from '../remote-main/record.ts';
+import { parseRemoteTeamStatusRow, REMOTE_DEFAULT_TIMEOUT_MS, type RemoteTeamStatus, type RemoteTeamStatusRow } from '../remote-main/route.ts';
 import type { DaemonCommandSources } from './daemon.ts';
 import type { SendHost } from './send.ts';
 
@@ -138,6 +139,8 @@ export default remoteMain;
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/;
 const MAX_LEAD_INPUT = 512 * 1024;
+/** Leave headroom inside the export timeout so per-team status reads never starve outbox export. */
+const EXPORT_STATUS_BUDGET_MS = Math.max(1_000, REMOTE_DEFAULT_TIMEOUT_MS - 15_000);
 
 /** JSON escaping may expand the body. Bound bytes before parsing, including on an SSH pipe. */
 function readLeadInput(io: Io): unknown {
@@ -412,9 +415,18 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     } catch {
       return refused(io, json, "this machine's message key cannot be read");
     }
-    writeJson(io, 'team.remote-main.export', { format: 1, machine: hostname(), entity, allowed: true, public_key: key, teams: entityTeams(home, entity), messages: waitingMainMessages(home, entity) });
-    // exit: remote-main.export
-    return 0;
+    const teams = entityTeams(home, entity);
+    const messages = waitingMainMessages(home, entity);
+    if (teams.length === 0) {
+      writeJson(io, 'team.remote-main.export', { format: 1, machine: hostname(), entity, allowed: true, public_key: key, teams, team_statuses: {}, messages });
+      // exit: remote-main.export
+      return 0;
+    }
+    return exportTeamStatuses(rawIo, sources, home, now, admitted.claim.entity, teams).then((teamStatuses) => {
+      writeJson(io, 'team.remote-main.export', { format: 1, machine: hostname(), entity, allowed: true, public_key: key, teams, team_statuses: teamStatuses, messages });
+      // exit: remote-main.export
+      return 0;
+    });
   }
 
   if (verb === 'ack') {
@@ -581,11 +593,7 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     const bound = bindRemoteTargetConfig(home, teamName, admitted.claim.entity);
     if (!bound.ok) return refused(io, json, bound.why);
     const statusArgv = json ? ['--json'] : [];
-    const statusIo: Io = { ...rawIo, cwd: bound.root };
-    const statusOverrides: Partial<StatusSources> = { home, now, remoteMainRead: true };
-    if (sources.statusRunner !== undefined) return sources.statusRunner(statusArgv, statusIo, statusOverrides);
-    return import('./status.ts').then(({ realSources, runStatus }) =>
-      runStatus(statusArgv, statusIo, { ...realSources, ...statusOverrides }));
+    return runRemoteTeamStatus(rawIo, sources, home, now, bound.root, statusArgv);
   }
 
   if (verb === 'seat-swap') {
@@ -1357,6 +1365,98 @@ async function runRemoteLegacyTrust(io: Io, home: string, entity: string, json: 
     for (const row of rows) io.stdout(`${row.team}\t${row.reason}\t${row.root}\n`);
   }
   return 0;
+}
+
+/** Runs `team status` on a bound team root through the single `remoteMainRead` code path. */
+async function runRemoteTeamStatus(
+  rawIo: Io,
+  sources: RemoteMainSources,
+  home: string,
+  now: () => Date,
+  root: string,
+  argv: string[],
+): Promise<number> {
+  const statusIo: Io = { ...rawIo, cwd: root };
+  const statusOverrides: Partial<StatusSources> = { home, now, remoteMainRead: true };
+  if (sources.statusRunner !== undefined) return sources.statusRunner(argv, statusIo, statusOverrides);
+  const { realSources, runStatus } = await import('./status.ts');
+  return runStatus(argv, statusIo, { ...realSources, ...statusOverrides });
+}
+
+async function readExportTeamStatus(
+  rawIo: Io,
+  sources: RemoteMainSources,
+  home: string,
+  now: () => Date,
+  admittedEntity: string,
+  teamName: string,
+): Promise<RemoteTeamStatus> {
+  const bound = bindRemoteTargetConfig(home, teamName, admittedEntity);
+  if (!bound.ok) return { read_at: now().toISOString(), error: plainLine(bound.why) };
+  let stdout = '';
+  let stderr = '';
+  const captureIo: Io = {
+    ...rawIo,
+    stdout: (chunk) => { stdout += chunk; },
+    stderr: (chunk) => { stderr += chunk; },
+    stdin: undefined,
+    stdinIsTTY: false,
+    stdoutIsTTY: false,
+  };
+  let code: number;
+  try {
+    code = await runRemoteTeamStatus(captureIo, sources, home, now, bound.root, ['--json']);
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    return { read_at: now().toISOString(), error: plainLine(why) || 'status read failed' };
+  }
+  const readAt = now().toISOString();
+  let parsed: { schema?: { name?: unknown }; rows?: unknown; error?: { message?: unknown } };
+  try {
+    parsed = JSON.parse(stdout) as typeof parsed;
+  } catch {
+    const detail = stderr.split('\n').map((line) => line.trim()).find((line) => line !== '');
+    return { read_at: readAt, error: plainLine(detail ?? `status returned unreadable output (exit ${String(code)})`) };
+  }
+  if (parsed.schema?.name === 'team.error') {
+    const msg = typeof parsed.error?.message === 'string' && parsed.error.message.trim() !== ''
+      ? parsed.error.message
+      : `status failed (exit ${String(code)})`;
+    return { read_at: readAt, error: plainLine(msg) };
+  }
+  if (parsed.schema?.name !== 'team.status' || !Array.isArray(parsed.rows)) {
+    return { read_at: readAt, error: `status returned an unexpected document (exit ${String(code)})` };
+  }
+  const rows: RemoteTeamStatusRow[] = [];
+  for (const item of parsed.rows) {
+    const row = parseRemoteTeamStatusRow(item);
+    if (row === null) {
+      return { read_at: readAt, error: 'status returned a seat row that could not be read' };
+    }
+    rows.push(row);
+  }
+  return { read_at: readAt, rows };
+}
+
+/** Reads each entity team's status sequentially within the export time budget, never fanning out terminal-host calls. */
+async function exportTeamStatuses(
+  rawIo: Io,
+  sources: RemoteMainSources,
+  home: string,
+  now: () => Date,
+  admittedEntity: string,
+  teams: readonly string[],
+): Promise<Record<string, RemoteTeamStatus>> {
+  const statuses: Record<string, RemoteTeamStatus> = {};
+  const startedAt = Date.now();
+  for (const teamName of teams) {
+    if (Date.now() - startedAt >= EXPORT_STATUS_BUDGET_MS) {
+      statuses[teamName] = { read_at: now().toISOString(), error: 'status read skipped: export time budget exceeded' };
+      continue;
+    }
+    statuses[teamName] = await readExportTeamStatus(rawIo, sources, home, now, admittedEntity, teamName);
+  }
+  return statuses;
 }
 
 /** The names of this machine's teams of `entity`, for the other machine's routing. */
