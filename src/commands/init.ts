@@ -148,10 +148,11 @@ function yamlWord(text: string): string {
 export function skeleton(project: string, head: string | null, teamVersion = version(), root?: string, cli = 'claude-code', entity?: string): string {
   const rootPath = root ?? `/path/to/${project}`;
   // New teams only: entity-wide lobby defaults collide on identical seat names.
-  // Pin a child per team root at creation, with the same trust entry. The root ID
-  // also separates equal project names; restore/archive paths retain their folders.
+  // Use a sibling of the entity lobby, so older teams' unscoped closed-tree walks
+  // cannot encounter this team's channel files. The root ID separates equal
+  // project names; restore/archive paths retain their folders and history.
   const lobby = entity === undefined ? undefined
-    : `${lobbyTrustEntry(undefined, { entity })}/${project}-${teamIdOf(rootPath)}`;
+    : `${lobbyTrustEntry(undefined, { entity })}-${project}-${teamIdOf(rootPath)}`;
   const picked = PICKED_SEATS[cli as (typeof PICKED_CLIS)[number]] ?? PICKED_SEATS['claude-code'];
   const launch = profileFor(cli)?.binary ?? 'claude';
   return `# yaml-language-server: $schema=https://raw.githubusercontent.com/floor/teamcli/v${teamVersion}/schema/team.schema.json
