@@ -81,6 +81,7 @@ import { WATCH_DIRECT_WORK, verifyWatchAuthority } from '../watch/authority.ts';
 import type { BrokerWorkSource } from '../idle_work.ts';
 import { sendWatchDirect } from '../watch/direct-send.ts';
 import { sendDaemonDirect } from '../reminder/direct-send.ts';
+import { createExternalAlarmIntake, type ExternalAlarmIntake } from './external-alarm.ts';
 import { realHost } from '../commands/send.ts';
 import { logLine as teamLogLine } from '../log.ts';
 import { createStuckBook, type StuckFacts } from './stuck-child.ts';
@@ -593,6 +594,7 @@ export function appendDaemonLog(home: string, line: string, now: Date = new Date
 }
 
 function snapshotOf(fields: {
+  externalAlarm?: import('./state.ts').ExternalAlarmStatus;
   pid: number;
   uid: number;
   since: string;
@@ -608,6 +610,7 @@ function snapshotOf(fields: {
 }): DaemonHealthSnapshot {
   return {
     pid: fields.pid,
+    ...(fields.externalAlarm === undefined ? {} : { externalAlarm: fields.externalAlarm }),
     uid: fields.uid,
     since: fields.since,
     startedBy: fields.startedBy,
@@ -850,6 +853,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   let seatsReady = false;
   let heartbeatAt = since;
   let closed = false;
+  let externalAlarm: ExternalAlarmIntake | null = null;
   /** The daemon's own log writer. Like its state record, it stops once admission has closed: a
    *  probe or watch pass that settles afterwards must not recreate the machine folder to append
    *  a line. The close's own pending note is written deliberately, as its state record is. */
@@ -987,6 +991,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     // Roots are the per-seat state read. Only an answer that returns them builds the snapshot.
     const withRoots = options?.roots !== false;
     return snapshotOf({
+      ...(externalAlarm === null ? {} : { externalAlarm: externalAlarm.status() }),
       pid,
       uid,
       since,
@@ -1055,6 +1060,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       }
     }
     return queueStateWrite(serializeDaemonState({
+      ...(externalAlarm === null ? {} : { externalAlarm: externalAlarm.status() }),
       format: 1,
       pid,
       uid,
@@ -1431,6 +1437,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       sweepRoots.push({ root: full.root, team: full.team });
       teams.set(canonical, full.team);
       routes.push(route);
+      externalAlarm?.kick();
       routeTeams.set(canonical, { root: full.root, file: launchTeamFile(full), handle: full.path });
     } else {
       logLine(`root ${canonical}: hosting send and bus only: ${full.errors[0]?.message ?? 'the launch configuration cannot be read'}`);
@@ -2734,6 +2741,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // The start does not answer until this write lands: a reader who finds the socket bound
   // must find the record naming the roots it hosts, never the empty startup record.
   await writeState();
+  externalAlarm = createExternalAlarmIntake({ home, now, routes: () => routes,
+    log: logLine, changed: () => { void writeState(); } });
 
   // The first retirement pass waits one full interval after the daemon started: a restart's first
   // ticks never rewrite history a caller may still be reading, and the clock a test pins at a
@@ -3296,6 +3305,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     if (!admissionClosed) {
       admissionClosed = true;
       closed = true;
+      // Stop HTTP admission immediately, before any hosted delivery or source drains.
+      const externalAlarmDrain = externalAlarm?.close();
       // A restore child still running is ended with the daemon: its pass stops between seat
       // steps, and the spawner forces the one terminal-host read it may be inside.
       restoreAbort.abort();
@@ -3306,6 +3317,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       // answering at once through the `closed` guard; its listener stays bound until release,
       // because closing it unlinks the socket a pending drain must retain.
       const admissions: Promise<unknown>[] = [];
+      if (externalAlarmDrain !== undefined) admissions.push(externalAlarmDrain);
       // Runtime sources stop first, beside the watch and bus admissions and before any drain: an
       // expected-native source must not stage new spool after its route's ingester declares
       // quiescence. A close that has not resolved retains ownership below, exactly as a

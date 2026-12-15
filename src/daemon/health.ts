@@ -13,6 +13,8 @@ import { daemonSocketPath } from './paths.ts';
 import { DAEMON_PROTOCOL_VERSION, type DaemonHealthSnapshot } from './protocol.ts';
 import {
   daemonStateAlive,
+  externalAlarmStatusOf,
+  type ExternalAlarmStatus,
   readDaemonState,
   type DaemonFeatures,
   type DaemonRootPresenceHealth,
@@ -32,6 +34,7 @@ export type DaemonProbe =
 
 /** The one reading every consumer uses. `running` is null when the reading cannot tell. */
 export type DaemonHealth = {
+  externalAlarm?: ExternalAlarmStatus;
   daemon: 'teamcli';
   socket: string;
   state: 'running' | 'not-running' | 'unknown';
@@ -149,6 +152,7 @@ export async function daemonHealth(home: string = homedir(), options: DaemonHeal
       state: 'running',
       running: true,
       pid: health.pid,
+      ...(externalAlarmStatusOf(health.externalAlarm) === undefined ? {} : { externalAlarm: externalAlarmStatusOf(health.externalAlarm) }),
       uid: health.uid,
       since: health.since,
       startedBy: health.startedBy,
@@ -297,6 +301,7 @@ function runningFromState(state: DaemonState, socket: string, probe: DaemonProbe
     state: 'running',
     running: true,
     pid: state.pid,
+    ...(state.externalAlarm === undefined ? {} : { externalAlarm: state.externalAlarm }),
     uid: state.uid,
     since: state.since,
     startedBy: state.startedBy,

@@ -16,6 +16,7 @@
 // grant is accepted; the host only dispatches `next` through an injected verified-principal seam.
 import type { NextAction } from './next.ts';
 import type { DaemonFeatures, DaemonRootPresenceHealth, DaemonStuckRequest } from './state.ts';
+import type { ExternalAlarmStatus } from './state.ts';
 
 export const DAEMON_PROTOCOL_VERSION = 2 as const;
 
@@ -68,6 +69,7 @@ export type DaemonRootHealthSnapshot = {
 
 /** The daemon facts a health answer carries; the caller adds the probe timing. */
 export type DaemonHealthSnapshot = {
+  externalAlarm?: ExternalAlarmStatus;
   pid: number;
   uid: number;
   since: string;

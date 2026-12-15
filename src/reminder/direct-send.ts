@@ -24,8 +24,10 @@ export type DaemonDirectContext = {
   reminder: string;
   due: string;
   recipients: readonly DaemonRecipient[];
-  /** Set for a daemon notice. Admission then admits the loaded team's lead alone. */
-  notice?: 'stuck-child' | 'seat-blocked' | 'drops-archived' | 'seat-status';
+  /** Ordinary notices address the lead; external alarms address only their grant's recipient. */
+  notice?: 'stuck-child' | 'seat-blocked' | 'drops-archived' | 'seat-status' | 'external-alarm';
+  /** Internal intake proof, checked afresh before admission and every transport. */
+  externalAlarm?: { target: string; entity: string; authorize(): { ok: true } | { ok: false; why: string } };
 };
 
 /** One reminder delivery: the recipient's checkout, the declared seat, and the body the reminder
@@ -69,6 +71,14 @@ export async function sendDaemonDirect(
 ): Promise<DaemonDirectResult> {
   const first = verify(host);
   if (!first.ok) return { ok: false, code: 1, id: null, staged: false, text: first.why };
+  const external = context.externalAlarm;
+  const externalCheck = (): { ok: true } | { ok: false; why: string } => {
+    if (context.notice !== 'external-alarm') return external === undefined ? { ok: true } : { ok: false, why: 'external alarm proof requires its own notice kind' };
+    try { return external?.authorize() ?? { ok: false, why: 'external alarm notice has no verified intake proof' }; }
+    catch { return { ok: false, why: 'external alarm proof could not be verified' }; }
+  };
+  const allowed = externalCheck();
+  if (!allowed.ok) return { ok: false, code: 1, id: null, staged: false, text: allowed.why };
   const identity: DaemonIdentity = first.identity;
   // The id is minted (or the retry's kept) before the walk, so every attempt of one reminder
   // carries it and the result can name the message even when no transport took it.
@@ -79,9 +89,10 @@ export async function sendDaemonDirect(
     recipients: context.recipients,
     roots: first.roots,
     ...(context.notice === undefined ? {} : { notice: context.notice }),
+    ...(external === undefined ? {} : { externalAlarm: { target: external.target, entity: external.entity } }),
     recheck: () => {
       const again = verify(host, identity);
-      return again.ok ? { ok: true } : { ok: false, why: again.why };
+      return again.ok ? externalCheck() : { ok: false, why: again.why };
     },
   };
   const said: string[] = [];

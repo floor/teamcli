@@ -21,6 +21,7 @@ import { alarmsForExport } from '../alarms/export.ts';
 import { readAlarmPin as readPin, writeAlarmPin as writePin } from '../alarms/pin.ts';
 import { entityOrchestratorOf } from '../bus/seats.ts';
 import { writeRuntimeNotice } from '../send/endpoint-notice.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import { machineConfigDir } from '../daemon/paths.ts';
 import { appendFileSync, mkdirSync } from '../host/guarded-fs.ts';
 import { hostedCommit } from '../host/request-scope.ts';
@@ -244,6 +245,16 @@ export function pullOne(sources: AlarmsSources, node: string, target: string): P
     if (recipient === null) {
       result.refused.push(`${alarm.payload.id}: no main team of the entity ${alarm.payload.entity} is registered on this machine`);
       continue;
+    }
+    if (alarm.payload.external_alarm !== undefined) {
+      const loaded = readTeamConfigForMail(recipient.root, { home: sources.home });
+      const seats = loaded.ok ? loaded.team.seats.filter(seat => seat.name === recipient.seat) : [];
+      if (`${recipient.seat}@${recipient.team}` !== alarm.payload.external_alarm.target || alarm.payload.in_project !== undefined
+        || !loaded.ok || loaded.team.entity !== alarm.payload.entity || loaded.team.session !== recipient.session
+        || loaded.team.project !== recipient.team || seats.length !== 1 || seats[0]!.human || seats[0]!.role === 'owner' || recipient.seat === 'owner') {
+        result.refused.push(`${alarm.payload.id}: the exact external alarm recipient is unavailable or owner-reserved`);
+        continue;
+      }
     }
     // The recipient's real inbox: the signed runtime notice its watch wakes it for, named by a
     // UUID that is the same for the same alarm, so a second pull finds the first.

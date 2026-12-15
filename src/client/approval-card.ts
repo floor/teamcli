@@ -1,3 +1,4 @@
+import { externalAlarmTermsFromWords } from './external-alarm-grant.ts';
 import { parsePlacedGrantWords, PLACED_SEAT_GRANT_ACTION } from '../permissions/placed-seat-grant.ts';
 // The owner's card for one request, shown where she answers it: the Touch ID prompt at signing
 // (its dialog title is the key helper's name, so the card says what it is) and the owner page.
@@ -293,6 +294,18 @@ export function ownerActionChange(action: string, words: readonly string[] | und
     };
   }
   if (action === 'team-client-grant') {
+    if (words[0] === '--external-alarm-revoke') {
+      const terms = externalAlarmTermsFromWords(['--external-alarm', words[2] ?? '']);
+      if (words.length !== 3 || !/^cg_[0-9a-f]{24}$/.test(words[1] ?? '') || terms === null) return null;
+      return { change: `revoke external-alarm grant ${words[1]} for ${quoted(terms.clientId)} in ${quoted(terms.entity)}; targets ${terms.targets.join(', ')}; kinds ${terms.kinds.join(', ')}`,
+        deviceChange: `revoke external-alarm grant ${words[1]}` };
+    }
+    if (words[0] === '--external-alarm') {
+      const terms = externalAlarmTermsFromWords(words); if (terms === null) return null;
+      const digest = createHash('sha256').update(JSON.stringify(terms)).digest('hex');
+      return { change: `issue external-alarm only to ${quoted(terms.clientId)} in ${quoted(terms.entity)}: targets ${terms.targets.join(', ')}, kinds ${terms.kinds.join(', ')}, at most ${terms.maxTextBytes} text bytes, until ${terms.expires}; key ${terms.keyId}; key folder ${terms.keyDir}`,
+        deviceChange: `external alarms for ${quoted(terms.clientId)}, exact scope ${digest}` };
+    }
     const client = boundValue(words, 'client');
     const entity = boundValue(words, 'entity');
     const recipient = boundValue(words, 'recipient-seat');

@@ -197,6 +197,8 @@ export type DaemonChoresState = {
 
 export type DaemonState = {
   format: 1;
+  /** Loopback endpoint, advertised only while an external-alarm grant is active. */
+  externalAlarm?: ExternalAlarmStatus;
   /** Internal opt-in owner nonce. Absent when native presence feed hosting is off. */
   nativeFeedOwner?: string;
   pid: number;
@@ -307,8 +309,10 @@ function stateOf(record: Record<string, unknown>): DaemonState | null {
   if (roots === null) return null;
   const mailbox = mailboxOf(record.mailbox);
   const reaper = reaperRecordOf(record.reaper);
+  const externalAlarm = externalAlarmStatusOf(record.externalAlarm);
   return {
     format: 1,
+    ...(externalAlarm === undefined ? {} : { externalAlarm }),
     ...(typeof record.nativeFeedOwner === 'string' && /^[a-f0-9]{32}$/.test(record.nativeFeedOwner)
       ? { nativeFeedOwner: record.nativeFeedOwner } : {}),
     pid: record.pid as number,
@@ -342,6 +346,16 @@ function stateOf(record: Record<string, unknown>): DaemonState | null {
     ...(typeof record.floorLevel === 'number' && Number.isInteger(record.floorLevel) && record.floorLevel > 0
       ? { floorLevel: record.floorLevel } : {}),
   };
+}
+
+export type ExternalAlarmStatus = { state: 'listening' | 'disabled' | 'failed'; port: number | null; why: string | null };
+export function externalAlarmStatusOf(raw: unknown): ExternalAlarmStatus | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const value = raw as ExternalAlarmStatus;
+  if (!['listening', 'disabled', 'failed'].includes(value.state)
+    || (value.why !== null && (typeof value.why !== 'string' || value.why.length > 240))) return undefined;
+  if (value.state === 'listening' ? !Number.isInteger(value.port) || value.port! < 1 || value.port! > 65535 : value.port !== null) return undefined;
+  return { state: value.state, port: value.port, why: value.why };
 }
 
 /** The router heartbeat was added after the first state records. A record without it reads as

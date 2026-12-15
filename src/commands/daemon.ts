@@ -996,6 +996,9 @@ function statusLine(health: Awaited<ReturnType<typeof daemonHealth>>): string {
       parts.push(`probe refused (${health.probe.code})`);
     }
     if (health.stuck.length > 0) parts.push(`${String(health.stuck.length)} stuck request(s)`);
+    if (health.externalAlarm !== undefined) parts.push(health.externalAlarm.state === 'listening'
+      ? `external alarms http://127.0.0.1:${health.externalAlarm.port}/v1/external-alarm`
+      : `external alarms ${health.externalAlarm.state} (${health.externalAlarm.why ?? 'no endpoint'})`);
     return `team daemon: ${parts.join('; ')}; socket ${health.socket}`;
   }
   if (health.state === 'unknown') {
