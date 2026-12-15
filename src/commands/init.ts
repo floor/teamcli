@@ -147,13 +147,18 @@ function yamlWord(text: string): string {
 
 export function skeleton(project: string, head: string | null, teamVersion = version(), root?: string, cli = 'claude-code', entity?: string): string {
   const rootPath = root ?? `/path/to/${project}`;
+  // New teams only: entity-wide lobby defaults collide on identical seat names.
+  // Pin a child per team root at creation, with the same trust entry. The root ID
+  // also separates equal project names; restore/archive paths retain their folders.
+  const lobby = entity === undefined ? undefined
+    : `${lobbyTrustEntry(undefined, { entity })}/${project}-${teamIdOf(rootPath)}`;
   const picked = PICKED_SEATS[cli as (typeof PICKED_CLIS)[number]] ?? PICKED_SEATS['claude-code'];
   const launch = profileFor(cli)?.binary ?? 'claude';
   return `# yaml-language-server: $schema=https://raw.githubusercontent.com/floor/teamcli/v${teamVersion}/schema/team.schema.json
 # The team of ${project}. Private to this clone: see .git/info/exclude.
 # The live file is what the commands read. Edit it, then run team up.
 format: 1
-project: ${yamlWord(project)}${entity === undefined ? '' : `\nentity: ${yamlWord(entity)}`}
+project: ${yamlWord(project)}${entity === undefined ? '' : `\nentity: ${yamlWord(entity)}\nlobby: ${yamlWord(lobby!)}`}
 # visibility: public          # public | private: whether forbidden_public applies
 # session: ${project}          # the herdr session; default the team name, never "default"
 ${padded('operator: orchestrator', '# the seat the watch reports to')}
@@ -175,7 +180,7 @@ ${head ? `#   since: ${head}   # check reads no commit reachable from this one\n
 #   - Run the tests your change touches.
 
 trust:
-  - ${entity === undefined ? '~/.config/team/lobby' : lobbyTrustEntry(undefined, { entity })}
+  - ${lobby ?? '~/.config/team/lobby'}
   - ${rootPath}
 workspace:
   mode: shared                # worktree | shared
