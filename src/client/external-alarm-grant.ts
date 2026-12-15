@@ -1,6 +1,6 @@
 // A disjoint, owner-signed ingress right. No send, inbox, general-grant or sub-grant rights.
 import { createHash, type KeyObject } from 'node:crypto';
-import { constants, closeSync, fstatSync, readSync, readdirSync } from 'node:fs';
+import { constants, closeSync, fstatSync, readSync, readdirSync, realpathSync } from 'node:fs';
 import { openSync } from '../host/guarded-fs.ts';
 import { isAbsolute, join, resolve } from 'node:path';
 import { keyOf, keyState, signDomain, verifyDomain, type Json } from '../store/keys.ts';
@@ -32,8 +32,10 @@ export function externalAlarmTerms(value: unknown): ExternalAlarmTerms | null {
   const p = value as unknown as ExternalAlarmTerms;
   if (typeof p.clientId !== 'string' || !EXTERNAL_SOURCE.test(p.clientId) || typeof p.entity !== 'string' || !EXTERNAL_SOURCE.test(p.entity)
     || typeof p.publicKey !== 'string' || !/^[0-9a-f]{64}$/.test(p.publicKey) || p.keyId !== keyIdOf(p.publicKey)
-    || typeof p.keyDir !== 'string' || !isAbsolute(p.keyDir) || !Number.isSafeInteger(p.maxTextBytes) || p.maxTextBytes < 1 || p.maxTextBytes > 240
-    || typeof p.expires !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(p.expires) || !Number.isFinite(Date.parse(p.expires))) return null;
+    || typeof p.keyDir !== 'string' || !isAbsolute(p.keyDir) || p.keyDir.length > 4096 || /[\p{C}\p{Zl}\p{Zp}]/u.test(p.keyDir)
+    || !Number.isSafeInteger(p.maxTextBytes) || p.maxTextBytes < 1 || p.maxTextBytes > 240
+    || typeof p.expires !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(p.expires) || !Number.isFinite(Date.parse(p.expires))
+    || new Date(p.expires).toISOString() !== p.expires) return null;
   if (!Array.isArray(p.targets) || !p.targets.length || p.targets.length > 32 || p.targets.some(target => typeof target !== 'string'
     || !ADDRESS.test(target) || target.split('@')[0] === 'owner') || new Set(p.targets).size !== p.targets.length) return null;
   if (!Array.isArray(p.kinds) || !p.kinds.length || p.kinds.length > 32 || p.kinds.some(kind => typeof kind !== 'string' || !EXTERNAL_KIND.test(kind))
@@ -74,7 +76,7 @@ export function externalAlarmTargetsProblem(home: string, terms: ExternalAlarmTe
 
 function proofMatches(home: string, grant: ExternalAlarmGrant, proof: unknown, now: Date): boolean {
   const record = verifiedPinnedGrantRequest(home, proof, EXTERNAL_ALARM_ACTION, now);
-  if (!record || record.params.root !== resolve(home) || record.params.team !== grant.entity || grant.grantId !== `cg_${record.request_id.slice(3)}`) return false;
+  if (!record || record.params.root !== realpathSync(resolve(home)) || record.params.team !== grant.entity || grant.grantId !== `cg_${record.request_id.slice(3)}`) return false;
   const terms = externalAlarmTermsFromWords(record.params.words?.[EXTERNAL_ALARM_ACTION] ?? []);
   const { grantId: _id, issued: _issued, allowedOps: _ops, vocabulary: _v, ...expected } = grant;
   return terms !== null && JSON.stringify(terms) === JSON.stringify(expected);
@@ -101,7 +103,7 @@ export function readExternalAlarmGrant(home: string, id: string, now = new Date(
     const g = disk.external_alarm_grant;
     const { grantId, issued, vocabulary, allowedOps, ...raw } = g;
     const terms = externalAlarmTerms(raw);
-    if (!terms || grantId !== id || vocabulary !== 8 || !Array.isArray(allowedOps) || allowedOps.join(',') !== 'external-alarm'
+    if (!terms || grantId !== id || vocabulary !== 8 || !Array.isArray(allowedOps) || allowedOps.length !== 1 || allowedOps[0] !== 'external-alarm'
       || typeof issued !== 'string' || !Number.isFinite(Date.parse(issued)) || Date.parse(issued) > now.getTime() || Date.parse(terms.expires) <= Date.parse(issued)) return no('invalid external alarm grant');
     const key = keyState(home);
     if (key.kind !== 'key' || !verifyDomain(EXTERNAL_ALARM_GRANT_DOMAIN, g as Json, disk.signature, key.key)) return no('external alarm grant signature refused');
@@ -109,7 +111,8 @@ export function readExternalAlarmGrant(home: string, id: string, now = new Date(
     if (ownerMachinePinned(home) && !proofMatches(home, grant, disk.approval, now)) return no('external alarm grant lacks the pinned owner’s exact approval');
     if (Date.parse(terms.expires) <= now.getTime()) return no('external alarm grant expired');
     const revoked = clientRevocations(home, id);
-    if (!revoked.ok || revoked.records.length) return no('external alarm grant revoked or revocations unreadable');
+    if (!revoked.ok) return no('external alarm grant revocations unreadable');
+    if (revoked.records.length) return no('external alarm grant revoked');
     return { ok: true, grant };
   } catch { return no('external alarm grant cannot be verified'); }
 }

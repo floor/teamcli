@@ -452,8 +452,10 @@ export type DaemonSendPrincipal = {
   /** The roots the daemon hosted when the principal was established. */
   roots: readonly string[];
   recheck(): { ok: true } | { ok: false; why: string };
-  /** A daemon notice addresses the loaded team's lead and nobody else. Absent on a reminder. */
-  notice?: 'stuck-child' | 'seat-blocked' | 'drops-archived' | 'seat-status';
+  /** Ordinary notices address the lead; external alarms require their exact intake proof. */
+  notice?: 'stuck-child' | 'seat-blocked' | 'drops-archived' | 'seat-status' | 'external-alarm';
+  /** Present only on the intake's freshly verified, data-only notice principal. */
+  externalAlarm?: { target: string; entity: string };
 };
 
 /**
@@ -8285,6 +8287,17 @@ function daemonAdmissionOf(
   const seat = target === null ? seatName : target.agent.reach.seat;
   if (seat === 'owner') {
     return { ok: false, why: 'owner: the daemon addresses a declared seat of a team it hosts, never the owner' };
+  }
+  if (daemon.principal.notice === 'external-alarm') {
+    const proof = daemon.principal.externalAlarm;
+    const declared = team.seats.filter(entry => entry.name === seat);
+    const addressed = daemon.principal.recipients.some(entry => samePath(entry.root, daemon.root) && entry.session === team.session && entry.seat === seat);
+    if (!proof || proof.entity !== team.entity || proof.target !== `${seat}@${team.project}` || !addressed
+      || declared.length !== 1 || declared[0]!.human || declared[0]!.role === 'owner') {
+      return { ok: false, why: 'external alarm: only its exact granted non-human recipient in this entity is admitted' };
+    }
+    const fresh = daemon.principal.recheck();
+    return fresh.ok ? { ok: true, rule: "the daemon's external-alarm notice", sender: 'daemon' } : fresh;
   }
   // A stuck-child notice is one message to the loaded team's lead. The recipient list still has
   // to name that lead, so the principal cannot be reused for any other seat. The lead is who the

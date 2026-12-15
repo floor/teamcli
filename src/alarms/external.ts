@@ -10,7 +10,7 @@ import { externalAlarmFolder, verifyExternalAlarm, type ExternalAlarmVerified } 
 import { EXTERNAL_SOURCE, externalAlarmId, readExternalAlarmGrant } from '../client/external-alarm-grant.ts';
 
 const HOUR = 3_600_000, MINUTE = 60_000, RETENTION = 30 * 24 * HOUR;
-export type ExternalAlarmJob = { v: 1; id: string; received_at: string; envelope: unknown; summary?: { window: number; bucket: number } };
+export type ExternalAlarmJob = { v: 1; id: string; received_at: string; envelope: unknown; summary?: { window: number; bucket: number; count: number } };
 type RateState = { v: 1; accepted: { at: number; target: string }[]; drops: Record<string, { window: number; bucket: number; count: number }> };
 type Verified = Extract<ExternalAlarmVerified, { ok: true }>;
 const JOB_ID = /^ext-[a-z0-9][a-z0-9-]{0,63}-[a-f0-9]{32}$/;
@@ -59,7 +59,12 @@ function jobPath(home: string, source: string, id: string): string {
   if (!EXTERNAL_SOURCE.test(source) || !JOB_ID.test(id)) throw new Error('invalid alarm job identity');
   return join(externalAlarmFolder(home, 'external-alarm-dedupe', source), `${id}.json`);
 }
-function finished(path: string): boolean { return readExternalAlarmFile(`${path}.done`) !== undefined; }
+function finished(path: string): boolean {
+  const done = readExternalAlarmFile(`${path}.done`) as { at?: unknown; outcome?: unknown } | undefined;
+  if (done === undefined) return false;
+  if (!done || !['staged', 'refused'].includes(String(done.outcome)) || typeof done.at !== 'string' || !Number.isFinite(Date.parse(done.at))) throw new Error('alarm completion marker is invalid');
+  return true;
+}
 function saveJob(path: string, job: ExternalAlarmJob): void {
   const made = createExclusive(path, JSON.stringify(job) + '\n');
   if (made === 'failed') throw new Error('alarm delivery could not be made durable');
@@ -84,7 +89,14 @@ export function acceptExternalAlarm(home: string, verified: Verified, envelope: 
     prune(home, request.source_id, at);
     const id = externalAlarmId(request.source_id, request.target, request.kind, request.dedupe_key);
     const path = jobPath(home, request.source_id, id);
-    if (readExternalAlarmFile(path) !== undefined) return { status: 200, why: 'alarm already accepted', id };
+    const previous = readExternalAlarmFile(path) as ExternalAlarmJob | undefined;
+    if (previous !== undefined) {
+      if (!previous || previous.v !== 1 || previous.id !== id || !Number.isFinite(Date.parse(previous.received_at))) throw new Error('alarm dedupe marker is invalid');
+      return { status: 200, why: 'alarm already accepted', id };
+    }
+    // A crash during retention cleanup may leave only its completion marker. Keep that
+    // conservative dedupe, rather than accept a new job which that marker would hide.
+    if (finished(path)) return { status: 200, why: 'alarm already accepted', id };
     const rates = join(externalAlarmFolder(home, 'external-alarm-rates'), `${request.source_id}.json`);
     const state = rateState(rates, at), targetRows = state.accepted.filter(row => row.target === request.target);
     const window = targetRows.filter(row => row.at > at - MINUTE).length >= 3 ? MINUTE
@@ -96,7 +108,7 @@ export function acceptExternalAlarm(home: string, verified: Verified, envelope: 
       replaceState(rates, state);
       audit(`external-alarm dropped: source=${request.source_id} kind=${request.kind} target=${request.target} dedupe_key=${request.dedupe_key} reason=rate-limit`);
       const id = summaryId(request.source_id, request.target, window, bucket);
-      saveJob(jobPath(home, request.source_id, id), { v: 1, id, received_at: now.toISOString(), envelope, summary: { window, bucket } });
+      saveJob(jobPath(home, request.source_id, id), { v: 1, id, received_at: now.toISOString(), envelope, summary: { window, bucket, count } });
       return { status: 429, why: 'external alarm rate limit reached', id };
     }
     state.accepted.push({ at, target: request.target });
@@ -135,12 +147,9 @@ export function externalAlarmDelivery(home: string, source: string, job: Externa
   if (!fresh.ok || !fresh.grant.targets.includes(request.target) || !fresh.grant.kinds.includes(request.kind)) return null;
   let body: string;
   if (job.summary !== undefined) {
-    const { window, bucket } = job.summary;
+    const { window, bucket, count } = job.summary;
     if (![MINUTE, HOUR].includes(window) || !Number.isSafeInteger(bucket) || bucket !== Math.floor(accepted.getTime() / window)
-      || job.id !== summaryId(source, request.target, window, bucket)) return null;
-    const state = rateState(join(externalAlarmFolder(home, 'external-alarm-rates'), `${source}.json`), now.getTime());
-    const dropped = state.drops[request.target];
-    const count = dropped?.window === window && dropped.bucket === bucket ? dropped.count : 1;
+      || !Number.isSafeInteger(count) || count < 1 || job.id !== summaryId(source, request.target, window, bucket)) return null;
     body = `[external-alarm ${source}] rate limit reached; ${count} alarms dropped; check daemon log`;
   } else {
     if (job.id !== externalAlarmId(source, request.target, request.kind, request.dedupe_key)) return null;

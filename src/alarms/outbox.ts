@@ -44,6 +44,8 @@ export type AlarmPayload = {
   in_project?: string;
   /** This machine's name, for the reader: never an address. */
   machine: string;
+  /** Exact externally granted recipient; the pulling machine must not reroute it. */
+  external_alarm?: { target: string };
 };
 
 export type SignedAlarm = { payload: AlarmPayload; signature: string };
@@ -71,6 +73,10 @@ export function isSignedAlarm(value: unknown): value is SignedAlarm {
   const { payload, signature } = value as { payload?: Record<string, unknown>; signature?: unknown };
   if (typeof signature !== 'string' || payload === undefined || payload === null || typeof payload !== 'object') return false;
   return payload.v === 1 && payload.kind === 'alarm' && typeof payload.id === 'string' && ID.test(payload.id)
+    && (payload.external_alarm === undefined || (payload.external_alarm !== null && typeof payload.external_alarm === 'object'
+      && !Array.isArray(payload.external_alarm) && Object.keys(payload.external_alarm).join(',') === 'target'
+      && typeof (payload.external_alarm as Record<string, unknown>).target === 'string'
+      && /^[a-z0-9][a-z0-9._-]{0,63}@[a-z0-9][a-z0-9-]{0,63}$/.test((payload.external_alarm as { target: string }).target)))
     && (payload.session === undefined || typeof payload.session === 'string')
     && (payload.in_project === undefined || typeof payload.in_project === 'string')
     && ['entity', 'project', 'seat', 'text', 'at', 'machine'].every((field) => typeof payload[field] === 'string');
@@ -83,6 +89,7 @@ export function isSignedAlarm(value: unknown): value is SignedAlarm {
 export function queueAlarm(home: string, input: Omit<AlarmPayload, 'v' | 'kind' | 'machine'> & { machine?: string }): 'queued' | 'exists' | 'failed' {
   if (!ID.test(input.id)) return 'failed';
   const payload: AlarmPayload = { v: 1, kind: 'alarm', id: input.id, entity: input.entity, project: input.project, seat: input.seat, text: input.text, at: input.at, machine: input.machine ?? hostname(),
+    ...(input.external_alarm === undefined ? {} : { external_alarm: input.external_alarm }),
     ...(input.session === undefined ? {} : { session: input.session }),
     ...(input.in_project === undefined ? {} : { in_project: input.in_project }) };
   let signed: SignedAlarm;

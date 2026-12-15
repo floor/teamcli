@@ -294,6 +294,12 @@ export function ownerActionChange(action: string, words: readonly string[] | und
     };
   }
   if (action === 'team-client-grant') {
+    if (words[0] === '--external-alarm-revoke') {
+      const terms = externalAlarmTermsFromWords(['--external-alarm', words[2] ?? '']);
+      if (words.length !== 3 || !/^cg_[0-9a-f]{24}$/.test(words[1] ?? '') || terms === null) return null;
+      return { change: `revoke external-alarm grant ${words[1]} for ${quoted(terms.clientId)} in ${quoted(terms.entity)}; targets ${terms.targets.join(', ')}; kinds ${terms.kinds.join(', ')}`,
+        deviceChange: `revoke external-alarm grant ${words[1]}` };
+    }
     if (words[0] === '--external-alarm') {
       const terms = externalAlarmTermsFromWords(words); if (terms === null) return null;
       const digest = createHash('sha256').update(JSON.stringify(terms)).digest('hex');
