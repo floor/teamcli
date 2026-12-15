@@ -20,13 +20,28 @@ export const DEFAULT_CHILD_TIMEOUT_MS = 10_000;
 /** One child, its stdout, or a rejection. Killed with SIGKILL at its deadline or at the stop. */
 export function execText(file: string, args: readonly string[], options: ChildOptions = {}): Promise<string> {
   const run = () => new Promise<string>((resolve, reject) => {
-    execFile(file, [...args], {
+    const child = execFile(file, [...args], {
       encoding: 'utf8',
       timeout: options.timeoutMs ?? DEFAULT_CHILD_TIMEOUT_MS,
       killSignal: 'SIGKILL',
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       ...(options.env === undefined ? {} : { env: options.env }),
-    }, (error, stdout) => (error === null ? resolve(stdout) : reject(error)));
+    }, (error, stdout) => {
+      if (error === null) {
+        resolve(stdout);
+        return;
+      }
+      // An abort answers this callback as soon as the kill is sent, while the child is still a
+      // zombie (measured, Bun 1.4.5: `ps` showed state Z at the callback, gone 50 ms later). The
+      // read settles only once the child has exited and been reaped, so no caller moves on while
+      // the process it started is still in the table. A deadline kill already answers after exit.
+      if (wasAborted(error) && child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
+        child.once('exit', () => reject(error));
+        child.kill('SIGKILL');
+        return;
+      }
+      reject(error);
+    });
   });
   return file === 'herdr' ? traceBeatWork('terminal-host read (wall)', run) : run();
 }

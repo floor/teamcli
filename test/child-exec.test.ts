@@ -123,3 +123,42 @@ describe('one awaited child', () => {
     await until(() => pidGone(pid));
   });
 });
+
+describe('a read past its budget is ended before it settles', () => {
+  // A watch pass moves on once its read settles. A child still alive (or not yet reaped) at that
+  // moment outlives the pass that started it, so each pass can add a burst on top of the last.
+  async function pidOf(pidfile: string): Promise<number> {
+    await until(() => {
+      try {
+        return readFileSync(pidfile, 'utf8').trim() !== '';
+      } catch {
+        return false;
+      }
+    });
+    return Number(readFileSync(pidfile, 'utf8').trim());
+  }
+
+  test('an aborted read has killed and reaped its child when its promise settles', async () => {
+    const { path, dir } = script(LONG_SLEEPER);
+    const pidfile = join(dir, 'pid');
+    const controller = new AbortController();
+    const outcome = execText(path, [pidfile], { signal: controller.signal, timeoutMs: 30_000 })
+      .then(() => null, (caught: unknown) => caught);
+    const pid = await pidOf(pidfile);
+    controller.abort();
+    const error = await outcome;
+    expect(wasAborted(error)).toBe(true);
+    // No polling: the child is gone (not a zombie) the moment the read settles.
+    expect(pidGone(pid)).toBe(true);
+  });
+
+  test('a deadline kill has reaped its child when its promise settles', async () => {
+    const { path, dir } = script(LONG_SLEEPER);
+    const pidfile = join(dir, 'pid');
+    const outcome = execText(path, [pidfile], { timeoutMs: 1500 }).then(() => null, (caught: unknown) => caught);
+    const pid = await pidOf(pidfile);
+    const error = await outcome;
+    expect(wasKilled(error)).toBe(true);
+    expect(pidGone(pid)).toBe(true);
+  });
+});
