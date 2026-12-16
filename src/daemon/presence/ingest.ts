@@ -220,29 +220,34 @@ async function readRangeBytes(handle: FileHandle, start: number, len: number): P
 async function logContainsId(handle: FileHandle, id: string, endOffset: number): Promise<boolean> {
   if (endOffset <= 0) return false;
   const needle = Buffer.from(id, 'utf8');
-  const chunk = Buffer.allocUnsafe(Math.min(PRESENCE_LOG_CHUNK_BYTES, endOffset));
-  let pending = Buffer.alloc(0);
+  const initialCap = Math.min(PRESENCE_LOG_CHUNK_BYTES + 4096, endOffset);
+  let readBuf = Buffer.allocUnsafe(initialCap);
+  let buffered = 0;
   let position = 0;
   while (position < endOffset) {
-    const toRead = Math.min(chunk.length, endOffset - position);
-    const { bytesRead } = await handle.read(chunk, 0, toRead, position);
+    const toRead = Math.min(PRESENCE_LOG_CHUNK_BYTES, endOffset - position);
+    if (readBuf.length - buffered < toRead) {
+      const grown = Buffer.allocUnsafe(Math.max(readBuf.length * 2, buffered + toRead));
+      if (buffered > 0) readBuf.copy(grown, 0, 0, buffered);
+      readBuf = grown;
+    }
+    const { bytesRead } = await handle.read(readBuf, buffered, toRead, position);
     if (bytesRead === 0) break;
     position += bytesRead;
-    const data = pending.length === 0
-      ? chunk.subarray(0, bytesRead)
-      : Buffer.concat([pending, chunk.subarray(0, bytesRead)]);
+    const total = buffered + bytesRead;
     let from = 0;
     for (;;) {
-      const nl = data.indexOf(0x0a, from);
-      if (nl === -1) break;
-      const hit = data.indexOf(needle, from);
+      const nl = readBuf.indexOf(0x0a, from);
+      if (nl === -1 || nl >= total) break;
+      const hit = readBuf.indexOf(needle, from);
       if (hit !== -1 && hit < nl) {
-        const parsed = readPresenceLogLine(data.subarray(from, nl).toString('utf8'));
+        const parsed = readPresenceLogLine(readBuf.toString('utf8', from, nl));
         if (!('why' in parsed) && parsed.id === id) return true;
       }
       from = nl + 1;
     }
-    pending = Buffer.from(data.subarray(from));
+    buffered = total - from;
+    if (buffered > 0 && from > 0) readBuf.copy(readBuf, 0, from, total);
   }
   return false;
 }
@@ -855,24 +860,31 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
         shouldPersist = true;
       }
 
-      let pending = Buffer.alloc(0);
       const remaining = size - position;
-      const chunk = remaining > 0 ? Buffer.allocUnsafe(Math.min(PRESENCE_LOG_CHUNK_BYTES, remaining)) : Buffer.alloc(0);
+      // Reusable shift-in-place read buffer: partial tail bytes sit at [0..buffered) and each read
+      // fills directly at [buffered..buffered+toRead), eliminating per-chunk Buffer.concat and
+      // Buffer.from allocations across multi-MB logs.
+      const initialCap = remaining > 0 ? Math.min(PRESENCE_LOG_CHUNK_BYTES + 4096, remaining) : 0;
+      let readBuf = initialCap > 0 ? Buffer.allocUnsafe(initialCap) : Buffer.alloc(0);
+      let buffered = 0;
       while (position < size) {
         if (closing) return;
-        const toRead = Math.min(chunk.length, size - position);
-        const { bytesRead } = await handle.read(chunk, 0, toRead, position);
+        const toRead = Math.min(PRESENCE_LOG_CHUNK_BYTES, size - position);
+        if (readBuf.length - buffered < toRead) {
+          const grown = Buffer.allocUnsafe(Math.max(readBuf.length * 2, buffered + toRead));
+          if (buffered > 0) readBuf.copy(grown, 0, 0, buffered);
+          readBuf = grown;
+        }
+        const { bytesRead } = await handle.read(readBuf, buffered, toRead, position);
         if (bytesRead === 0) break;
         position += bytesRead;
-        const data = pending.length === 0
-          ? chunk.subarray(0, bytesRead)
-          : Buffer.concat([pending, chunk.subarray(0, bytesRead)]);
+        const total = buffered + bytesRead;
         let from = 0;
         for (;;) {
-          const newline = data.indexOf(0x0a, from);
-          if (newline === -1) break;
+          const newline = readBuf.indexOf(0x0a, from);
+          if (newline === -1 || newline >= total) break;
           const lineStartOffset = seenBytes + from;
-          const text = data.subarray(from, newline).toString('utf8');
+          const text = readBuf.toString('utf8', from, newline);
           const line = readPresenceLogLine(text);
           if ('why' in line) throw new PresenceLogFault(`log line ${String(expectedSeq)} is not a presence line: ${line.why}`);
           if (line.seq !== expectedSeq) throw new PresenceLogFault(`log line ${String(expectedSeq)} carries seq ${String(line.seq)}`);
@@ -901,13 +913,14 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
           from = newline + 1;
           shouldPersist = true;
         }
-        pending = Buffer.from(data.subarray(from));
+        buffered = total - from;
+        if (buffered > 0 && from > 0) readBuf.copy(readBuf, 0, from, total);
         seenBytes += from;
-        if (pending.length > maxRecordBytes) {
+        if (buffered > maxRecordBytes) {
           throw new PresenceLogFault('a log line is longer than the record limit');
         }
       }
-      if (pending.length > 0) {
+      if (buffered > 0) {
         if (closing) return;
         await handle.truncate(seenBytes);
         await handle.sync();
