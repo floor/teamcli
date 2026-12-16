@@ -724,7 +724,12 @@ describe('team restart <seat>', () => {
     const fixture = makeFixture();
     const { sources, did } = makeHarness(fixture);
     let attempts = 0;
-    sources.upLaunch.seatLaunch = () => {
+    sources.upLaunch.processStartOf = () => 7;
+    sources.upLaunch.processInfo = (_session, pane) => pane === 'pane-new'
+      ? { shell: 300, foreground: [300] } : { shell: 100, foreground: [200] };
+    sources.upLaunch.seatLaunch = (_session, _pane, _command, _expected, beforeSend) => {
+      const why = beforeSend(300, 7);
+      if (typeof why === 'string') return { sent: false, retry: false, why };
       attempts++;
       const path = cliHookSettingsPath(fixture.dir, 'acme', 'worker')!;
       const before = readFileSync(path, 'utf8');
