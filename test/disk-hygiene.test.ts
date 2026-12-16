@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameS
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTrashPurge } from '../src/daemon/disk-hygiene.ts';
+import { createMachineDiskHygiene } from '../src/daemon/chores/disk.ts';
 
 const roots: string[] = [];
 const closes: Array<() => void> = [];
@@ -93,3 +94,12 @@ test('a 100k-file payload drains through bounded resumable turns with measured h
   expect(removed).toBe(100_001); expect(maxMs).toBeLessThan(2100);
   console.log('TRASH_THROUGHPUT', JSON.stringify({ files: 100_000, turns, visited, removed, measuredWorkMs: performance.now() - start, maxTurnMs: maxMs, scheduledMinutesAt5s: turns * 5 / 60 }));
 }, 180_000);
+
+
+test('the machine chore expires trash even with zero hosted teams', async () => {
+  if (process.platform !== 'linux') return; // Adapter selection; no live trash is used.
+  const w = fixture(), old = add(w, 'machine-old', OLD), recent = add(w, 'machine-recent', '2026-12-16T01:00:00');
+  const machine = createMachineDiskHygiene({ home: w.home, now: () => NOW, notify: async () => true });
+  try { await machine.beat(); expect(existsSync(old)).toBe(false); expect(existsSync(recent)).toBe(true); }
+  finally { await machine.close(); }
+});

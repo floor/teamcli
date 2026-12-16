@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { queueSeatScratchEnd, createSeatCleanup, awaitScratchRetirement } from '../src/daemon/seat-cleanup.ts';
 import { prepareSeatTemp, seatTempOf } from '../src/launch/seat-temp.ts';
 import type { Agent } from '../src/registry/agents.ts';
+import type { SeatState } from '../src/state.ts';
 const made: string[] = [], closes: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of closes.splice(0)) await close(); for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 function fixture() {
@@ -12,7 +13,7 @@ function fixture() {
   const home = join(base, 'home'), root = join(base, 'root'); mkdirSync(home, { mode: 0o700 }); mkdirSync(root, { mode: 0o700 });
   const temp = seatTempOf(home, root, 'fixture', 'member'); prepareSeatTemp(temp); writeFileSync(join(temp.path, 'old'), 'old');
   const agent = { id: 'agt_000000000001', seat_handle: 'seat_000000000001', lifecycle: 'stopped', reach: { pane: 'fixture-pane', agent_session: 'old-conversation' } } as Agent;
-  return { home, root, temp, session: 'fixture', seat: 'member', agent, state: { stage: 'ready' as const, id: agent.seat_handle!, pane: 'fixture-pane', agent_session: 'old-conversation', launched: { shell: 100, cli: [101], cli_start: [1000] } } };
+  return { home, root, temp, session: 'fixture', seat: 'member', agent, state: { stage: 'ready' as const, id: agent.seat_handle!, pane: 'fixture-pane', agent_session: 'old-conversation', launched: { shell: 100, cli: [101], cli_start: [1000] } } as SeatState };
 }
 test('an ended seat is detached before a successor prepares the stable temp path; cleanup never touches the successor', async () => {
   const w = fixture(), ticket = queueSeatScratchEnd(w); expect(ticket).not.toBeNull();
@@ -32,6 +33,6 @@ test('live or unknown end proof leaves the seat folder untouched', async () => {
   await service.pass(); expect(existsSync(join(w.temp.path, 'old'))).toBe(true);
 });
 test('an old record without births cannot create cleanup authority', () => {
-  const w = fixture(); delete w.state.launched.cli_start;
+  const w = fixture(); delete w.state.launched!.cli_start;
   expect(queueSeatScratchEnd(w)).toBeNull(); expect(existsSync(join(w.temp.path, 'old'))).toBe(true);
 });
