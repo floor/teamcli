@@ -1030,9 +1030,12 @@ function* streamOffsetsOf(project: string, root: string, home: string, kept: num
     return keyState?.kind === 'key' && verifyDomain(EVENT_DOMAIN, record.payload as unknown as Json, record.signature, keyState.key) ? record : null;
   } : parsePlainEventLine;
   const sealed = new Map<string, SealedOffsetSource>();
-  const sealStamp = signedHistory && useSeals ? closedSealStamp(project, root, home, kept) : '';
-  if (signedHistory && useSeals) {
-    const summary = yield* sealSummarySteps(project, root, home, kept, true);
+  // The 2026-12-16 stores retain seals made before history verification was
+  // disabled. A verified seal/index is still a valid metadata shortcut under
+  // OFF; it never enables payload signature checks or creates new seals.
+  const sealStamp = useSeals ? closedSealStamp(project, root, home, kept) : '';
+  if (useSeals) {
+    const summary = yield* sealSummarySteps(project, root, home, kept, signedHistory, true);
     if (!summary.ok) return summary;
     for (const segment of summary.segments) {
       if (segment.state !== 'sealed' || segment.seal === undefined) continue;
@@ -1045,9 +1048,9 @@ function* streamOffsetsOf(project: string, root: string, home: string, kept: num
   }
   try {
     const index = yield* eventOffsetsSteps(files, parse,
-      { scope: signedHistory ? `signed:${keyPrintOf(home)}:${useSeals ? createHash('sha256').update(sealStamp).digest('hex') : 'raw'}` : 'plain',
+      { scope: `${signedHistory ? 'signed' : 'plain'}:${keyPrintOf(home)}:${useSeals ? createHash('sha256').update(sealStamp).digest('hex') : 'raw'}`,
         verifyPrefix: signedHistory, ...(onRead === undefined ? {} : { onRead }), ...(sealed.size === 0 ? {} : { sealed }) });
-    if (signedHistory && useSeals && sealStamp !== closedSealStamp(project, root, home, kept)) {
+    if (useSeals && sealStamp !== closedSealStamp(project, root, home, kept)) {
       return { ok: false, reason: 'the event log changed while checking its seals' };
     }
     return { ok: true, index, path, parse, checked: () => checked };
@@ -1086,7 +1089,7 @@ function* streamEventsSteps(project: string, root: string, home: string, kept: n
   } catch {
     // A selected original that disagrees with trusted metadata invalidates the
     // shortcut, never its signature check. Retry by verifying the retained bytes.
-    if (signedHistory && useSeals) return yield* streamEventsSteps(project, root, home, kept, wanted, true, after, false);
+    if (useSeals) return yield* streamEventsSteps(project, root, home, kept, wanted, signedHistory, after, false);
     return { ok: false, reason: 'the event log changed or could not be read' };
   }
   return { ok: true, events, unverified, checked: opened.checked(), full: opened.index.full, path: opened.path,
@@ -1109,7 +1112,7 @@ function streamAppendIndexOf(project: string, root: string, home: string, kept: 
       if ((!signedHistory || verifySignedEvent(record, home)) && !duplicates.has(offsetKey(record.payload))) duplicates.set(offsetKey(record.payload), record);
     }
   } catch {
-    if (signedHistory && useSeals) return streamAppendIndexOf(project, root, home, kept, wanted, true, false);
+    if (useSeals) return streamAppendIndexOf(project, root, home, kept, wanted, signedHistory, false);
     return { ok: false as const, reason: 'the event log changed while reading a duplicate' };
   }
   let newestSeq = opened.index.entries.at(-1)?.seq ?? null;
@@ -1374,6 +1377,7 @@ export function verifyEventLogSeals(
 
 function* verifyEventLogSealsSteps(
   project: string, root: string, home: string, options: { kept?: number }, collect: boolean,
+  readExistingSeals = false,
 ): Generator<void, SealCheckResult, void> {
   const kept = options.kept ?? eventLogSettingsFor(root, home).kept;
   const storeDir = storePath(project, root, home);
@@ -1392,7 +1396,7 @@ function* verifyEventLogSealsSteps(
   const openProblem = fileProblem(path);
   if (openProblem !== null) return { ok: false, reason: openProblem };
 
-  if (!eventLogSettingsFor(root, home).signedHistory) {
+  if (!readExistingSeals && !eventLogSettingsFor(root, home).signedHistory) {
     const segments: SealCheck[] = [];
     for (let n = kept - 1; n >= 1; n--) {
       const segment = `${path}.${String(n)}`;
@@ -1528,15 +1532,15 @@ function closedSealStamp(project: string, root: string, home: string, kept: numb
 /** Migration needs truthful seal metadata even though payload reads now use the
  * disk catalog. Stream sidecars, retain only two scalars, and yield on a cold set.
  * Appending to the open tail does not invalidate unchanged closed seals. */
-function* sealSummarySteps(project: string, root: string, home: string, kept: number, signedHistory: boolean):
+function* sealSummarySteps(project: string, root: string, home: string, kept: number, signedHistory: boolean, readExistingSeals = false):
   Generator<void, { ok: true; value: SealSummary; segments: SealCheck[] } | { ok: false; reason: string }, void> {
-  if (!signedHistory) return { ok: true, value: { unsealed: 0, sealedNewestSeq: null }, segments: [] };
+  if (!signedHistory && !readExistingSeals) return { ok: true, value: { unsealed: 0, sealedNewestSeq: null }, segments: [] };
   const keyPrint = keyPrintOf(home);
   const cacheKey = `${storePath(project, root, home)}\u0000${String(kept)}\u0000${keyPrint}`;
   const stamp = closedSealStamp(project, root, home, kept);
   const cached = sealSummaries.get(cacheKey);
   if (cached?.stamp === stamp) return { ok: true, value: cached.value, segments: cached.segments };
-  const checked = yield* verifyEventLogSealsSteps(project, root, home, { kept }, false);
+  const checked = yield* verifyEventLogSealsSteps(project, root, home, { kept }, false, readExistingSeals);
   if (!checked.ok) return checked;
   if (stamp !== closedSealStamp(project, root, home, kept) || keyPrint !== keyPrintOf(home)) {
     return { ok: false, reason: 'the event log changed while checking its seals' };
