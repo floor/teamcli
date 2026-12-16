@@ -20,6 +20,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { readNoFollow } from './history.ts';
+import { readStateFile } from '../file-write.ts';
 import { readOwn, writeAll } from '../queue/append.ts';
 import { mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { hostedFallbackPoint } from '../host/request-scope.ts';
@@ -37,6 +38,21 @@ import { readState, type SeatState } from '../state.ts';
 import { isRecordSidecarName, recordNameOk } from './record.ts';
 import { claimsOwnedBy, relayClaimOwner, removeOwnedClaim } from './read-claim.ts';
 import { seatMailDirIn } from '../queue/mail-tree.ts';
+import { logLine } from '../log.ts';
+import { plainLine } from '../launch/plain.ts';
+import {
+  checkEvidenceRate,
+  EVIDENCE_FRESH_MAX_AGE_MS,
+  EVIDENCE_FRESH_MAX_FUTURE_MS,
+  EVIDENCE_LOG_FILE,
+  EVIDENCE_MAX_MESSAGE_BYTES,
+  EVIDENCE_MAX_REQUEST_BYTES,
+  EVIDENCE_PER_PASS,
+  EVIDENCE_RATE_LIMIT,
+  EVIDENCE_TAKING_SUFFIX,
+  truncateEvidenceUtf8,
+  validateEvidenceTag,
+} from './evidence-outbox.ts';
 
 export type OutboxCommand = 'send' | 'reply' | 'ack' | 'drops';
 
@@ -457,26 +473,111 @@ export function nextStaleTakeDelayMs(
   return earliestRemaining;
 }
 
-/** The watch's side: runs up to `RELAY_PER_PASS` waiting requests of the named seats, oldest
- *  first. Every request ends in exactly one result: run, refused, or cut off. */
+/** The watch's side: runs up to `RELAY_PER_PASS` waiting command requests of the named seats,
+ *  oldest first, then drains up to `EVIDENCE_PER_PASS` fire-and-forget evidence log records from
+ *  `outbox-v2/` under a separate budget so log bursts never starve send/reply/ack/drops. */
 export async function relayOutboxes(dir: string, session: string, seats: readonly string[], sources: RelaySources): Promise<number> {
   const sessionDir = cliHookSessionDir(dir, session);
   if (sessionDir === null || !existsSync(sessionDir)) return 0;
   let ran = 0;
   const realDir = realFolderOf(dir);
   if (realDir === null) return 0;
+  // Pass 1: command requests (send, reply, ack, drops) always run first up to RELAY_PER_PASS.
   // E7b revision 3: each seat's two outboxes, the older protocol first.
   for (const seat of seats) {
+    if (ran >= RELAY_PER_PASS) break;
     const p1 = outboxFolder(dir, session, seat, 1);
     if (p1 === null || !existsSync(dirname(p1))) continue;
     for (const protocol of [1, 2] as const) {
+      if (ran >= RELAY_PER_PASS) break;
       const folder = protocol === 1 ? p1 : outboxFolder(dir, session, seat, 2);
       if (folder === null || !existsSync(folder)) continue;
-    // The outbox must be itself, below the real `.agents`: a link cannot lend another seat's.
-    if (realFolderOf(folder) !== realDir + folder.slice(dir.length)) {
-      sources.log(`${seat}: the outbox is not a folder of its own; nothing was relayed`);
-      continue;
+      // The outbox must be itself, below the real `.agents`: a link cannot lend another seat's.
+      if (realFolderOf(folder) !== realDir + folder.slice(dir.length)) {
+        sources.log(`${seat}: the outbox is not a folder of its own; nothing was relayed`);
+        continue;
+      }
+      const folderId = identityOf(folder);
+      let names: string[];
+      try {
+        names = readdirSync(folder).sort();
+      } catch {
+        continue;
+      }
+      const nowMs = sources.now().getTime();
+      // Unanswered takes are answered first: the sweep only removes what has its result.
+      recoverTaken(seatMailDirIn(dir, session, seat), seat, folder, names, nowMs, sources);
+      sweepResults(folder, readdirSafe(folder), nowMs);
+      for (const name of names) {
+        if (ran >= RELAY_PER_PASS) break;
+        const match = REQUEST_NAME.exec(name);
+        if (match === null) continue;
+        const id = match[1]!;
+        const path = join(folder, name);
+        const taking = join(folder, `${id}.taking`);
+        // Taken once: a rename either moves it or another pass already has it.
+        let plain: boolean;
+        try {
+          plain = ownRegularFile(path);
+          renameSync(path, taking);
+        } catch {
+          continue;
+        }
+        let result: OutboxResult;
+        try {
+          result = plain
+            ? await runRequest(dir, taking, id, seat, session, sources, protocol)
+            : refusal(id, seat, sources, 'it is not a plain file of this user of at most 256 KiB');
+        } catch (error) {
+          if (!(error instanceof SavedOutputUnreadable)) throw error;
+          sources.log(`${seat}: outbox request ${id} stopped and its saved output cannot be read now; it is kept for a later pass`);
+          ran += 1;
+          continue;
+        }
+        // The outbox must still be the folder that was checked before the run.
+        if (identityOf(folder) !== folderId) {
+          sources.log(`${seat}: the outbox changed while request ${id} ran; its result was not written`);
+          return ran + 1;
+        }
+        // The take is released only once its result stands: a failed publication leaves the
+        // marker, and a later pass answers it as cut off.
+        // The run's own result enters the one lifecycle at its publish step. Any step that fails
+        // stops there; the take stays, and the recovery pass resumes from the last durable step.
+        finishTake(seatMailDirIn(dir, session, seat), seat, folder, id, sources, result);
+        ran += 1;
+      }
     }
+  }
+  // Pass 2: fire-and-forget evidence log records in outbox-v2/ under their own per-pass budget.
+  const evidenceHitCap = drainEvidenceLogs(dir, realDir, session, seats, sources);
+  return evidenceHitCap ? Math.max(ran, RELAY_PER_PASS) : ran;
+}
+
+function ownEvidenceFile(path: string): boolean {
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink()) return false;
+  const mine = typeof process.getuid !== 'function' || stat.uid === process.getuid();
+  return stat.isFile() && stat.nlink === 1 && mine && stat.size <= EVIDENCE_MAX_REQUEST_BYTES;
+}
+
+function drainEvidenceLogs(
+  dir: string,
+  realDir: string,
+  session: string,
+  seats: readonly string[],
+  sources: RelaySources,
+): boolean {
+  let drained = 0;
+  let hasMore = false;
+  let cachedAgents: { name: string | null; pane: string }[] | null | undefined;
+  const agentsOnce = (): { name: string | null; pane: string }[] | null => {
+    if (cachedAgents === undefined) cachedAgents = sources.agents();
+    return cachedAgents;
+  };
+  for (const seat of seats) {
+    const folder = outboxFolder(dir, session, seat, 2);
+    if (folder === null || !existsSync(folder)) continue;
+    if (realFolderOf(folder) !== realDir + folder.slice(dir.length)) continue;
     const folderId = identityOf(folder);
     let names: string[];
     try {
@@ -484,51 +585,91 @@ export async function relayOutboxes(dir: string, session: string, seats: readonl
     } catch {
       continue;
     }
-    const nowMs = sources.now().getTime();
-    // Unanswered takes are answered first: the sweep only removes what has its result.
-    recoverTaken(seatMailDirIn(dir, session, seat), seat, folder, names, nowMs, sources);
-    sweepResults(folder, readdirSafe(folder), nowMs);
+    // Remove any orphaned `.log.taking` left by an interrupted pass (fire-and-forget).
     for (const name of names) {
-      if (ran >= RELAY_PER_PASS) return ran;
-      const match = REQUEST_NAME.exec(name);
+      if (name.endsWith(EVIDENCE_TAKING_SUFFIX)) {
+        try { unlinkSync(join(folder, name)); } catch { /* already gone */ }
+      }
+    }
+    const logNames = names.filter((name) => EVIDENCE_LOG_FILE.test(name));
+    if (logNames.length === 0) continue;
+    if (drained >= EVIDENCE_PER_PASS) {
+      hasMore = true;
+      break;
+    }
+    const recordedPane = sources.recordedPane(seat);
+    for (const name of logNames) {
+      if (drained >= EVIDENCE_PER_PASS) {
+        hasMore = true;
+        break;
+      }
+      const match = EVIDENCE_LOG_FILE.exec(name);
       if (match === null) continue;
       const id = match[1]!;
       const path = join(folder, name);
-      const taking = join(folder, `${id}.taking`);
-      // Taken once: a rename either moves it or another pass already has it.
-      let plain: boolean;
+      const taking = join(folder, `${id}${EVIDENCE_TAKING_SUFFIX}`);
+      let plain = false;
       try {
-        plain = ownRegularFile(path);
+        plain = ownEvidenceFile(path);
         renameSync(path, taking);
       } catch {
         continue;
       }
-      let result: OutboxResult;
+      drained += 1;
       try {
-        result = plain
-          ? await runRequest(dir, taking, id, seat, session, sources, protocol)
-          : refusal(id, seat, sources, 'it is not a plain file of this user of at most 256 KiB');
-      } catch (error) {
-        if (!(error instanceof SavedOutputUnreadable)) throw error;
-        sources.log(`${seat}: outbox request ${id} stopped and its saved output cannot be read now; it is kept for a later pass`);
-        ran += 1;
-        continue;
+        if (!plain) continue;
+        if (identityOf(folder) !== folderId) return hasMore;
+        if (!ownEvidenceFile(taking)) continue;
+        let text: string | null;
+        try { text = readStateFile(taking, EVIDENCE_MAX_REQUEST_BYTES); } catch { continue; }
+        if (text === null || Buffer.byteLength(text, 'utf8') > EVIDENCE_MAX_REQUEST_BYTES) continue;
+        let parsed: unknown;
+        try { parsed = JSON.parse(text); } catch { continue; }
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+        const rec = parsed as Record<string, unknown>;
+        if (rec.v !== 2 || rec.id !== id || rec.command !== 'log') continue;
+        if (rec.seat !== seat || rec.session !== session) continue;
+        const at = sources.now();
+        const nowMs = at.getTime();
+        const written = typeof rec.at === 'string' ? Date.parse(rec.at) : Number.NaN;
+        if (
+          !Number.isFinite(written)
+          || nowMs - written > EVIDENCE_FRESH_MAX_AGE_MS
+          || written - nowMs > EVIDENCE_FRESH_MAX_FUTURE_MS
+        ) continue;
+        if (typeof rec.pane !== 'string' || rec.pane === '' || recordedPane !== rec.pane) continue;
+        const agents = agentsOnce();
+        if (agents !== null) {
+          const listed = agents.find((agent) => agent.pane === rec.pane);
+          if (listed !== undefined && listed.name && listed.name !== seat) continue;
+          if (agents.some((agent) => agent.name === seat && agent.pane !== rec.pane)) continue;
+        }
+        const tag = validateEvidenceTag(rec.tag);
+        if (tag === null) continue;
+        if (typeof rec.what !== 'string') continue;
+        const cleanWhat = truncateEvidenceUtf8(
+          plainLine(rec.what).replace(/\s+/g, ' ').trim(),
+          EVIDENCE_MAX_MESSAGE_BYTES,
+        );
+        if (cleanWhat === '') continue;
+        const rate = checkEvidenceRate(`${realDir}\0${session}\0${seat}`, nowMs);
+        if (rate === 'allow') {
+          logLine(dir, `seat-log:${tag}`, seat, cleanWhat, at);
+        } else if (rate === 'note-once') {
+          logLine(
+            dir,
+            'seat-log:rate-limit',
+            seat,
+            `rate limit exceeded (${String(EVIDENCE_RATE_LIMIT)}/min); dropping excess evidence lines for this window`,
+            at,
+          );
+        }
+      } finally {
+        try { unlinkSync(taking); } catch { /* already gone */ }
       }
-      // The outbox must still be the folder that was checked before the run.
-      if (identityOf(folder) !== folderId) {
-        sources.log(`${seat}: the outbox changed while request ${id} ran; its result was not written`);
-        return ran + 1;
-      }
-      // The take is released only once its result stands: a failed publication leaves the
-      // marker, and a later pass answers it as cut off.
-      // The run's own result enters the one lifecycle at its publish step. Any step that fails
-      // stops there; the take stays, and the recovery pass resumes from the last durable step.
-      finishTake(seatMailDirIn(dir, session, seat), seat, folder, id, sources, result);
-      ran += 1;
-    }
     }
   }
-  return ran;
+  return hasMore;
 }
 
 function refusal(id: string, seat: string, sources: Pick<RelaySources, 'log' | 'now'>, why: string): OutboxResult {

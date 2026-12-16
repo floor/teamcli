@@ -28,6 +28,7 @@ import { relayConfinedOutboxes } from '../commands/watch.ts';
 import type { TeamFile } from '../file/types.ts';
 import { cliHookSessionDir } from '../launch/cli-hook.ts';
 import { nextStaleTakeDelayMs, RELAY_PER_PASS } from '../send/confined-outbox.ts';
+import { EVIDENCE_LOG_FILE } from '../send/evidence-outbox.ts';
 
 /** Narrow degraded-only fallback interval (ms) used ONLY for a route whose `fs.watch` failed
  *  to attach or errored (never a blanket poll for watched routes). `pollMs: 0` disables it. */
@@ -235,7 +236,7 @@ export function startOutboxRelayLane(input: OutboxRelayLaneInput): OutboxRelayLa
             if (parts.length === 3) {
               // A relay's taking/results/partial-output/consumed files, and the CLI's state or
               // staging files, cannot introduce work. Our own writes never requeue a pass.
-              if ((parts[1] !== 'outbox' && parts[1] !== 'outbox-v2') || !REQUEST_FILE.test(parts[2]!)) return;
+              if ((parts[1] !== 'outbox' && parts[1] !== 'outbox-v2') || (!REQUEST_FILE.test(parts[2]!) && !EVIDENCE_LOG_FILE.test(parts[2]!))) return;
               if (!existsSync(join(state.sessionDir, String(file)))) return;
             } else if (parts.length === 2 && (parts[1] === 'outbox' || parts[1] === 'outbox-v2')) {
               // First-seen outbox folder creation closes the Linux inotify recursive mkdir race
