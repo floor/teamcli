@@ -724,7 +724,12 @@ describe('team restart <seat>', () => {
     const fixture = makeFixture();
     const { sources, did } = makeHarness(fixture);
     let attempts = 0;
-    sources.upLaunch.seatLaunch = () => {
+    sources.upLaunch.processStartOf = () => 7;
+    sources.upLaunch.processInfo = (_session, pane) => pane === 'pane-new'
+      ? { shell: 300, foreground: [300] } : { shell: 100, foreground: [200] };
+    sources.upLaunch.seatLaunch = (_session, _pane, _command, _expected, beforeSend) => {
+      const why = beforeSend(300, 7);
+      if (typeof why === 'string') return { sent: false, retry: false, why };
       attempts++;
       const path = cliHookSettingsPath(fixture.dir, 'acme', 'worker')!;
       const before = readFileSync(path, 'utf8');
@@ -3464,6 +3469,10 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     }
     let agentId: string | undefined;
     if (opts.registry !== undefined) {
+      const parsed = validateTeamFile(fixture.yaml);
+      if (!parsed.ok) throw new Error('the synthetic team declaration is invalid');
+      const declared = parsed.team.seats.find(seat => seat.name === 'worker');
+      if (declared === undefined) throw new Error('the synthetic team has no worker declaration');
       agentId = registerAgent(fixture.home, {
         name: 'worker',
         signing: {
@@ -3471,7 +3480,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
           version: opts.version ?? (opts.declaredCli === 'codex' ? '6.1' : '5.5'),
           role: 'implementer',
         },
-        lab: 'anthropic',
+        lab: declared.vendor,
         cli: opts.cli ?? opts.declaredCli ?? 'claude-code',
         launcher: null,
         launch: opts.launch ?? (opts.declaredCli === 'codex' ? 'codex -m gpt-6.1-sol' : 'claude --model claude-opus-5-5'),
@@ -5974,7 +5983,11 @@ describe('independent checks: a restart stops its seat without typing', () => {
       const io = testIo(fixture.root, { kind: 'owner' });
       expect(await runRestart(['worker'], io, run.sources)).toBe(1);
       expect(io.err).toContain(said);
-      if (!('session' in over)) expect(io.err).toMatch(/close it by hand/);
+      if (!('session' in over)) {
+        expect(io.err).toContain('listed' in over && over.listed === false
+          ? 'look at the pane: close it by hand'
+          : "after verifying this pane is the seat's, run herdr --session acme agent rename pane-old worker, then team restart worker; otherwise leave it alone or have the owner close it");
+      }
       expect(run.did.signals).toEqual([]);
       expect(run.did.closed).toEqual([]);
       expect(run.did.created).toBe(0);
@@ -5984,8 +5997,8 @@ describe('independent checks: a restart stops its seat without typing', () => {
 
   for (const [name, over, way] of [
     ['its launch proven', {}, 'team up --rebind worker'], ['its launch proven, in another conversation', { session: 'ses_new' }, 'team up --rebind worker'],
-    ['another birth', { birth: 2 }, 'herdr agent rename pane-old worker'], ['no recorded births', { legacy: true }, 'herdr agent rename pane-old worker'],
-    ['another CLI beside it', { beside: 302 }, 'herdr agent rename pane-old worker'],
+    ['another birth', { birth: 2 }, 'herdr --session acme agent rename pane-old worker'], ['no recorded births', { legacy: true }, 'herdr --session acme agent rename pane-old worker'],
+    ['another CLI beside it', { beside: 302 }, 'herdr --session acme agent rename pane-old worker'],
     ['its launch proven, listed as no agent', { listed: false }, 'close it by hand'], ['another birth, listed as no agent', { birth: 2, listed: false }, 'close it by hand'],
   ] as const) {
     test(`--abandon never closes an unnamed pane with ${name}, and names the way on`, async () => {
