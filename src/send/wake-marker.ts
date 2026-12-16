@@ -207,7 +207,7 @@ export function clearWakeResult(path: string): void {
   }
 }
 
-export const WAKE_HOLD_FILE = '.wake-hold.json';
+export const WAKE_HOLD_FILE = '.wake-held.json';
 const WAKE_HOLD_MAX_BYTES = 4_096;
 const WAKE_HOLD_REASON_MAX = 512;
 

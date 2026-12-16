@@ -1,5 +1,5 @@
 // Truthful wake-hold reporting and escalation:
-// 1. team status reads .wake, .wake-hold.json, .wake-try, and .wake-result sidecars and prints
+// 1. team status reads .wake, .wake-held.json, .wake-try, and .wake-result sidecars and prints
 //    the real recorded reason (or "no wake attempt recorded" when nothing is recorded).
 // 2. watch/unread records a per-seat wake hold on status/working skips and deferred background-task
 //    holds without spending retries, clearing it on delivery or receipt.

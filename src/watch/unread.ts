@@ -3056,7 +3056,7 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
     if (covered) continue;
     // Twice this seat's own window (`2 * windowForSeat`), and `watch.stuck_after` for a seat
     // whose wakes are held across working/ready flips: anchor escalation to the oldest unread
-    // drop and the uninterrupted `.wake-hold.json` episode rather than `workingSince` alone.
+    // drop and the uninterrupted `.wake-held.json` episode rather than `workingSince` alone.
     const threshold = windowForSeat(window, seat) * 1000 * 2;
     const oldest = unread.reduce((one, other) => (Date.parse(one.ts) <= Date.parse(other.ts) ? one : other));
     const oldestAge = nowMs - Date.parse(oldest.ts);
