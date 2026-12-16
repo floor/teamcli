@@ -212,7 +212,7 @@ function makePipeChild(
     stdout,
     now,
     watchFactory,
-    runner: async () => ({ notes: [], ms: 1 }),
+    pass: async () => [],
   });
   void served.then(() => {
     alive = false;
