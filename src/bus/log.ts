@@ -1528,7 +1528,14 @@ function* verifyEventLogSealsSteps(
 
 type SealSetCache = { stamp: string; value: SealCheckResult };
 
+// Source: mirrors `sealSummaries` (below) and `MAX_INDEX_STORES = 64` in `src/bus/offsets.ts`.
+const SEAL_SET_CHECKS_LIMIT = 64;
 const sealSetChecks = new Map<string, SealSetCache>();
+
+/** Test/diagnostic inspection: current number of cached seal-set entries. */
+export function sealSetChecksSize(): number {
+  return sealSetChecks.size;
+}
 
 function stampText(stamp: LogFileStamp | null): string {
   return stamp === null ? '-' : `${String(stamp.ino)}:${String(stamp.size)}:${String(stamp.mtimeMs)}:${String(stamp.ctimeMs)}`;
@@ -1566,8 +1573,18 @@ export function verifyEventLogSealsCached(
   const cacheKey = `${storePath(project, root, home)}\u0000${String(kept)}\u0000${keyPrintOf(home)}`;
   const stamp = sealSetStamp(project, root, home, kept);
   const cached = sealSetChecks.get(cacheKey);
-  if (cached !== undefined && cached.stamp === stamp) return cached.value;
+  if (cached !== undefined && cached.stamp === stamp) {
+    sealSetChecks.delete(cacheKey);
+    sealSetChecks.set(cacheKey, cached);
+    return cached.value;
+  }
   const value = verifyEventLogSeals(project, root, home, { kept });
+  sealSetChecks.delete(cacheKey);
+  while (sealSetChecks.size >= SEAL_SET_CHECKS_LIMIT) {
+    const oldest = sealSetChecks.keys().next().value;
+    if (oldest === undefined) break;
+    sealSetChecks.delete(oldest);
+  }
   sealSetChecks.set(cacheKey, { stamp, value });
   return value;
 }
@@ -2752,103 +2769,6 @@ function findIndexedRecord(
     return parsed;
   }
   return null;
-}
-
-/** The companion `.index.jsonl` buffer, read and checked against the seal's signed byte count and
- *  SHA-256 digest without parsing every JSON line on a cold append. Null when the file is missing
- *  or does not match its seal. */
-function verifiedIndexBytes(segmentPath: string, seal: StoredSeal): Buffer | null {
-  const bytes = readBytesNoFollow(indexPathOf(segmentPath));
-  if (bytes === null) return null;
-  if (bytes.length !== seal.index.bytes) return null;
-  if (createHash('sha256').update(bytes).digest('hex') !== seal.index.digest) return null;
-  if (seal.index.lines < 1 || bytes.length === 0 || bytes[bytes.length - 1] !== BYTE_NEWLINE) return null;
-  return bytes;
-}
-
-type SealAppendCache = { stamp: string; value: Map<string, SealedIndexBuffer> };
-
-const sealAppendChecks = new Map<string, SealAppendCache>();
-
-function sealAppendStamp(files: string[], stamps: (LogFileStamp | null)[]): string {
-  const parts: string[] = [];
-  for (let at = 0; at < files.length - 1; at += 1) {
-    const segStamp = stamps[at] ?? null;
-    if (segStamp === null) {
-      parts.push('-');
-      continue;
-    }
-    const segment = files[at]!;
-    parts.push(
-      `${stampText(segStamp)}:${stampText(fileStamp(sealPathOf(segment)))}:${stampText(fileStamp(indexPathOf(segment)))}`,
-    );
-  }
-  return parts.join('|');
-}
-
-/** Verifies each retained segment's seal chain and `.index.jsonl` SHA-256 digest, returning the
- *  verified `.index.jsonl` buffers keyed by segment path. Cached by `sealAppendStamp` so repeated
- *  appends in the same process reuse the verified buffers while sidecars and segment sizes are
- *  unchanged. */
-function sealedSegmentsForAppendCached(
-  storeDir: string,
-  kept: number,
-  files: string[],
-  stamps: (LogFileStamp | null)[],
-  keyState: ReturnType<typeof messageKeyState>,
-  keyPrint: string,
-): Map<string, SealedIndexBuffer> {
-  const cacheKey = `${storeDir}\u0000${String(kept)}\u0000${keyPrint}`;
-  const stamp = sealAppendStamp(files, stamps);
-  const cached = sealAppendChecks.get(cacheKey);
-  if (cached !== undefined && cached.stamp === stamp) return cached.value;
-
-  const value = new Map<string, SealedIndexBuffer>();
-  const key = keyState.kind === 'key' ? keyState.key : null;
-  const closedCount = files.length - 1;
-
-  let oldestPresentAt = closedCount;
-  for (let at = 0; at < closedCount; at += 1) {
-    if (stamps[at] !== null && stamps[at] !== undefined) {
-      oldestPresentAt = at;
-      break;
-    }
-  }
-
-  let predecessor: { digest: string; trusted: boolean } | null = null;
-  for (let at = oldestPresentAt; at < closedCount; at += 1) {
-    const slot = kept - 1 - at;
-    const segmentPath = files[at]!;
-    const name = `${EVENT_LOG_FILE}.${String(slot)}`;
-    const segStamp = stamps[at] ?? null;
-    if (segStamp === null) {
-      predecessor = { digest: '', trusted: false };
-      continue;
-    }
-    const seal = readSeal(segmentPath, name, storeDir, keyPrint, key);
-    if (seal === null) {
-      predecessor = { digest: '', trusted: false };
-      continue;
-    }
-    if (segStamp.size !== seal.bytes) {
-      predecessor = { digest: seal.sealDigest, trusted: false };
-      continue;
-    }
-    const indexBytes = verifiedIndexBytes(segmentPath, seal);
-    if (indexBytes === null) {
-      predecessor = { digest: seal.sealDigest, trusted: false };
-      continue;
-    }
-    if (predecessor !== null && (!predecessor.trusted || seal.previous !== predecessor.digest)) {
-      predecessor = { digest: seal.sealDigest, trusted: false };
-      continue;
-    }
-    value.set(segmentPath, { seal, indexBytes });
-    predecessor = { digest: seal.sealDigest, trusted: true };
-  }
-
-  sealAppendChecks.set(cacheKey, { stamp, value });
-  return value;
 }
 
 /** Searches a SHA-256-verified `.index.jsonl` buffer for every occurrence of `wantedRecordId`,

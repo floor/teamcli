@@ -134,7 +134,6 @@ const MUTABLE: Record<string, string> = {
   'src/bus/log.ts: appendIndexBytesRead': 'process',
   'src/bus/log.ts: heldEventLocks': 'process',
   'src/bus/log.ts: eventLockYielding': 'process',
-  'src/bus/log.ts: sealAppendChecks': 'content',
   'src/bus/reconcile.ts: activeAsyncPasses': 'process',
   'src/bus/refusals.ts: fallbackLogged': 'process',
   'src/bus/relative-read.ts: ffi': 'process',

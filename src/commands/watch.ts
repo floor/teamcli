@@ -1253,7 +1253,43 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
   let unprovenPresenceNow: ReadonlyMap<string, PresenceUnproven> = new Map();
   let statusWaiters: { stop(): void; done: Promise<void> } | undefined;
   let statusWaitersKey = '';
-  let finishWatchPass = () => {};
+  let finishWatchPass: () => void = noopWatchPass;
+  let statusEngineTeam = first.team;
+  let statusEngineRoot = first.root;
+  const ensureStatusEngine = (team: TeamFile, root: string, graceMs: number): SeatStatusEngine => {
+    statusEngineTeam = team;
+    statusEngineRoot = root;
+    const engineKey = JSON.stringify({ seats: team.seats, orchestrator: team.orchestrator, operator: team.operator, watch: team.watch });
+    if (statusEngine !== undefined && engineKey !== statusEngineKey) statusEngine.refresh(team);
+    statusEngineKey = engineKey;
+    statusEngine ??= createSeatStatusEngine({
+      team,
+      session,
+      root,
+      home: sources.home,
+      source: sources.statusSource!,
+      now: () => sources.now().getTime(),
+      graceMs,
+      publish: sources.busPublish,
+      nativeHeld: () => nativeHeldNow,
+      blockCovered: (seat) => blockNoticeCovered(dir, session, seat),
+      nativeWorking: () => new Set(workingSinceNow.keys()),
+      quotaScreens: () => quotaScreensNow,
+      blockingScreens: () => blockingScreensNow,
+      seatPauses: () => seatPausesNow ?? null,
+      sessionLive: () => sessionLiveNow,
+      ...(hosted !== undefined
+        ? {
+          deliverClimb: (climb: StatusClimb): boolean => {
+            if (!hostedClimbTakes(climb, statusEngineRoot, session, statusEngineTeam)) return false;
+            holdClimb(dir, hostedClimbs, climb);
+            return true;
+          },
+        }
+        : {}),
+    });
+    return statusEngine;
+  };
   // A sandboxed seat's send waits in its outbox for this watch (src/send/confined-outbox.ts). The
   // relay runs on its own tick, every `RELAY_EVERY_MS`, one batch at a time: a pass paced to
   // minutes under load must not make a seat's send wait that long (2026-11-15: the floor pass ran
@@ -1283,9 +1319,17 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
   // host's waits are the loop's own seam.
   hosted?.signal.addEventListener('abort', stopRelay, { once: true });
   try {
-    for (;;) {
+    type PassOutcome =
+      | { stop: true }
+      | { stop: false; hostedWaitSeconds: number }
+      | { stop: false; waitSeconds: number; sweepSeats: Seat[]; sweepSidebar: ReturnType<typeof sidebarPolicy> };
+
+    // Each pass runs in its own async frame so `mail`, `mailbox`, `live`, `state`, `result`, and
+    // every other pass-local value become eligible for GC as soon as the pass returns, before the
+    // loop suspends at `await sources.wait(...)`.
+    const runOnePass = async (): Promise<PassOutcome> => {
       // A hosted pass starts only while the host still wants one.
-      if (hosted?.signal.aborted) break;
+      if (hosted?.signal.aborted) return { stop: true };
       finishWatchPass = beginBeatWork(`watch pass (wall):${first.root}`);
       let afterCycle: (() => void) | undefined;
       // A daemon that hosts this route asks the live pane watch to hand over before it takes the
@@ -1304,7 +1348,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         });
         if (asked !== undefined) {
           say(`the machine daemon now hosts this route's watch; handing over the session "${session}"`, false);
-          break;
+          return { stop: true };
         }
       }
       // The file is read again on every pass, so a seat parked or stopped since is seen.
@@ -1336,7 +1380,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       }
       for (const line of overrides.problems) {
         if (told.has(line)) continue;
-        told.add(line);
+        rememberBounded(told, line);
         say(line, false);
       }
       // The live file is the record: a verified copy that differs is not reported. A record
@@ -1345,7 +1389,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       // this, and the owner-only checks simply read unapproved.
       const approvalReason = standing.kind === 'legacy' ? LEGACY_LINE : standing.kind === 'refused' ? standing.why : null;
       if (approvalReason !== null && !told.has(`approval:${approvalReason}`)) {
-        told.add(`approval:${approvalReason}`);
+        rememberBounded(told, `approval:${approvalReason}`);
         say(approvalReason, false);
       }
       const problem = current.ok ? current.notice : `team config can't be read (${current.errors[0]?.message ?? 'unknown'}); watching with the team as it was`;
@@ -1363,7 +1407,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       // queued sends belong to the watch of the session the file names now.
       if (foreign) relayContext = null;
       if (foreign && !told.has('foreign-session')) {
-        told.add('foreign-session');
+        rememberBounded(told, 'foreign-session');
         say(`the session "${session}" is not this file's "${team.session}": its readings are not saved`, false);
       }
 
@@ -1450,11 +1494,13 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       } else {
         live = sources.live(session, team);
       }
-      lastLive = live;
+      // Hosted watches run no between-pass label sweep, so they must not pin the previous
+      // pass's whole-session `Live` screens across the wait.
+      if (hosted === undefined) lastLive = live;
       await yieldBeat();
       // A stop that landed while the read was in flight ends the pass here: the children it was
       // waiting on are killed with the signal the read was given.
-      if (stopped()) break;
+      if (stopped()) return { stop: true };
       if (!live) {
         if (!liveSkipped && !silent) tell('herdr doesn\'t answer; the watch keeps trying', true);
         if (!liveSkipped) silent = true;
@@ -1552,35 +1598,9 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         if (!foreign && sources.statusSource !== undefined) {
           // The engine judges from the file the watch reads now: a changed record (a seat stopped,
           // parked or added, another lead, other thresholds) is handed to it, never left behind.
-          const engineKey = JSON.stringify({ seats: team.seats, orchestrator: team.orchestrator, operator: team.operator, watch: team.watch });
-          if (statusEngine !== undefined && engineKey !== statusEngineKey) statusEngine.refresh(team);
-          statusEngineKey = engineKey;
-          statusEngine ??= createSeatStatusEngine({
-            team,
-            session,
-            root,
-            home: sources.home,
-            source: sources.statusSource,
-            now: () => sources.now().getTime(),
-            graceMs: inForce.interval * 1000,
-            publish: sources.busPublish,
-            nativeHeld: () => nativeHeldNow,
-            blockCovered: (seat) => blockNoticeCovered(dir, session, seat),
-            nativeWorking: () => new Set(workingSinceNow.keys()),
-            quotaScreens: () => quotaScreensNow,
-            blockingScreens: () => blockingScreensNow,
-            seatPauses: () => seatPausesNow ?? null,
-            sessionLive: () => sessionLiveNow,
-            ...(hosted !== undefined
-              ? {
-                deliverClimb: (climb: StatusClimb): boolean => {
-                  if (!hostedClimbTakes(climb, root, session, team)) return false;
-                  holdClimb(dir, hostedClimbs, climb);
-                  return true;
-                },
-              }
-              : {}),
-          });
+          // Constructed via `ensureStatusEngine` outside `runOnePass` so its callbacks never pin
+          // pass-local `Live` or `State` across subsequent passes.
+          const currentEngine = ensureStatusEngine(team, root, inForce.interval * 1000);
           const panesBySeat: Record<string, string> = {};
           const quotaScreens = new Set<string>();
           const blockingScreens = new Map<string, string>();
@@ -1639,8 +1659,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               }
             }
             if (herdrUnreliable(seat.cli)) {
-              const engine = statusEngine;
-              await traceChildStep('watch status observe', () => engine.pollUnreliableSeat(seat.name, rawScreen ?? liveScreen, now, agent.pane));
+              await traceChildStep('watch status observe', () => currentEngine.pollUnreliableSeat(seat.name, rawScreen ?? liveScreen, now, agent.pane));
             } else if (
               agent.status === 'idle'
               || agent.status === 'working'
@@ -1651,9 +1670,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               const verifyScreen = isScreenVerifiedStatusCli(seat.cli) || agent.status === 'blocked'
                 ? rawScreen
                 : undefined;
-              const engine = statusEngine;
               const status = agent.status;
-              await traceChildStep('watch status observe', () => engine.observe(seat.name, status, now, agent.pane, verifyScreen));
+              await traceChildStep('watch status observe', () => currentEngine.observe(seat.name, status, now, agent.pane, verifyScreen));
             }
           }
           // The notice tick runs before the pass writes token marks. Use the same screens
@@ -1662,8 +1680,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           blockingScreensNow = blockingScreens;
           sessionLiveNow = live.running && Object.keys(panesBySeat).length > 0;
           // A stop during the seats' reads observes and escalates nothing more this pass.
-          const engine = statusEngine;
-          if (hosted?.signal.aborted !== true) await traceChildStep('watch status tick', () => engine.tick(now));
+          if (hosted?.signal.aborted !== true) await traceChildStep('watch status tick', () => currentEngine.tick(now));
           // A seat its sandbox confines sends and replies through its outbox: the daemon's
           // watch runs those commands for it, as that seat (src/send/confined-outbox.ts).
           // The pass hands the outbox relay its latest reading of the team and the live panes;
@@ -1715,7 +1732,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               if (told.has(key)) continue;
               // A check the stop aborted is not unreadable: nothing is said during a shutdown.
               if (stopped()) continue;
-              told.add(key);
+              rememberBounded(told, key);
               say(outcome.state === 'unreadable'
                 ? `${outcome.account}: its check is unreadable`
                 : `the check for ${outcome.account} is unapproved; that account reads unknown`, false);
@@ -1756,7 +1773,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             : traceChildStep('readings machine', () => sources.machine(root));
         sampledLoad = machine.loadPerCore;
         await yieldBeat();
-        if (stopped()) break;
+        if (stopped()) return { stop: true };
         if (readingsAt === null || now - readingsAt >= READINGS_EVERY * 1000) {
           readingsAt = now;
           logLine(dir, 'watch', 'watch', `readings: ${readingsText(machine)}`, sources.now());
@@ -1825,7 +1842,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             hosted.beat === undefined ? () => new Promise<void>((resolve) => setImmediate(resolve)) : yieldBeat,
             stopped,
           ));
-        if (scanned === null || stopped()) break;
+        if (scanned === null || stopped()) return { stop: true };
         const { mailbox, queued } = scanned;
         mail?.finishStartupPass();
         const unsentNotes = new Map<string, number | null>();
@@ -2015,7 +2032,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         for (const refusal of result.refusals) {
           const key = `liveness:${refusal.setting}`;
           if (told.has(key)) continue;
-          told.add(key);
+          rememberBounded(told, key);
           say(refusal.text, false);
         }
         // The watch's own reports ring as they always have: an owner-addressed one is a decision
@@ -2076,7 +2093,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // it once, ringing when either copy would.
         const reportLines = new Map<string, boolean>();
         for (const report of result.reports) {
-          if (report.to === 'owner') ownerTold.add(report.text);
+          if (report.to === 'owner') rememberBounded(ownerTold, report.text);
           const notify = report.to === 'owner' || !args.flags.has('no-notify');
           reportLines.set(report.text, (reportLines.get(report.text) ?? false) || notify);
         }
@@ -2131,30 +2148,49 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // dispatcher does not own goes out as the daemon's own notice, to the lead alone.
         if (!foreign && hosted !== undefined && sources.home !== undefined && noticeWork !== undefined) {
           const home = sources.home;
-          const observedLive = live;
           const working = new Set(workingSinceNow.keys());
           const idleSince = idleSinceNow;
-          afterCycle = () => noticeWork.enqueue(result.reports, async (reports, active) => {
-            loadHeldClimbs(dir, hostedClimbs);
-            if (hostedClimbs.length > 0) {
-              await sendHostedClimbs(home, root, team, session, hostedClimbs, dir, sources.now, active);
+          const screenExcerpts = new Map<string, string | null>();
+          for (const agent of live.agents) {
+            if (agent.name && !screenExcerpts.has(agent.name)) {
+              screenExcerpts.set(agent.name, screenExcerpt(live, agent.name));
             }
-            if (!active()) return;
-            await sendHostedBlockedEpisodes(
-              home, root, team, session, reports, reportTs, suppressed, memory, dir, sources.now,
-              (seat) => screenExcerpt(observedLive, seat), active,
-            );
-            if (!quiet && active()) {
-              const dueAt = await sendSeatNotices(home, root, dir, team, session, passSeats, working, idleSince, memory, sources.now,
-                (seat) => state.seats[seat]?.launched?.cli_start?.[0] ?? null,
-                (seat) => {
-                  const pane = state.seats[seat]?.pane;
-                  return pane !== undefined && observedLive.agents.some((agent) => agent.pane === pane && agent.agent !== ''
-                    && (agent.name === null || agent.name === undefined || agent.name === '' || agent.name === seat));
-                }, active, sources.restartSeat === undefined ? undefined : (seat) => sources.restartSeat!(seat, io));
-              if (active()) noticeTimer.schedule(dueAt, sources.now().getTime(), () => hosted.nudge?.());
+          }
+          const cliStartBySeat = new Map<string, number | null>();
+          const unclaimedSeatPanes = new Set<string>();
+          for (const [seatName, seatState] of Object.entries(state.seats)) {
+            cliStartBySeat.set(seatName, seatState?.launched?.cli_start?.[0] ?? null);
+            const pane = seatState?.pane;
+            if (pane !== undefined && live.agents.some((agent) => agent.pane === pane && agent.agent !== ''
+              && (agent.name === null || agent.name === undefined || agent.name === '' || agent.name === seatName))) {
+              unclaimedSeatPanes.add(seatName);
             }
-          });
+          }
+          const noticeInput = {
+            noticeWork,
+            reports: result.reports,
+            home,
+            root,
+            dir,
+            team,
+            session,
+            reportTs,
+            suppressed,
+            memory,
+            now: sources.now,
+            hostedClimbs,
+            screenExcerpts,
+            quiet,
+            passSeats,
+            working,
+            idleSince,
+            cliStartBySeat,
+            unclaimedSeatPanes,
+            noticeTimer,
+            nudge: hosted.nudge,
+            restartSeat: sources.restartSeat === undefined ? undefined : (seat: string) => sources.restartSeat!(seat, io),
+          };
+          afterCycle = () => scheduleHostedNotices(noticeInput);
         }
         if (!foreign && sources.busPublish !== undefined && hosted === undefined) {
           await publishWatchReportsToBus(root, session, result.reports, reportTs, sources.busPublish);
@@ -2501,7 +2537,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               if (swapResult.kind === 'ready') {
                 const key = `swap-ready:${swapResult.seat}:${swapResult.pane}`;
                 if (told.has(key)) continue;
-                told.add(key);
+                rememberBounded(told, key);
                 tell(
                   `swapped: ${swapResult.seat} in ${swapResult.pane} (read-back ${
                     swapResult.readBack.kind === 'match' ? swapResult.readBack.model : 'unread'
@@ -2511,7 +2547,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               } else if (swapResult.kind === 'mismatch') {
                 const key = `swap-mismatch:${swapResult.seat}:${swapResult.readBack.shown}`;
                 if (told.has(key)) continue;
-                told.add(key);
+                rememberBounded(told, key);
                 tell(
                   `team swap: ${swapResult.seat}: read-back: mismatch — the file declares ${swapResult.readBack.expected}, the screen shows ${swapResult.readBack.shown}; the swap failed`,
                   true,
@@ -2519,7 +2555,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               } else if (swapResult.kind === 'failed') {
                 const key = `swap-failed:${swapResult.seat}:${swapResult.why}`;
                 if (told.has(key)) continue;
-                told.add(key);
+                rememberBounded(told, key);
                 tell(`team swap: ${swapResult.seat}: ${swapResult.why}`, true);
               }
             }
@@ -2541,7 +2577,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         const place = placedWatch(dir, session, sources.pid, sources.ownPane ? () => own ?? null : undefined);
         if (place === 'end' && paneGoneOnce) {
           tell(`the watch's pane is gone; the watch ends with it`, true);
-          break;
+          return { stop: true };
         }
         paneGoneOnce = place === 'end';
         beatWatch(dir, session, sources.pid, sources.now().toISOString(), place === 'end' ? 'keep' : place, watchStartedAt);
@@ -2553,11 +2589,11 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       if (gate.cut) {
         cutPasses += 1;
         if (gate.overran && !told.has('read-cut')) {
-          told.add('read-cut');
+          rememberBounded(told, 'read-cut');
           say(`the read pass ran out of its ${limits.budgetMs} ms budget; the panes it did not reach are read on the next pass`, false);
         }
         if (gate.held && !told.has('read-held')) {
-          told.add('read-held');
+          rememberBounded(told, 'read-held');
           say('reads from the last pass are still running; this pass started none, and its panes are read on a later pass', false);
         }
       } else {
@@ -2566,6 +2602,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         told.delete('read-held');
       }
       finishWatchPass();
+      finishWatchPass = noopWatchPass;
       afterCycle?.();
       const waitSeconds = readWait(inForce.interval, gate.cut, cutPasses);
       // The label sweep, inside the wait: a running seat's own status line reaches line 2 in
@@ -2583,7 +2620,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         if (load !== null && Number.isFinite(load) && team.machine.loadStart > 0 && load > team.machine.loadStart) {
           nextWatch = Math.max(nextWatch, inForce.interval * Math.ceil(load / team.machine.loadStart));
           if (!told.has('read-load-backoff')) {
-            told.add('read-load-backoff');
+            rememberBounded(told, 'read-load-backoff');
             say(`read passes are paced at ${nextWatch}s: load ${load.toFixed(1)} per core is above ${team.machine.loadStart}`, false);
           }
         } else told.delete('read-load-backoff');
@@ -2591,22 +2628,37 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // retries must not lower the ordinary stall allowance; longer load backoffs
         // must still raise it. Arrival nudges keep their existing early-wake behavior.
         hosted.paced?.(Math.max(nextWatch, inForce.interval), inForce.interval);
-        if (!(await sources.wait(nextWatch))) break;
+        return { stop: false, hostedWaitSeconds: nextWatch };
+      }
+      return {
+        stop: false,
+        waitSeconds,
+        sweepSeats: team.seats.filter((seat) => seat.human !== true),
+        sweepSidebar: sidebar,
+      };
+    };
+
+    for (;;) {
+      const outcome = await runOnePass();
+      if (outcome.stop) break;
+      if ('hostedWaitSeconds' in outcome) {
+        if (!(await sources.wait(outcome.hostedWaitSeconds))) break;
         continue;
       }
+      const { waitSeconds, sweepSeats, sweepSidebar } = outcome;
       const sweep = () => {
         const last = lastLive;
         if (last === null) return;
         const { failed } = labelSweep({
-          seats: team.seats.filter((seat) => seat.human !== true),
+          seats: sweepSeats,
           agents: last.agents,
           memory,
           read: (pane) => sources.screen(pane, session),
           report: (pane, text, ttlMs) =>
-            sources.reportDisplayAgent?.(session, pane, text, ttlMs ?? sidebar.ttlMs) ?? false,
+            sources.reportDisplayAgent?.(session, pane, text, ttlMs ?? sweepSidebar.ttlMs) ?? false,
           now: sources.now().getTime(),
-          refreshMs: sidebar.refreshMs,
-          ttlMs: sidebar.ttlMs,
+          refreshMs: sweepSidebar.refreshMs,
+          ttlMs: sweepSidebar.ttlMs,
         });
         for (const seat of failed) say(`${seat.name}: its display was not reported`, false);
       };
@@ -2908,9 +2960,83 @@ function projectLiveness(home: string | undefined, root: string): Partial<StateT
   }
 }
 
+/** Module-level no-op used to reset `finishWatchPass` without capturing `runOnePass`'s lexical scope. */
+const noopWatchPass = (): void => {};
+
+/** Bound per-watch deduplication sets (`told`, `ownerTold`) so long-lived hosted watches
+ *  cannot grow unboundedly over weeks of distinct error or swap keys. Sized to match
+ *  `SAID_DROP_LIMIT = 500` in `src/daemon/chores/fallback.ts`. */
+export const WATCH_TOLD_LIMIT = 500;
+
+/** Inserts `key` into a bounded deduplication set, evicting the oldest entries (FIFO via
+ *  JS `Set` insertion order) whenever the set exceeds `limit`. */
+export function rememberBounded(set: Set<string>, key: string, limit = WATCH_TOLD_LIMIT): void {
+  if (set.has(key)) return;
+  set.add(key);
+  while (set.size > limit) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
+
+/** Module-level enqueue helper so the hosted notice callback never shares `runOnePass`'s
+ *  lexical environment and never retains `Live`, `State`, or `MailPass` across passes. */
+function scheduleHostedNotices(input: {
+  noticeWork: ReturnType<typeof hostedNoticeWork>;
+  reports: readonly { key: string; text: string; to: string }[];
+  home: string;
+  root: string;
+  dir: string;
+  team: TeamFile;
+  session: string;
+  reportTs: string;
+  suppressed: ReadonlySet<string>;
+  memory: Memory;
+  now: () => Date;
+  hostedClimbs: { climb: StatusClimb; tries: number }[];
+  screenExcerpts: ReadonlyMap<string, string | null>;
+  quiet: boolean;
+  passSeats: readonly SeatObservation[];
+  working: ReadonlySet<string>;
+  idleSince: ReadonlyMap<string, number>;
+  cliStartBySeat: ReadonlyMap<string, number | null>;
+  unclaimedSeatPanes: ReadonlySet<string>;
+  noticeTimer: ReturnType<typeof dueTimer>;
+  nudge: (() => void) | undefined;
+  restartSeat: ((seat: string) => Promise<number>) | undefined;
+}): void {
+  const {
+    noticeWork, reports: passReports, home, root, dir, team, session, reportTs,
+    suppressed, memory, now, hostedClimbs, screenExcerpts, quiet, passSeats,
+    working, idleSince, cliStartBySeat, unclaimedSeatPanes, noticeTimer, nudge, restartSeat,
+  } = input;
+  noticeWork.enqueue(passReports, async (reports, active) => {
+    loadHeldClimbs(dir, hostedClimbs);
+    if (hostedClimbs.length > 0) {
+      await sendHostedClimbs(home, root, team, session, hostedClimbs, dir, now, active);
+    }
+    if (!active()) return;
+    await sendHostedBlockedEpisodes(
+      home, root, team, session, reports, reportTs, suppressed, memory, dir, now,
+      (seat) => screenExcerpts.get(seat) ?? null, active,
+    );
+    if (!quiet && active()) {
+      const dueAt = await sendSeatNotices(
+        home, root, dir, team, session, passSeats, working, idleSince, memory, now,
+        (seat) => cliStartBySeat.get(seat) ?? null,
+        (seat) => unclaimedSeatPanes.has(seat),
+        active,
+        restartSeat,
+      );
+      if (active()) noticeTimer.schedule(dueAt, now().getTime(), () => nudge?.());
+    }
+  });
+}
+
 function tellOnce(told: Set<string>, key: string, text: string, tell: (text: string, notify: boolean) => void): void {
   if (told.has(key)) return;
-  told.add(key);
+  rememberBounded(told, key);
   tell(text, true);
 }
 
@@ -2942,7 +3068,7 @@ function noteWorked(dir: string, session: string, live: Live, now: Date): void {
 
 function sayOnce(told: Set<string>, key: string, text: string | undefined, say: (text: string, desktop: boolean) => void): void {
   if (!text || told.has(key)) return;
-  told.add(key);
+  rememberBounded(told, key);
   say(text, true);
 }
 
