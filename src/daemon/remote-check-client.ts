@@ -1,3 +1,4 @@
+import { hostedCommit } from '../host/request-scope.ts';
 // Caller's half of the machine daemon's `remote-check` boundary: one newline-delimited JSON
 // request over `<home>/.config/team/daemon.sock`, one response line back. Seats never open any
 // network connection or read any SSH config; they send only their placement scope, worktree
@@ -122,6 +123,7 @@ export function askDaemonRemoteCheck(
   request: DaemonRemoteCheckRequest,
   options: { deadlineMs?: number } = {},
 ): Promise<DaemonRemoteCheckOutcome> {
+  hostedCommit('Bun.connect');
   const defaultDeadline = request.check === 'memory-gate'
     ? REMOTE_CHECK_MEMORY_GATE_DEADLINE_MS + 30_000
     : DAEMON_REMOTE_CHECK_DEADLINE_MS;

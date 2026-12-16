@@ -2,8 +2,8 @@
 // shared lobby config or trust store is read or written here.
 import { socketSuppressed } from '../queue/floor.ts';
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, type Stats } from 'node:fs';
-import { mkdirSync, openSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, type Stats } from 'node:fs';
+import { mkdirSync, openSync, renameSync, rmdirSync, unlinkSync, writeFileSync, symlinkSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { readTeamConfig } from '../file/team-config.ts';

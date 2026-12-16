@@ -4,10 +4,10 @@
 // Credentials stay untouched in the owner's existing store (`codex app-server` keeps its default
 // `CODEX_HOME`); this module never reads, copies, or symlinks `~/.codex` or any credential file.
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, fchmodSync, lstatSync, readFileSync, realpathSync, renameSync, writeSync } from 'node:fs';
+import { closeSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { runtimeDir, machineConfigDir } from '../daemon/paths.ts';
-import { openSync, unlinkSync } from '../host/guarded-fs.ts';
+import { openSync, unlinkSync, fchmodSync, renameSync, writeSync } from '../host/guarded-fs.ts';
 import { makeOneFolder, octalMode, OWN_FOLDER_MODE, systemFolderOps, tightenOwnFolder } from '../own-folder.ts';
 
 export const CODEX_FOREIGN_THREAD_ERROR_CODE = -32001 as const;

@@ -621,10 +621,10 @@ describe('wakeUnreadDrops', () => {
       await at.run();
       await at.run();
       await at.run();
-      expect(at.keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect(at.keys).toEqual(['ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k', 'ctrl+u', 'ctrl+k']);
       expect(at.calls).toEqual([]);
-      expect(at.said.filter((line) => line.includes('did not leave the box after one clear'))).toHaveLength(1);
-      expect(readFileSync(join(at.made.dir, 'team.log'), 'utf8')).toContain('did not leave the box after one clear');
+      expect(at.said.filter((line) => line.includes('did not leave the box after 4 clear rounds'))).toHaveLength(1);
+      expect(readFileSync(join(at.made.dir, 'team.log'), 'utf8')).toContain('did not leave the box after 4 clear rounds');
     });
 
     for (const [name, box] of [
@@ -902,7 +902,8 @@ describe('wakeUnreadDrops', () => {
       // open ones are the profile-gated typed wake and the one clear of its own line. Codex's
       // rate-limit model chooser is its lead's to answer: no source answers it.
       const writers = Object.keys(hosted)
-        .filter((name) => /key|type|press|enter|wake|clear|choice/i.test(name) && typeof (hosted as Record<string, unknown>)[name] === 'function')
+        // Ownership proof factories return readers; they cannot emit a key.
+        .filter((name) => name !== 'keyOwnerAsync' && /key|type|press|enter|wake|clear|choice/i.test(name) && typeof (hosted as Record<string, unknown>)[name] === 'function')
         .sort();
       expect(writers).toEqual(['clearWakeLine', 'pressEnter', 'sendKey', 'typeText', 'typedWake']);
       expect(hosted.typeText('p', 'x', 's')).toBe(false);
@@ -1357,7 +1358,7 @@ describe("the watch's typed wake retry", () => {
     const sources = {
       ...typedSources(one, async (_pane, _line, _cli, _session, options) => {
         expect(options?.grokPaneKeys).toBe(true);
-        expect(options?.beforeEachKey?.()).toBe(true);
+        expect(await options?.beforeEachKey?.()).toBe(true);
         wakes++;
         return { ...TYPED_DELIVERED, lineWritten: true };
       }),

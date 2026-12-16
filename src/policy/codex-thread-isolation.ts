@@ -12,13 +12,13 @@
 //     A broken policy read therefore never pushes an untouched seat onto the relay, while an
 //     already-isolated seat stays isolated.
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, fchmodSync, lstatSync, readFileSync, realpathSync, renameSync, writeSync } from 'node:fs';
+import { closeSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { machineConfigDir, runtimeDir } from '../daemon/paths.ts';
 import { declaredRoots } from '../entities.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
-import { openSync, unlinkSync } from '../host/guarded-fs.ts';
+import { openSync, unlinkSync, fchmodSync, renameSync, writeSync } from '../host/guarded-fs.ts';
 import { makeOneFolder, OWN_FOLDER_MODE, systemFolderOps, tightenOwnFolder } from '../own-folder.ts';
 import { findAgent } from '../registry/agents.ts';
 import { get as getProject, ofTeam as projectOfTeam, projectIdOf } from '../registry/projects.ts';

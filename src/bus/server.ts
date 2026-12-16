@@ -824,6 +824,7 @@ async function tryStopStaleBusHolder(input: StartBusInput, path: string): Promis
   // Re-verify the marker and socket liveness right before signalling.
   if (readBusMarker(input.root)?.pid !== marker.pid) return false;
   if ((await probeSocket(path)) !== 'live') return true;
+  hostedCommit('process.kill');
   try {
     (input.signalHolder ?? ((pid, sig) => process.kill(pid, sig)))(marker.pid, 'SIGTERM');
   } catch {

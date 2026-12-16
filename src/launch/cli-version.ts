@@ -1,6 +1,7 @@
+import { openSync } from '../host/guarded-fs.ts';
 // Read installed package metadata only. Never execute a CLI, source a wrapper or open its
 // user configuration. A wrapper or native install with no verifiable manifest stays unknown.
-import { constants, closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { constants, closeSync, fstatSync, readSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { profileFor } from '../profiles/profile.ts';
 

@@ -146,13 +146,15 @@ test('execution prepares and grants only the own scratch folder before the nativ
 });
 
 function operatorWorld() {
-  const w = world(); const worktrees = join(w.base, 'worktrees'), briefs = join(worktrees, 'briefs');
-  mkdirSync(briefs, { recursive: true }); mkdirSync(join(w.home, '.config/team'), { recursive: true });
-  writeFileSync(join(w.home, '.config/team/entities.yaml'), `acme:\n  root: ${w.root}\n  worktrees: ${worktrees}\n`);
-  expect(git(w.root, ['init', '--quiet']).code).toBe(0);
+  const w = world(), entityRoot = join(w.base, 'entity'), root = join(entityRoot, 'repo');
+  const worktrees = join(entityRoot, 'worktrees'), briefs = join(worktrees, 'briefs');
+  mkdirSync(root, { recursive: true });
+  mkdirSync(briefs, { recursive: true }); mkdirSync(join(w.home, '.config/team'), { recursive: true, mode: 0o700 });
+  writeFileSync(join(w.home, '.config/team/entities.yaml'), `acme:\n  root: ${entityRoot}\n  worktrees: ${worktrees}\n`);
+  expect(git(root, ['init', '--quiet']).code).toBe(0);
   const team = { entity: 'acme', project: 'demo', operator: 'builder', workspace: { mode: 'shared' },
     seats: [{ name: 'operator', role: 'operator', cli: 'codex' }, { name: 'builder', role: 'implementer', cli: 'codex' }] } as unknown as TeamFile;
-  return { ...w, worktrees, briefs, team };
+  return { ...w, root, entityRoot, worktrees, briefs, team };
 }
 
 test('operator role adds the entity worktrees, Git common directory and only a declared existing briefs folder', () => {
@@ -190,11 +192,14 @@ test('the launch plan carries operator roots and the executor forwards them to t
   expect(op.directoryAccess?.readWrite).toEqual([own, w.worktrees, join(w.root, '.git'), w.briefs]);
   op.codexEndpoint = { dir: join(w.root, '.agents') };
   let config: string[] | undefined;
-  const runs: string[] = [];
+  const runs: string[] = [], notes: string[] = [];
   await executePlan(steps, 'scratch', host({
+    say: line => { notes.push(line); }, log: (_seat,line) => { notes.push(line); },
+    record: (...args) => { notes.push(JSON.stringify(args)); }, drop: (...args) => { notes.push(JSON.stringify(args)); },
     managedCodexEndpoint: async (input) => { config = input.config; return { kind: 'unmanaged', why: 'synthetic endpoint boundary' }; },
     paneRun: (_s, _p, line) => { runs.push(line); return true; },
   }));
+  expect(config, notes.join('\n')).toBeDefined();
   expect(config).toContain(`sandbox_workspace_write.writable_roots=${JSON.stringify([own, w.worktrees, join(w.root, '.git'), w.briefs, join(w.root, '.agents', 'seat-state', 'scratch', 'operator')])}`);
   expect(runs).toEqual([]);
 });

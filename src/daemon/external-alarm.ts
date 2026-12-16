@@ -1,3 +1,4 @@
+import { hostedCommit } from '../host/request-scope.ts';
 // An event-driven, loopback-only data ingress. No listener without a fresh owner grant,
 // no source private key, credential store, shell command or new endpoint configuration.
 import { watch, type FSWatcher } from 'node:fs';
@@ -156,6 +157,7 @@ export function createExternalAlarmIntake(options: Options): ExternalAlarmIntake
     expiry = setTimeout(scheduleRefresh, Math.min(2_147_483_647, Math.max(1, until))); expiry.unref?.();
     if (listener === null) {
       const Bun = httpRuntime();
+      hostedCommit('Bun.serve');
       listener = Bun.serve({ hostname: '127.0.0.1', port: EXTERNAL_ALARM_PORT, maxRequestBodySize: MAX_BODY, idleTimeout: 5,
         async fetch(request, server) {
           if (closed || server.requestIP(request)?.address !== '127.0.0.1' || request.headers.has('origin')) return reply(403, 'loopback external alarm requests only');

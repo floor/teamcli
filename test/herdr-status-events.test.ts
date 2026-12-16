@@ -883,7 +883,7 @@ describe('flicker grace, waiter timeout, unreliable herdr (jules), human seats, 
 });
 
 describe('production watch wiring, assigned-work gate, and screen verification', () => {
-  test('realWatchSources wires statusSource and runWatch starts/stops status waiters', async () => {
+  test('realWatchSources wires statusSource without starting per-seat waiters', async () => {
     expect(realWatchSources.statusSource).toBeDefined();
     expect(typeof realWatchSources.statusSource?.waitStatus).toBe('function');
     expect(typeof realWatchSources.statusSource?.promptKind).toBe('function');
@@ -953,13 +953,13 @@ describe('production watch wiring, assigned-work gate, and screen verification',
     };
 
     const io = testIo(root, { kind: 'owner' });
-    // Daemon-only watch: the hosted loop is the pass that still starts the status waiters.
+    // The hosted watch observes native presence and screen state without per-seat waiters.
     expect(await runWatch(['--file', file], io, withHostedLoop(sources)), io.err).toBe(0);
 
-    // Waiters were started for eligible running seats (crew-lead, worker-1) and aborted cleanly on stop;
-    // jules-1 (unreliable) and owner-pane (human: true) were never waited on.
-    expect(waitSeatCalls.sort()).toEqual(['crew-lead', 'worker-1']);
-    expect(abortedSeats.sort()).toEqual(['crew-lead', 'worker-1']);
+    // src/commands/watch.ts:1682-1685, changed in 6922c7ea43: native runtime events
+    // feed the presence spool; the watch keeps its screen backstop and starts no waiter.
+    expect(waitSeatCalls).toEqual([]);
+    expect(abortedSeats).toEqual([]);
   });
 
   test('seat.idle requires assigned work, is worker-only (not leads), routes to lead, and drains one nudge work drop', async () => {

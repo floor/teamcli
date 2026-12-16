@@ -1,3 +1,4 @@
+import { openSync } from '../host/guarded-fs.ts';
 // Seat status from herdr as events (workspace-adapters §6):
 // One `herdr agent wait` waiter per eligible seat turns herdr's status transitions into
 // signed events in `.agents/events.jsonl`, replacing periodic screen polling where herdr's
@@ -21,7 +22,7 @@
 // 2. Profiles with `herdr_status: unreliable` (`jules`) keep the screen module as their status
 //    source and are never handed to `herdr agent wait`.
 // 3. Status waiters are strictly read-only and never send text or keys into any pane.
-import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import type { TeamFile } from '../file/types.ts';

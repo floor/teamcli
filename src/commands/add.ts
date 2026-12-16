@@ -1,3 +1,4 @@
+import { hostedCommit } from '../host/request-scope.ts';
 import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
 import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
 import { declaredRoots, entityFolders } from '../entities.ts';
@@ -1378,6 +1379,8 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     const wt = built.presetWorktree;
     if (!existsSync(wt.path)) {
       mkdirSync(dirname(wt.path), { recursive: true });
+      // The branch probe and creating worktree share a runner; neither bypasses the effect fence.
+      hostedCommit('node:child_process.spawnSync');
       const branchExists = spawnSync('git', ['rev-parse', '--verify', `refs/heads/${wt.branch}`], {
         cwd: root, encoding: 'utf8', timeout: syncChildTimeout(5_000),
       }).status === 0;
