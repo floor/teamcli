@@ -50,3 +50,43 @@ test('a 17000-drop root starts moving within two turns and retains only bounded 
   console.log(JSON.stringify({reference,drops:17000,seats:8,firstMove,turns,maxRetainedHeapBytes:maxRetained,
     retired:actual.size,kept:kept.length,retiredDigest:digest(actual),keptDigest:digest(kept)}));
 },240000);
+
+// These exercise the bounded adapter and archive reclamation introduced by this lane, not the
+// old-source parity run above.
+test.skipIf(process.env.TEAM_DROP_REFERENCE === '1')('paged retirement metadata preserves complete names, family ranges and manifest values', async () => {
+  const {RetirementIndex} = await import('../src/send/drop-retirement-index.ts');
+  const index = new RetirementIndex();
+  try {
+    const names=index.names(), other=index.names(), expected:string[]=[];
+    for(let n=399;n>=0;n--) {const name=`family.${String(n).padStart(4,'0')}`;names.add(name);expected.push(name);}
+    names.add('family');names.add('family-extra');other.add('separate');
+    expect([...names.family('family')]).toEqual(['family',...expected.sort()]);
+    expect([...names]).toHaveLength(402);expect(names.has('separate')).toBe(false);
+    expect([...other]).toEqual(['separate']);names.delete('family.0000');expect(names.has('family.0000')).toBe(false);
+    const values=index.values<{id:number}>();for(let n=0;n<300;n++)values.push({id:n});
+    expect([...values].map(value=>value.id)).toEqual(Array.from({length:300},(_,n)=>n));
+  } finally {index.close();}
+});
+
+test.skipIf(process.env.TEAM_DROP_REFERENCE === '1')('a cursor reclaims verified archives through paged manifest metadata', async () => {
+  const base=mkdtempSync(join(tmpdir(),'drop-incremental-reclaim-'));owned.push(base);
+  const home=join(base,'home'),root=join(base,'root'),folder=join(root,'.agents/send-drops/synthetic/worker');
+  mkdirSync(folder,{recursive:true});messageKeyOf(home);
+  for(const id of ['first','second']) {
+    writeFileSync(join(folder,id),JSON.stringify(signRecord({kind:'message',id,to:'worker',to_id:null,root,session:'synthetic',at:OLD,
+      body:'synthetic',from:'lead',from_id:null,rule:'synthetic',thread:id},home))+'\n');
+    writeFileSync(join(folder,`${id}.read.json`),JSON.stringify(signReceiptPayload({kind:'receipt',status:'read',id,to:'worker',root,session:'synthetic',at:OLD},home))+'\n');
+  }
+  async function drain(at:Date) {
+    const cursor={},archived:string[]=[],reclaimed:string[]=[];let pending=true,turns=0;
+    while(pending && turns++<100) {
+      const report=await retireDropsSliced({root,home,at,olderThanMs:30*86400000,archiveOlderThanMs:365*86400000,cursor,entryBudget:64,
+        slices:{sliceMs:20,stopping:()=>false,yield:async()=>true}});
+      expect(report.refused).toBeNull();archived.push(...report.archived.map(family=>family.id));reclaimed.push(...report.reclaimed.map(family=>family.id));
+      pending=report.pending===true;
+    }
+    expect(pending).toBe(false);return {archived,reclaimed};
+  }
+  expect((await drain(NOW)).archived.sort()).toEqual(['first','second']);
+  expect((await drain(new Date(NOW.getTime()+400*86400000))).reclaimed.sort()).toEqual(['first','second']);
+});

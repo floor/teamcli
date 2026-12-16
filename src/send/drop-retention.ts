@@ -16,9 +16,9 @@ import { fallbackRead, fallbackEntries, fallbackCheck, fallbackSync } from '../d
 //    `.pending`, `.taken`, `.fallback.json` or `.fallback-note-*` marker, whose signed `at`
 //    timestamps (record and verified receipts) are older than the resolved retention window, may
 //    move. Unread drops, general briefs and client records never move.
-// 2. Never follow a symbolic link, never leave `<root>/.agents/send-drops`, and refuse the whole
-//    pass before moving anything if any link, non-regular entry, foreign-owned entry or unexpected
-//    file name appears anywhere in the tree.
+// 2. Never follow a symbolic link or leave `<root>/.agents/send-drops`. Validate each seat
+//    namespace before moving its families; unknown companions hold their family in place.
+//    A later refusal never invalidates an earlier completed, signed archive transaction.
 // 3. Source and destination directories are opened step-by-step from `send-drops` with
 //    `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` (`openat`/`mkdirat` via the host C library FFI in both
 //    supported JS runtimes) and held open across the pass; moves use `renameatx_np(..., RENAME_EXCL)`
