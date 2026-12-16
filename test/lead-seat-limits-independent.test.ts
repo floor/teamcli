@@ -265,7 +265,7 @@ test('13th swap is refused from lead-churn ledger entries', async () => {
   seedChurn(root, 12);
   const before = yamlOf(root);
   const io = testIo(root, LEAD);
-  const code = await runSwap(['worker', 'codex', '--dry-run'], io, {
+  const code = await runSwap(['worker', 'codex', '--plain-launch', '--dry-run'], io, {
     home,
     now: () => NOW,
     sources: { sessionRunning: () => false, agents: () => [] } as unknown as RestartSources,
@@ -280,7 +280,7 @@ test('13th counted swap is refused by name, and an index alias does not swap', a
   seedChurn(root, 12);
   const before = yamlOf(root);
   const named = testIo(root, LEAD);
-  const namedCode = await runSwap(['worker', 'codex', '--dry-run'], named, {
+  const namedCode = await runSwap(['worker', 'codex', '--plain-launch', '--dry-run'], named, {
     home,
     now: () => NOW,
     sources: { sessionRunning: () => false, agents: () => [] } as unknown as RestartSources,
@@ -289,7 +289,7 @@ test('13th counted swap is refused by name, and an index alias does not swap', a
   expect(named.err).toContain('limits.churn_per_hour');
   expect(yamlOf(root)).toBe(before);
   const alias = testIo(root, LEAD);
-  const aliasCode = await runSwap(['2', 'codex', '--dry-run'], alias, {
+  const aliasCode = await runSwap(['2', 'codex', '--plain-launch', '--dry-run'], alias, {
     home,
     now: () => NOW,
     sources: { sessionRunning: () => false, agents: () => [] } as unknown as RestartSources,
@@ -397,7 +397,8 @@ test('a role outside allowed-roles is refused and names the widen command', asyn
   const code = await runAdd(['helper', '--like', 'worker', '--role', 'scribe', '--dry-run'], io, sources);
   expect(code, io.out + io.err).not.toBe(0);
   expect(io.err).toContain('allowed-roles');
-  expect(io.err).toContain('owner widens: team policy set --entity acme-ent allowed-roles');
+  expect(io.err).toContain('owner widens: team policy set entity allowed-roles ');
+  expect(io.err).toContain('--entity acme-ent');
   expect(yamlOf(root)).toBe(before);
 });
 
