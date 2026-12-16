@@ -1,3 +1,4 @@
+import { awaitScratchRetirement } from '../daemon/seat-cleanup.ts';
 import type {AuthKind} from '../sessions/launch-context.ts';
 import { createHash } from 'node:crypto';
 import { installVibeBlockHooks } from './vibe-block-hooks.ts';
@@ -4850,7 +4851,17 @@ export async function executePlan(
   });
 
   if (!parallel || hasDownStep) {
-    for (const step of steps) {
+    const retiredScratchChecked = new Set<string>();
+  for (const step of steps) {
+    const action = step.do;
+    if (action && 'seat' in action && !retiredScratchChecked.has(action.seat)) {
+      retiredScratchChecked.add(action.seat);
+      const temp = launches.get(action.seat)?.seatTemp;
+      if (temp !== undefined) {
+        try { await awaitScratchRetirement(temp); }
+        catch (error) { leftOut(action.seat, error instanceof Error ? error.message : String(error)); continue; }
+      }
+    }
       await runStep(step);
     }
   } else {

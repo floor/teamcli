@@ -76,19 +76,26 @@ function endIsVerified(home: string, t: SeatCleanupTicket): boolean {
 
 export function createSeatCleanup(input: { home: string; verify?: (ticket: SeatCleanupTicket) => boolean }) {
   const p = prepare(input.home), verified = input.verify ?? (ticket => endIsVerified(input.home, ticket));
-  let current: { ticket: SeatCleanupTicket; tree: CleanupTree } | null = null, listing: Dir | null = null;
+  let current: { ticket: SeatCleanupTicket; tree: CleanupTree } | null = null, listing: Dir | null = null, pendingList: Dir | null = null;
+  const priority = new Set<string>();
   let running = false, stopping = false;
   const finishCurrent = (): void => { current?.tree.close(); current = null; };
   return {
+    request(slot: string) {
+      if (/^[a-f0-9]{20}$/.test(slot) && priority.size < 256) priority.add(slot);
+      return this.pass();
+    },
     async pass(options: { deadline?: number; limit?: number } = {}) {
       const report = { detached: 0, removed: 0, visited: 0, held: 0 };
       if (running || stopping) return report; running = true;
       const deadline = options.deadline ?? Date.now() + HYGIENE_TURN_MS, limit = options.limit ?? HYGIENE_ENTRY_LIMIT;
-      let pending: Dir | null = null;
       try {
-        pending = opendirSync(p.queue);
+        pendingList ??= opendirSync(p.queue);
         while (!stopping && report.visited < HYGIENE_YIELD_CHUNK && Date.now() < deadline) {
-          const entry = pending.readSync(); if (entry === null) break;
+          const first = priority.values().next().value as string | undefined;
+          if (first !== undefined) priority.delete(first);
+          const entry = first === undefined ? pendingList.readSync() : { name: first + '.json' };
+          if (entry === null) { pendingList.closeSync(); pendingList = null; break; }
           if (!/^[a-f0-9]{20}\.json$/.test(entry.name)) continue;
           report.visited++;
           try { withLock(p.queue, () => {
@@ -132,15 +139,21 @@ export function createSeatCleanup(input: { home: string; verify?: (ticket: SeatC
           try {
             const result = current.tree.step({ left: Math.min(HYGIENE_YIELD_CHUNK, limit - report.visited), deadline });
             report.visited += result.visited; report.removed += result.removed;
-            if (result.done) { removeRecord(input.home, p.work, current.ticket.id + '.json'); finishCurrent(); }
+            if (result.done) {
+              const ticket = current.ticket;
+              removeRecord(input.home, p.work, ticket.id + '.json');
+              try { const ack = JSON.parse(readStateFile(join(p.acks, ticket.slot + '.json'), 4096, p.acks) ?? 'null');
+                if (ack?.id === ticket.id) removeRecord(input.home, p.acks, ticket.slot + '.json'); } catch {}
+              finishCurrent();
+            }
             if (result.visited === 0) break;
           } catch { finishCurrent(); report.held++; }
           await new Promise<void>(resolve => setImmediate(resolve));
         }
-      } finally { pending?.closeSync(); running = false; }
+      } finally { running = false; }
       return report;
     },
-    async close() { stopping = true; finishCurrent(); try { listing?.closeSync(); } catch {} listing = null; },
+    async close() { stopping = true; finishCurrent(); try { listing?.closeSync(); } catch {} listing = null; try { pendingList?.closeSync(); } catch {} pendingList = null; },
   };
 }
 

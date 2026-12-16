@@ -43,7 +43,7 @@ import { captureDraft } from '../send/deliver.ts';
 import { boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
 import { ownPointerInBox } from '../send/own-pointer.ts';
 import { freshAgents, paneStillRunning, realSources as downSources, stateOf, stateOfPane, type DownSources } from './down.ts';
-import { removeSeatTemp, seatTempOf } from '../launch/seat-temp.ts';
+import { seatTempOf } from '../launch/seat-temp.ts';
 import { removeRulesFile } from '../launch/rules-file.ts';
 import { resetCliHookState } from '../launch/cli-hook.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
@@ -1271,7 +1271,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     // agent for good (retired, out of the roster), so a seat added in its name is a new agent.
     if (sources.home) {
       const ended = registerEnd(
-        { home: sources.home, team, root, by: whoText, session },
+        { home: sources.home, team, root, by: whoText, session, ...(!args.flags.has('keep') && !human && !leave && recorded !== undefined ? { cleanupState: recorded } : {}) },
         name,
         args.flags.has('keep') ? 'stopped' : 'retired',
       );
@@ -1286,7 +1286,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
           const possiblyRunning = leave || (!agent && live && recorded?.pane !== undefined
             && (pane == null || !paneHoldsOnlyShell(pane)));
           if (possiblyRunning) tempNote = `kept its temporary folder at ${temp.path} because the seat's process was not confirmed stopped`;
-          else await removeSeatTemp(temp, (line) => logLine(dir, 'remove', whoText, `${name}: ${line}`, sources.now()));
+          else tempNote = `its temporary folder is left for the machine daemon to retire from the recorded stopped identity`;
         }
       } catch (error) {
         tempNote = `its temporary folder could not be removed: ${error instanceof Error ? error.message : String(error)}`;

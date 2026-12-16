@@ -2297,7 +2297,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       // The old pane is closed: the seat's agent is stopped until the relaunch below re-points it.
       // The end event names the ask's path when one stood — file or not — so the chain holds its
       // checkpoint from both sides.
-      const ended = registerEnd({ home, team, root, by: who, session }, name, 'stopped', input.endReason, handoverPath ?? handoverAsked);
+      const ended = registerEnd({ home, team, root, by: who, session, ...(freshRecorded === undefined ? {} : { cleanupState: freshRecorded }) }, name, 'stopped', input.endReason, handoverPath ?? handoverAsked);
       if (ended) logLine(dir, input.command, who, ended.note, sources.now());
     } else {
       if (rechecked.clearGoneRecord !== undefined && freshRecorded !== undefined) {

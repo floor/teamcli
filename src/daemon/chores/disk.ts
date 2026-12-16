@@ -1,9 +1,10 @@
 // One machine-scoped housekeeping beat, independent of hosted root count.
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, realpathSync, watch } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { createTrashPurge, HYGIENE_PERIOD_MS } from '../disk-hygiene.ts';
+import { createSeatCleanup } from '../seat-cleanup.ts';
+import { createTrashPurge, HYGIENE_PERIOD_MS, HYGIENE_TURN_MS, HYGIENE_ENTRY_LIMIT } from '../disk-hygiene.ts';
 import { createDiskPressure, type DiskVolume } from '../disk-pressure.ts';
 import { userTrashRoot } from '../disk-platform.ts';
 import { readTeams, teamIdOf } from '../../registry/teams.ts';
@@ -17,6 +18,13 @@ export function createMachineDiskHygiene(input: DiskHygieneInput) {
   const trash = userTrashRoot(home);
   const scopes = [join(home, '.config', 'team', 'seat-tmp'), join(home, 'worktrees', 'teamcli-runs'), ...(trash === null ? [] : [join(trash, 'files')])];
   const purge = createTrashPurge({ home, now });
+  const cleanup = createSeatCleanup({ home });
+  const queuePath = join(home, '.config', 'team', 'cleanup-seats');
+  const queueWatch = watch(queuePath, (_event, file) => {
+    const match = file?.toString().match(/^([a-f0-9]{20})\.json$/);
+    if (match) void cleanup.request(match[1]!);
+  });
+  queueWatch.on('error', () => input.note?.('disk hygiene: cleanup change notifications are unavailable; the machine beat remains the backstop'));
   const volumes = async (): Promise<DiskVolume[]> => {
     const found = new Map<string, DiskVolume>();
     for (const root of scopes) {
@@ -60,6 +68,9 @@ export function createMachineDiskHygiene(input: DiskHygieneInput) {
       if (stopping || work !== null || now().getTime() - last < HYGIENE_PERIOD_MS) return work ?? Promise.resolve();
       last = now().getTime();
       work = (async () => {
+        const deadline = Date.now() + HYGIENE_TURN_MS;
+        const ended = await cleanup.pass({ deadline });
+        if (ended.detached > 0) input.note?.(`disk hygiene: detached ${ended.detached} stopped temporary folders before path reuse`);
         const result = await purge.pass();
         if (result.removed > 0) input.note?.(`disk hygiene: removed ${result.removed} expired trash nodes; ${result.entries} top-level entries complete${result.pending ? '; current tree continues next beat' : ''}`);
         for (const why of result.refused) note(`disk hygiene: ${why}`);
@@ -70,6 +81,6 @@ export function createMachineDiskHygiene(input: DiskHygieneInput) {
       })().catch(error => note(`disk hygiene: ${error instanceof Error ? error.message : String(error)}`)).finally(() => { work = null; });
       return work;
     },
-    async close(): Promise<void> { stopping = true; if (work !== null) await work; purge.close(); },
+    async close(): Promise<void> { stopping = true; queueWatch.close(); if (work !== null) await work; await cleanup.close(); purge.close(); },
   };
 }
