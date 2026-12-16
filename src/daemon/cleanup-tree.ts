@@ -18,6 +18,7 @@ export class CleanupRoot {
   readonly fd: number;
   readonly path: string;
   readonly ops: RelativeDirOps;
+  private closed = false;
   private chain: { path: string; stat: Stats }[] = [];
   constructor(readonly home: string, root: string, readonly uid = process.getuid?.()) {
     const physical = realpathSync(home), part = relative(physical, resolve(root));
@@ -37,13 +38,14 @@ export class CleanupRoot {
     try { this.check(); } catch (error) { closeSync(this.fd); throw error; }
   }
   check(): void {
+    if (this.closed) refusal();
     for (const row of this.chain) {
       const st = lstatSync(row.path);
       if (!folder(st, this.uid) || (row.path === this.path && (st.mode & 0o077) !== 0) || !same(st, row.stat)) refusal();
     }
     if (!same(fstatSync(this.fd), this.chain[0]!.stat)) refusal();
   }
-  close(): void { closeSync(this.fd); }
+  close(): void { if (!this.closed) { this.closed = true; closeSync(this.fd); } }
   removeFile(name: string, expected?: Stats): void {
     if (!component(name)) refusal();
     this.check();

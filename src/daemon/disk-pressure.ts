@@ -52,8 +52,10 @@ export async function scanOwnedFolderSizes(input: { home: string; roots: string[
       if (stack.length === 0) continue;
       const frame = stack.at(-1)!;
       try {
-        const current = lstatSync(frame.path);
-        if (!current.isDirectory() || current.dev !== frame.dev || current.ino !== frame.ino || current.uid !== process.getuid?.()) throw new Error('size scan folder changed');
+        for (const held of stack) {
+          const current = lstatSync(held.path);
+          if (!current.isDirectory() || current.dev !== held.dev || current.ino !== held.ino || current.uid !== process.getuid?.()) throw new Error('size scan folder changed');
+        }
         const entry = frame.dir.readSync(); result.visited++;
         if (entry === null) { frame.dir.closeSync(); stack.pop(); if (frame.depth === 1 && frame.row) keep(frame.row); continue; }
         const path = join(frame.path, entry.name), stat = lstatSync(path);

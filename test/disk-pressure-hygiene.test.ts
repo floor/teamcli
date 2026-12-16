@@ -28,3 +28,11 @@ test('a deep large folder scan is bounded, estimates are labelled and links neve
   const timed = await scanOwnedFolderSizes({ home, roots: [scope], deadline: Date.now() - 1 });
   expect(timed.visited).toBe(0); expect(timed.partial).toBe(true);
 });
+
+
+test('the bounded top five names trash when its sampled payload is largest', async () => {
+  const home = fixture(); const scopes = ['seat-tmp', 'runs', 'trash'].map(name => join(home, name));
+  for (const scope of scopes) { mkdirSync(scope, { mode: 0o700 }); mkdirSync(join(scope, 'payload'), { mode: 0o700 }); writeFileSync(join(scope, 'payload', 'data'), 'x'.repeat(scope.endsWith('trash') ? 1_000_000 : 4096)); }
+  const sizes = await scanOwnedFolderSizes({ home, roots: scopes });
+  expect(sizes.folders[0]?.path).toBe(join(scopes[2]!, 'payload')); expect(sizes.partial).toBe(false);
+});

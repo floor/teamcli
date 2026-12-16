@@ -76,3 +76,20 @@ test('one large top-level entry resumes inside its payload and keeps info until 
   while (existsSync(tree) && turns++ < 30) { const result = await p.pass(); expect(result.visited).toBeLessThanOrEqual(16); }
   expect(existsSync(tree)).toBe(false); expect(existsSync(join(w.info, 'tree.trashinfo'))).toBe(false);
 });
+
+
+test('a 100k-file payload drains through bounded resumable turns with measured headroom', async () => {
+  const w = fixture(), tree = add(w, 'large-tree', OLD, true);
+  for (let i = 0; i < 100_000; i++) writeFileSync(join(tree, 'file-' + i), '');
+  const p = purge(w); let turns = 0, removed = 0, maxMs = 0, visited = 0;
+  const start = performance.now();
+  while (existsSync(tree) && turns < 2000) {
+    const begin = performance.now(), result = await p.pass(); maxMs = Math.max(maxMs, performance.now() - begin);
+    expect(result.visited).toBeLessThanOrEqual(256); expect(result.refused).toEqual([]);
+    removed += result.removed; visited += result.visited; turns++;
+    if (existsSync(tree)) expect(existsSync(join(w.info, 'large-tree.trashinfo'))).toBe(true);
+  }
+  expect(existsSync(tree)).toBe(false); expect(existsSync(join(w.info, 'large-tree.trashinfo'))).toBe(false);
+  expect(removed).toBe(100_001); expect(maxMs).toBeLessThan(2100);
+  console.log('TRASH_THROUGHPUT', JSON.stringify({ files: 100_000, turns, visited, removed, measuredWorkMs: performance.now() - start, maxTurnMs: maxMs, scheduledMinutesAt5s: turns * 5 / 60 }));
+}, 180_000);
