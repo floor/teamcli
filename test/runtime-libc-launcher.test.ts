@@ -42,7 +42,7 @@ test('architecture and platform are selected before libc package lookup', () => 
   const d = world('unknown', 'Darwin', 'arm64'); d.runtime('bun-linux-x64-musl'); d.runtime('bun-darwin-aarch64');
   expect(d.run().stdout.trim()).toBe('bun-darwin-aarch64');
 });
-test('a matching nested package wins over a hoisted package without trying another libc', () => {
+test('a mismatched nested package cannot hide the matching hoisted runtime', () => {
   const w = world('glibc'); w.runtime('bun-linux-x64-musl', true); w.runtime('bun-linux-x64');
   expect(w.run().stdout.trim()).toBe('bun-linux-x64');
 });

@@ -7,8 +7,9 @@
 #
 # The runtime, in order:
 #   1. the exact Bun this package pins (@oven/bun-<platform>, an optional dependency npm selects by
-#      OS, CPU and libc; it has no install script, so --ignore-scripts changes nothing), next to or
+#      OS and CPU), next to or
 #      inside this package;
+#      Libc is probed here; installed optional packages are not host identity.
 #   2. a `bun` on PATH at 1.4 or later (an install that left optional dependencies out).
 
 self=$0
@@ -22,25 +23,60 @@ while [ -L "$self" ]; do
 done
 pkg=$(CDPATH= cd -P -- "${self%/*}/.." && pwd) || exit 1
 
-for root in "$pkg/node_modules" "${pkg%/*}"; do
-  case $root in */node_modules) ;; *) continue ;; esac
-  for exe in "$root"/@oven/bun-*/bin/bun; do
+# Choose the host before inspecting installed runtimes. In the 2026-12-16
+# glibc probe, both-package glob order chose musl and the loader returned 127.
+platform=unknown
+case $(uname -s 2>/dev/null) in Linux) platform=linux ;; Darwin) platform=darwin ;; esac
+arch=unknown
+case $(uname -m 2>/dev/null) in x86_64|amd64) arch=x64 ;; aarch64|arm64) arch=aarch64 ;; esac
+runtime=
+host=$platform/$arch
+case $platform in
+  darwin)
+    case $arch in x64|aarch64) runtime=bun-darwin-$arch ;; esac
+    ;;
+  linux)
+    libc=unknown
+    probe=$(getconf GNU_LIBC_VERSION 2>/dev/null)
+    case $probe in
+      'glibc '*) libc=glibc ;;
+      *)
+        # musl's loader prints its version on stderr and exits 1 for --version;
+        # its text is the probe, not the exit status or package availability.
+        probe=$(LC_ALL=C ldd --version 2>&1)
+        case $probe in *'musl libc'*) libc=musl ;; *GLIBC*|*'GNU libc'*) libc=glibc ;; esac
+        ;;
+    esac
+    host=$host/$libc
+    case $arch/$libc in
+      x64/glibc|aarch64/glibc) runtime=bun-linux-$arch ;;
+      x64/musl|aarch64/musl) runtime=bun-linux-$arch-musl ;;
+    esac
+    ;;
+esac
+
+if [ -n "$runtime" ]; then
+  for root in "$pkg/node_modules" "${pkg%/*}"; do
+    case $root in */node_modules) ;; *) continue ;; esac
+    exe=$root/@oven/$runtime/bin/bun
     if [ -x "$exe" ]; then exec "$exe" "$pkg/dist/cli.js" "$@"; fi
   done
-done
+fi
 
 if command -v bun >/dev/null 2>&1; then
   found=$(bun --version 2>/dev/null)
   case $found in
     '' | 0.* | 1.[0-3].* | 1.[0-3]-*)
-      echo "team: needs Bun 1.4 or later; the bun on PATH is ${found:-unreadable}." >&2
-      echo "team: reinstall with optional dependencies (npm install -g team), or upgrade Bun." >&2
-      exit 127
+      echo "team: no usable bundled runtime for $host; needs Bun 1.4 or later on PATH, or reinstall with --include=optional." >&2
+      exit 1
       ;;
   esac
   exec bun "$pkg/dist/cli.js" "$@"
 fi
 
-echo "team: the Bun runtime that ships with this package is missing." >&2
-echo "team: reinstall with optional dependencies: npm install -g team --include=optional" >&2
-exit 127
+if [ "$platform" = linux ] && [ "$libc" = unknown ]; then
+  echo "team: host libc could not be determined; no bundled runtime selected; install Bun 1.4 or later on PATH." >&2
+else
+  echo "team: no usable bundled runtime for $host; reinstall with npm install -g team --include=optional, or install Bun 1.4 or later on PATH." >&2
+fi
+exit 1
