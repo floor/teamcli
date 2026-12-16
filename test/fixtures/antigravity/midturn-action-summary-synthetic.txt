@@ -1,0 +1,3 @@
+● Explored 2 files (...)
+… 22 more actions (10 reads, 10 commands, 2 tools) …
+● Ran 5 commands (2 failed) (ctrl+o to expand)
