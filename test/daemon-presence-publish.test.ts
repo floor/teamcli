@@ -11,7 +11,7 @@
 // is dropped whole rather than shown. No live session, credential or pane is touched.
 import { afterEach, describe, expect, test } from 'bun:test';
 import {
-  existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, rmdirSync, utimesSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, rmdirSync, unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,7 +25,7 @@ import {
 import { createPresenceIngester, type PresenceIngester } from '../src/daemon/presence/ingest.ts';
 import { createPresencePublisher, presenceRecordIdOf } from '../src/daemon/presence/publish.ts';
 import { readPresenceFeed } from '../src/daemon/presence/feed.ts';
-import { stagePresenceRecord } from '../src/daemon/presence/spool.ts';
+import { presencePaths, stagePresenceRecord } from '../src/daemon/presence/spool.ts';
 import { STATE_FILE } from '../src/state.ts';
 
 const SESSION = 'teamcli';
@@ -196,7 +196,7 @@ describe('an actual ingester → publisher → verified feed', () => {
     expect(tail.cursor).toBe(4);
   });
 
-  test('a daemon restart replays the durable log and the bus log answers duplicate', async () => {
+  test('a daemon restart resumes from its persisted cursor, and missing cursor replay still dedupes', async () => {
     const world = makeWorld();
     const ingester = ingesterFor(world);
     stage(world, 'turn-start', T0);
@@ -210,8 +210,15 @@ describe('an actual ingester → publisher → verified feed', () => {
     if (before.kind !== 'ok') return;
     expect(before.events).toHaveLength(2);
 
-    // A fresh publisher object is a fresh daemon run: its cursor is (0, 0) again.
-    const replay = await publisherFor(world)(new Date(T0 + 3000));
+    // A fresh publisher object after restart resumes from publish-cursor.json without replaying.
+    const resumed = await publisherFor(world)(new Date(T0 + 3000));
+    expect(resumed.seats[0]!).toMatchObject({ read: 0, published: 0, duplicate: 0, cursor: 2, failure: null });
+
+    // If the persisted cursor is removed, replay falls back to (0, 0) and the bus log still dedupes.
+    const cursorPath = presencePaths(world.stateDir, SESSION, SEAT)!.publishCursor;
+    expect(existsSync(cursorPath)).toBe(true);
+    unlinkSync(cursorPath);
+    const replay = await publisherFor(world)(new Date(T0 + 4000));
     const seat = replay.seats[0]!;
     expect(seat.read).toBe(2);
     expect(seat.published).toBe(0);

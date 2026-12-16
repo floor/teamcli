@@ -23,6 +23,9 @@ export type PresencePaths = {
   spool: string;
   log: string;
   current: string;
+  publishCursor: string;
+  ingestCheckpoint: string;
+  ingestBloom: string;
   rejected: string;
   stale: string;
 };
@@ -62,6 +65,9 @@ export function presencePaths(stateDir: string, session: string, seat: string): 
     spool: join(root, 'spool'),
     log: join(root, 'events.jsonl'),
     current: join(root, 'current.json'),
+    publishCursor: join(root, 'publish-cursor.json'),
+    ingestCheckpoint: join(root, 'ingest-checkpoint.json'),
+    ingestBloom: join(root, 'ingest-bloom.bin'),
     rejected: join(root, 'rejected'),
     stale: join(root, 'stale'),
   };

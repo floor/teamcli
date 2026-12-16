@@ -229,6 +229,7 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
    *  as the daemon skips a route whose previous pass is still running. */
   const presenceRuns = new Map<string, Promise<void>>();
   const presencePublications = new Map<string, Promise<void>>();
+  const pendingPublications = new Map<string, { route: ChoresChildRoute; at: Date }>();
   const lastPresencePublicationNote = new Map<string, string>();
   /** Where the next round-robin turn starts. */
   let cursor = 0;
@@ -428,6 +429,35 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
     }
   })();
 
+  const drainPublications = (): void => {
+    const publish = presence.publish;
+    if (stopping || publish === undefined) return;
+    while (!stopping && presencePublications.size < maxConcurrent && pendingPublications.size > 0) {
+      const next = pendingPublications.entries().next().value as [string, { route: ChoresChildRoute; at: Date }] | undefined;
+      if (next === undefined) break;
+      const [rootKey, item] = next;
+      pendingPublications.delete(rootKey);
+      if (presencePublications.has(rootKey)) continue;
+      const publication = (async (): Promise<void> => {
+        if (!await slices.yield()) return;
+        let published: string[];
+        try {
+          published = await publish(item.route, { at: item.at, slices });
+        } catch (error) {
+          published = [`the publish step failed: ${error instanceof Error ? error.message : String(error)}`];
+        }
+        const note = published.join(' / ');
+        if (stopping || note === '' || lastPresencePublicationNote.get(item.route.root) === note) return;
+        lastPresencePublicationNote.set(item.route.root, note);
+        write({ type: 'note', text: `presence ${item.route.root}: ${note}` });
+      })().finally(() => {
+        presencePublications.delete(rootKey);
+        drainPublications();
+      });
+      presencePublications.set(rootKey, publication);
+    }
+  };
+
   /** One presence nudge: runs that root's presence pass and reports it under the nudge's id. A
    *  root with a presence pass already in flight drops the new one, exactly as the daemon skips a
    *  route whose previous presence pass is still running. */
@@ -484,23 +514,12 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
       if (!stopping) {
         write({ type: 'presence-result', id: message.id, root: message.root, at: message.at, proofs, notes, ms });
         // The bus replay is independent of the wake proof. Its own in-flight slot guards the
-        // publisher cursor while later presence nudges can still get fresh proof answers.
-        const publish = presence.publish;
-        if (publish !== undefined && !presencePublications.has(route.root)) {
-          const publication = (async (): Promise<void> => {
-            if (!await slices.yield()) return;
-            let published: string[];
-            try {
-              published = await publish(route, { at, slices });
-            } catch (error) {
-              published = [`the publish step failed: ${error instanceof Error ? error.message : String(error)}`];
-            }
-            const note = published.join(' / ');
-            if (stopping || note === '' || lastPresencePublicationNote.get(route.root) === note) return;
-            lastPresencePublicationNote.set(route.root, note);
-            write({ type: 'note', text: `presence ${route.root}: ${note}` });
-          })().finally(() => { presencePublications.delete(route.root); });
-          presencePublications.set(route.root, publication);
+        // publisher cursor while later presence nudges can still get fresh proof answers; a
+        // bounded FIFO caps concurrent publications to `maxConcurrent` so all hosted roots never
+        // stampede the bus logs simultaneously.
+        if (presence.publish !== undefined && !presencePublications.has(route.root)) {
+          pendingPublications.set(route.root, { route, at });
+          drainPublications();
         }
       }
     })();
@@ -726,6 +745,7 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
   const stoppingWatch = watch === null
     ? Promise.resolve()
     : watch.stop('the daemon asked this child to stop');
+  pendingPublications.clear();
   const inFlight = [...running.values(), ...presenceRuns.values(), ...presencePublications.values()];
   if (inFlight.length > 0) await Promise.allSettled(inFlight);
   await stoppingWatch;
