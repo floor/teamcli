@@ -21,6 +21,7 @@ import { basename, dirname, join } from 'node:path';
 import { stripSgr } from '../ansi.ts';
 import { boxHoldsText } from '../launch/deliver.ts';
 import { profileFor, type InputBlock } from '../profiles/profile.ts';
+import { readSeatBlock } from '../watch/seat-block.ts';
 import { boxUnderDeadConnection, classify, classifyComposer, readBox, readFoldMark, readScreen, type Reset } from '../watch/screen.ts';
 import { dropMessage, POLL_MS, SETTLE_MS, sawSubmission, type NativePane } from './native.ts';
 import { pastWall } from '../quota/limit-reset.ts';
@@ -125,15 +126,16 @@ const DIALOGS = new Set(['question', 'plan approval', 'confirmation', 'permissio
  *  blocks the box, but the screen is the CLI's own frame rather than one of `DIALOGS`. */
 const HELD_FRAME_KIND = 'held message';
 
-/** The dialog kind a screen shows, or null. A screen that could not be read is not a dialog. */
+/** The dialog kind a screen shows, or null. A screen that could not be read is not a dialog.
+ *  Consults the shared `readSeatBlock` reading so usage walls, choice dialogs, and unknown
+ *  screens are never misread as clear. */
 export function dialogKind(profile: string, screen: string | null): string | null {
   if (screen === null) return null;
-  const kind = classify(profile, screen.split('\n')).kind;
-  // History is the screen reader's decision, which quotaOutOf reports. A limit line above a
-  // readable prompt is not a wall when every window on the status row shows quota left. A
-  // rate-limit reading stands: a positive row with no current prompt does not clear it.
-  if (kind === 'rate limit' && quotaOutOf(profile, screen) === null) return null;
-  return DIALOGS.has(kind) ? kind : null;
+  const block = readSeatBlock({ cli: profile, screenText: screen });
+  if (!block.blocked) return null;
+  if (block.screen.kind === 'rate limit') return 'rate limit';
+  if (block.screen.kind === 'unknown') return block.reason;
+  return block.screen.kind;
 }
 
 /** The dialog a Claude Code session shows when a cross-session frame arrived while it was busy:
@@ -159,30 +161,42 @@ type Look =
 /** What the input box holds, against the trigger line. `draft`, once a delivery has pasted an
  *  unsent draft back, is the text it pasted: a box holding exactly that draft has taken the
  *  trigger off — as a verdict it reads like an empty box, while the draft is still the owner's
- *  and still in place. */
+ *  and still in place.
+ *
+ *  Fail-closed: only `idle` (or `working` with a proven empty composer) reads as `empty`. Every
+ *  blocked reading — including `unknown`, choice dialogs, quota walls, and dead connections —
+ *  reads as `dialog` so no key is ever typed or Enter pressed into it. */
+export function lookPane(host: DeliverHost, pane: string, line: string, profile: string, draft?: string): Look {
+  return look(host, pane, line, profile, draft);
+}
+
 function look(host: DeliverHost, pane: string, line: string, profile: string, draft?: string): Look {
   const screen = host.readAnsi?.(pane) ?? null;
   if (screen === null) return { state: 'unread' };
-  const read = readScreen(profile, screen);
-  // The held-frame dialog is drawn in the composer's place, so a screen that shows it and has no
-  // live box to read (kind unknown) is stopped at it. A seat whose own transcript quotes the
-  // sentence above a live composer is at its box, not at that dialog: the send goes through.
-  if (read.kind === 'unknown' && showsHeldFrameDialog(screen)) {
-    return { state: 'dialog', kind: HELD_FRAME_KIND };
+  const block = readSeatBlock({ cli: profile, screenText: screen });
+  if (block.blocked) {
+    return { state: 'dialog', kind: block.reason };
   }
-  const dialog = dialogKind(profile, screen);
-  if (dialog !== null) return { state: 'dialog', kind: dialog };
-  // A running turn reads `working` whatever the composer below it holds (the caution stages run
-  // before the composer stage), so a working screen is read at its composer too: a draft typed
-  // during the turn is unsent text, held like one, never typed over. The composer alone decides,
-  // and only when it reads `unsent` does the box count as held; an empty or unreadable box on a
-  // working screen is still the box this line goes into.
-  const unsent = read.kind === 'unsent' || (read.kind === 'working' && classifyComposer(profile, screen.split('\n')).kind === 'unsent');
-  if (!unsent) return { state: 'empty', screen };
-  if (boxHoldsText(profile, line, screen)) return { state: 'trigger' };
-  const text = boxText(profile, screen);
-  if (draft !== undefined && text === draft) return { state: 'empty', screen };
-  return { state: 'other', text, screen };
+  const read = block.screen;
+  if (read.kind === 'idle') return { state: 'empty', screen };
+  if (read.kind === 'unsent') {
+    if (boxHoldsText(profile, line, screen)) return { state: 'trigger' };
+    const text = boxText(profile, screen);
+    if (draft !== undefined && text === draft) return { state: 'empty', screen };
+    return { state: 'other', text, screen };
+  }
+  if (read.kind === 'working') {
+    const composer = classifyComposer(profile, screen.split('\n')).kind;
+    if (composer === 'idle') return { state: 'empty', screen };
+    if (composer === 'unsent') {
+      if (boxHoldsText(profile, line, screen)) return { state: 'trigger' };
+      const text = boxText(profile, screen);
+      if (draft !== undefined && text === draft) return { state: 'empty', screen };
+      return { state: 'other', text, screen };
+    }
+    return { state: 'dialog', kind: 'working (composer unreadable)' };
+  }
+  return { state: 'dialog', kind: read.kind };
 }
 
 function boxText(profile: string, screen: string): string {

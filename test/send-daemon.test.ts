@@ -48,6 +48,7 @@ import { withoutSendId } from './helpers/output.ts';
 
 const NOW = new Date('2026-10-14T16:00:00.000Z');
 const RULE = '─'.repeat(30);
+const CODEX_IDLE = readFileSync(new URL('./fixtures/codex/0.167.0/idle.txt', import.meta.url), 'utf8');
 
 let base = '';
 const handles: SendDaemonHandle[] = [];
@@ -164,6 +165,12 @@ function makeHost(
       wait: async () => {},
       paneText: (_session, pane) => {
         const last = [...typed].reverse().find((t) => t.pane === pane);
+        if (pane === 'pane-native') {
+          if (last && !enters.includes(pane)) {
+            return CODEX_IDLE.replace('› \x1b[0m\x1b[2mAsk Codex to do anything\x1b[0m', `› ${last.text}`);
+          }
+          return CODEX_IDLE;
+        }
         if (last && !enters.includes(pane)) {
           return `${RULE}\n❯ ${last.text}\n${RULE}`;
         }

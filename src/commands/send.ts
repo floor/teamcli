@@ -71,7 +71,8 @@ import { logLine } from '../log.ts';
 import { heldWakeRefusal, limitContextOf, pastLimitOf } from '../quota/limit-reset.ts';
 import { quotaSeat, accountQuotaHold, accountQuotaWords, quotaRefusalOf } from '../quota/account-hold.ts';
 import { wakeRefusalOf, wakeRefusalText } from '../quota/wake-refusal.ts';
-import { readScreen } from '../watch/screen.ts';
+import { formatSeatBlocked, readSeatBlock, type SeatBlock } from '../watch/seat-block.ts';
+import { readScreen, screenData } from '../watch/screen.ts';
 import { markAfterReading, tokenMark } from '../quota/out-of-tokens.ts';
 import { messageKeyOf } from '../store/keys.ts';
 import { seatCanWork, type CantWorkReason } from '../watch/seat-can-work.ts';
@@ -813,17 +814,27 @@ function workBlock(
   seen?: { raw: string | null; at?: number },
   scope?: ReturnType<typeof quotaSeat>,
   observation?: WorkBlockObservation,
-): { reason: CantWorkReason; line: string; detail?: string } | null {
+): { reason: CantWorkReason | 'seat blocked'; line: string; detail?: string } | null {
   // When this check reads the pane itself, the reading's time is taken before the read.
   const readAt = seen?.at ?? observation?.at ?? host.now().getTime();
   const account = accountQuotaHold(host.home, scope, readAt);
   if (account !== undefined) {
-    const detail = accountQuotaWords(account);
+    const block = readSeatBlock({
+      cli,
+      screenText: null,
+      limits: { now: readAt, accountHold: account },
+    });
+    const detail = block.blocked ? formatSeatBlocked(block) : accountQuotaWords(account);
     return { reason: 'out of tokens', line: `${seat}: ${detail}`, detail };
   }
   const held = quotaRefusalOf(host.home, scope, heldWakeRefusal(dir, session, seat));
   if (held !== undefined) {
-    const detail = wakeRefusalText(held, held.since);
+    const block = readSeatBlock({
+      cli,
+      screenText: null,
+      limits: { now: readAt, refusal: () => held },
+    });
+    const detail = block.blocked ? formatSeatBlocked(block) : wakeRefusalText(held, held.since);
     return { reason: held.quota ? 'out of tokens' : 'model failing', line: `${seat}: ${detail}`, detail };
   }
   const stored = host.tokens ? host.tokens(session, seat, dir) : tokenMark(dir, seat);
@@ -842,23 +853,10 @@ function workBlock(
     : pane === undefined ? null
       : observation !== undefined ? observation.screens[pane] ?? null
         : host.native.paneText?.(session, pane) ?? null;
-  const screen = raw ?? { kind: 'idle' as const };
-  if (typeof raw === 'string') {
-    const classified = readScreen(cli, raw);
-    if (classified.kind === 'rate limit' && (classified.reason === 'monthly usage limit' || classified.reason === 'repeated HTTP 429')) {
-      const refusal = wakeRefusalOf(classified)!;
-      const detail = wakeRefusalText(refusal, readAt);
-      return { reason: 'out of tokens', line: `${seat}: ${detail}`, detail };
-    }
-  }
-  // A stored mark does not outlive a clear reading of this pane taken after it.
   const limits = limitContextOf(dir, session, seat, host.now().getTime(), vendor);
   const past = pastLimitOf(cli, raw, limits);
   const marked = past ? undefined : markAfterReading(stored, cli, { text: raw, at: readAt });
-  // A usage wall is the detector's out-of-tokens reason. The old preflight returned
-  // on its own, before this reading, and a cross-team send must judge the recipient.
-  const wall = typeof raw === 'string' && raw !== '' ? quotaOutOf(cli, raw, limits) : null;
-  const tokens = marked ?? (wall !== null ? { reason: 'out of tokens' as const } : undefined);
+  const screen = raw ?? { kind: 'idle' as const };
   const recorded = canRead ? seatStateOf(dir, session, seat)?.launched : undefined;
   const verdict = seatCanWork({
     seat,
@@ -866,8 +864,39 @@ function workBlock(
     screen,
     processes,
     ...(recorded === undefined ? {} : { recorded }),
-    ...(tokens === undefined ? {} : { tokens }),
   });
+  if (!verdict.ok && verdict.reason === 'no CLI') {
+    return { reason: verdict.reason, line: verdict.line };
+  }
+  if (typeof raw === 'string' && raw !== '') {
+    const allowFeedbackSurveySkip = (profileFor(cli)?.typedWake ?? null) !== null
+      && screenData(cli)?.feedbackSurvey?.skipKey !== undefined;
+    const block = readSeatBlock({ cli, screenText: raw, limits, allowFeedbackSurveySkip });
+    if (block.blocked && block.category !== 'unrecognised') {
+      const detail = formatSeatBlocked(block);
+      const reason: CantWorkReason | 'seat blocked' = block.category === 'quota'
+        ? 'out of tokens'
+        : block.category === 'login'
+          ? 'not signed in'
+          : block.category === 'error'
+            ? 'model failing'
+            : 'seat blocked';
+      return { reason, line: `${seat}: ${detail}`, detail };
+    }
+  }
+  if (marked !== undefined) {
+    const storedReset = stored !== undefined && 'reset' in stored && typeof stored.reset === 'string' ? stored.reset : undefined;
+    const reset = storedReset === undefined ? null : { kind: 'at' as const, value: storedReset };
+    const detail = formatSeatBlocked({
+      blocked: true,
+      category: 'quota',
+      reason: 'out of tokens',
+      reset,
+      screen: { kind: 'rate limit', reset, reason: 'out of tokens' },
+      cause: { screen: { kind: 'rate limit', reset, reason: 'out of tokens' }, cause: 'quota', limit: 'holds', contextFull: false, box: 'unread' },
+    });
+    return { reason: 'out of tokens', line: `${seat}: ${detail}`, detail };
+  }
   if (verdict.ok || verdict.reason === 'wake not taken') return null;
   return { reason: verdict.reason, line: verdict.line };
 }
@@ -3855,6 +3884,14 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
         logLine(dir, 'send', who, `${to.seat}: queued, not woken (${detail}; id ${msgId})`, host.now());
         return sentUnconfirmed(io, to.seat, report, host.now().getTime() - startedAt, 'drop', detail);
       }
+      if (wake.blocked !== undefined) {
+        const detail = formatSeatBlocked(wake.blocked);
+        const failed = [...failures, `typed: ${detail}`];
+        journalKept(failed);
+        markLeg('typed', 'refused', detail);
+        note(walkAttempt('typed', 'held', false, host.now(), startedAt, { reason: detail }));
+        return notDelivered(io, dir, who, to.seat, 'seat blocked', host, report, store === 'none', detail);
+      }
       if (wake.typed || wake.reason.startsWith('the screen stayed working')) {
         // The drop is already in the inbox. The history line is the same one the keep
         // path writes, plus the wake's own reason, so a later read is not an empty journal.
@@ -5830,7 +5867,7 @@ async function deliverTypedWakeSeat(
   staged?: RecordWritten | null,
   /** The sender and pane recheck, asked before every key the wake types. */
   wakeOptions: Pick<TypedWakeOptions, 'beforeEachKey' | 'grokPaneKeys'> = {},
-): Promise<{ delivered: true } | { delivered: false; reason: string; typed: boolean; deferred?: true }> {
+): Promise<{ delivered: true } | { delivered: false; reason: string; typed: boolean; deferred?: true; blocked?: Extract<SeatBlock, { blocked: true }> }> {
   // The one check before any typed line: a send never types into the owner's or a person's pane.
   const protectedPane = typedPaneRefusal(root, host.home, seatName);
   if (protectedPane !== null) return { delivered: false, typed: false, reason: protectedPane };
@@ -5868,6 +5905,7 @@ async function deliverTypedWakeSeat(
       }),
       draftFile: join(dropDir, `${payload.id}.draft`),
       reportStuck: true,
+      reportBlocked: true,
       ...wakeOptions,
     });
     if (!wake.deferred || wake.typed) await noteWakeDelivery({ home: host.home, root, session, seat: seatName,
@@ -5886,7 +5924,13 @@ async function deliverTypedWakeSeat(
       if (wake.unrecognised === true) {
         noteUnrecognisedScreen({ dropDir, root, session, home: host.home, seat: seatName, pane, lead: leadOfRoot(root, host.home), at: host.now() });
       }
-      return { delivered: false, typed: wake.typed, reason: wake.reason, ...(wake.deferred === true ? { deferred: true } : {}) };
+      return {
+        delivered: false,
+        typed: wake.typed,
+        reason: wake.reason,
+        ...(wake.deferred === true ? { deferred: true } : {}),
+        ...(wake.blocked === undefined ? {} : { blocked: wake.blocked }),
+      };
     }
     clearUnrecognisedScreen(dropDir);
     settleLegBody(typedBody, 'yes', { dropDir, id: payload.id, root, session, seat: seatName, home: host.home, wake: line, via: 'typed' });
@@ -8899,7 +8943,7 @@ async function notDelivered(
   dir: string,
   who: string,
   seat: string,
-  reason: CantWorkReason | 'no live route',
+  reason: CantWorkReason | 'no live route' | 'seat blocked',
   host: SendHost,
   report: Report,
   /** The recipient's store is `none`: nothing was written, and the line says so. */

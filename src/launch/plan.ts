@@ -456,6 +456,7 @@ export type Op =
       do: 'answer';
       seat: string;
       pane: string;
+      cli?: string;
       keys: readonly string[];
       saveTo?: string;
       text?: string;
@@ -2854,7 +2855,7 @@ function answerStep(session: string, seat: DownSeat): Step {
     kind: 'run',
     argv: herdr(session, 'pane', 'send-keys', seat.pane, ...keys),
     note: seat.saveTo !== undefined ? `abandoned: its unsent text is saved to ${seat.saveTo}, then cleared (${keys.join(' ')})` : `abandoned: its prompt is answered with ${keys.join(' then ')}`,
-    do: { do: 'answer', seat: seat.name, pane: seat.pane, keys, ...(seat.saveTo !== undefined && seat.unsentText !== undefined ? { saveTo: seat.saveTo, text: seat.unsentText } : {}) },
+    do: { do: 'answer', seat: seat.name, pane: seat.pane, cli: seat.cli, keys, ...(seat.saveTo !== undefined && seat.unsentText !== undefined ? { saveTo: seat.saveTo, text: seat.unsentText } : {}) },
   };
 }
 

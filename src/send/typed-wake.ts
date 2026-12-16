@@ -20,7 +20,8 @@ import { boxHoldsText, boxHoldsTextAndEmptyRows } from '../launch/deliver.ts';
 import { captureDraft, dropPathOf, keepDraft, keepSeatDraft } from './deliver.ts';
 import { clearPresses, profileFor, WAKE_IDLE_SETTLE_FLOOR_MS, WAKE_IDLE_SETTLE_MS } from '../profiles/profile.ts';
 import { pastWall, type LimitOverride } from '../quota/limit-reset.ts';
-import { classifyComposer, readBox, readScreen, screenData } from '../watch/screen.ts';
+import { formatSeatBlocked, readSeatBlock, type SeatBlock } from '../watch/seat-block.ts';
+import { classifyComposer, readBox, readScreen, screenData, type Screen } from '../watch/screen.ts';
 import { POLL_MS } from './native.ts';
 import { holdsOwnPointer, ownPointerSeat } from './own-pointer.ts';
 export { isOwnWakeLine } from './own-pointer.ts';
@@ -162,6 +163,8 @@ export type TypedWakeResult = {
   /** True when the wake ended undelivered with its text still sitting in the input box after
    *  submit verification and retry (only populated when `reportStuck` is set). */
   stuckInBox?: true;
+  /** Populated when `reportBlocked` is set and the shared `readSeatBlock` reading refused the wake. */
+  blocked?: Extract<SeatBlock, { blocked: true }>;
 };
 
 export type TypedWakeOptions = {
@@ -183,6 +186,8 @@ export type TypedWakeOptions = {
   /** Set, the result says `stuckInBox` when the wake ended undelivered with text still in the box
    *  after submit verification and retry. */
   reportStuck?: true;
+  /** Set, the result carries `blocked` when `readSeatBlock` refused the pane. */
+  reportBlocked?: true;
   /** The gap between the two idle reads. Defaults to the profile's own `typed_wake_settle_ms`,
    *  clamped at `WAKE_IDLE_SETTLE_FLOOR_MS`, and to the measured `WAKE_IDLE_SETTLE_MS` when the
    *  profile names none: the native `SETTLE_MS` was never measured for this path. */
@@ -240,6 +245,34 @@ function seenOf(cli: string, screen: string | null): string {
   return screen === null ? 'unreadable' : readScreen(cli, screen).kind;
 }
 
+/** Shared seat-block reading for typed-wake guards. A profile that explicitly declares a
+ *  feedback-survey skip key may dismiss that survey when neither `emptyBoxOnly` nor `past` holds;
+ *  every other blocked screen refuses with zero keys. */
+function wakeBlockOf(
+  cli: string,
+  screen: string | null,
+  options: Pick<TypedWakeOptions, 'emptyBoxOnly' | 'past'>,
+  classified?: ReturnType<typeof readScreen>,
+): Extract<SeatBlock, { blocked: true }> | null {
+  const allowFeedbackSurveySkip = options.emptyBoxOnly !== true
+    && options.past === undefined
+    && screenData(cli)?.feedbackSurvey?.skipKey !== undefined;
+  const reading = readSeatBlock({
+    cli,
+    screenText: screen,
+    ...(classified === undefined ? {} : { screen: classified }),
+    allowFeedbackSurveySkip,
+  });
+  return reading.blocked ? reading : null;
+}
+
+function blockedField(
+  options: Pick<TypedWakeOptions, 'reportBlocked'>,
+  blocked: Extract<SeatBlock, { blocked: true }> | null,
+): { blocked?: Extract<SeatBlock, { blocked: true }> } {
+  return options.reportBlocked === true && blocked !== null ? { blocked } : {};
+}
+
 function backgroundTaskRunning(cli: string, screen: string | null): boolean {
   if (cli !== 'antigravity' || screen === null) return false;
   const reading = readScreen(cli, screen);
@@ -271,8 +304,9 @@ async function pollSubmitted(
   verifyMs: number,
   clock: () => number,
   /** Called for every read taken, so the caller's marks see a line that leaves the box before
-   *  the working screen is drawn. */
-  seen?: (read: string) => void,
+   *  the working screen is drawn. Receives the already-computed `kind` and `holds` to avoid
+   *  re-running the classifier and box reader on the same frame. */
+  seen?: (read: string, kind?: string, holds?: boolean) => void,
   /** A verified read receipt delivers while the screen is still idle. */
   receipt?: () => boolean,
 ): Promise<WakeAck> {
@@ -287,10 +321,11 @@ async function pollSubmitted(
     await host.wait(pollMs);
     const screen = await host.read(pane);
     if (screen === null) continue;
-    seen?.(screen);
+    const kind = readScreen(cli, screen).kind;
     const holds = holdsWakeLine(cli, line, screen);
+    seen?.(screen, kind, holds);
     lastHolds = holds;
-    const working = readScreen(cli, screen).kind === 'working';
+    const working = kind === 'working';
     if (working && holds) sawWorkingWhileHeld = true;
     if (working && !holds) return 'submitted';
   }
@@ -348,12 +383,12 @@ async function submitByAgentPrompt(
   marks.lineWritten = true;
   let tries = 1;
   let lastRead: string | null = null;
-  const observe = (read: string | null): void => {
+  const observe = (read: string | null, preKind?: string, preHolds?: boolean): void => {
     lastRead = read;
     if (read === null) return;
-    const kind = readScreen(cli, read).kind;
+    const kind = preKind ?? readScreen(cli, read).kind;
     if (kind !== 'working' && kind !== 'idle') return;
-    if (holdsWakeLine(cli, line, read)) return;
+    if (preHolds ?? holdsWakeLine(cli, line, read)) return;
     const at = clock();
     if (marks.submittedAt === undefined) marks.submittedAt = at;
     if (kind === 'working' && marks.workingAt === undefined) marks.workingAt = at;
@@ -379,10 +414,15 @@ async function submitByAgentPrompt(
   if (lastRead !== null && readScreen(cli, lastRead).kind === 'unsent' && holdsWakeLine(cli, line, lastRead)) {
     const fresh = await host.read(pane);
     observe(fresh);
-    if (fresh !== null && readScreen(cli, fresh).kind === 'working' && !holdsWakeLine(cli, line, fresh)) {
+    const freshScreen = fresh === null ? undefined : readScreen(cli, fresh);
+    const freshBlock = readSeatBlock({ cli, screenText: fresh, ...(freshScreen === undefined ? {} : { screen: freshScreen }) });
+    if (freshBlock.blocked) {
+      return { delivered: false, typed: true, tries, reason: formatSeatBlocked(freshBlock) };
+    }
+    if (fresh !== null && freshScreen!.kind === 'working' && !holdsWakeLine(cli, line, fresh)) {
       return { delivered: true, typed: true, tries, reason: 'the working screen showed after the agent prompt' };
     }
-    if (fresh !== null && readScreen(cli, fresh).kind === 'unsent' && holdsWakeLine(cli, line, fresh)) {
+    if (fresh !== null && freshScreen!.kind === 'unsent' && holdsWakeLine(cli, line, fresh)) {
       if (!(await host.enter(pane))) {
         return { delivered: false, typed: true, tries, reason: 'the pane did not take the retry Enter after the agent prompt; the line may still be in the box' };
       }
@@ -949,7 +989,26 @@ async function walkTypedWake(
   const grokMayWait = options.grokPaneKeys === true && first === 'working';
   if ((options.emptyBoxOnly === true || options.past !== undefined || (options.grokPaneKeys === true && !grokMayWait)) && first !== 'idle') {
     if (first === 'unsent' && firstScreen !== null && holdsWakeLine(cli, line, firstScreen)) marks.stuckInBox = true;
-    return { delivered: false, typed: false, tries: 0, reason: `the first read showed ${first}, not an empty idle prompt; nothing was typed` };
+    const blocked = wakeBlockOf(cli, firstScreen, options);
+    return {
+      delivered: false,
+      typed: false,
+      tries: 0,
+      reason: `the first read showed ${first}, not an empty idle prompt; nothing was typed`,
+      ...(first === 'unknown' ? { unrecognised: true } : {}),
+      ...blockedField(options, blocked),
+    };
+  }
+  const initialBlock = wakeBlockOf(cli, firstScreen, options);
+  if (initialBlock !== null) {
+    return {
+      delivered: false,
+      typed: false,
+      tries: 0,
+      reason: `the first read showed ${first}, not an empty idle prompt; nothing was typed`,
+      ...(first === 'unknown' ? { unrecognised: true } : {}),
+      ...blockedField(options, initialBlock),
+    };
   }
   // The line may already be in the box — a wake child killed after typing, a wake asked twice,
   // an Enter that did not submit. That wake presses Enter into exactly this line and never types
@@ -970,9 +1029,29 @@ async function walkTypedWake(
     await host.wait(enterSettleMs);
     const reread = await host.read(pane);
     if (reread === null) {
-      return { delivered: false, typed: false, tries: 0, reason: 'the screen could not be read after the line was found in the box; no Enter was pressed' };
+      const blocked = wakeBlockOf(cli, reread, options);
+      return {
+        delivered: false,
+        typed: false,
+        tries: 0,
+        reason: 'the screen could not be read after the line was found in the box; no Enter was pressed',
+        ...blockedField(options, blocked),
+      };
     }
-    const kind = readScreen(cli, reread).kind;
+    const rereadClassified = readScreen(cli, reread);
+    const rereadBlock = wakeBlockOf(cli, reread, options, rereadClassified);
+    if (rereadBlock !== null) {
+      const kind = rereadClassified.kind;
+      return {
+        delivered: false,
+        typed: false,
+        tries: 0,
+        reason: `the screen read ${kind} between the two looks; no Enter was pressed`,
+        ...(kind === 'unknown' ? { unrecognised: true } : {}),
+        ...blockedField(options, rereadBlock),
+      };
+    }
+    const kind = rereadClassified.kind;
     if (kind === 'working') {
       return { delivered: false, typed: false, tries: 0, reason: 'a working screen showed before any Enter, so the line was not submitted by this wake; no Enter was pressed' };
     }
@@ -1014,9 +1093,18 @@ async function walkTypedWake(
       }
       keyedReturn = true;
       await host.wait(enterSettleMs);
-      const returned = seenOf(cli, await host.read(pane));
+      const returnedScreen = await host.read(pane);
+      const returned = seenOf(cli, returnedScreen);
       if (returned !== 'idle') {
-        return { delivered: false, typed: keyedReturn, tries: 0, reason: `the screen read ${returned} after the return key, not an empty idle prompt; no wake line was typed` };
+        const blocked = wakeBlockOf(cli, returnedScreen, options);
+        return {
+          delivered: false,
+          typed: keyedReturn,
+          tries: 0,
+          reason: `the screen read ${returned} after the return key, not an empty idle prompt; no wake line was typed`,
+          ...(returned === 'unknown' ? { unrecognised: true } : {}),
+          ...blockedField(options, blocked),
+        };
       }
     } else if (first === 'feedback survey') {
       // The pane sits at the CLI's post-turn feedback survey in the composer's place. The only
@@ -1031,9 +1119,18 @@ async function walkTypedWake(
       }
       keyedReturn = true;
       await host.wait(enterSettleMs);
-      const returned = seenOf(cli, await host.read(pane));
+      const returnedScreen = await host.read(pane);
+      const returned = seenOf(cli, returnedScreen);
       if (returned !== 'idle') {
-        return { delivered: false, typed: keyedReturn, tries: 0, reason: `the screen read ${returned} after the skip key, not an empty idle prompt; no wake line was typed` };
+        const blocked = wakeBlockOf(cli, returnedScreen, options);
+        return {
+          delivered: false,
+          typed: keyedReturn,
+          tries: 0,
+          reason: `the screen read ${returned} after the skip key, not an empty idle prompt; no wake line was typed`,
+          ...(returned === 'unknown' ? { unrecognised: true } : {}),
+          ...blockedField(options, blocked),
+        };
       }
     } else if (first === 'working') {
       // A busy screen is not a refusal. Wait, on the injectable clock, until the box is
@@ -1054,7 +1151,15 @@ async function walkTypedWake(
         kind = seenOf(cli, screen);
       }
       if (kind !== 'idle') {
-        return { delivered: false, typed: false, tries: 0, reason: `the first read showed ${kind}, not an empty idle prompt; nothing was typed`, ...(kind === 'unknown' ? { unrecognised: true } : {}) };
+        const blocked = wakeBlockOf(cli, screen, options);
+        return {
+          delivered: false,
+          typed: false,
+          tries: 0,
+          reason: `the first read showed ${kind}, not an empty idle prompt; nothing was typed`,
+          ...(kind === 'unknown' ? { unrecognised: true } : {}),
+          ...blockedField(options, blocked),
+        };
       }
       firstScreen = screen;
     } else if (first === 'unsent' && firstScreen !== null) {
@@ -1070,12 +1175,22 @@ async function walkTypedWake(
       return { delivered: false, typed: false, tries: 0, reason: 'the box held a draft; it was kept in a file and no Enter was pressed' };
     } else if (first !== 'idle') {
       // A frame no rule of the profile places: the caller tells the seat's lead, once.
-      return { delivered: false, typed: false, tries: 0, reason: `the first read showed ${first}, not an empty idle prompt; nothing was typed`, ...(first === 'unknown' ? { unrecognised: true } : {}) };
+      const blocked = wakeBlockOf(cli, firstScreen, options);
+      return {
+        delivered: false,
+        typed: false,
+        tries: 0,
+        reason: `the first read showed ${first}, not an empty idle prompt; nothing was typed`,
+        ...(first === 'unknown' ? { unrecognised: true } : {}),
+        ...blockedField(options, blocked),
+      };
     }
     await host.wait(settleMs);
     const secondScreen = await host.read(pane);
-    const second = seenOf(cli, secondScreen);
+    const secondClassified = secondScreen === null ? undefined : readScreen(cli, secondScreen);
+    const second = secondClassified === undefined ? 'unreadable' : secondClassified.kind;
     if (second !== 'idle') {
+      const blocked = wakeBlockOf(cli, secondScreen, options, secondClassified);
       return {
         delivered: false,
         typed: keyedReturn,
@@ -1085,6 +1200,17 @@ async function walkTypedWake(
           : `the second read showed ${second}, not an empty idle prompt; nothing was typed`,
         ...(second === 'unknown' ? { unrecognised: true } : {}),
         ...(!keyedReturn && backgroundTaskRunning(cli, secondScreen) ? { deferred: true as const } : {}),
+        ...blockedField(options, blocked),
+      };
+    }
+    const prePromptBlock = readSeatBlock({ cli, screenText: secondScreen, screen: secondClassified });
+    if (prePromptBlock.blocked) {
+      return {
+        delivered: false,
+        typed: keyedReturn,
+        tries: 0,
+        reason: formatSeatBlocked(prePromptBlock),
+        ...blockedField(options, prePromptBlock),
       };
     }
     if (options.receipt?.()) return { delivered: true, typed: keyedReturn, tries: 0, reason: RECEIPT_REASON };
@@ -1111,11 +1237,11 @@ async function walkTypedWake(
    *  submission confirmed (the bound's point), the first that shows the profile's working screen
    *  with the line gone is the redraw the trace reports beside it. Both are stamped once, from
    *  the clock the caller named, and a read before any Enter by this wake stamps nothing. */
-  const observe = (read: string | null): void => {
+  const observe = (read: string | null, preKind?: string, preHolds?: boolean): void => {
     if (read === null || tries === 0) return;
-    const kind = readScreen(cli, read).kind;
+    const kind = preKind ?? readScreen(cli, read).kind;
     if (kind !== 'working' && kind !== 'idle') return;
-    if (holdsWakeLine(cli, line, read)) return;
+    if (preHolds ?? holdsWakeLine(cli, line, read)) return;
     const at = clock();
     if (marks.submittedAt === undefined) marks.submittedAt = at;
     if (kind === 'working' && marks.workingAt === undefined) marks.workingAt = at;
@@ -1132,8 +1258,19 @@ async function walkTypedWake(
           : 'the screen could not be read and no working screen showed; no further Enter was pressed',
       };
     }
-    const kind = readScreen(cli, screen).kind;
+    const classifiedScreen = readScreen(cli, screen);
+    const kind = classifiedScreen.kind;
     if (lineTyped && kind === 'unknown') marks.unrecognised = true;
+    const loopBlock = readSeatBlock({ cli, screenText: screen, screen: classifiedScreen });
+    if (loopBlock.blocked && loopBlock.category !== 'unrecognised') {
+      return {
+        delivered: false,
+        typed: putKeys(),
+        tries,
+        reason: heldReason(kind, tries > 0),
+        ...blockedField(options, loopBlock),
+      };
+    }
     if (kind === 'working') {
       if (tries === 0) {
         return { delivered: false, typed: putKeys(), tries, reason: 'a working screen showed before any Enter, so the line was not submitted by this wake; no Enter was pressed' };
@@ -1186,13 +1323,36 @@ async function walkTypedWake(
     // A retry Enter is proved by a read taken now, not by the screen the receipt wait
     // started from. A draft, a busy screen or a dialog that appeared during that wait
     // gets no Enter.
+    let enterScreen = screen;
+    let enterClassified: Screen = classifiedScreen;
     if (tries > 0) {
       const fresh = await host.read(pane);
       observe(fresh);
       if (fresh === null) {
-        return { delivered: false, typed: putKeys(), tries, reason: 'the screen could not be read and no working screen showed; no further Enter was pressed' };
+        const blocked = readSeatBlock({ cli, screenText: fresh });
+        return {
+          delivered: false,
+          typed: putKeys(),
+          tries,
+          reason: 'the screen could not be read and no working screen showed; no further Enter was pressed',
+          ...blockedField(options, blocked.blocked ? blocked : null),
+        };
       }
-      const freshKind = readScreen(cli, fresh).kind;
+      enterScreen = fresh;
+      enterClassified = readScreen(cli, fresh);
+      const freshBlock = readSeatBlock({ cli, screenText: fresh, screen: enterClassified });
+      if (freshBlock.blocked) {
+        const freshKind = enterClassified.kind;
+        return {
+          delivered: false,
+          typed: putKeys(),
+          tries,
+          reason: heldReason(freshKind, true),
+          ...(freshKind === 'unknown' ? { unrecognised: true } : {}),
+          ...blockedField(options, freshBlock),
+        };
+      }
+      const freshKind = enterClassified.kind;
       const freshHolds = holdsWakeLine(cli, line, fresh);
       if (freshKind === 'working' && !freshHolds) {
         return { delivered: true, typed: putKeys(), tries, reason: `the working screen showed after ${String(tries)} Enter${tries === 1 ? '' : 's'}` };
@@ -1205,6 +1365,19 @@ async function walkTypedWake(
           reason: freshKind === 'working' ? stillHeldReason(tries) : heldReason(freshKind, true),
         };
       }
+    }
+    const preEnterBlock = tries > 0
+      ? readSeatBlock({ cli, screenText: enterScreen, screen: enterClassified })
+      : loopBlock;
+    if (preEnterBlock.blocked) {
+      return {
+        delivered: false,
+        typed: putKeys(),
+        tries,
+        reason: formatSeatBlocked(preEnterBlock),
+        ...(preEnterBlock.screen.kind === 'unknown' ? { unrecognised: true } : {}),
+        ...blockedField(options, preEnterBlock),
+      };
     }
     // Muse and Antigravity submit with Enter. The host's enter is that key, not Return.
     if (!(await host.enter(pane))) {

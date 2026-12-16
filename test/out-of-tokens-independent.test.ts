@@ -195,7 +195,7 @@ test('a send keeps the note for an out-of-tokens seat without waking it', async 
   const io = owner(made.root);
   expect(await runSend(['lead', 'a note'], io, host)).toBe(1);
   expect(host.frames).toEqual([]);
-  expect(io.err).toContain('lead: not delivered: out of tokens');
+  expect(io.err).toContain('lead: not delivered: seat blocked (out of tokens)');
   expect(io.err).toContain("kept in lead's inbox");
   expectQueuedMessage(made, 'a note');
 });
@@ -210,7 +210,7 @@ test('a marked seat keeps its note without a wake when its pane cannot be read',
   const io = owner(made.root);
   expect(await runSend(['lead', 'a note'], io, host)).toBe(1);
   expect(host.frames).toEqual([]);
-  expect(io.err).toContain('lead: not delivered: out of tokens');
+  expect(io.err).toContain('lead: not delivered: seat blocked (out of tokens)');
   expect(io.err).toContain("kept in lead's inbox");
   expectQueuedMessage(made, 'a note');
 });

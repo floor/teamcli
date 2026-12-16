@@ -318,7 +318,7 @@ describe('team send to a seat at its wall', () => {
     });
     const io = owner(made.root);
     await runSend(['helper', 'please keep this'], io, host);
-    expect(io.err).toContain(`seat out of quota since ${NOW.toISOString()} (no reset known); kept in helper's inbox`);
+    expect(io.err).toContain(`seat blocked (monthly usage limit); kept in helper's inbox`);
   });
   async function send(since: number): Promise<{ err: string; out: string; typed: string[] }> {
     const made = world(['typed']);
@@ -336,7 +336,7 @@ describe('team send to a seat at its wall', () => {
   }
 
   test('a wall read two hours ago refuses it', async () => {
-    expect((await send(NOW.getTime() - 2 * HOUR)).err).toContain('not delivered: out of tokens');
+    expect((await send(NOW.getTime() - 2 * HOUR)).err).toContain('not delivered: seat blocked (out of quota until 3:05 PM)');
   });
 
   test('a wall whose clock has come round everywhere does not, and the send itself types nothing past it', async () => {
@@ -363,8 +363,8 @@ describe('team send to a seat at its wall', () => {
       return io.err + io.out;
     };
 
-    expect(await trySend('zai', ZAI_AT - 1)).toContain('not delivered: out of tokens');
+    expect(await trySend('zai', ZAI_AT - 1)).toContain('not delivered: seat blocked (out of quota until');
     expect(await trySend('zai', ZAI_AT)).toContain("no live route; kept in helper's inbox");
-    expect(await trySend('anthropic', ZAI_AT)).toContain('not delivered: out of tokens');
+    expect(await trySend('anthropic', ZAI_AT)).toContain('not delivered: seat blocked (out of quota until');
   });
 });
