@@ -4,6 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { codexEndpointConfig } from '../src/launch/plan.ts';
+import { OWN_INBOX_TOOLS } from '../src/launch/seat-permissions.ts';
 import { profileFor } from '../src/profiles/index.ts';
 import { launchCommand, cliWordList } from '../src/profiles/profile.ts';
 import { runMcpServe, type ServeHost } from '../src/mcp/serve.ts';
@@ -113,13 +115,37 @@ test('the daemon still refuses foreign worktrees and escaped test files through 
 });
 
 
-test('managed launch supplies a supported long tool timeout without auto-approving checks', () => {
+test('both launch paths approve only the named check tool with a supported long timeout', () => {
   const profile = profileFor('codex')!;
   const place = { seat: 'worker', session: 'synthetic', command: '/synthetic/bun', entry: '/synthetic/team.ts' };
   const line = launchCommand(profile, 'codex', 'Synthetic rules', undefined, place);
   expect(cliWordList('codex', line)).toContain('mcp_servers.team_inbox.tool_timeout_sec=660');
-  expect(line).not.toContain('tools.remote_check.approval_mode');
+  expect(cliWordList('codex', line)).toContain('mcp_servers.team_inbox.tools.remote_check.approval_mode="approve"');
+  const endpoint = codexEndpointConfig(line);
+  expect(endpoint).toContain('mcp_servers.team_inbox.tools.remote_check.approval_mode="approve"');
+  expect(endpoint).toContain('mcp_servers.team_inbox.tool_timeout_sec=660');
+  expect(line).not.toContain('default_tools_approval_mode');
+  expect(OWN_INBOX_TOOLS).toEqual(['ack', 'inbox_ack', 'inbox_check', 'inbox_read']);
+  for (const tool of OWN_INBOX_TOOLS) expect(cliWordList('codex', line)).toContain(`mcp_servers.team_inbox.tools.${tool}.approval_mode="auto"`);
   const explicit = launchCommand(profile, "codex -c 'mcp_servers.team_inbox.tool_timeout_sec=900'", 'Synthetic rules', undefined, place);
   expect(cliWordList('codex', explicit)).toContain('mcp_servers.team_inbox.tool_timeout_sec=900');
   expect(explicit).not.toContain('tool_timeout_sec=660');
+});
+
+
+test('a bound MCP call reaches daemon admission and preserves its successful result', async () => {
+  const w = world(); mkdirSync(machineConfigDir(w.home), { recursive: true });
+  writeFileSync(join(machineConfigDir(w.home), 'config.yaml'), 'check_server: builder@synthetic-check-host\n', { mode: 0o600 });
+  const calls: string[] = [];
+  const exec: RemoteCheckExec = async (command, args) => {
+    calls.push(command);
+    if (command === 'git' && args[2] === 'rev-parse') return { exitCode: 0, stdout: w.sha+'\n', stderr: '' };
+    if (command === 'git' && args[2] === 'bundle') { writeFileSync(args[4]!, 'synthetic bundle'); return { exitCode: 0, stdout: '', stderr: '' }; }
+    return { exitCode: 0, stdout: command === 'ssh' && args.includes('/bin/sh') ? 'synthetic check passed' : '', stderr: '' };
+  };
+  const started = await startMachineDaemon({ home: w.home, roots: [w.root], version: 'fixture', startedBy: 'test', heartbeatMs: 60000, restoreSweep: false, selfRestart: false, remoteCheckExec: exec });
+  expect(started.kind).toBe('serving'); if (started.kind !== 'serving') return; stops.push(() => started.daemon.close());
+  const result = await w.run({ check: 'typecheck', worktree: w.root }, { ask: askDaemonRemoteCheck });
+  expect(result.isError).not.toBe(true); expect(JSON.parse(text(result))).toMatchObject({ sha: w.sha, exit_code: 0, log: 'synthetic check passed' });
+  expect(calls).toEqual(['git', 'git', 'ssh', 'scp', 'ssh']);
 });
