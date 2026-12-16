@@ -172,6 +172,11 @@ vendors:
         model: DeepSeek Flash
         version: '4.0'
         display: DeepSeek Flash 4.0
+      # DeepSeek Lists Models: https://api-docs.deepseek.com/api/list-models/ (2026-12-16).
+      - id: deepseek-v4-pro
+        model: DeepSeek Pro
+        version: 'V4'
+        display: DeepSeek V4 Pro
   - name: zai
     credential: glm-api-key
     env:

@@ -2606,7 +2606,8 @@ export function profileFallbackRecipe(
       vendor,
       model: resolved.model,
       version: resolved.version,
-      display: `${resolved.model} ${resolved.version}`,
+      display: profile.vendors.find(entry => entry.name === vendor)?.models.find(entry => entry.id === resolved.id)?.display
+        ?? `${resolved.model} ${resolved.version}`,
       launch: 'claude',
       launcher: 'claude-code',
     };

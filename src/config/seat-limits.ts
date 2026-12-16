@@ -2,7 +2,7 @@
 import { readTeamConfig } from '../file/team-config.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
 import { launchAccountFor } from '../launchers/accounts.ts';
-import { shippedLauncher } from '../launchers/shipped.ts';
+import { claudeProviderEnv, shippedLauncher } from '../launchers/shipped.ts';
 import { loadAndResolvePolicyChain } from '../policy/sources.ts';
 import { labOfModel } from '../policy/model-rule.ts';
 import { DEFAULT_ALLOWED_ROLES } from '../policy/types.ts';
@@ -202,7 +202,8 @@ export function seatDeclarationPolicyProblem(input: {
 export function declarationModelId(seat: Seat, team: TeamFile, home: string): string | undefined {
   if (seat.launcher === undefined) return explicitSeatModel(seat.cli, seat.launch)?.id;
   if (seat.launcher === 'claude-code' && seat.vendor !== 'anthropic') {
-    return launchAccountFor(home, team.entity, seat.account, seat.vendor)?.defaultModel;
+    const account = launchAccountFor(home, team.entity, seat.account, seat.vendor);
+    return account === null ? undefined : claudeProviderEnv(account, seat.model)?.ANTHROPIC_MODEL;
   }
   const { model, version, effort } = seat;
   const argv = shippedLauncher(seat.launcher, { model, version, effort })?.argv;
