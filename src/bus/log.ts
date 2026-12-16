@@ -1121,11 +1121,11 @@ export type EventBriefCatalog = {
 /** A pass takes one checked source snapshot. Membership probes use the disk
  * hash table and selected original records, without statting every retained
  * file or retaining every id on each query. A changed record still fails closed. */
-export function openEventBriefCatalog(project: string, root: string, home: string,
+export function* openEventBriefCatalogSteps(project: string, root: string, home: string,
   options: { kept?: number } = {},
-): { ok: true; catalog: EventBriefCatalog } | { ok: false; reason: string } {
+): Generator<void, { ok: true; catalog: EventBriefCatalog } | { ok: false; reason: string }, void> {
   const settings = eventLogSettingsFor(root, home);
-  const opened = drainSteps(streamOffsetsOf(project, root, home, options.kept ?? settings.kept, settings.signedHistory));
+  const opened = yield* streamOffsetsOf(project, root, home, options.kept ?? settings.kept, settings.signedHistory);
   if (!opened.ok) return opened;
   return { ok: true, catalog: {
     path: opened.path, full: opened.index.full,
@@ -1145,6 +1145,13 @@ export function openEventBriefCatalog(project: string, root: string, home: strin
       } catch { return { ok: false, reason: 'the event log changed or could not be read' }; }
     },
   } };
+}
+
+/** Synchronous callers drain the same checked catalog opening. */
+export function openEventBriefCatalog(project: string, root: string, home: string,
+  options: { kept?: number } = {},
+): { ok: true; catalog: EventBriefCatalog } | { ok: false; reason: string } {
+  return drainSteps(openEventBriefCatalogSteps(project, root, home, options));
 }
 
 /** One-off history membership. Repeated probes should share a pass catalog. */

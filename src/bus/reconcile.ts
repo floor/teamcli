@@ -15,10 +15,10 @@ import { traceBeatWork } from '../diagnostics/beat-work.ts';
 //
 // A pass also remembers what it already read and verified. Per-folder entries are keyed by the
 // file's own stat stamp (inode, size, mtime, ctime): an unchanged record is raised from that
-// cache — a map lookup in the log, not a read, a parse or a signature check — and only a changed
+// cache — a disk-catalog lookup, not another drop read, parse or signature check — and only a changed
 // or new file is read again. The log read itself is reused while the retained log files are
 // unchanged, and so is the parsed history. Correctness does not move: every record is still
-// raised on every pass (the dedupe set decides), read-once receipts keep their sender, and a
+// raised on every pass (the checked catalog decides), read-once receipts keep their sender, and a
 // receipt that arrives in a later pass than its record still carries that record's sender.
 import { appendRecovered, currentGenerationName, recoverSessionQueues } from '../queue/append.ts';
 import { logLine } from '../log.ts';
@@ -65,11 +65,10 @@ import { DEFAULT_HELD_THRESHOLD_SECONDS } from './kinds.ts';
 import {
   appendEvent,
   EVENT_LOG_KEPT,
-  hydrateEventLogSteps,
+  openEventBriefCatalogSteps,
   pruneEventLog,
   sealUnsealedSegmentsSteps,
   type EventAppendInput,
-  type EventIndexReadResult,
   type SignedEventRecord,
 } from './log.ts';
 import { eventLogSettingsFor } from './log-settings.ts';
@@ -189,14 +188,7 @@ type LogCache = {
   stamp: string;
   checked: number;
   full: boolean;
-  seen: Set<string>;
-  configSeen: Set<string>;
   lastSeatEventTs: Map<string, string>;
-  /** Per delivery target and record id, the sender its `message.arrived` event carries. The log
-   *  is the durable place this answer lives: it outlives the drop file that was taken and the
-   *  process that first read it, so a receipt that arrives in a later pass — or after a
-   *  reconnect — still names the sender. */
-  arrivedFrom: Map<string, string>;
 };
 type HistoryBrief = Pick<HistoryEntry, 'id' | 'to' | 'ts' | 'outcome' | 'via'>;
 type HistoryCache = { path: string; stamp: string; entries: HistoryBrief[] };
@@ -660,7 +652,6 @@ export function* reconcileSteps(options: ReconcileOptions): Generator<void, Reco
   // The retained log is read as a whole only when one of its files changed. Until then the
   // dedupe sets it produced are still exactly the log's answer, and the log read — which parses
   // every retained line — is skipped.
-  let existing: EventIndexReadResult;
   if (state.sealPending && !state.sealAttempted) {
     try {
       yield* sealUnsealedSegmentsSteps(project, root, home, {
@@ -683,72 +674,38 @@ export function* reconcileSteps(options: ReconcileOptions): Generator<void, Reco
       }
     }
   }
+  // The copied-root heap (2026-12-16) retained every event id and sender in
+  // per-root sets. The disk catalog answers membership on demand; only per-seat
+  // watermarks survive a pass. Open in slices so cold verification still yields.
+  const opened = yield* openEventBriefCatalogSteps(project, root, home, { kept });
+  if (!opened.ok) return opened;
+  const catalog = opened.catalog;
   let cachedLog = state.log;
-  // A segment-size word that changed since the cached read moved the set's bound: the cached
-  // stamp counted a different set of files, so it cannot answer for this one.
-  if (cachedLog !== null && cachedLog.kept !== kept) cachedLog = null;
-  if (cachedLog !== null) {
-    const stamp = retainedStamp(cachedLog.path, cachedLog.kept);
-    if (stamp !== cachedLog.stamp) cachedLog = null;
-  }
-  if (cachedLog === null) {
-    // The read is drained here, in slices: a large cold log gives the caller's driver a turn
-    // between slices instead of holding the loop for the whole verification. A log whose retained
-    // segments are all sealed hydrates its dedupe sets from their signed indexes; only the open
-    // segment's bytes are read.
-    existing = yield* hydrateEventLogSteps(project, root, home, { kept });
-    if (!existing.ok) return existing;
-    cachedLog = {
-      path: existing.path,
-      kept,
-      stamp: retainedStamp(existing.path, kept),
-      checked: existing.checked,
-      full: existing.full,
-      seen: new Set<string>(),
-      configSeen: new Set<string>(),
-      lastSeatEventTs: new Map<string, string>(),
-      arrivedFrom: new Map<string, string>(),
-    };
-    let seenEntries = 0;
-    for (const entry of existing.entries) {
-      seenEntries += 1;
-      if (seenEntries % RECONCILE_SCAN_CHUNK === 0) yield;
-      if (entry.kind === 'config.changed') cachedLog.configSeen.add(entry.record_id);
-      if (entry.session !== session) continue;
-      cachedLog.seen.add(`${entry.kind}\0${entry.record_id}`);
-      if (entry.kind === 'message.arrived' && entry.to !== undefined && entry.from !== undefined) {
-        cachedLog.arrivedFrom.set(`${entry.to}\0${entry.record_id}`, entry.from);
-      }
-      if (entry.seat !== undefined && entry.ts !== undefined) {
-        const prev = cachedLog.lastSeatEventTs.get(entry.seat);
-        if (prev === undefined || Date.parse(entry.ts) >= Date.parse(prev)) {
-          cachedLog.lastSeatEventTs.set(entry.seat, entry.ts);
-        }
+  const stamp = retainedStamp(catalog.path, kept);
+  if (cachedLog === null || cachedLog.kept !== kept || cachedLog.stamp !== stamp) {
+    cachedLog = { path: catalog.path, kept, stamp, checked: catalog.checked,
+      full: catalog.full, lastSeatEventTs: new Map<string, string>() };
+    let scanned = 0;
+    for (const entry of catalog.entries()) {
+      if (++scanned % RECONCILE_SCAN_CHUNK === 0) yield;
+      if (entry.session !== session || entry.seat === undefined || entry.ts === undefined) continue;
+      const previous = cachedLog.lastSeatEventTs.get(entry.seat);
+      if (previous === undefined || Date.parse(entry.ts) >= Date.parse(previous)) {
+        cachedLog.lastSeatEventTs.set(entry.seat, entry.ts);
       }
     }
     state.log = cachedLog;
-    const openOversized =
-      options.maxBytes !== undefined &&
-      options.maxBytes > 0 &&
-      (fileStampOf(existing.path)?.size ?? 0) >= options.maxBytes;
-    // A later read of a segment the attempt already left unsealed must not raise the flag again.
-    state.sealPending = !state.sealAttempted && (existing.unsealed > 0 || openOversized);
-    if ((existing.unsealed > 0 || openOversized) && !state.sealAttempted) {
-      // The one-time migration of a store written before seals or under a larger segment bound:
-      // each segment is verified in slices and the append lock is held only for the seal write
-      // itself, so the bus keeps serving while an old log is sealed.
+    const openOversized = options.maxBytes !== undefined && options.maxBytes > 0
+      && (fileStampOf(catalog.path)?.size ?? 0) >= options.maxBytes;
+    state.sealPending = !state.sealAttempted && (catalog.unsealed > 0 || openOversized);
+    if (state.sealPending) {
       try {
-        yield* sealUnsealedSegmentsSteps(project, root, home, {
-          kept,
-          segmentBytes: options.maxBytes,
-          retentionSeconds: options.retentionSeconds,
-          session,
-          signal: options.signal,
-        });
+        yield* sealUnsealedSegmentsSteps(project, root, home, { kept,
+          segmentBytes: options.maxBytes, retentionSeconds: options.retentionSeconds,
+          session, signal: options.signal });
         state.sealAttempted = true;
         state.sealPending = false;
       } catch (error) {
-        // The key was held, so this pass did not seal. The next pass tries again.
         if (!(error instanceof LockBusyError)) {
           state.sealAttempted = true;
           state.sealPending = false;
@@ -771,10 +728,25 @@ export function* reconcileSteps(options: ReconcileOptions): Generator<void, Reco
     // The next pass retries; a registry this pass cannot write does not fail the reconcile.
   }
 
-  const seen = cachedLog.seen;
-  const configSeen = cachedLog.configSeen;
   const lastSeatEventTs = cachedLog.lastSeatEventTs;
-  const arrivedFrom = cachedLog.arrivedFrom;
+  const added = new Set<string>(); // This pass's appends only, never retained history.
+  let catalogFailure: string | null = null;
+  const find = (kind: string, record_id: string) => {
+    const result = catalog.find({ kind, record_id, session });
+    if (!result.ok) { catalogFailure = result.reason; return null; }
+    return result.entry;
+  };
+  const seen = { has(key: string): boolean {
+    if (added.has(key)) return true;
+    const separator = key.indexOf('\0');
+    const entry = find(key.slice(0, separator), key.slice(separator + 1));
+    // A failed proof never means absent: stop new appends and fail the pass below.
+    return catalogFailure !== null || entry !== null;
+  }, add(key: string): void { added.add(key); } };
+  const arrivedSender = (seat: string, id: string): string | undefined => {
+    const entry = find('message.arrived', id);
+    return entry?.to === seat ? entry.from : undefined;
+  };
 
   const raised: SignedEventRecord[] = [];
 
@@ -785,9 +757,11 @@ export function* reconcileSteps(options: ReconcileOptions): Generator<void, Reco
   const raise = (input: EventAppendInput): boolean => {
     // A cancelled pass appends nothing more: its caller is closing, and a record written after
     // that would outlive the bus's own lifetime.
-    if (aborted()) return false;
+    if (aborted() || catalogFailure !== null) return false;
     const key = `${input.kind}\0${input.record_id}`;
-    if (seen.has(key)) return true;
+    const present = seen.has(key);
+    if (catalogFailure !== null) return false;
+    if (present) return true;
     const res = appendEvent(project, root, home, input, {
       maxBytes: options.maxBytes,
       kept,
@@ -1068,7 +1042,7 @@ export function* reconcileSteps(options: ReconcileOptions): Generator<void, Reco
             yield;
             continue;
           }
-          const from = sendersById.get(entry.id) ?? previousSenders?.get(entry.id) ?? arrivedFrom.get(`${seat}\0${entry.id}`);
+          const from = sendersById.get(entry.id) ?? previousSenders?.get(entry.id) ?? arrivedSender(seat, entry.id);
           raise({
             ts: entry.at,
             kind: entry.receipt === 'delivered' ? 'message.delivered' : entry.receipt === 'read' ? 'message.read' : 'message.replied',
@@ -1223,7 +1197,7 @@ export function* reconcileSteps(options: ReconcileOptions): Generator<void, Reco
           yield;
           continue;
         }
-        const from = messageSenders.get(id) ?? previousSenders?.get(id) ?? arrivedFrom.get(`${seat}\0${id}`);
+        const from = messageSenders.get(id) ?? previousSenders?.get(id) ?? arrivedSender(seat, id);
         raise({
           ts: entry.at,
           kind: 'message.read',
@@ -1451,13 +1425,21 @@ export function* reconcileSteps(options: ReconcileOptions): Generator<void, Reco
         sources.push({ read: readSeatConfigSource(home, line.agent, line.seat), seat: line.seat });
         yield;
       }
+      const configWanted = new Set(sources.flatMap(source => source.read.ok
+        ? source.read.settings.map(setting => configChangedRecordId(setting)) : []));
+      let configScanned = 0;
+      for (const entry of catalog.entries()) {
+        if (++configScanned % RECONCILE_SCAN_CHUNK === 0) yield;
+        if (entry.kind === 'config.changed') configWanted.delete(entry.record_id);
+        if (configWanted.size === 0) break;
+      }
       for (const source of sources) {
         // A record that does not verify raises nothing: a pass that cannot read a signed value
         // does not invent an event for it.
         if (!source.read.ok) continue;
         for (const setting of source.read.settings) {
           const recordId = configChangedRecordId(setting);
-          if (configSeen.has(recordId)) continue;
+          if (!configWanted.has(recordId) || catalogFailure !== null) continue;
           const change: ConfigChange = {
             ts: setting.date,
             session,
@@ -1485,7 +1467,7 @@ export function* reconcileSteps(options: ReconcileOptions): Generator<void, Reco
             if (res.busy === true && defersBusy) state.deferred.push({ kind: 'config', change });
             continue;
           }
-          configSeen.add(recordId);
+          configWanted.delete(recordId);
           if (!res.duplicate) {
             raised.push(res.record);
             options.onEvent?.(res.record);
@@ -1521,7 +1503,8 @@ export function* reconcileSteps(options: ReconcileOptions): Generator<void, Reco
   }
   state.refusedNow.clear();
 
-  return { ok: true, raised, checked: cachedLog.checked, full: cachedLog.full };
+  if (catalogFailure !== null) return { ok: false, reason: catalogFailure };
+  return { ok: true, raised, checked: catalog.checked, full: catalog.full };
 }
 
 /** The whole pass, without giving the event loop a turn. */
