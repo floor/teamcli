@@ -13,8 +13,8 @@ const USER = { name: 'dev', home: '/home/dev' };
 const HOST = 'box.example.net';
 const SESSION = 'mac-stock-prompt-scene';
 const SEAT = 'worker';
-const PANE = 'w1:p1';
-const WORKSPACE = 'w1';
+const PANE = 'fixture-pane-1';
+const WORKSPACE = 'fixture-ws-1';
 const RESUME_ID = '019a0000-0000-7000-8000-000000000001';
 
 const at = (
