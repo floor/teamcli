@@ -43,7 +43,7 @@ import { registerEnd } from '../registry/sync.ts';
 import { captureDraft } from '../send/deliver.ts';
 import { boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
 import { ownPointerInBox } from '../send/own-pointer.ts';
-import { freshAgents, paneStillRunning, realSources as downSources, stateOf, stateOfPane, type DownSources } from './down.ts';
+import { freshAgents, paneStillRunning, realSources as downSources, stateOf, readStateOfPane, type DownSources } from './down.ts';
 import { retireDeclaredScratch } from '../daemon/seat-cleanup.ts';
 import { seatTempOf } from '../launch/seat-temp.ts';
 import { removeRulesFile } from '../launch/rules-file.ts';
@@ -847,12 +847,13 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     // `stateOfPane`): the pane's own shell back in front, and no CLI process in its readable
     // foreground list. Such a seat is closed as a free one is — there is nothing in that pane
     // to ask and no key could reach it — by the owner and by an allowed caller alike.
-    const where = stateOfPane(agent.status, screen, {
+    const activity = readStateOfPane(agent.status, screen, {
       foreground: sources.foreground(session, agent.pane),
       shellBack: sources.shellBack ? sources.shellBack(session, agent.pane) : null,
       processNames: profile?.processNames ?? [],
       cli,
     });
+    const where = activity.decision;
     const holdsExit = where === 'unsent' && restingStatus(agent.status, cli)
       && boxHoldsOwnExit(cli, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
     const holdsOwnPointer = where === 'unsent' && restingStatus(agent.status, cli)
@@ -873,12 +874,12 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
         ? ''
         : ownerRun
           ? ` (team remove ${name} --abandon closes its workspace without typing)`
-          : ' (run this again once herdr reports the seat idle or done)';
+          : activity.source === 'terminal-host' ? ' (run this again once its terminal host status can be read)' : ' (run this again once the terminal host reports the seat idle or done)';
       const held = screen.kind === 'exit question'
         ? `sits at its own exit question; left as it is (team remove ${name} --abandon closes it)`
         : where === 'unsent' && holdsExit
           ? `holds this CLI's exit text (${profile?.exit}) unsent in its input box; left as it is (the owner sends it or clears it in its pane)`
-          : LEFT[where];
+          : where === 'unknown' ? `${activity.reason}; left as it is` : LEFT[where];
       busy = `${name} ${held}${way}`;
     } else if (!profile && !abandon && !leave) {
       refuse(io, json, 'remove', { id: 'remove.no-profile', message: `no launch profile for \`${cli}\`; left as it is`, repair: null });
@@ -1079,12 +1080,13 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       const profile = profileFor(cli);
       // The same process reading as the block above: an exited seat reaches `downPlan` as
       // `exited` and is closed without a key — by the owner and by an allowed caller alike.
-      const where = stateOfPane(agent.status, screen, {
+      const activity = readStateOfPane(agent.status, screen, {
         foreground: sources.foreground(session, agent.pane),
         shellBack: sources.shellBack ? sources.shellBack(session, agent.pane) : null,
         processNames: profile?.processNames ?? [],
         cli,
       });
+      const where = activity.decision;
       const exitInBox = where === 'unsent' && restingStatus(agent.status, cli) && boxHoldsOwnExit(cli, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
       const stopped = await stopRunning({
         io: noteIo,
@@ -1092,6 +1094,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
         seat: {
           name, cli, pane: agent.pane, workspace: agent.workspace,
           state: where,
+          ...(where === 'unknown' ? { stateReason: activity.reason } : {}),
           // The leave above already steps over a human's pane; the mark keeps this call from
           // typing into one even if a later path reaches it.
           ...(human ? { human: true as const } : {}),

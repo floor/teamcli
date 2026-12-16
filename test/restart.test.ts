@@ -704,6 +704,45 @@ describe('the fixture temp folder', () => {
 });
 
 describe('team restart <seat>', () => {
+  for (const dry of [true, false]) test(`an unread host word is not called an unrecognized screen (${dry ? 'dry' : 'live'})`, async () => {
+    const fixture = makeFixture();
+    const { sources, did } = makeHarness(fixture, { workerStatus: '', workerScreen: 'idle' });
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker', ...(dry ? ['--dry-run'] : [])], io, sources)).toBe(1);
+    expect(io.out + io.err).toContain('has no readable terminal host status');
+    expect(io.out + io.err).not.toContain('screen the profile does not recognise');
+    expect(did.signals).toEqual([]);
+  });
+
+  for (const dry of [true, false]) test(`recognized idle survives a settling host in ${dry ? 'dry' : 'live'} restart`, async () => {
+    const fixture = makeFixture();
+    const { sources, did } = makeHarness(fixture, { workerStatus: 'unknown', workerScreen: 'idle' });
+    const agents = sources.agents;
+    sources.agents = session => agents(session)?.map(agent => ({ ...agent, status: 'unknown' })) ?? null;
+    sources.upLaunch.agents = sources.agents;
+    sources.upLaunch.agentStatus = () => 'unknown';
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker', ...(dry ? ['--dry-run'] : [])], io, sources), io.out + io.err).toBe(0);
+    expect(io.out + io.err).not.toContain('screen the profile does not recognise');
+    if (dry) expect(did.signals).toEqual([]);
+    else {
+      expect(did.signals.some(signal => signal.endsWith(':SIGTERM'))).toBe(true);
+      expect(readState(fixture.dir).sessions.acme?.seats.worker?.stage).toBe('ready');
+    }
+    expect(did.typed).toEqual([]);
+  });
+  for (const status of ['working', 'blocked']) test(`launch readiness holds an idle frame while host reports ${status}`, async () => {
+    const fixture = makeFixture();
+    const { sources } = makeHarness(fixture);
+    const agents = sources.agents;
+    sources.agents = session => agents(session)?.map(agent => agent.pane.startsWith('pane-new') ? { ...agent, status } : agent) ?? null;
+    sources.upLaunch.agents = sources.agents;
+    sources.upLaunch.agentStatus = (_session, pane) => pane.startsWith('pane-new') ? status : 'idle';
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources), io.out + io.err).toBe(1);
+    expect(readState(fixture.dir).sessions.acme?.seats.worker?.stage).not.toBe('ready');
+  });
+
   test('a channel restart pins its generated settings after granting the seat scratch directory', async () => {
     const fixture = makeFixture();
     const { sources, did } = makeHarness(fixture);

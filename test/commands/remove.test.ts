@@ -883,7 +883,7 @@ describe('team remove', () => {
     recordLead();
     const io = testIo(dir, lead);
     expect(await runRemove(['worker'], io, made.sources)).toBe(1);
-    expect(io.err).toBe('team remove: worker shows a screen the profile does not recognise; left as it is (run this again once herdr reports the seat idle or done)\n');
+    expect(io.err).toBe('team remove: worker shows a screen the profile does not recognise; left as it is (run this again once the terminal host reports the seat idle or done)\n');
     expect(made.typed).toEqual([]);
     expect(made.closed).toEqual([]);
     expect(renamed).toEqual([]);
@@ -1775,4 +1775,23 @@ describe('team remove, the session mutator lock', () => {
     );
     expect(made.typed).toEqual([]);
   });
+});
+
+for (const dry of [true, false]) test(`remove accepts recognized idle before host settles (${dry ? 'dry' : 'live'})`, async () => {
+  const made = world(readScreen('claude-code', claudeBox('')), 'unknown');
+  made.agents.push({ name: 'worker', agent: 'claude', pane: 'fixture-pane', workspace: 'fixture-space', status: 'unknown', cwd: null });
+  const io = testIo(dir, owner);
+  expect(await runRemove(['worker', ...(dry ? ['--dry-run'] : [])], io, made.sources), io.out + io.err).toBe(0);
+  expect(made.signals.length).toBe(dry ? 0 : 1);
+  expect(made.typed).toEqual([]);
+});
+
+for (const dry of [true, false]) test(`an unread host word has its own removal refusal (${dry ? 'dry' : 'live'})`, async () => {
+  const made = world(readScreen('claude-code', claudeBox('')), '');
+  made.agents.push({ name: 'worker', agent: 'claude', pane: 'fixture-pane', workspace: 'fixture-space', status: '', cwd: null });
+  const io = testIo(dir, owner);
+  expect(await runRemove(['worker', ...(dry ? ['--dry-run'] : [])], io, made.sources)).toBe(1);
+  expect(io.out + io.err).toContain('has no readable terminal host status');
+  expect(io.out + io.err).not.toContain('screen the profile does not recognise');
+  expect(made.signals).toEqual([]);
 });

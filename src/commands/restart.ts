@@ -164,7 +164,7 @@ import { endedOnError, readSeatCause } from '../status/state-reading.ts';
 import { boxUnderDeadConnection, classifyComposer, readScreen } from '../watch/screen.ts';
 import { placedStartFolders, seatCwdRefusal, seatStart } from '../worktree/place.ts';
 import { blocksLaunch, doctorFindings, realSources as doctorSources, type DoctorSources } from './doctor.ts';
-import { freshAgents as agentsNow, paneStillRunning, realSources as downSources, stateOfPane } from './down.ts';
+import { freshAgents as agentsNow, paneStillRunning, realSources as downSources, readStateOfPane } from './down.ts';
 import { stopRunning, type RemoveSources } from './remove.ts';
 import { realSources as realUpSources, runUp, type Launch } from './up.ts';
 import { coldSessionHold, oldTeamSession } from '../launch/team-session-name.ts';
@@ -3470,12 +3470,13 @@ export function inspectSeat(
   })) {
     return { kind: 'ok', ...provenOf(), agent, where: 'unknown', exitInBox: false, atExitQuestion: false, brokenScreen: false, settingsDialog: true };
   }
-  const where = stateOfPane(agent.status, screen, {
+  const activity = readStateOfPane(agent.status, screen, {
     foreground: sources.foreground(session, agent.pane),
     shellBack: sources.shellBack ? sources.shellBack(session, agent.pane) : null,
     processNames: profile?.processNames ?? [],
     cli: declared.cli,
   });
+  const where = activity.decision;
   const holdsExit = where === 'unsent' && restingStatus(agent.status, declared.cli)
     && boxHoldsOwnExit(declared.cli, sources.screenText(session, agent.pane, declared.cli), { cwd: liveCwd ?? undefined, home: sources.home });
   // Nothing is typed to clear it: the stop signals the process.
@@ -3579,14 +3580,14 @@ export function inspectSeat(
       ? ''
       : owner
         ? ` (team restart ${name} --abandon closes its workspace without typing)`
-        : ` (run this again once its screen can be read, or team restart ${name} --abandon closes its workspace without typing)`;
+        : ` (run this again once ${activity.source === 'terminal-host' ? 'its terminal host status' : 'its screen'} can be read, or team restart ${name} --abandon closes its workspace without typing)`;
     const held = screen.kind === 'exit question'
       ? `sits at its own exit question; left as it is (team restart ${name} --abandon closes it)`
       : where === 'unsent' && holdsExit
         ? `holds this CLI's exit text (${profile?.exit}) unsent in its input box; left as it is (the owner sends it or clears it in its pane)`
         : where === 'blocked' && cause?.box === 'text'
           ? LEFT.unsent
-          : LEFT[where];
+          : where === 'unknown' ? `${activity.reason}; left as it is` : LEFT[where];
     return { kind: 'busy', message: `${name} ${held}${way}` };
   }
 

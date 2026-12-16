@@ -1,3 +1,4 @@
+import { readScreenHost } from './screen-host.ts';
 import { isCallerPane, type CallerPane } from './caller-pane.ts';
 import { awaitScratchRetirement } from '../daemon/seat-cleanup.ts';
 import type {AuthKind} from '../sessions/launch-context.ts';
@@ -3085,6 +3086,7 @@ export async function executePlan(
         const pollMs = IDLE_POLL_MS;
         let outcome: 'idle' | 'permission' | 'plan approval' | 'confirmation' | 'login' | 'trust' | 'question' | 'vendor notice' | 'provider error' | 'rate limit' | 'ended' | 'timeout' | 'sandbox unapplied' = 'timeout';
         let last: ScreenKind = 'unknown';
+        let readinessHold: string | undefined;
         let endedRead: string | null = null;
         let endedFor = 0;
         // The launch line was run a moment ago, and herdr can still report the pane's shell for
@@ -3368,7 +3370,15 @@ export async function executePlan(
           // completes. Do not treat `Initializing…` as a running first turn or ready prompt.
           const vibeInitializing = op.cli === 'vibe' && kind === 'working'
             && /\bInitializing…/.test(plainText(host.paneText?.(session, here.pane) ?? ''));
-          if ((kind === 'idle' || privacyNotice || (launchPromptFirstTurn && kind === 'working' && !vibeInitializing)) && back !== true && grokFrameMatches
+          // The same pure activity reading governs a stop's preview and fresh signal guard.
+          // No status seam means this adapter supplies only its profile reading; a failed read
+          // remains missing. Explicit busy words from either live source always hold readiness.
+          const listedStatus = host.agentList?.(session)?.find(agent => agent.pane === here.pane)?.status;
+          const hostStatus = host.agentStatus === undefined ? listedStatus ?? 'unknown' : host.agentStatus(session, here.pane);
+          const busyStatus = [listedStatus, hostStatus].find(status => status === 'working' || status === 'blocked');
+          const activity = kind === 'idle' ? readScreenHost({ cli: op.cli, kind: 'idle', composer: 'empty', status: busyStatus ?? hostStatus }) : null;
+          readinessHold = activity !== null && activity.decision !== 'free' ? activity.reason : undefined;
+          if (((kind === 'idle' && activity?.decision === 'free') || privacyNotice || (launchPromptFirstTurn && kind === 'working' && !vibeInitializing)) && back !== true && grokFrameMatches
             && (grok !== null || (identities.get(op.seat)?.grok === undefined
               && reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames)))) {
             if (privacyNotice) hold(op.seat, `${op.seat}: shows Help improve Grok: ${GROK_PRIVACY_REPAIR}\n`);
@@ -3523,7 +3533,9 @@ export async function executePlan(
         final(
           op.seat,
           { kind: 'left out', reason: 'timeout' },
-          `  timed out after ${waited} s waiting for its idle prompt; the screen last read ${last}; left at launched\n`
+          (readinessHold === undefined
+            ? `  timed out after ${waited} s waiting for its idle prompt; the screen last read ${last}; left at launched\n`
+            : `  timed out after ${waited} s waiting for readiness: ${readinessHold}; the screen last read ${last}; left at launched\n`)
             + idleWaitDiagnostic(op.cli, read, last)
             + `${paneExcerpt(read, op.command)}  run \`team up\` again to resume it\n`,
         );

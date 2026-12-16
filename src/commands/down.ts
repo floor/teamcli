@@ -1,3 +1,4 @@
+import { readScreenHost, type ScreenHostReading } from '../launch/screen-host.ts';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { notInForce } from '../approve/approval.ts';
@@ -276,39 +277,31 @@ export function paneStillRunning(foreground: readonly string[] | null, processNa
  * CLI still in the list both fall through, and with no profile there are no process names to
  * look for. Everything else is `stateOf`, byte for byte.
  */
+export type PaneStateReading = Omit<ScreenHostReading, 'decision' | 'source'> & {
+  decision: DownSeat['state']; source: ScreenHostReading['source'] | 'process';
+};
+
+export function readStateOfPane(
+  status: string,
+  screen: Screen,
+  pane: { foreground: readonly string[] | null; shellBack: boolean | null; processNames: readonly string[]; cli?: string },
+): PaneStateReading {
+  if (pane.shellBack === true && pane.processNames.length > 0 && !paneStillRunning(pane.foreground, pane.processNames)) {
+    return { decision: 'exited', source: 'process', reason: 'its CLI has exited', composer: 'unread' };
+  }
+  return readScreenHost({ status, kind: stopReading(screen).kind, cli: pane.cli });
+}
+
 export function stateOfPane(
   status: string,
   screen: Screen,
   pane: { foreground: readonly string[] | null; shellBack: boolean | null; processNames: readonly string[]; cli?: string },
 ): DownSeat['state'] {
-  if (pane.shellBack === true && pane.processNames.length > 0 && !paneStillRunning(pane.foreground, pane.processNames)) {
-    return 'exited';
-  }
-  return stateOf(status, screen, pane.cli);
+  return readStateOfPane(status, screen, pane).decision;
 }
 
-export function stateOf(status: string, seen: Screen, cli?: string): DownSeat['state'] {
-  const screen = stopReading(seen);
-  if (screen.kind === 'unsent') return 'unsent';
-  // A framed exit question already on screen was left by an earlier stop. This run did not ask
-  // it, so it is blocked: no key is sent, and `--abandon` closes it only as it closes every
-  // other seat that cannot be asked.
-  if (screen.kind === 'permission' || screen.kind === 'plan approval' || screen.kind === 'confirmation' || screen.kind === 'login' || screen.kind === 'resume picker' || screen.kind === 'trust' || screen.kind === 'question' || screen.kind === 'exit question' || screen.kind === 'feedback survey' || screen.kind === 'vendor notice' || screen.kind === 'provider error' || screen.kind === 'rate limit' || screen.kind === 'dead connection') return 'blocked';
-  // A screen showing a running turn is working even when herdr's status has not caught up:
-  // `--wait` waits for it, and it is never typed into.
-  if (screen.kind === 'working') return 'working';
-  // A pane scrolled back over its transcript hides the composer this typing goes into, so it is
-  // as unreadable to a key as an unrecognised screen: a scrolled pane is never typed into from
-  // here, and no status word makes it free.
-  if (screen.kind === 'unknown' || screen.kind === 'scroll back') return 'unknown';
-  // A profile herdr cannot report faithfully is read from its screen: the profile's own module
-  // read the seat as idle, which is its prompt. Every other screen kind above keeps its word —
-  // a working turn or a dialog is never made less cautious by this reading.
-  if (screen.kind === 'idle' && herdrUnreliable(cli)) return 'free';
-  if (screen.kind === 'home' && status !== 'working') return 'free';
-  if (status === 'idle' || status === 'done') return 'free';
-  if (status === 'working' || status === 'blocked') return status;
-  return 'unknown';
+export function stateOf(status: string, screen: Screen, cli?: string): DownSeat['state'] {
+  return readScreenHost({ status, kind: stopReading(screen).kind, cli }).decision;
 }
 
 /** The host's agent list, asked now: a command scope's own snapshot is never the answer. */
@@ -1312,12 +1305,13 @@ export async function runDown(argv: string[], io: Io, sources: DownSources, inte
     // The process reading decides "its CLI exited" before the screen is consulted: a bare shell
     // draws nothing the profiles recognise, so the screen alone can never tell it from a live
     // CLI whose screen this profile can't read.
-    let reading = stateOfPane(agent.status, shown, {
+    const activity = readStateOfPane(agent.status, shown, {
       foreground: sources.foreground(session, agent.pane),
       shellBack: sources.shellBack ? sources.shellBack(session, agent.pane) : null,
       processNames: profile?.processNames ?? [],
       cli,
     });
+    let reading = activity.decision;
     // A profile's not-started startup screen (Codex's daemon dialog): nothing ran in the pane, so
     // it is closed like an exited CLI — its workspace closed, nothing typed, no option chosen.
     const notStarted = reading === 'unknown' && isNotStartedScreen(profile, sources.screenText(session, agent.pane, cli));
@@ -1352,6 +1346,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources, inte
       pane: agent.pane,
       workspace: agent.workspace,
       state: reading,
+      ...(reading === 'unknown' ? { stateReason: activity.reason } : {}),
       ...(notStarted ? { notStarted: true as const } : {}),
       ...abandonPlan,
       ...(humanOf.has(name) ? { human: true as const } : {}),

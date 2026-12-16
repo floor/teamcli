@@ -1,3 +1,4 @@
+import { readScreenHost } from '../src/launch/screen-host.ts';
 // The one guard of a seat's stop (src/launch/stop-guard.ts): when a SIGTERM, a SIGKILL and the
 // close of a workspace may go, and that every other evidence refuses. Frames are captures; no real
 // process, pane or host is read.
@@ -63,7 +64,7 @@ describe('a signal', () => {
       ['a working entry', [entry({ status: 'working' })]], ['a blocked entry', [entry({ status: 'blocked' })]],
     ];
     for (const [label, agents] of listed) test(`${signal}: ${label} refuses`, () => { expect(ask(signal, { agents: () => agents })).not.toBeNull(); });
-    for (const status of ['working', 'blocked', 'unknown', '', null]) test(`${signal}: the host word ${String(status)} refuses`, () => { expect(ask(signal, { status: () => status })).not.toBeNull(); });
+    for (const status of ['working', 'blocked', '', null]) test(`${signal}: the host word ${String(status)} refuses`, () => { expect(ask(signal, { status: () => status })).not.toBeNull(); });
     const frames: [string, string | null | undefined][] = [
       ['null', null], ['undefined', undefined], ['empty', ''], ['garbled', '\u0000\u0001\n??'], ['a draft', claudeBox('my words')],
       ['scrolled back', fixture('claude-code/scrolled-shortcuts.txt')], ['a permission dialog', fixture('claude-code/2.1.289/permission-create-ansi.txt')],
@@ -312,4 +313,29 @@ describe('the empty prompts of the machines', () => {
     expect(await bash('/srv/other')).not.toBeNull();
     expect(await bash(null)).not.toBeNull();
   });
+});
+
+for (const signal of ['SIGTERM', 'SIGKILL'] as const) test(`${signal}: a recognized empty composer stands while host status is unknown`, () => {
+  expect(ask(signal, { status: () => 'unknown', agents: () => [entry({ status: 'unknown' })] })).toBeNull();
+  expect(ask(signal, { status: () => 'unknown', screen: () => 'unrecognized fixture frame' })).not.toBeNull();
+  expect(ask(signal, { status: () => 'unknown', screen: () => claudeBox('draft') })).not.toBeNull();
+});
+
+test('the shared reading carries its decision source, cause and composer evidence', () => {
+  expect(readScreenHost({ cli: 'claude-code', kind: 'idle', status: 'unknown' })).toEqual({
+    decision: 'free', source: 'screen', reason: 'shows its recognized empty prompt', composer: 'empty',
+  });
+  for (const status of ['working', 'blocked']) {
+    expect(readScreenHost({ cli: 'claude-code', kind: 'idle', status })).toMatchObject({ decision: status, source: 'terminal-host', composer: 'empty' });
+  }
+  expect(readScreenHost({ cli: 'claude-code', kind: 'idle', composer: 'unread', status: 'unknown' }))
+    .toMatchObject({ decision: 'unknown', source: 'screen', composer: 'unread' });
+  expect(readScreenHost({ cli: 'claude-code', kind: 'idle', status: null }))
+    .toMatchObject({ decision: 'unknown', source: 'terminal-host', reason: 'has no readable terminal host status' });
+  expect(readScreenHost({ cli: 'claude-code', kind: 'unknown', status: 'unknown' }))
+    .toMatchObject({ decision: 'unknown', source: 'screen', reason: 'shows a screen the profile does not recognise' });
+  expect(readScreenHost({ cli: 'claude-code', kind: 'unsent', status: 'unknown' })).toMatchObject({ decision: 'unsent', composer: 'draft' });
+  expect(readScreenHost({ cli: 'claude-code', kind: 'permission', status: 'unknown' })).toMatchObject({ decision: 'blocked', source: 'screen' });
+  expect(readScreenHost({ cli: 'claude-code', kind: 'working', status: 'unknown' })).toMatchObject({ decision: 'working', source: 'screen' });
+  expect(readScreenHost({ cli: 'jules', kind: 'idle', status: null })).toMatchObject({ decision: 'free', source: 'profile' });
 });
