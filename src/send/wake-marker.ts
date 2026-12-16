@@ -9,7 +9,9 @@
 // retry, and the daemon's wake child); each caller passes the path it resolved with `wakePath`.
 import { randomBytes } from 'node:crypto';
 import { closeSync, fsyncSync, readFileSync } from 'node:fs';
+import { readStateFile, stateFileStat, writeStateFile } from '../file-write.ts';
 import { linkSync, openSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
+import { plainLine } from '../launch/plain.ts';
 import { basename, dirname, join } from 'node:path';
 import { dropMessage } from './native.ts';
 
@@ -17,6 +19,23 @@ import { dropMessage } from './native.ts';
 export function wakePath(dropDir: string, id: string): string {
   return join(dropDir, `${id}.wake`);
 }
+
+export const WAKE_RESULT_SUFFIX = '.wake-result';
+const WAKE_RESULT_MAX_BYTES = 4_096;
+const WAKE_RESULT_REASON_MAX = 2_048;
+
+/** The per-drop delivery outcome sidecar written by the wake child before releasing `.wake`. */
+export function wakeResultPath(dropDir: string, id: string): string {
+  return join(dropDir, `${id}${WAKE_RESULT_SUFFIX}`);
+}
+
+export type WakeResult = {
+  v: 1;
+  id: string;
+  at: string;
+  outcome: 'failed' | 'queued';
+  reason: string;
+};
 
 /** What a wake reservation says, when it can be read. A marker written before reservations
  *  existed carried no state and records a wake line that was sent; an unknown state reads as
@@ -123,5 +142,67 @@ export function markWake(path: string, record: Record<string, unknown>): void {
     dropMessage(dirname(path), basename(path), `${JSON.stringify(record)}\n`);
   } catch {
     // The reservation stands; only the note about its outcome is missing.
+  }
+}
+
+/** Writes the wake child's delivery outcome sidecar atomically (`0600`, `O_NOFOLLOW`, single-link)
+ *  beside the drop before releasing `.wake`, so a waiting caller reads the outcome from the
+ *  delivery store instead of `.agents/team.log`. Best-effort: never throws. */
+export function writeWakeResult(
+  path: string,
+  record: { id: string; at: string; outcome: 'failed' | 'queued'; reason: string },
+): void {
+  const cleanReason = plainLine(record.reason).replace(/\s+/g, ' ').trim().slice(0, WAKE_RESULT_REASON_MAX);
+  const payload: WakeResult = {
+    v: 1,
+    id: record.id,
+    at: record.at,
+    outcome: record.outcome,
+    reason: cleanReason,
+  };
+  try {
+    writeStateFile(path, `${JSON.stringify(payload)}\n`);
+  } catch {
+    // Best-effort sidecar; a missing sidecar leaves the caller with no extra reason detail.
+  }
+}
+
+/** Reads a verified per-drop wake outcome sidecar (`O_NOFOLLOW`, regular single-link file owned by
+ *  this user, bounded to 4 KiB). Returns null on absence, symlink, foreign owner, or mismatch. */
+export function readWakeResult(path: string, expectedId: string): WakeResult | null {
+  try {
+    const stat = stateFileStat(path);
+    if (stat === null) return null;
+    if (process.getuid !== undefined && stat.uid !== process.getuid()) return null;
+    const raw = readStateFile(path, WAKE_RESULT_MAX_BYTES);
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const keys = Object.keys(parsed);
+    if (
+      keys.length !== 5
+      || parsed.v !== 1
+      || parsed.id !== expectedId
+      || typeof parsed.at !== 'string'
+      || !Number.isFinite(Date.parse(parsed.at))
+      || (parsed.outcome !== 'failed' && parsed.outcome !== 'queued')
+      || typeof parsed.reason !== 'string'
+    ) {
+      return null;
+    }
+    const reason = plainLine(parsed.reason).replace(/\s+/g, ' ').trim();
+    if (reason === '' || reason.length > WAKE_RESULT_REASON_MAX) return null;
+    return { v: 1, id: parsed.id, at: parsed.at, outcome: parsed.outcome, reason };
+  } catch {
+    return null;
+  }
+}
+
+/** Removes any stale failure sidecar once a wake succeeds or is read. */
+export function clearWakeResult(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch {
+    // Already absent: nothing to clear.
   }
 }

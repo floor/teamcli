@@ -326,6 +326,7 @@ const SIDE_SUFFIXES: readonly string[] = [
   '.held.json',
   '.wake',
   '.wake-try',
+  '.wake-result',
   '.reported',
   // The mark a send leaves beside a record it posted to the seat's webhook adapter itself: a
   // note that the wake happened, never a record some seat was sent. Its claim, while the post

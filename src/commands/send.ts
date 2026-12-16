@@ -57,7 +57,7 @@ import { rulesOf, rulesOriginOf } from '../launch/rules.ts';
 import { acquireSeatLock, holderText, seatLockHolder, seatLockPath, type LockHolder } from '../launch/seat-lock.ts';
 import { RUN_LOCK } from '../launch/run-lock.ts';
 import { readState, temporarySeatLike, updateState, type SeatState } from '../state.ts';
-import { wakeMarkAt, wakePath } from '../send/wake-marker.ts';
+import { readWakeResult, wakeMarkAt, wakePath, wakeResultPath } from '../send/wake-marker.ts';
 import { cliHookStatePath, reportedModel } from '../launch/cli-hook.ts';
 
 /** How long a real send waits for the daemon's typed-wake child to report. Zero: the send returns
@@ -67,7 +67,7 @@ import { cliHookStatePath, reportedModel } from '../launch/cli-hook.ts';
  *  child still records its ending in the history, the trace and the team log, and the watch's
  *  unread pass wakes the seat again when the wake did not land. */
 const HANDED_WAIT_MS = 0;
-import { logLine, readLogLines } from '../log.ts';
+import { logLine } from '../log.ts';
 import { heldWakeRefusal, limitContextOf, pastLimitOf } from '../quota/limit-reset.ts';
 import { quotaSeat, accountQuotaHold, accountQuotaWords, quotaRefusalOf } from '../quota/account-hold.ts';
 import { wakeRefusalOf, wakeRefusalText } from '../quota/wake-refusal.ts';
@@ -5093,7 +5093,9 @@ async function handedTypedWake(
       if (Date.now() >= deadline) break;
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
-    if (outcome === 'failed' && where.dir !== undefined) why = wakeFailureReason(where.dir, where.dropPath);
+    if (outcome === 'failed') {
+      why = readWakeResult(wakeResultPath(dirname(where.dropPath), basename(where.dropPath)), msgId)?.reason;
+    }
   }
   const ms = host.now().getTime() - startedAt;
   const summary = withId(
@@ -5118,23 +5120,6 @@ async function handedTypedWake(
     else io.stdout(`${summary}\n`);
   }
   return outcome === 'failed' ? 1 : 0; // exit: send.handed
-}
-
-/** The reason the daemon's wake child logged for a wake that did not land, read from the team
- *  log's line that names this message's stored copy; undefined when no such line is found. */
-function wakeFailureReason(dir: string, dropPath: string): string | undefined {
-  try {
-    let checked = 0;
-    for (const line of readLogLines(dir)) {
-      if (checked++ >= 400) break;
-      if (!line.includes(dropPath)) continue;
-      const found = /the typed wake did not land \((.*)\); the drop is at /.exec(line);
-      if (found) return found[1];
-    }
-  } catch {
-    // No log to read: the line says the wake did not land, without a reason.
-  }
-  return undefined;
 }
 
 type ThreadReply = { reply: string; msg_id: string };

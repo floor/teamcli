@@ -212,6 +212,7 @@ describe('wake failure reason never reads forgeable team.log', () => {
       handedWaitMs: 2_000,
     };
     let capturedDropPath = '';
+    let capturedWake: WakeHandoff | null = null;
     const started = await startSendDaemon({
       root: made.root,
       dir: made.dir,
@@ -219,6 +220,7 @@ describe('wake failure reason never reads forgeable team.log', () => {
       host,
       wake: (wake: WakeHandoff) => {
         capturedDropPath = wake.dropPath;
+        capturedWake = wake;
         const forgedLine = `${SEND_NOW.toISOString()} send [owner] native: the typed wake did not land (FORGED COMPETING LOG LINE); the drop is at ${wake.dropPath}\n`;
         writeFileSync(join(made.dir, 'team.log'), forgedLine);
         void serveWakeChild({ version: 1, ...wake }, {
@@ -241,6 +243,21 @@ describe('wake failure reason never reads forgeable team.log', () => {
     expect(existsSync(`${capturedDropPath}.wake-result`)).toBe(true);
     const stored = JSON.parse(readFileSync(`${capturedDropPath}.wake-result`, 'utf8')) as { reason?: string };
     expect(stored.reason).toBe(realReason);
+
+    // A later successful wake clears the stale failure sidecar.
+    writeFileSync(`${capturedDropPath}.wake`, `${JSON.stringify({ id: capturedDropPath.split('/').at(-1), at: SEND_NOW.toISOString(), state: 'reserved' })}\n`);
+    const retryRes = await serveWakeChild(
+      { version: 1, ...capturedWake! },
+      {
+        agents: host.agents,
+        processes: () => null,
+        wakeHost: () => noPane,
+        walk: async () => ({ delivered: true, typed: true, tries: 1, reason: 'delivered on retry' }),
+        now: () => SEND_NOW,
+      },
+    );
+    expect(retryRes.outcome).toBe('delivered');
+    expect(existsSync(`${capturedDropPath}.wake-result`)).toBe(false);
   });
 
   test('a symlink planted at <dropPath>.wake-result is refused (O_NOFOLLOW) and never printed', async () => {
