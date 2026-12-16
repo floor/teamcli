@@ -271,13 +271,13 @@ describe('E6 body hand-over on the E5 read claim', () => {
     expect(readQueueReceipts({ root: at.root, session: SESSION, seat: 'lead', generation }, at.home, entryAt)!.map(r => [r.seq, r.kind])).toEqual([[1, 'read']]);
   });
 
-  test('a pointer enqueue never writes a read receipt (the first claim faulted, the leg carried a pointer)', () => {
+  test('a pointer handover never writes a read receipt (the first claim faulted, the leg carried a pointer)', () => {
     const at = place();
     message(at, M2);
     on(at);
     const holder = exposeBody(leg(at, M2), 'channel', at.home);
     expect(holder.kind).toBe('expose');
-    const body = legBody(recordOf(at, M2), at.home, 'native', at.dropDir);
+    const body = legBody(recordOf(at, M2), at.home, 'socket', at.dropDir);
     expect(body.carriesBody).toBe(false);
     settleLegBody(body, 'yes', { dropDir: at.dropDir, id: M2, root: at.root, session: SESSION, seat: 'lead', home: at.home });
     expect(existsSync(receiptPath(at.dropDir, M2))).toBe(false);
@@ -287,7 +287,7 @@ describe('E6 body hand-over on the E5 read claim', () => {
     const at = place();
     message(at, M1);
     on(at);
-    const body = legBody(recordOf(at, M1), at.home, 'native', at.dropDir);
+    const body = legBody(recordOf(at, M1), at.home, 'socket', at.dropDir);
     expect(body.carriesBody).toBe(true);
     settleLegBody(body, 'no');
     expect(ownerOfClaim(at.dropDir, M1)).toBe(null);

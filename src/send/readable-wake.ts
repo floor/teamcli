@@ -102,6 +102,14 @@ export function recordDeliveredBody(input: {
 export type LegBody = { text: string | null; carriesBody: boolean; handle: ExposureHandle | null };
 
 export function legBody(payload: RecordPayload, home: string, leg: BodyLeg, dropDir: string, limit = RUNTIME_WAKE_MAX, shape: 'runtime' | 'typed' = 'runtime'): LegBody {
+  // A native runtime can retain its queue across turns and daemon restarts.
+  // Queue acceptance is not body consumption: a recipient may read and ack by
+  // another path before the queued frame surfaces. Keep content behind the
+  // durable inbox read gate, rather than replaying a stale numbered body.
+  if (leg === 'native') return {
+    text: `Team message waiting. Read it with: team drops --read --id ${payload.id} --seat ${payload.to}`,
+    carriesBody: false, handle: null,
+  };
   const text = inlineWake(payload, home, limit, shape);
   if (text === null) return { text: null, carriesBody: false, handle: null };
   if (isStampedPayload(payload)) {

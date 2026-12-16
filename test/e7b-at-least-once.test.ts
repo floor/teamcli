@@ -448,7 +448,7 @@ describe('code round 1 fixes', () => {
     write(at, M1);
     const stamped = stampedPayload(payloadOf(at, M1), at.home);
     deactivate(at.root, at.home);
-    const body = legBody(stamped, at.home, 'native', at.dropDir);
+    const body = legBody(stamped, at.home, 'socket', at.dropDir);
     expect(body.carriesBody).toBe(true);
     expect(body.text?.startsWith('worker: body of ')).toBe(true);
     expect(body.text).toContain(`\n\nmessage ${M1} · delivery 1 · from worker · `);
