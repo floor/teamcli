@@ -16,6 +16,12 @@ import type { AlarmStreamsStatus } from './alarm-stream-status.ts';
 // caller/placement/session binding. No caller self-certification, self-minted owner proof or
 // grant is accepted; the host only dispatches `next` through an injected verified-principal seam.
 import type { NextAction } from './next.ts';
+import {
+  FORBIDDEN_HOST_FIELDS,
+  validateRemoteCheckSpec,
+  type RemoteCheckAnswer,
+  type RemoteCheckKind,
+} from './remote-check.ts';
 import type { DaemonFeatures, DaemonRootPresenceHealth, DaemonStuckRequest } from './state.ts';
 import type { ExternalAlarmStatus } from './state.ts';
 
@@ -55,6 +61,12 @@ export type DaemonRequest = {
   action?: DaemonNextAction;
   /** v2 `op=next` only: claim only work assigned to the caller. False when absent. */
   mine?: boolean;
+  /** v2 `op=remote-check` only: canonical or absolute path of the seat's git worktree. */
+  worktree?: string;
+  /** v2 `op=remote-check` only: allowlisted check kind (`typecheck`, `build`, `test`). */
+  check?: RemoteCheckKind;
+  /** v2 `op=remote-check` only: relative paths under `test/` when `check === 'test'`. */
+  files?: string[];
 };
 
 /**
@@ -106,6 +118,8 @@ export type DaemonResponse =
   | { v: DaemonProtocolVersion; id: string; ok: true; health: DaemonHealthSnapshot }
   /** The task-next answer; its document belongs to the next handler, not to this transport. */
   | { v: DaemonProtocolVersion; id: string; ok: true; next: unknown }
+  /** The remote-check answer produced by the daemon's check-server runner. */
+  | { v: DaemonProtocolVersion; id: string; ok: true; remoteCheck: RemoteCheckAnswer }
   | { v: DaemonProtocolVersion; id: string; ok: false; error: { code: DaemonErrorCode; message: string } };
 
 /** The ops the one daemon will own. Every one of them mutates or reads private state and is
@@ -113,6 +127,7 @@ export type DaemonResponse =
 export const DAEMON_MUTATING_OPS: readonly string[] = [
   'send',
   'next',
+  'remote-check',
   'route',
   'routes',
   'receipt',
@@ -181,6 +196,52 @@ export function parseDaemonRequest(line: string): { ok: true; request: DaemonReq
     }
     mine = parsed.mine;
   }
+  let worktree: string | undefined;
+  let check: RemoteCheckKind | undefined;
+  let files: string[] | undefined;
+  if (version === 2 && parsed.op === 'remote-check') {
+    const allowedKeys = new Set(['v', 'id', 'op', 'scope', 'worktree', 'check', 'files']);
+    for (const key of Object.keys(parsed)) {
+      if ((FORBIDDEN_HOST_FIELDS as readonly string[]).includes(key)) {
+        return {
+          ok: false,
+          id,
+          error: { code: 'daemon.bad-frame', message: 'remote-check: a seat cannot choose the check server' },
+        };
+      }
+      if (!allowedKeys.has(key)) {
+        return {
+          ok: false,
+          id,
+          error: { code: 'daemon.bad-frame', message: `remote-check: unexpected field "${key}"` },
+        };
+      }
+    }
+    if (
+      typeof parsed.worktree !== 'string'
+      || parsed.worktree === ''
+      || !parsed.worktree.startsWith('/')
+      || parsed.worktree.includes('\0')
+      || /[\r\n]/.test(parsed.worktree)
+    ) {
+      return {
+        ok: false,
+        id,
+        error: { code: 'daemon.bad-frame', message: 'remote-check: worktree must be an absolute path' },
+      };
+    }
+    const spec = validateRemoteCheckSpec(parsed.check, parsed.files);
+    if (!spec.ok) {
+      return {
+        ok: false,
+        id,
+        error: { code: 'daemon.bad-frame', message: `remote-check: ${spec.message}` },
+      };
+    }
+    worktree = parsed.worktree;
+    check = spec.check;
+    files = spec.files;
+  }
   return {
     ok: true,
     request: {
@@ -190,6 +251,9 @@ export function parseDaemonRequest(line: string): { ok: true; request: DaemonReq
       ...(scope ? { scope } : {}),
       ...(action !== undefined ? { action } : {}),
       ...(mine !== undefined ? { mine } : {}),
+      ...(worktree !== undefined ? { worktree } : {}),
+      ...(check !== undefined ? { check } : {}),
+      ...(files !== undefined ? { files } : {}),
     },
   };
 }

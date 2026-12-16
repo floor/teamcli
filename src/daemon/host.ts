@@ -18,7 +18,7 @@ import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, 
 import { appendFileSync, chmodSync, fchmodSync, ftruncateSync, openSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
 import { flockBound, flockExclusive } from '../lock/flock.ts';
 import { cpus, homedir, loadavg } from 'node:os';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { busSocket, startBus, type BusHandle, type StartBusInput, type StartBusResult } from '../bus/server.ts';
 import { freshBusWatch, nextBackoffMs, reviveBus, type BusWatch } from '../bus/supervise.ts';
 import { projectIdOfTeam } from '../dev_mode.ts';
@@ -47,7 +47,8 @@ import { createSeatExitNotices } from './seat-exit.ts';
 import { seatExitOf } from '../launch/exit-record.ts';
 import { restoreLifecycleProblem } from '../launch/restore-lifecycle.ts';
 import { spawnWakeChild } from './wake/spawn.ts';
-import { pidAlive, readState, readStateShared, type State } from '../state.ts';
+import { pidAlive, readState, readStateShared, temporarySeatLike, type State } from '../state.ts';
+import { anotherPaneRefusal, callerVerdict, noPaneRefusal, standingOf, type Caller } from '../caller.ts';
 import { processStartOf } from '../launch/codex-endpoint.ts';
 import { dialing, socketRuntime } from '../runtime/bun-socket.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
@@ -65,6 +66,13 @@ import { daemonLockPath, daemonLogPath, daemonSocketPath, daemonStatePath } from
 import { createHostServer } from '../../packages/relay/host/server.js';
 import { canonicalRoot, resolveScope, routeOf, type HostedRoute } from './routes.ts';
 import type { NextAnswer, NextClaim, NextHandlerInput } from './next.ts';
+import {
+  createRemoteCheckRunner,
+  REMOTE_CHECK_DEADLINE_MS,
+  verifyWorktreeForSeat,
+  type RemoteCheckExec,
+  type RemoteCheckPrincipalCheck,
+} from './remote-check.ts';
 import { createFaultInbox } from './fault.ts';
 import { createHostedBeat, createHostedWatch, type HostedEffects, type HostedWatch } from './watch.ts';
 import { hostedWatchAuthority } from './watch-authority.ts';
@@ -313,6 +321,10 @@ export type StartMachineDaemonInput = {
    * with no verifier, so the two seams are only ever open together.
    */
   nextHandler?: NextDispatchHandler;
+  /** Optional verifier override for `op=remote-check` (tests or stricter principal bindings). */
+  remoteCheckPrincipal?: RemoteCheckPrincipalCheck;
+  /** Optional process executor for `op=remote-check` (tests inject a recorder without real ssh/scp). */
+  remoteCheckExec?: RemoteCheckExec;
   /**
    * The verified pane's process identity for a `next` request's delivery class: the proof that
    * a recorded socket is the pane's own. The default asks the terminal host, awaited so the
@@ -917,7 +929,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     const stuck: DaemonStuckRequest[] = [];
     for (const [id, request] of inFlight) {
       const ageMs = at - request.since;
-      if (ageMs < stuckMs) continue;
+      const limit = request.op === 'remote-check' ? REMOTE_CHECK_DEADLINE_MS : stuckMs;
+      if (ageMs < limit) continue;
       stuck.push({ id, op: request.op, since: new Date(request.since).toISOString(), ageMs });
     }
     return stuck;
@@ -1207,6 +1220,132 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     }
   };
 
+  const remoteCheckRunner = createRemoteCheckRunner({
+    home,
+    ...(input.remoteCheckExec !== undefined ? { exec: input.remoteCheckExec } : {}),
+    now,
+  });
+
+  /**
+   * One v2 `op=remote-check` frame: verifies the calling seat's standing against the hosted
+   * route's state, verifies that the requested worktree belongs to that seat/team, and dispatches
+   * the allowlisted check to the one machine-configured check server (queued one run per worktree).
+   */
+  const answerRemoteCheck = async (request: DaemonRequest): Promise<DaemonResponse> => {
+    const refuse = (code: DaemonErrorCode, message: string): DaemonResponse => ({
+      v: request.v,
+      id: request.id,
+      ok: false,
+      error: { code, message },
+    });
+    const scope = request.scope ?? {};
+    const seat = scope.seat;
+    const pane = scope.pane;
+    if (seat === undefined || pane === undefined) {
+      return refuse(
+        'daemon.auth-unsupported',
+        'remote-check: a placed seat and pane are required on the daemon socket; nothing was run',
+      );
+    }
+    if (request.worktree === undefined || request.check === undefined) {
+      return refuse('daemon.bad-frame', 'remote-check: worktree and check are required');
+    }
+    const resolved = resolveScope(routes, scope);
+    if (resolved.kind !== 'one') {
+      return refuse('daemon.scope-mismatch', resolved.why);
+    }
+    const route = resolved.route;
+    const entry = routeTeams.get(route.root);
+    if (entry === undefined) {
+      return refuse('daemon.internal', 'the resolved route has no recorded team');
+    }
+    let loaded;
+    try {
+      loaded = readRouteTeam(entry, home);
+    } catch (error) {
+      return refuse(
+        'daemon.internal',
+        `the route's team could not be read: ${plainText(error instanceof Error ? error.message : String(error))}`,
+      );
+    }
+    if (!loaded.ok) {
+      return refuse('daemon.internal', `the route's team could not be read: ${loaded.errors[0]?.message ?? 'unknown error'}`);
+    }
+    const stateDir = join(route.root, '.agents');
+    let state: State;
+    try {
+      state = readState(stateDir);
+    } catch (error) {
+      return refuse(
+        'daemon.internal',
+        `the route's state could not be read: ${plainText(error instanceof Error ? error.message : String(error))}`,
+      );
+    }
+    const declared = loaded.team.seats.some((one) => one.name === seat)
+      || temporarySeatLike(stateDir, route.session, seat) !== null;
+    if (!declared) {
+      return refuse(
+        'daemon.auth-unsupported',
+        `remote-check: "${seat}" is not a seat of team "${loaded.team.project}"; nothing was run`,
+      );
+    }
+    const claimCaller: Caller = { kind: 'seat', name: seat, pane, session: route.session };
+    const standing = standingOf(stateDir, route.session, claimCaller);
+    const verdict = callerVerdict(claimCaller, seat, standing);
+    if (verdict.kind === 'no-pane') {
+      return refuse('daemon.auth-unsupported', `remote-check: ${noPaneRefusal(seat)}`);
+    }
+    if (verdict.kind === 'another-pane') {
+      return refuse('daemon.auth-unsupported', `remote-check: ${anotherPaneRefusal(seat, verdict.recordedPane)}`);
+    }
+    if (verdict.kind === 'refused') {
+      return refuse('daemon.auth-unsupported', `remote-check: seat "${seat}" is not admitted in session "${route.session}"`);
+    }
+    if (input.remoteCheckPrincipal !== undefined) {
+      let checked;
+      try {
+        checked = await input.remoteCheckPrincipal({ route, team: loaded.team, claim: { seat, pane }, now: now() });
+      } catch (error) {
+        return refuse(
+          'daemon.auth-unsupported',
+          `remote-check: caller verification failed (${plainText(error instanceof Error ? error.message : String(error))})`,
+        );
+      }
+      if (checked.kind !== 'verified' || checked.seat !== seat || checked.pane !== pane) {
+        return refuse(
+          'daemon.auth-unsupported',
+          checked.kind === 'refused'
+            ? `remote-check: ${checked.why}`
+            : 'remote-check: verified principal did not match claimed seat and pane',
+        );
+      }
+    }
+    const owned = verifyWorktreeForSeat({
+      home,
+      route,
+      team: loaded.team,
+      seatName: seat,
+      worktree: request.worktree,
+      state,
+    });
+    if (!owned.ok) {
+      return refuse('daemon.scope-mismatch', `remote-check: ${owned.message}`);
+    }
+    try {
+      const answer = await remoteCheckRunner.run({
+        worktree: owned.worktree,
+        check: request.check,
+        files: request.files ?? [],
+      });
+      return { v: request.v, id: request.id, ok: true, remoteCheck: answer };
+    } catch (error) {
+      return refuse(
+        'daemon.internal',
+        `remote-check: runner failed (${plainText(error instanceof Error ? error.message : String(error))})`,
+      );
+    }
+  };
+
   // The accept, frame and close mechanics live in the relay package's framing host; this process
   // keeps the protocol: the same line parser and refusal bytes, the same health answer and
   // in-flight tracking, and the same socket file, permission and stale-path ownership below.
@@ -1247,6 +1386,10 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         // Only a v2 frame can reach the next boundary; a v1 `next` keeps the default refusal.
         if (request.op === 'next' && request.v === 2) {
           return formatDaemonResponse(await answerNext(request));
+        }
+        // Only a v2 frame can run a remote check on the machine-configured check server.
+        if (request.op === 'remote-check' && request.v === 2) {
+          return formatDaemonResponse(await answerRemoteCheck(request));
         }
         // A hosting notice, not a send. It hosts a checkout the registry already marks running.
         // It does not admit a caller and it does not change who may send.

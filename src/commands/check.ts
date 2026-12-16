@@ -14,6 +14,7 @@ import type { Io } from '../io.ts';
 import { hasJsonFlag, writeJsonError } from '../output/index.ts';
 import { sessionNameRefusal } from '../session-names.ts';
 import { runCommits, type CommitsRun } from './commits.ts';
+import { runRemoteCheckCommand } from './remote-check.ts';
 
 export { loadConfig };
 export type { LoadConfig };
@@ -36,6 +37,14 @@ export const USAGE = `Usage: team check [--session <name>] [--file <path>] [--re
 
 Exits 0 when nothing needs acting on, 1 when something does, 2 when the check
 can't run.
+
+Remote heavy checks on the machine-configured check server:
+
+Usage: team check remote typecheck|build|test <test/file...> [--json]
+
+  Bundles this worktree's HEAD, transfers it to the check server via the
+  machine daemon, runs the allowlisted check, removes the scratch clone, and
+  returns the log and exit code.
 
 The old spelling, still read through 0.3.3 — a <ref>, --pr or --since
 anywhere in the line makes the call this one:
@@ -182,6 +191,11 @@ function dispatch(argv: string[]): Dispatched {
 }
 
 export async function check(argv: string[], io: Io, load: LoadConfig = loadConfig, sources: CheckSources = realCheckSources): Promise<number> {
+  if (argv[0] === 'remote') {
+    return runRemoteCheckCommand(argv.slice(1), io, {
+      ...(sources.home !== undefined ? { home: sources.home } : {}),
+    });
+  }
   const parsed = dispatch(argv);
   if (parsed.kind === 'refused') {
     if (hasJsonFlag(argv)) {

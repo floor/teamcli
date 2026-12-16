@@ -1,0 +1,264 @@
+// `team check remote typecheck|build|test <files...> [--json]` (FLO-2186):
+//
+// Runs an allowlisted heavy check on the one fixed check server configured in machine config
+// (`check_server` in `~/.config/team/config.yaml` or `config.json`). A placed seat never touches
+// the network: it asks the machine daemon over its local socket (`daemon.sock`), and the daemon
+// verifies the seat's standing and worktree ownership, bundles `HEAD` only, transfers and runs
+// the check on the check server, cleans up the scratch clone and bundle, and returns the log and
+// real exit code.
+import { spawnSync } from 'node:child_process';
+import { homedir } from 'node:os';
+import { realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { callerOf, type Caller } from '../caller.ts';
+import { syncChildTimeout } from '../child.ts';
+import { daemonSocketPath } from '../daemon/paths.ts';
+import {
+  askDaemonRemoteCheck,
+  daemonRemoteCheckRequest,
+  type DaemonRemoteCheckOutcome,
+  type DaemonRemoteCheckRequest,
+} from '../daemon/remote-check-client.ts';
+import {
+  createRemoteCheckRunner,
+  validateRemoteCheckSpec,
+  type RemoteCheckAnswer,
+  type RemoteCheckKind,
+} from '../daemon/remote-check.ts';
+import { readTeamConfig } from '../file/team-config.ts';
+import type { Io } from '../io.ts';
+import { hasJsonFlag, writeJson, writeJsonError } from '../output/index.ts';
+import { registeredRootOf } from '../registry/teams.ts';
+
+export const REMOTE_CHECK_USAGE = `Usage: team check remote typecheck [--json]
+       team check remote build [--json]
+       team check remote test <test/file...> [--json]
+
+Runs an allowlisted check for this worktree's HEAD on the check server
+configured in machine config (check_server in ~/.config/team/config.yaml or
+config.json). Seats talk only to the local machine daemon; the daemon bundles
+HEAD, runs the check on the check server, removes the scratch clone after the
+run, and returns the log and exit code.
+
+  --json  the result as one JSON document on stdout
+
+Exits with the check's own exit code (0 on pass, non-zero on check failure),
+or 2 when the check cannot be dispatched.
+`;
+
+const HOST_OVERRIDE_FLAGS = new Set(['host', 'server', 'target', 'remote', 'check-server', 'check_server']);
+
+export type RemoteCheckCommandSources = {
+  home?: string;
+  caller?: (io: Io) => Caller;
+  worktreeOf?: (cwd: string) => string | null;
+  askDaemon?: (socketPath: string, request: DaemonRemoteCheckRequest) => Promise<DaemonRemoteCheckOutcome>;
+  runOwnerDirect?: (home: string, worktree: string, check: RemoteCheckKind, files: string[]) => Promise<RemoteCheckAnswer>;
+};
+
+type ParsedRemoteArgs =
+  | { ok: true; check: RemoteCheckKind; files: string[]; json: boolean }
+  | { ok: false; message: string; showUsage: boolean };
+
+export function parseRemoteCheckArgs(argv: readonly string[]): ParsedRemoteArgs {
+  let json = false;
+  const positional: string[] = [];
+  for (const arg of argv) {
+    if (arg === '--json') {
+      json = true;
+      continue;
+    }
+    if (arg === '-h' || arg === '--help') {
+      return { ok: false, message: '', showUsage: true };
+    }
+    if (arg.startsWith('-')) {
+      const name = arg.replace(/^-+/, '').split('=', 1)[0] ?? '';
+      if (HOST_OVERRIDE_FLAGS.has(name)) {
+        return {
+          ok: false,
+          message: 'the check server is set in machine config, never by the caller',
+          showUsage: false,
+        };
+      }
+      return {
+        ok: false,
+        message: `unknown option ${arg}`,
+        showUsage: true,
+      };
+    }
+    positional.push(arg);
+  }
+  const [checkRaw, ...rest] = positional;
+  if (checkRaw === undefined) {
+    return {
+      ok: false,
+      message: 'a check kind is required (typecheck, build, or test <files...>)',
+      showUsage: true,
+    };
+  }
+  const spec = validateRemoteCheckSpec(checkRaw, rest);
+  if (!spec.ok) {
+    return { ok: false, message: spec.message, showUsage: false };
+  }
+  return { ok: true, check: spec.check, files: spec.files, json };
+}
+
+function defaultWorktreeOf(cwd: string): string | null {
+  const ran = spawnSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: syncChildTimeout(10_000),
+  });
+  if (ran.status !== 0) return null;
+  const top = (ran.stdout ?? '').trim();
+  if (!top) return null;
+  try {
+    return realpathSync(top);
+  } catch {
+    return resolve(top);
+  }
+}
+
+function fail(io: Io, json: boolean, code: string, message: string, showUsage = false): number {
+  if (json) {
+    writeJsonError(io, code, message, null);
+  } else {
+    const prefix = message ? `team check remote: ${message}\n` : '';
+    const tail = showUsage ? `${prefix ? '\n' : ''}${REMOTE_CHECK_USAGE}` : '';
+    io.stderr(`${prefix}${tail}`);
+  }
+  return 2;
+}
+
+function reportAnswer(io: Io, json: boolean, answer: RemoteCheckAnswer): number {
+  if (!answer.ok) {
+    return fail(io, json, answer.code, answer.message);
+  }
+  const r = answer.result;
+  if (json) {
+    writeJson(io, 'check.remote', {
+      ok: r.exitCode === 0,
+      exit_code: r.exitCode,
+      sha: r.sha,
+      check: r.check,
+      files: r.files,
+      log: r.log,
+      log_path: r.logPath,
+      truncated: r.truncated,
+      duration_ms: r.durationMs,
+    });
+    return r.exitCode;
+  }
+  if (r.log.length > 0) {
+    io.stdout(r.log.endsWith('\n') ? r.log : `${r.log}\n`);
+  }
+  const logNote = r.logPath ? ` · log: ${r.logPath}` : '';
+  const truncNote = r.truncated ? ' (inline log truncated; see log file)' : '';
+  io.stderr(`team check remote: exit ${r.exitCode} (${r.check}, ${r.sha.slice(0, 9)})${logNote}${truncNote}\n`);
+  return r.exitCode;
+}
+
+function resolveSeatRoute(
+  home: string,
+  cwd: string,
+  seat: string,
+  session?: string,
+): { ok: true; root: string; team?: string; session?: string } | { ok: false; message: string } {
+  const registered = registeredRootOf(home, seat, session);
+  if (registered.ok) {
+    return {
+      ok: true,
+      root: registered.root,
+      session: session ?? registered.session,
+    };
+  }
+  const local = readTeamConfig(cwd, { home });
+  if (local.ok) {
+    return {
+      ok: true,
+      root: local.root,
+      team: local.team.project,
+      session: session ?? local.team.session,
+    };
+  }
+  return {
+    ok: false,
+    message: `could not find the hosted team for seat "${seat}"; run from a team checkout or register the team`,
+  };
+}
+
+export async function runRemoteCheckCommand(
+  argv: string[],
+  io: Io,
+  sources: RemoteCheckCommandSources = {},
+): Promise<number> {
+  const jsonFlag = hasJsonFlag(argv);
+  const parsed = parseRemoteCheckArgs(argv);
+  if (!parsed.ok) {
+    if (parsed.message === '' && parsed.showUsage) {
+      io.stdout(REMOTE_CHECK_USAGE);
+      return 0;
+    }
+    return fail(io, jsonFlag, 'check.remote.invocation', parsed.message, parsed.showUsage);
+  }
+
+  const home = sources.home ?? homedir();
+  const worktree = (sources.worktreeOf ?? defaultWorktreeOf)(io.cwd);
+  if (worktree === null) {
+    return fail(io, parsed.json, 'remote-check.worktree', 'current directory is not inside a git worktree');
+  }
+
+  const caller = io.caller ?? (sources.caller ?? callerOf)(io);
+
+  if (caller.kind === 'seat') {
+    const route = resolveSeatRoute(home, io.cwd, caller.name, caller.session);
+    if (!route.ok) {
+      return fail(io, parsed.json, 'remote-check.route', route.message);
+    }
+    const request = daemonRemoteCheckRequest({
+      root: route.root,
+      ...(route.team !== undefined ? { team: route.team } : {}),
+      ...(route.session !== undefined ? { session: route.session } : {}),
+      seat: caller.name,
+      pane: caller.pane,
+      worktree,
+      check: parsed.check,
+      files: parsed.files,
+    });
+    const outcome = await (sources.askDaemon ?? askDaemonRemoteCheck)(daemonSocketPath(home), request);
+    if (outcome.kind === 'unavailable') {
+      return fail(
+        io,
+        parsed.json,
+        'remote-check.daemon-unavailable',
+        'the machine daemon is not running; start it so remote checks can reach the check server',
+      );
+    }
+    if (outcome.kind === 'deadline') {
+      return fail(io, parsed.json, 'remote-check.deadline', 'timed out waiting for the machine daemon to finish the remote check');
+    }
+    if (outcome.kind === 'wrong') {
+      return fail(io, parsed.json, 'remote-check.protocol', 'received an unreadable answer from the machine daemon');
+    }
+    if (outcome.kind === 'refused') {
+      return fail(io, parsed.json, outcome.code, outcome.message);
+    }
+    return reportAnswer(io, parsed.json, outcome.answer);
+  }
+
+  if (caller.kind === 'owner') {
+    const runDirect = sources.runOwnerDirect ?? (async (h, wt, chk, fls) => {
+      const runner = createRemoteCheckRunner({ home: h });
+      return runner.run({ worktree: wt, check: chk, files: fls });
+    });
+    const answer = await runDirect(home, worktree, parsed.check, parsed.files);
+    return reportAnswer(io, parsed.json, answer);
+  }
+
+  return fail(
+    io,
+    parsed.json,
+    'remote-check.caller',
+    'remote checks require a placed seat (via the machine daemon) or the owner at a terminal',
+  );
+}
