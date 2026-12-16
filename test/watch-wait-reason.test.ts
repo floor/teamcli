@@ -49,7 +49,7 @@ describe('hosted watch next wait diagnostics', () => {
 
   test('a nudge names due-now while queued at the gate and clears when the pass starts', async () => {
     let at = Date.parse(AT);
-    const gate = createWatchPassGate({ maxConcurrent: 1, now: () => at });
+    const gate = createWatchPassGate({ maxConcurrent: 1, now: () => new Date(at) });
     let loopSeen!: HostedLoop;
     const target = createHostedWatch({ route: ROUTE, passGate: gate, now: () => new Date(at),
       run: async (loop) => {
