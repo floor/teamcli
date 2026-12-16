@@ -2924,7 +2924,9 @@ export async function executePlan(
             ? freshLaunchedIdentity(process, bornOf, reader, host.processGone ?? processHasExited).identity
             : launchedIdentity(process, bornOf, reader);
           const born = live === null ? null : bornOf(live.shell);
-          if (live === null || born === null || live.cli_start?.length !== live.cli.length) return;
+          const shell = launchShells.get(op.seat);
+          if (live === null || born === null || live.cli_start?.length !== live.cli.length
+            || shell?.shell !== live.shell || shell.born !== born) return;
           identities.set(op.seat, live);
           pendingManagedRecorded = recordSeat(op.seat, { stage: 'launched', pane: here.pane,
             ...(here.workspace ? { workspace: here.workspace } : {}), launched: live,
