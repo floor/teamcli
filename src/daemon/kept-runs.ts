@@ -48,7 +48,7 @@ export function createKeptRunsNotice(input: { home: string; now?: () => Date; no
             count++; oldest = Math.max(oldest, Math.max(0, now().getTime() - (stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs)));
             if (report.visited % 64 === 0) await new Promise<void>(resolve => setImmediate(resolve));
           }
-          if (!complete) { report.pending = true; return report; }
+          if (!complete) { latest = `Run trees kept: no end proof: at least ${count} run trees; total estimate pending; oldest sampled folder age ${(oldest / 3600000).toFixed(1)}h (inventory incomplete)`; report.pending = true; return report; }
           const sizes = await scanOwnedFolderSizes({ home: input.home, roots: [root], deadline, limit: Math.max(0, (options.limit ?? HYGIENE_ENTRY_LIMIT) - report.visited) });
           report.visited += sizes.visited;
           latest = `Run trees kept: no end proof: ${count} run trees; total estimate ${(sizes.bytes / 1024 / 1024).toFixed(1)} MiB${sizes.partial ? ' (partial sampled lower bound)' : ''}; oldest folder age estimate ${(oldest / 3600000).toFixed(1)}h`;

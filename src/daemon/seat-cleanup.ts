@@ -91,7 +91,7 @@ export function createSeatCleanup(input: { home: string; verify?: (ticket: SeatC
       const deadline = options.deadline ?? Date.now() + HYGIENE_TURN_MS, limit = options.limit ?? HYGIENE_ENTRY_LIMIT;
       try {
         pendingList ??= opendirSync(p.queue);
-        while (!stopping && report.visited < HYGIENE_YIELD_CHUNK && Date.now() < deadline) {
+        while (!stopping && report.visited < Math.min(HYGIENE_YIELD_CHUNK, limit) && Date.now() < deadline) {
           const first = priority.values().next().value as string | undefined;
           if (first !== undefined) priority.delete(first);
           const entry = first === undefined ? pendingList.readSync() : { name: first + '.json' };
