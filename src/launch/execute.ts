@@ -1442,7 +1442,10 @@ export async function executePlan(
     // pane holds this seat's own process; it touches no pane, so the restore guard does not hold it.
     if (!proved && !guardRestore(seat)) return false;
     const line = recordLines.get(seat);
-    const write = line === undefined || patch.launch_line !== undefined ? keptStarts(seat, patch) : { ...keptStarts(seat, patch), launch_line: line };
+    // The managed handoff hashes the predecessor recipe. Staging its channel must
+    // not overwrite that recipe before the final handoff check validates it.
+    const preparingManaged = options?.restoreConversation?.(seat) !== undefined && !ranLines.has(seat);
+    const write = preparingManaged || line === undefined || patch.launch_line !== undefined ? keptStarts(seat, patch) : { ...keptStarts(seat, patch), launch_line: line };
     if (keepProvenLaunch === true) host.record(seat, write, true);
     else host.record(seat, write);
     return true;
