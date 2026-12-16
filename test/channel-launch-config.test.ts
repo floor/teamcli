@@ -11,6 +11,7 @@ import { readState, updateState } from '../src/state.ts';
 import { readTeamConfig } from '../src/file/team-config.ts';
 import { executePlan, type Host } from '../src/launch/execute.ts';
 import { upPlan, type Step, type UpSeat } from '../src/launch/plan.ts';
+import { installCliHooks } from '../src/launch/cli-hook.ts';
 import { lobbyPretrustLine } from '../src/launch/pretrust.ts';
 import { planChannelPair, prepareChannelConfig, publishChannelPair, retireClosedChannelFolder } from '../src/mcp/launch-config.ts';
 import { readListener, writeListener } from '../src/mcp/inbox.ts';
@@ -79,10 +80,14 @@ ${['alpha', 'beta', 'plain'].map((name) => `  - name: ${name}
   claim(FIRST);
   const loaded = readTeamConfig(root, { home });
   if (!loaded.ok) throw new Error('synthetic team fixture could not load');
+  // Match up's installer: directory grants require each seat's private generated settings.
+  const cliHooks = installCliHooks(join(root, '.agents'), SESSION, loaded.team.seats,
+    { project: loaded.team.project, root, home }, root, '/synthetic/team/cli.js');
+  expect(Object.keys(cliHooks).sort()).toEqual(['alpha', 'beta', 'plain']);
   const input = (seat = 'alpha', epoch: string | undefined = FIRST) => ({ root, home, seat, session: SESSION, cwd: join(lobby, seat), epoch });
   const config = (seat = 'alpha') => join(lobby, seat, '.mcp.json');
   const approval = (seat = 'alpha') => join(lobby, seat, '.claude/settings.local.json');
-  return { base, home, root, lobby, file, claim, team: loaded.team, input, config, approval };
+  return { base, home, root, lobby, file, claim, team: loaded.team, cliHooks, input, config, approval };
 }
 
 test('a channel launch with an explicit registered root does not need its new seat in the roster', () => {
@@ -175,6 +180,7 @@ function plan(w: World, epoch = FIRST, seats = ['alpha']): Step[] {
     repairLine: 'restart this synthetic seat', rules: 'Synthetic rules.', stopped: false }));
   return upPlan({ root: w.root, session: SESSION, sessionRunning: true, seats: planned,
     team: w.team, home: w.home, briefEpochs: Object.fromEntries(seats.map((seat) => [seat, epoch])),
+    cliHooks: w.cliHooks, stateDir: join(w.root, '.agents'),
     startWatch: false, watchLabel: 'Synthetic watch' });
 }
 function host(w: World, onRun: () => boolean = () => true, pair = true) {
@@ -188,6 +194,7 @@ function host(w: World, onRun: () => boolean = () => true, pair = true) {
     expect(JSON.parse(readFileSync(w.approval(), 'utf8')).enabledMcpjsonServers).toContain('team-inbox');
   };
   const fake: Host = {
+    home: w.home,
     startServer: () => true, sessionUp: () => true,
     createWorkspace: (_session, cwd) => {
       calls.push('create');
@@ -950,7 +957,12 @@ test('a channel launch carries the named approval explicitly, without approving 
   const words = cliWordList('claude-code', h.command())!;
   const at = words.indexOf('--settings');
   expect(at).toBeGreaterThanOrEqual(0);
-  expect(JSON.parse(words[at + 1]!)).toEqual({ enabledMcpjsonServers: ['team-inbox'] });
+  expect(words[at + 1]).toBe(w.cliHooks.alpha);
+  const settings = JSON.parse(readFileSync(words[at + 1]!, 'utf8'));
+  expect(settings.enabledMcpjsonServers).toEqual(['team-inbox']);
+  expect(settings.enableAllProjectMcpServers).toBeUndefined();
+  expect(settings.hooks).toBeDefined();
+  expect(settings.permissions).toBeDefined();
 });
 test('a private channel with a missing legacy approval is repaired through the lobby gate', () => {
   const w = world(); prepare(w).release();
