@@ -1,11 +1,9 @@
 // Unified owner-signed staffing limits gate shared by `team add` and `team swap` (P1.5).
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { ceilingsOf } from '../approve/approval.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
 import type { HerdrAgent } from '../herdr.ts';
 import { readEntityModelRule } from '../launch/model-guard.ts';
-import { logLine } from '../log.ts';
+import { logLine, readLogLines } from '../log.ts';
 import { modelRuleAllows } from '../policy/model-rule.ts';
 import type { SessionState } from '../state.ts';
 import type { Ceilings } from '../store/store.ts';
@@ -97,22 +95,14 @@ export function recordLeadChurn(
   logLine(dir, LEAD_CHURN_TAG, caller, `${command} ${seatName}`, now);
 }
 
-/** Counts lead-initiated `add` and `swap` marker entries in `team.log` within the rolling hour ending at `now`.
+/** Counts lead-initiated `add` and `swap` marker entries in the retained `team.log` segments within the rolling hour ending at `now`.
  *  Best-effort cap against runaway add/swap loops; not a security bound on a compromised lead
- *  (a lead with a shell can rewrite team.log, and 1 MB rotation in log.ts shortens the window). */
+ *  (a lead with a shell can rewrite team.log, and bounded retention shortens the window). */
 export function recentLeadChurn(dir: string, now: Date): number {
-  const logPath = join(dir, 'team.log');
-  if (!existsSync(logPath)) return 0;
-  let text: string;
-  try {
-    text = readFileSync(logPath, 'utf8');
-  } catch {
-    return 0;
-  }
   const cutoff = now.getTime() - 3_600_000;
   const end = now.getTime();
   let count = 0;
-  for (const line of text.split('\n')) {
+  for (const line of readLogLines(dir)) {
     const m = /^(\S+)\s+(\S+)\s+\[/.exec(line);
     if (!m || m[2] !== LEAD_CHURN_TAG) continue;
     const ts = Date.parse(m[1]!);
