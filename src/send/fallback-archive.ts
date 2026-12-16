@@ -14,9 +14,12 @@ const MAX_PACK_BYTES = 4 * 1024 * 1024;
 const MAX_INPUT_BYTES = 1024 * 1024;
 const EPISODES_PER_PASS = 64;
 const SCAN_PER_PASS = 4096;
-const scans = new Map<string, { reader: Dir | null; phase: number; expected: string; wrote: boolean; retry: boolean; done: string | null }>();
+const MAX_PROGRESS_BYTES = 1024 * 1024;
+type Candidates = Map<string, Map<string, string[]>>;
+type Scan = { reader: Dir | null; phase: number; expected: string; wrote: boolean; retry: boolean; done: string | null; pending: Candidates };
+const scans = new Map<string, Scan>();
 const active = new Set<string>();
-const totals = { scanned: 0, skipped: 0, writtenPacks: 0, maxStagedBytes: 0 };
+const totals = { scanned: 0, skipped: 0, writtenPacks: 0, maxStagedBytes: 0, budgetYields: 0 };
 export const fallbackArchiveStats = () => ({ ...totals });
 function closeScan(scan: {reader: Dir | null}): void { try { scan.reader?.closeSync(); } catch { /* Already exhausted. */ } scan.reader = null; }
 function directoryStamp(folder: string): string {
@@ -106,10 +109,41 @@ export function readPackedFallback(store: string, name: string): string | null {
 }
 
 type CompactReport = { compacted: number; reason: string | null };
+// Only bounded relative names are checkpointed, never file contents. A restart
+// reopens its directory walk from the beginning, so this hint cannot skip proofs.
+function progressAt(path: string, store: string, archive: string): {done: string | null; pending: Candidates} {
+  const pending: Candidates = new Map();
+  try {
+    const text = readStateFile(path, MAX_PROGRESS_BYTES, store), state = text === null ? null : JSON.parse(text);
+    if (state?.format !== 1) return {done: null, pending};
+    if (state.pending !== undefined) {
+      if (!Array.isArray(state.pending) || state.pending.length > SCAN_PER_PASS) throw new Error('invalid progress');
+      for (const row of state.pending) {
+        if (!Array.isArray(row) || row.length !== 3) throw new Error('invalid progress');
+        const [prefix, folder, name] = row;
+        if (typeof prefix !== 'string' || !/^(?:[0-9a-f]{2}){1,8}$/.test(prefix) || typeof name !== 'string') throw new Error('invalid progress');
+        const hash = folder === 'markers' ? markerHash(name) : folder === 'attempts' ? attemptsHash(name) : null;
+        if (hash === null || !hash.startsWith(prefix)) throw new Error('invalid progress');
+        const group = pending.get(prefix) ?? new Map<string, string[]>(), files = group.get(hash) ?? [];
+        const file = join(archive, folder, name);
+        if (!files.includes(file)) files.push(file);
+        group.set(hash, files); pending.set(prefix, group);
+      }
+    }
+    return {done: pending.size === 0 && typeof state.done === 'string' ? state.done : null, pending};
+  } catch { return {done: null, pending: new Map()}; }
+}
+function saveProgress(path: string, store: string, scan: Scan): void {
+  const pending: string[][] = [];
+  for (const [prefix, group] of scan.pending) for (const files of group.values()) for (const file of files) pending.push([prefix, basename(dirname(file)), basename(file)]);
+  const text = `${JSON.stringify({format: 1, done: scan.done, pending})}\n`;
+  if (pending.length > SCAN_PER_PASS || Buffer.byteLength(text) > MAX_PROGRESS_BYTES) throw new Error('the fallback progress exceeds its bound');
+  writeStateFile(path, text, {root: store}); fsyncFolder(dirname(path));
+}
 /** Stream a bounded number of loose names, keeping progress between turns.
  * Empty/unchanged archives are skipped across restarts too. This stamp is only
  * a housekeeping hint; message replay never consults it. */
-export function* compactFallbackArchiveSteps(store: string): Generator<void, CompactReport, void> {
+export function* compactFallbackArchiveSteps(store: string, options: {deadline?: number} = {}): Generator<void, CompactReport, void> {
   const archive = join(store, 'fallback-archive');
   const report: CompactReport = { compacted: 0, reason: null };
   if (active.has(store)) return report;
@@ -125,19 +159,26 @@ export function* compactFallbackArchiveSteps(store: string): Generator<void, Com
     const before = snapshot(archive), statePath = join(archive, 'compaction-state.json');
     let scan = scans.get(store);
     if (!scan) {
-      let done: string | null = null;
-      try { const text = readStateFile(statePath, 2048, store); const state = text === null ? null : JSON.parse(text); if (state?.format === 1 && typeof state.done === 'string') done = state.done; } catch { /* Rebuild a missing or damaged hint. */ }
-      scan = { reader: null, phase: 0, expected: before, wrote: false, retry: false, done };
+      const progress = progressAt(statePath, store, archive);
+      scan = { reader: null, phase: 0, expected: before, wrote: false, retry: false, ...progress };
       scans.set(store, scan);
       while (scans.size > 64) { const key = scans.keys().next().value!; closeScan(scans.get(key)!); scans.delete(key); }
     }
     if (scan.done === before) { totals.skipped++; completed = true; return report; }
     if (scan.expected !== before) { closeScan(scan); scan.phase = 0; scan.wrote = false; scan.retry = false; scan.done = null; }
     scan.expected = before;
-    const candidates = new Map<string, Map<string, string[]>>();
+    const candidates = scan.pending;
+    const expired = () => options.deadline !== undefined && performance.now() >= options.deadline;
+    const defer = () => {
+      scan!.expected = snapshot(archive);
+      saveProgress(statePath, store, scan!);
+      totals.budgetYields++; completed = true;
+      return report;
+    };
     // No whole-folder readdir result. Each root retains only its directory
     // cursor; this turn's filename map is bounded independently of store size.
-    for (let count = 0; count < SCAN_PER_PASS && scan.phase < 2; count++) {
+    for (let count = 0, collecting = candidates.size === 0; collecting && count < SCAN_PER_PASS && scan.phase < 2; count++) {
+      if (expired()) return defer();
       const folder = join(archive, scan.phase === 0 ? 'markers' : 'attempts');
       scan.reader ??= opendirSync(folder);
       const entry = scan.reader.readSync();
@@ -151,10 +192,12 @@ export function* compactFallbackArchiveSteps(store: string): Generator<void, Com
       if (count % 64 === 63) yield;
     }
     while (candidates.size > 0) {
+      if (expired()) return defer();
       const prefix = candidates.keys().next().value!;
-      const group = candidates.get(prefix)!; candidates.delete(prefix);
+      const group = candidates.get(prefix)!;
       const entries = [...group];
       for (let first = 0; first < entries.length; first += EPISODES_PER_PASS) {
+        if (expired()) return defer();
         const lock = join(store, 'locks', `archive-pack-${prefix.slice(0, 2)}`);
         const overflow: {hash: string; path: string}[] = [];
         try {
@@ -220,6 +263,8 @@ export function* compactFallbackArchiveSteps(store: string): Generator<void, Com
           const next = item.hash.slice(0, prefix.length + 2), group = candidates.get(next) ?? new Map<string, string[]>();
           const files = group.get(item.hash) ?? []; files.push(item.path); group.set(item.hash, files); candidates.set(next, group);
         }
+        for (const [hash] of entries.slice(first, first + EPISODES_PER_PASS)) group.delete(hash);
+        if (group.size === 0) candidates.delete(prefix);
         yield;
       }
     }
@@ -228,14 +273,14 @@ export function* compactFallbackArchiveSteps(store: string): Generator<void, Com
     if (scan.phase === 2) {
       if (!scan.wrote && !scan.retry && before === after) {
         scan.done = after;
-        writeStateFile(statePath, `${JSON.stringify({ format: 1, done: after })}\n`, { root: store });
-        fsyncFolder(archive);
+        saveProgress(statePath, store, scan);
       } else {
         // A final no-write verification pass notices additions that appeared
         // while a directory cursor was open, including after a crash.
         closeScan(scan); scan.phase = 0; scan.wrote = false; scan.retry = false;
       }
     }
+    if (scan.done === null) saveProgress(statePath, store, scan);
     completed = true;
     return report;
   } catch (error) {
@@ -254,8 +299,8 @@ export function compactFallbackArchive(store: string): CompactReport {
   const steps = compactFallbackArchiveSteps(store);
   for (;;) { const next = steps.next(); if (next.done) return next.value; }
 }
-export async function compactFallbackArchiveSliced(store: string, slices: {sliceMs: number; stopping(): boolean; yield(): Promise<boolean>}): Promise<CompactReport> {
-  const steps = compactFallbackArchiveSteps(store); let since = performance.now();
+export async function compactFallbackArchiveSliced(store: string, slices: {sliceMs: number; stopping(): boolean; yield(): Promise<boolean>}, options: {deadline?: number} = {}): Promise<CompactReport> {
+  const steps = compactFallbackArchiveSteps(store, options); let since = performance.now();
   try {
     for (;;) {
       if (slices.stopping()) return {compacted: 0, reason: null};
