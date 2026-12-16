@@ -295,6 +295,11 @@ export function readWatchState(raw: unknown): HostedWatchState | null {
   if (entry.effects !== 'blocked' && entry.effects !== 'open') return null;
   if (typeof entry.required !== 'boolean') return null;
   if (!(entry.why === null || typeof entry.why === 'string')) return null;
+  if (entry.waitingAtGate !== undefined && typeof entry.waitingAtGate !== 'boolean') return null;
+  if (entry.gateProgressAt !== undefined && !(typeof entry.gateProgressAt === 'string'
+    && entry.gateProgressAt !== '' && Number.isFinite(Date.parse(entry.gateProgressAt)))) return null;
+  if (entry.gateWaitMs !== undefined && !(typeof entry.gateWaitMs === 'number'
+    && Number.isFinite(entry.gateWaitMs) && entry.gateWaitMs >= 0)) return null;
   return {
     routeId: entry.routeId as string,
     root: entry.root as string,
@@ -313,6 +318,11 @@ export function readWatchState(raw: unknown): HostedWatchState | null {
     effects: entry.effects as HostedWatchState['effects'],
     required: entry.required,
     why: entry.why as string | null,
+    ...(entry.waitingAtGate === true ? { waitingAtGate: true } : {}),
+    ...(typeof entry.gateProgressAt === 'string' && entry.gateProgressAt !== ''
+      ? { gateProgressAt: entry.gateProgressAt } : {}),
+    ...(typeof entry.gateWaitMs === 'number' && Number.isFinite(entry.gateWaitMs) && entry.gateWaitMs > 0
+      ? { gateWaitMs: entry.gateWaitMs } : {}),
   };
 }
 

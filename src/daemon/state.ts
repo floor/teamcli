@@ -482,6 +482,11 @@ function watchOf(raw: unknown): HostedWatchState | null {
     effects: entry.effects as HostedWatchState['effects'],
     required: entry.required,
     why: entry.why as string | null,
+    ...(entry.waitingAtGate === true ? { waitingAtGate: true } : {}),
+    ...(typeof entry.gateProgressAt === 'string' && entry.gateProgressAt !== '' && Number.isFinite(Date.parse(entry.gateProgressAt))
+      ? { gateProgressAt: entry.gateProgressAt } : {}),
+    ...(typeof entry.gateWaitMs === 'number' && Number.isFinite(entry.gateWaitMs) && entry.gateWaitMs > 0
+      ? { gateWaitMs: entry.gateWaitMs } : {}),
   };
 }
 

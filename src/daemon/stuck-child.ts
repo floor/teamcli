@@ -16,6 +16,12 @@ export type StuckFacts = {
   /** Running-watch deadline, separate from startup progress and process heartbeats. */
   watchLastCycleAtMs?: number;
   watchCycleLimitMs?: number;
+  /** True while the watch is fairly queued in a shared pass gate or paused at a slice yield. */
+  watchWaitingAtGate?: boolean;
+  /** Epoch milliseconds of the shared pass gate's last completed pass (alive only while fresh). */
+  watchGateProgressAtMs?: number | null;
+  /** Milliseconds spent waiting at the shared pass gate since `watchLastCycleAtMs`. */
+  watchGateWaitMs?: number;
   /** Heartbeats this daemon has not heard from the chores child. A count at or under the
    *  limit stays up, including one that is briefly late. */
   missed: number;
@@ -78,11 +84,25 @@ export function createStuckBook(): {
  *  A heartbeat count at the limit is still under it: only more than the limit is late. */
 function reasonOf(facts: StuckFacts): string | null {
   const parts: string[] = [];
-  if (facts.watchPhase === 'running' && facts.watchLastCycleAtMs !== undefined && facts.watchCycleLimitMs !== undefined
-    && facts.nowMs - facts.watchLastCycleAtMs >= facts.watchCycleLimitMs) {
-    parts.push(`no completed watch pass for ${Math.floor((facts.nowMs - facts.watchLastCycleAtMs) / 1000)}s, limit ${Math.floor(facts.watchCycleLimitMs / 1000)}s, ${facts.cycles} cycles`);
+  const gateWaitMs = typeof facts.watchGateWaitMs === 'number' && Number.isFinite(facts.watchGateWaitMs) && facts.watchGateWaitMs > 0
+    ? facts.watchGateWaitMs
+    : 0;
+  const gateProgressMs = typeof facts.watchGateProgressAtMs === 'number' && Number.isFinite(facts.watchGateProgressAtMs)
+    ? facts.watchGateProgressAtMs
+    : null;
+  const gateAliveFor = (limitMs: number): boolean =>
+    facts.watchWaitingAtGate === true && gateProgressMs !== null && facts.nowMs - gateProgressMs < limitMs;
+  if (facts.watchPhase === 'running'
+    && facts.watchLastCycleAtMs !== undefined && facts.watchCycleLimitMs !== undefined
+    && !gateAliveFor(facts.watchCycleLimitMs)) {
+    const effectiveElapsed = facts.watchWaitingAtGate === true
+      ? facts.nowMs - facts.watchLastCycleAtMs
+      : facts.nowMs - facts.watchLastCycleAtMs - gateWaitMs;
+    if (effectiveElapsed >= facts.watchCycleLimitMs) {
+      parts.push(`no completed watch pass for ${Math.floor(effectiveElapsed / 1000)}s, limit ${Math.floor(facts.watchCycleLimitMs / 1000)}s, ${facts.cycles} cycles`);
+    }
   }
-  if (facts.watchPhase === 'starting' && facts.watchProgressAtMs !== null) {
+  if (facts.watchPhase === 'starting' && !gateAliveFor(facts.watchStartLimitMs) && facts.watchProgressAtMs !== null) {
     const elapsed = facts.nowMs - facts.watchProgressAtMs;
     if (elapsed >= facts.watchStartLimitMs) {
       const secs = Math.floor(elapsed / 1000);
