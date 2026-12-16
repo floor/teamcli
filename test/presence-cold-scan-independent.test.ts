@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 // Independent verification for `fix/presence-cold-scan`:
 // 1. A three-root cold start of tens-of-MB fixture logs answers health probes at the 600 ms bound.
 //    A timeout during the recorded startMachineDaemon window is startup. Once that call has
@@ -148,6 +149,7 @@ function addCheckout(world: WorldFixture, name: string, lines: number): RootFixt
     roster: [{ agent: 'agt_coord0000001', seat: LEAD, role: 'coordinator', leads: true }],
     lifecycle: 'running',
   });
+  enableSignedHistory(root, world.home);
   if (lines > 0) {
     populateSignedLog(world.home, root, lines);
   }

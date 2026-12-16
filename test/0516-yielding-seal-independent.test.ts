@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,6 +14,7 @@ test('closing a seal paused with pending chunks releases its key without losing 
   const base = mkdtempSync(join(tmpdir(), 'independent-yielding-seal-')); made.push(base);
   const root = join(base, 'project'); const home = join(base, 'home');
   mkdirSync(join(root, '.agents'), { recursive: true }); mkdirSync(home);
+  enableSignedHistory(root, home);
   const project = 'sample'; const session = 'morning';
   const input = (id: string) => ({ ts: new Date().toISOString(), kind: 'seat.working' as const,
     session, record_id: id, seat: 'worker', reason: 'synthetic padding '.repeat(20) });

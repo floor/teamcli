@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 // Independent coverage for S2: no full events-log scan per send.
 //
 // A sender's append answers a duplicate and the next sequence from what the retained log already
@@ -45,6 +46,7 @@ function world(name: string): World {
   const home = join(base, 'home');
   mkdirSync(root, { recursive: true });
   mkdirSync(home, { recursive: true });
+  enableSignedHistory(root, home);
   return { root, home };
 }
 

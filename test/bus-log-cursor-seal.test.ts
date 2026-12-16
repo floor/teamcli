@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 // A cursor at the retained tail is answered from the open segment alone: the sealed set is
 // vouched for by its seals and indexes, so no sealed byte is read for a subscriber following the
 // log. A cursor inside the sealed history still reads and verifies every retained line, and a
@@ -59,6 +60,7 @@ function makeWorld(name: string): World {
     { now: NOW },
   );
   if (!written.ok) throw new Error(written.why);
+  enableSignedHistory(root, home);
   return { root, home };
 }
 

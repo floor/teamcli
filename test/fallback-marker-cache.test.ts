@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 // The fallback marker stamp cache: the daemon's sweep walks every hosted root on each heartbeat,
 // so an unchanged marker must cost a stat rather than a read and a parse. A changed or vanished
 // marker must still be seen, and a due marker must escalate exactly once through the cached path.
@@ -107,6 +108,8 @@ function makeWorld(): World {
     lifecycle: 'running',
   });
 
+  enableSignedHistory(root, home, TEAM_YAML);
+  enableSignedHistory(entityRoot, home);
   const team = parseTeam();
   return {
     root,

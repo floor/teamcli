@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 // The append index a fresh process builds answers the key it is about to write: it reads the
 // retained log, verifies the newest line of each file for the sequence, and verifies only the
 // lines that can hold the record it is appending. These scenes pin the answers that scan owes —
@@ -22,6 +23,7 @@ function makeScratch(): { root: string; home: string } {
   const root = join(base, 'repo');
   const home = join(base, 'home');
   mkdirSync(root, { recursive: true });
+  enableSignedHistory(root, home);
   return { root, home };
 }
 

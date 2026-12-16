@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 // `team trace` and `team raise` read the retained log through the sealed segments' signed
 // indexes: only the record-id or kind candidates' own lines are read, and a sealed segment whose
 // index names no candidate is never opened. A tampered line the index did not name is not read at
@@ -73,6 +74,7 @@ function makeWorld(name: string): World {
     const session = (state.sessions['acme'] ??= emptySession());
     session.seats['lead'] = { stage: 'ready', pane: 'pane1' };
   });
+  enableSignedHistory(root, home);
   return { root, home };
 }
 

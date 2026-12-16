@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 // Orphaned sidecars: a seal or index whose segment file is gone is removed, never read as
 // evidence, and each removal is written once to the team log. This is what a downgrade leaves
 // behind when an older build prunes a segment without knowing the sidecars a newer build wrote.
@@ -58,6 +59,7 @@ function makeWorld(name: string): World {
     { now: NOW },
   );
   if (!written.ok) throw new Error(written.why);
+  enableSignedHistory(root, home);
   return { root, home };
 }
 

@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 // Seat status events where the watch itself raises them: one pass maps herdr's statuses through
 // the injected status source to signed records in the event log, once per transition, and a
 // status waiter is started for exactly the seats that may have one (never a human seat, never a
@@ -99,6 +100,7 @@ function makeFixture(text = TEAM): Fixture {
   writeFileSync(file, text);
   const parsed = validateTeamFile(text);
   if (!parsed.ok) throw new Error(JSON.stringify(parsed.errors));
+  enableSignedHistory(root, home);
   return { base, root, home, file, team: parsed.team, text };
 }
 

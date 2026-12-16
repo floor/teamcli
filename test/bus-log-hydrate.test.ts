@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 // Hydration: reconcile's dedupe sets are rebuilt from the signed per-segment indexes, so a log
 // whose segments are all sealed is answered without reading one byte of them. A segment that is
 // present but unsealed is still read and verified in full — hydration is a cost saving over a
@@ -61,6 +62,7 @@ function makeWorld(name: string): World {
     { now: NOW },
   );
   if (!written.ok) throw new Error(written.why);
+  enableSignedHistory(root, home);
   return { root, home };
 }
 

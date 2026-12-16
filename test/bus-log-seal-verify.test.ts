@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 // Start verification: the seals a rotation wrote are read, checked and chained without reading
 // one byte of a sealed segment. A seal that is missing, altered or signed for another segment, a
 // segment whose size no longer matches its seal, and an index that disagrees with the signed
@@ -71,6 +72,7 @@ function makeWorld(name: string): World {
     { now: NOW },
   );
   if (!written.ok) throw new Error(written.why);
+  enableSignedHistory(root, home);
   return { root, home, teamId };
 }
 

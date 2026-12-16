@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import {
@@ -29,7 +30,9 @@ const dirs: string[] = [];
 function makeScratch(): { base: string; root: string; home: string } {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-bus-verify-checkpoint-')));
   dirs.push(base);
-  return { base, root: join(base, 'repo'), home: join(base, 'home') };
+  const root = join(base, 'repo'), home = join(base, 'home');
+  enableSignedHistory(root, home);
+  return { base, root, home };
 }
 
 afterEach(() => {
