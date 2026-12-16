@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -194,4 +194,53 @@ test('only two bus publications run concurrently and every root is eventually pu
     await until(() => published.size === 5);
     expect(peak).toBe(2);
   } finally { held.release(); await scene.close(); }
+});
+
+test('a canonical tail arriving after the active publish captured its cursor gets one follow-up, even if a sibling finishes first', async () => {
+  const first = gate();
+  const sibling = gate();
+  const calls = new Map<string, number>();
+  const captured = new Set<string>();
+  const finished = new Set<string>();
+  const scene = childScene(2, { presence: {
+    async run() { return { proofs: [], notes: [] }; },
+    async publish(route) {
+      const call = (calls.get(route.root) ?? 0) + 1;
+      calls.set(route.root, call);
+      // The publisher stand-in reads real synthetic canonical bytes at its current cursor
+      // boundary. Anything appended after this capture needs another scheduled publication.
+      const snapshot = readFileSync(join(route.root, 'canonical.jsonl'), 'utf8');
+      captured.add(route.root);
+      if (call === 1) await (route.root === scene.routes[0]!.root ? first.wait : sibling.wait);
+      writeFileSync(join(route.root, 'published.jsonl'), snapshot);
+      finished.add(route.root);
+      return [];
+    },
+  } });
+  const root = scene.routes[0]!.root;
+  const other = scene.routes[1]!.root;
+  for (const route of scene.routes) {
+    mkdirSync(route.root, { recursive: true });
+    writeFileSync(join(route.root, 'canonical.jsonl'), 'initial\n');
+  }
+  try {
+    await scene.ready();
+    expect(await promptAnswer(scene.ask(0))).toMatchObject({ kind: 'answered' });
+    expect(await promptAnswer(scene.ask(1))).toMatchObject({ kind: 'answered' });
+    await until(() => captured.size === 2);
+    appendFileSync(join(root, 'canonical.jsonl'), 'canonical-tail\n');
+    // Both proofs finish while the same root's old publication is in flight: coalesce them.
+    expect(await promptAnswer(scene.ask(0))).toMatchObject({ kind: 'answered' });
+    expect(await promptAnswer(scene.ask(0))).toMatchObject({ kind: 'answered' });
+    sibling.release();
+    await until(() => finished.has(other));
+    // Let the sibling's drain run while this root is busy. It must leave the dirty root queued.
+    await pause(10);
+    expect(calls.get(root)).toBe(1);
+    first.release();
+    await until(() => existsSync(join(root, 'published.jsonl')) &&
+      readFileSync(join(root, 'published.jsonl'), 'utf8') === readFileSync(join(root, 'canonical.jsonl'), 'utf8'));
+    expect(calls.get(root)).toBe(2);
+    expect(calls.get(other)).toBe(1);
+  } finally { first.release(); sibling.release(); await scene.close(); }
 });
