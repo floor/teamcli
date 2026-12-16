@@ -152,7 +152,7 @@ function inProcessChoresChild(
 describe('daemon heap census', () => {
   test('collectHeapCensus returns live counts, caps topTypes at 40, and never leaks object contents', () => {
     const secretText = 'SECRET_PAYLOAD_NEVER_EXPOSED_9f8e7d6c';
-    const secretPath = '/Users/private-secret-dir/never-leak/message.txt';
+    const secretPath = '/fixture/root/never-leak/message.txt';
     const liveRetainer: Array<{ body: string; file: string }> = [];
     for (let i = 0; i < 500; i += 1) {
       liveRetainer.push({ body: `${secretText}-${String(i)}`, file: `${secretPath}-${String(i)}` });
@@ -212,7 +212,7 @@ describe('daemon heap census', () => {
 
   test('validators enforce strict no-content and no-path rules across protocol boundaries', () => {
     expect(sanitizeHeapTeamLabel('team-alpha')).toBe('team-alpha');
-    expect(sanitizeHeapTeamLabel('/Users/foo/team-alpha')).toBeNull();
+    expect(sanitizeHeapTeamLabel('/fixture/root/team-alpha')).toBeNull();
     expect(sanitizeHeapTeamLabel('team/alpha')).toBeNull();
     expect(sanitizeHeapTeamLabel('team with spaces')).toBeNull();
 
@@ -284,7 +284,7 @@ describe('daemon heap census', () => {
         teams: ['team-alpha'],
         pid: 4567,
         state: 'unavailable',
-        why: 'failed at /Users/secret/path',
+        why: 'failed at /fixture/root/path',
         heap: null,
         activePhases: [],
       }],
@@ -334,7 +334,7 @@ describe('daemon heap census', () => {
     expect(ranked[9]!.root).toBe('team-05');
     expect(readChoresPhaseGrowth(ranked)).toEqual(ranked);
     expect(readChoresPhaseGrowth([...ranked, ranked[0]!])).toBeNull();
-    expect(readChoresPhaseGrowth([{ ...ranked[0]!, root: '/Users/secret/path' }])).toBeNull();
+    expect(readChoresPhaseGrowth([{ ...ranked[0]!, root: '/fixture/root/path' }])).toBeNull();
     expect(readChoresPhaseGrowth([{ ...ranked[0]!, phase: 'not-a-phase' as unknown as 'fallback' }])).toBeNull();
     expect(readChoresPhaseGrowth([{ ...ranked[0]!, runs: 0 }])).toBeNull();
     expect(readChildMessage({
