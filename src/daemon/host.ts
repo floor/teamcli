@@ -1632,6 +1632,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       sweepRoots.push({ root: full.root, team: full.team });
       teams.set(canonical, full.team);
       routes.push(route);
+      outboxRelayLane?.trigger(canonical);
       externalAlarm?.kick();
       routeTeams.set(canonical, { root: full.root, file: launchTeamFile(full), handle: full.path });
       bootObservation?.refresh();
@@ -2055,7 +2056,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // Dedicated confined-outbox relay lane in the daemon host process, completely decoupled from
   // the supervised chores children and their multi-team read passes so sandboxed seat commands
   // (`team ack`, `team send`, `team reply`, `team drops`) are never starved behind read passes.
-  if (routes.length > 0 && !closed) {
+  if (!closed) {
     outboxRelayLane = startOutboxRelayLane({
       home,
       routes: () => routes,
@@ -3536,6 +3537,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       if (matches.length === 0) return;
       detachingRoots.add(root);
       for (const route of routes.filter((one) => one.root === root)) removeItem(routes, route);
+      outboxRelayLane?.sync();
       bootObservation?.refresh();
       for (const sweep of sweepRoots.filter((one) => one.root === root)) removeItem(sweepRoots, sweep);
       routeTeams.delete(root);

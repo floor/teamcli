@@ -30,7 +30,7 @@ import { callerAncestors, callerOf, judgeCallerIn, type Process } from '../calle
 import { readTeamConfigForMail } from '../file/team-config.ts';
 import { ACK_FLAG_OPTIONS, DROPS_FLAG_OPTIONS, DROPS_VALUED_OPTIONS, REPLY_FLAG_OPTIONS, SEND_FLAG_OPTIONS, SEND_VALUED_OPTIONS } from './command-grammar.ts';
 import type { Io } from '../io.ts';
-import { cliHookStatePath } from '../launch/cli-hook.ts';
+import { cliHookSessionDir, cliHookStatePath } from '../launch/cli-hook.ts';
 import { linuxGrokProcesses, proveGrokOutboxProcess, type GrokProcessReads } from '../launch/linux-grok.ts';
 import { confinedSeatAt, type ConfinedSeat } from '../placement/confined.ts';
 import { readState, type SeatState } from '../state.ts';
@@ -78,11 +78,25 @@ const RESULT_KEEP_MS = 24 * 60 * 60_000;
 export type OutboxProtocol = 1 | 2;
 export const OUTBOX_PROTOCOL: OutboxProtocol = 2;
 
+/** Bounded cache for deterministic `outboxFolder` paths (1,024 entries covers >500 seats across
+ *  both protocol versions without repeated path assembly). */
+const OUTBOX_FOLDER_CACHE_MAX = 1024;
+const outboxFolderCache = new Map<string, string | null>();
+
 /** The seat's outbox: `outbox/` (protocol 1) or `outbox-v2/` (protocol 2) in the seat-state folder
  *  its launch grants. Null when the session or seat name names no grant. */
 export function outboxFolder(dir: string, session: string, seat: string, protocol: OutboxProtocol = 1): string | null {
+  const key = `${dir}\0${session}\0${seat}\0${protocol}`;
+  const cached = outboxFolderCache.get(key);
+  if (cached !== undefined) return cached;
   const state = cliHookStatePath(dir, session, seat);
-  return state === null ? null : join(dirname(state), protocol === 2 ? 'outbox-v2' : 'outbox');
+  const result = state === null ? null : join(dirname(state), protocol === 2 ? 'outbox-v2' : 'outbox');
+  if (outboxFolderCache.size >= OUTBOX_FOLDER_CACHE_MAX) {
+    const oldest = outboxFolderCache.keys().next().value;
+    if (oldest !== undefined) outboxFolderCache.delete(oldest);
+  }
+  outboxFolderCache.set(key, result);
+  return result;
 }
 
 /** What a relayed run may carry beyond its words: for a send, a subject, a channel, `--json`,
@@ -399,18 +413,40 @@ export const RELAY_PER_PASS = 3;
 
 /** A request taken and neither answered nor finished within this long was cut off: its outcome
  *  is unknown, and the seat is told so rather than left waiting. */
-const TAKEN_STALE_MS = 5 * 60_000;
+export const TAKEN_STALE_MS = 5 * 60_000;
+
+/** Whether any seat outbox in this session currently holds an unfinished `.taking` file (for
+ *  example from a crashed prior relay) that will need `recoverTaken` once `TAKEN_STALE_MS` elapses. */
+export function hasPendingTakes(dir: string, session: string, seats: readonly string[]): boolean {
+  const sessionDir = cliHookSessionDir(dir, session);
+  if (sessionDir === null || !existsSync(sessionDir)) return false;
+  for (const seat of seats) {
+    for (const protocol of [1, 2] as const) {
+      const folder = outboxFolder(dir, session, seat, protocol);
+      if (folder === null || !existsSync(folder)) continue;
+      for (const name of readdirSafe(folder)) {
+        if (name.endsWith('.taking')) return true;
+      }
+    }
+  }
+  return false;
+}
 
 /** The watch's side: runs up to `RELAY_PER_PASS` waiting requests of the named seats, oldest
  *  first. Every request ends in exactly one result: run, refused, or cut off. */
 export async function relayOutboxes(dir: string, session: string, seats: readonly string[], sources: RelaySources): Promise<number> {
+  const sessionDir = cliHookSessionDir(dir, session);
+  if (sessionDir === null || !existsSync(sessionDir)) return 0;
   let ran = 0;
   const realDir = realFolderOf(dir);
   if (realDir === null) return 0;
   // E7b revision 3: each seat's two outboxes, the older protocol first.
-  for (const seat of seats) for (const protocol of [1, 2] as const) {
-    const folder = outboxFolder(dir, session, seat, protocol);
-    if (folder === null || !existsSync(folder)) continue;
+  for (const seat of seats) {
+    const p1 = outboxFolder(dir, session, seat, 1);
+    if (p1 === null || !existsSync(dirname(p1))) continue;
+    for (const protocol of [1, 2] as const) {
+      const folder = protocol === 1 ? p1 : outboxFolder(dir, session, seat, 2);
+      if (folder === null || !existsSync(folder)) continue;
     // The outbox must be itself, below the real `.agents`: a link cannot lend another seat's.
     if (realFolderOf(folder) !== realDir + folder.slice(dir.length)) {
       sources.log(`${seat}: the outbox is not a folder of its own; nothing was relayed`);
@@ -464,6 +500,7 @@ export async function relayOutboxes(dir: string, session: string, seats: readonl
       // stops there; the take stays, and the recovery pass resumes from the last durable step.
       finishTake(seatMailDirIn(dir, session, seat), seat, folder, id, sources, result);
       ran += 1;
+    }
     }
   }
   return ran;
