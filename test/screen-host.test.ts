@@ -147,6 +147,7 @@ describe('team status resolves an unknown host word from a recognised screen whi
   test('team status --json reports ready with no unknown-status note when host reports unknown over an idle screen', async () => {
     const yaml = `format: 1
 project: acme
+operator: lead
 workspace:
   mode: shared
 seats:
@@ -209,6 +210,7 @@ seats:
 describe('team swap uses the full stop decision from screen-host', () => {
   const BASE_YAML = `format: 1
 project: acme
+operator: lead
 workspace:
   mode: shared
 seats:
