@@ -1579,6 +1579,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
           briefEpochs: currentBriefEpochs(dir, session),
           watchLabel: watchLabel(prepared.team.project),
           home: sources.home,
+          ...(ownerAnswered ? { effortCapApproved: true } : {}),
           ...(sources.launch.secretStore === undefined ? {} : { secretStore: sources.launch.secretStore }),
         });
         out.stdout(plainText(formatPlan(preview)));
@@ -1734,6 +1735,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       briefEpochs: currentBriefEpochs(dir, session),
       watchLabel: watchLabel(prepared.team.project),
       home: sources.home,
+      ...(ownerAnswered ? { effortCapApproved: true } : {}),
       ...(sources.launch.secretStore === undefined ? {} : { secretStore: sources.launch.secretStore }),
     });
     if (copyTree !== undefined) {
@@ -2020,7 +2022,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       const why = hookRefusals[planSeat.name];
       logLine(dir, 'add', who, `${planSeat.name}: no state hook written${why ? ` (${why})` : ''}; its launch line is the file's own`, sources.now());
     }
-    const plan = upPlan({ root, session, sessionRunning: live === 'running', ...(dev.on || lite ? { freshUnresumable: true } : {}), env: out.env, seats: [planSeat], ...(planSeat.launcher !== undefined ? { launcherDiscovery: loadTeamLaunchers(root) } : {}), startFolders: placedStartFolders(prepared.team.seats, recorded), watchAlive: true, teamFile: launchTeamFile(loaded), cliHooks: installed, cliHookRefusals: hookRefusals, briefEpochs: currentBriefEpochs(dir, session), watchLabel: watchLabel(prepared.team.project), home: sources.home, team: prepared.team, ...(sources.launch.codexEndpoint === undefined ? {} : { stateDir: dir }), ...(sources.launch.secretStore === undefined ? {} : { secretStore: sources.launch.secretStore }) });
+    const plan = upPlan({ root, session, sessionRunning: live === 'running', ...(dev.on || lite ? { freshUnresumable: true } : {}), ...(ownerAnswered ? { effortCapApproved: true } : {}), env: out.env, seats: [planSeat], ...(planSeat.launcher !== undefined ? { launcherDiscovery: loadTeamLaunchers(root) } : {}), startFolders: placedStartFolders(prepared.team.seats, recorded), watchAlive: true, teamFile: launchTeamFile(loaded), cliHooks: installed, cliHookRefusals: hookRefusals, briefEpochs: currentBriefEpochs(dir, session), watchLabel: watchLabel(prepared.team.project), home: sources.home, team: prepared.team, ...(sources.launch.codexEndpoint === undefined ? {} : { stateDir: dir }), ...(sources.launch.secretStore === undefined ? {} : { secretStore: sources.launch.secretStore }) });
     // A new seat starts from no reading at all: nothing a previous run left says what it is doing.
     resetCliHookState(dir, session, [planSeat.name]);
     const outcome = { swallowed: false, unknown: false, launched: false };

@@ -725,7 +725,9 @@ describe('the lead adds a declared seat within owner policy', () => {
       name: 'allowed-models', value: ['deepseek-flash'] }, { now: NOW });
     expect(allowed.ok).toBe(true);
     const io = testIo(project, lead);
-    const made = world({ screen: IDLE.replace('Opus 5.5 · Acme billing', 'deepseek-v4.1-flash') });
+    const made = world({
+      screen: IDLE.replace('Opus 5.5 · Acme billing', 'deepseek-v4.1-flash').replace('Opus 5.5', 'deepseek-v4.1-flash'),
+    });
     expect(await runAdd(['builder-3', '--like', 'lead', '--model', 'DeepSeek V4.1 Flash', '--effort', 'medium'], io, sources(made)),
       io.out + io.err).toBe(0);
     const saved = loadTeamFile(project, { home });
