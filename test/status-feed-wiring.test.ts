@@ -144,6 +144,24 @@ describe('default-off native feed', () => {
       expect(nativeHookEnabled(w.identity(), w.io())).toBe(true);
     } finally { w.feed.close(); }
   });
+  test('a reentrant native record read cannot overwrite the outer record before parsing', () => {
+    const w = world(); w.feed.step();
+    writeFileSync(w.marker('beta'), '{}');
+    const read = fs.readSync;
+    let reentered = false;
+    const reads = spyOn(fs, 'readSync').mockImplementation((...args: Parameters<typeof fs.readSync>) => {
+      const count = Reflect.apply(read, fs, args) as number;
+      if (!reentered && args[1].byteLength === 4097) {
+        reentered = true;
+        expect(nativeHookEnabled(w.identity('beta'), w.io('beta'))).toBe(false);
+      }
+      return count;
+    });
+    try {
+      expect(nativeHookEnabled(w.identity(), w.io())).toBe(true);
+      expect(reentered).toBe(true);
+    } finally { reads.mockRestore(); w.feed.close(); }
+  });
   test('matching identifiers in hook text cannot register or open a gate', () => {
     const w = world(); w.feed.step();
     hook(w.argv(), () => JSON.stringify({ hook_event_name: 'PermissionRequest', session_id: 'provider-session', prompt_id: 'provider-prompt',
