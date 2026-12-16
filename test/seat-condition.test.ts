@@ -41,6 +41,7 @@ seats:
     launch: claude --model claude-opus-5-5
 `;
 const KIMI = readFileSync(new URL('./fixtures/fallback-reads/claude-code/model-fault-kimi-ansi.txt', import.meta.url), 'utf8');
+const WORKING = '✻ Working… (1s · esc to interrupt)\n';
 const ECHO = '❯ team: 11 unread messages waiting — read them all with: team drops --read --seat worker [w:9cfb]';
 const FULL = `${ECHO}\n  ⎿  Prompt is too long · automatic compaction failed: API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:33:28][20261128064658cbdff62381d941a7] · /clear to start fresh\n\n${claudeBox('')}`;
 const LIMIT = `${ECHO}\n  ⎿  API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:33:28][20261128064658cbdff62381d941a7]\n\n${claudeBox('')}`;
@@ -91,7 +92,7 @@ async function rowOf(scene: { status?: string; screen?: string; agent?: false; s
 describe('one scene per state', () => {
   const SEEN = '2026-11-28T09:35:00.000Z';
   for (const [name, scene, condition, words, legacy] of [
-    ['working', { status: 'working' }, { state: 'working', reason: null, reason_text: null, since: null }, 'working', { state: 'working' }],
+    ['working', { status: 'working', screen: WORKING }, { state: 'working', reason: null, reason_text: null, since: null }, 'working', { state: 'working' }],
     ['ready', { status: 'done', screen: claudeBox('') }, { state: 'ready', reason: null, reason_text: null, since: null }, 'ready', { state: 'done', seen: false }],
     ['draft', { screen: claudeBox('a thought'), record: { unsent_since: SEEN } }, { state: 'draft', reason: null, reason_text: null, since: SEEN }, 'draft 25m', { state: 'idle (unsent text)', seen: true }],
     ['exited', { processes: { shell: 20, foreground: [20] } }, { state: 'exited', reason: null, reason_text: null, since: null }, 'exited', { state: 'missing' }],
@@ -114,6 +115,14 @@ describe('one scene per state', () => {
       expect(row).toMatchObject(legacy);
     });
   }
+
+  test('a working report with an absent or blank screen remains unknown and unread', async () => {
+    for (const screen of [undefined, '', '   \n']) {
+      const row = await rowOf({ status: 'working', screen });
+      expect(row.seat_condition).toEqual({ state: 'unknown', reason: 'unread', reason_text: UNREAD_TEXT, since: null });
+      expect(row.state_text).toBe('unknown: screen unread');
+    }
+  });
 
   test('the words after the state never change the condition', () => {
     for (const tail of ['', ', parked', ', temporary', ', paused', ', parked, paused']) {

@@ -20,6 +20,7 @@ A row's STATE is one word from a closed set, and each word has one source:
   `ready: screen not recognised` when the screen under it is one the profile cannot read. herdr's `done`
   (a finished turn nobody has looked at) is `ready`: delivery, wakes, lead notices, restores and
   swaps treat it exactly as idle, and so does the row.
+  A working report from the terminal host reads `unknown` when its screen is absent or blank.
 - `blocked: <reason>`: a usage wall (`quota, resets at <time>`, `out of tokens`, or a full
   context the CLI names), `model error`, `API Error <code> on repeated turns`, a `dialog
   (<kind>)`, or a recorded wait for the owner. The screen is read over its whole last turn, not a
