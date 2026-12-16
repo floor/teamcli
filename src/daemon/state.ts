@@ -169,7 +169,7 @@ export type DaemonRootRestore = {
  * missed. This is display evidence for an operator, never a hosting fact.
  */
 export type DaemonChoresState = {
-  /** Fixed-size per-root fallback diagnostics, reset when its child is replaced. */
+  /** Fixed-size per-root fallback diagnostics, retained across child replacement until the supervisor ends. */
   fallback?: { last: FallbackPassStats; slowest: FallbackPassStats } | null;
   mode: 'per-root' | 'shared' | 'inline';
   state: 'starting' | 'ok' | 'late' | 'restarting' | 'inline' | 'stopped';

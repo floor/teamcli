@@ -161,6 +161,8 @@ test('child frames and persisted status preserve last/slowest per root and rejec
       roots: [{ root: w.root, team: 'synthetic', send: 'serving', bus: 'serving', why: null, chores }] });
     const read = readDaemonState(w.home); expect(read.kind).toBe('ok');
     if (read.kind === 'ok') expect(read.state.roots[0]!.chores?.fallback).toEqual(chores.fallback);
+    expect(fleet.restartRoot(w.root, 'synthetic replacement')).toBe(true);
+    expect(fleet.stateFor(w.root)?.fallback?.slowest.wallMs).toBe(80);
   } finally { await fleet.stop('synthetic completion'); }
 });
 

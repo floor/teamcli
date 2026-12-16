@@ -720,7 +720,6 @@ function startGroup(input: ChoresFleetInput, group: Group, at: Date): void {
   // reason: this process has run nothing for the root and holds no marker stamps yet.
   resetWatchMirror(input, group, 'starting', null);
   group.lastChore.clear();
-  group.fallbackStats.clear();
   group.presence.clear();
   group.markerCache = null;
   group.unsubscribe = child.subscribe((event) => onChildEvent(input, group, child, event));
@@ -953,7 +952,6 @@ function onChildExit(input: ChoresFleetInput, group: Group, child: ChoresChild):
   // The dead child's chore row leaves with it: its cache was that process's memory, and the
   // next row is about a replacement, not about work the replacement has not done.
   group.lastChore.clear();
-  group.fallbackStats.clear();
   group.presence.clear();
   group.markerCache = null;
   // A presence pass the child had not answered dies with it: the daemon holds that seat's proof
