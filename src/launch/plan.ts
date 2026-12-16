@@ -831,6 +831,9 @@ export interface UpInput {
   keepFirstTurn?: boolean;
   /** The admitted bootstrap may prepare its own lead channel in the new checkout. */
   bootstrapLead?: string;
+  /** The caller already carries a verified owner-seat signed approval for this run's effort
+   *  override (only set by an explicit `--approval` that verified for these exact arguments). */
+  effortCapApproved?: boolean;
   /** Under lite or dev mode, when a seat's recorded conversation cannot be resumed (including a
    *  launch line that pins a different/dead conversation), strip the resume selection and start
    *  fresh with a note rather than skipping the seat. */
@@ -2226,7 +2229,7 @@ export function upPlan(input: UpInput): Step[] {
       continue;
     }
     command = launcher.command;
-    if (wouldLaunch) {
+    if (wouldLaunch && input.effortCapApproved !== true) {
       const why = launchEffortPolicyProblem({ home: input.home, root: input.root, team: input.team,
         seat, command, resolvedLine: launchBase });
       if (why !== null) {
