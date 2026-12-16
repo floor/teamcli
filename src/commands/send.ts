@@ -55,7 +55,7 @@ import { deliveryWords, effectiveDeliveryClass, seatDeliveryClass, WEBHOOK_QUEUE
 import { rulesOf, rulesOriginOf } from '../launch/rules.ts';
 import { acquireSeatLock, holderText, seatLockHolder, seatLockPath, type LockHolder } from '../launch/seat-lock.ts';
 import { RUN_LOCK } from '../launch/run-lock.ts';
-import { LOG_FILE, readState, temporarySeatLike, updateState, type SeatState } from '../state.ts';
+import { readState, temporarySeatLike, updateState, type SeatState } from '../state.ts';
 import { wakeMarkAt, wakePath } from '../send/wake-marker.ts';
 import { cliHookStatePath, reportedModel } from '../launch/cli-hook.ts';
 
@@ -66,7 +66,7 @@ import { cliHookStatePath, reportedModel } from '../launch/cli-hook.ts';
  *  child still records its ending in the history, the trace and the team log, and the watch's
  *  unread pass wakes the seat again when the wake did not land. */
 const HANDED_WAIT_MS = 0;
-import { logLine } from '../log.ts';
+import { logLine, readLogLines } from '../log.ts';
 import { heldWakeRefusal, limitContextOf, pastLimitOf } from '../quota/limit-reset.ts';
 import { quotaSeat, accountQuotaHold, accountQuotaWords, quotaRefusalOf } from '../quota/account-hold.ts';
 import { wakeRefusalOf, wakeRefusalText } from '../quota/wake-refusal.ts';
@@ -5129,9 +5129,9 @@ async function handedTypedWake(
  *  log's line that names this message's stored copy; undefined when no such line is found. */
 function wakeFailureReason(dir: string, dropPath: string): string | undefined {
   try {
-    const lines = readFileSync(join(dir, LOG_FILE), 'utf8').split('\n');
-    for (let at = lines.length - 1; at >= 0 && at >= lines.length - 400; at -= 1) {
-      const line = lines[at]!;
+    let checked = 0;
+    for (const line of readLogLines(dir)) {
+      if (checked++ >= 400) break;
       if (!line.includes(dropPath)) continue;
       const found = /the typed wake did not land \((.*)\); the drop is at /.exec(line);
       if (found) return found[1];

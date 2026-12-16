@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, readdirSync, linkSync, lstatSync, symlinkSync, mkdirSync, renameSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, utimesSync, linkSync, lstatSync, symlinkSync, mkdirSync, renameSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { logLine } from '../src/log.ts';
+import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
 import { LOG_FILE } from '../src/state.ts';
 import { updateState } from '../src/state.ts';
 import { recordLeadChurn, recentLeadChurn } from '../src/config/staffing-limits.ts';
@@ -122,8 +123,30 @@ describe('the log is evidence, never a decision', () => {
     expect(lstatSync(join(agents(), parked!)).isSymbolicLink()).toBe(true);
   });
 
+
+  test('a successful socket send keeps its delivery result when the evidence log is unusable', async () => {
+    const made = world(['socket', 'drop']);
+    try {
+      const settings = cliHookSettingsPath(made.dir, 'acme', 'lead')!;
+      mkdirSync(dirname(settings), { recursive: true });
+      writeFileSync(settings, JSON.stringify({ crossSessionInbound: 'accept' }));
+      const before = new Date(Date.now() - 60_000);
+      utimesSync(settings, before, before);
+      writeFileSync(join(made.sockets, '222.sock'), '');
+      const path = join(made.dir, LOG_FILE);
+      if (existsSync(path)) renameSync(path, join(made.root, 'earlier-evidence.log'));
+      mkdirSync(path);
+      const io = testIo(made.root, { kind: 'seat', name: 'helper', pane: 'pane-helper', session: 'acme' });
+      const host = fake(made);
+      expect(await runSend(['lead', 'synthetic socket send'], io, host)).toBe(0);
+      expect(host.frames.length).toBeGreaterThan(0);
+      expect(io.out).toContain('socket');
+      expect(statSync(path).isDirectory()).toBe(true);
+    } finally { made.cleanup(); }
+  });
+
   for (const sink of ['throw', 'capture']) for (const command of ['send', 'reply']) {
-    test(`${command} delivers its signed drop when the log refuses and the warning sink is ${sink}`, async () => {
+    test(`${command} keeps its mail outcome when the log refuses and the warning sink is ${sink}`, async () => {
       const made = world(['drop']);
       try {
         updateState(made.dir, state => { state.sessions.acme = { seats: { helper: { stage: 'ready', pane: 'pane-helper' }, lead: { stage: 'ready', pane: 'pane-lead-1' } }, worktrees: {} }; });
@@ -151,7 +174,8 @@ describe('the log is evidence, never a decision', () => {
             : await runReply([answered, 'synthetic reply'], io, { home: made.home, now: () => MAIL_NOW, newId: () => response, send: fake(made) });
         } catch (caught) { error = String(caught); }
         finally { stderr.mockRestore(); }
-        expect({ command, code, error, refusal: io.err }).toMatchObject({ command, code: 0, error: undefined });
+        expect({ command, code, error, refusal: io.err }).toMatchObject({ command, code: command === 'reply' ? 0 : 1, error: undefined });
+        if (command === 'send') expect(io.err).toContain('no live route');
         const drops = recordDir(made.root, 'acme', 'lead');
         const records = readdirSync(drops).filter(name => /^[a-f0-9]{8}-[a-f0-9-]+$/.test(name));
         expect(records.some(name => recordAt(join(drops, name)).payload.body.includes(`synthetic ${command}`))).toBe(true);

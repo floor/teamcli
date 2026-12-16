@@ -145,7 +145,7 @@ function eventSegments(path: string): string[] {
 
 // Generated runtime files can remain in an otherwise empty test checkout. Skip them
 // only in the untracked listing. Git still inspects all changes to indexed paths.
-const RUNTIME_FILE = /^\.agents\/(?:bus\.pid$|bus\.sock$|team\.log$|team\.state\.json$|events\.jsonl(?:\.\d+)?$|(?:presence|queues|seat-locks|seat-state|messages|send-drops|send-stamped)\/)/;
+const RUNTIME_FILE = /^\.agents\/(?:bus\.pid$|bus\.sock$|team\.log(?:\.[12]|\.[12]\.quarantine-\d+-[a-f0-9]{16}|\.lock(?:/team\.lock)?)?$|team\.state\.json$|events\.jsonl(?:\.\d+)?$|(?:presence|queues|seat-locks|seat-state|messages|send-drops|send-stamped)\/)/;
 
 function untrackedWork(path: string): boolean | null {
   const others = git(path, ['--no-optional-locks', '--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z']);
