@@ -275,13 +275,14 @@ export type SeatModelFields = {
   version: string;
   display: string;
   launch: string;
+  launcher?: string;
   modelFrom?: 'launcher';
   effort?: string;
   account?: string;
 };
 
 /** The parser's own key order, so an inserted field lands where the file would have written it. */
-const MODEL_FIELDS = ['cli', 'vendor', 'account', 'model_from', 'model', 'version', 'display', 'launch', 'effort'] as const;
+const MODEL_FIELDS = ['cli', 'vendor', 'launcher', 'account', 'model_from', 'model', 'version', 'display', 'launch', 'effort'] as const;
 
 /**
  * Rewrites the model fields of `name`'s entry in place: the five every recipe names, and the
@@ -296,6 +297,7 @@ export function rewriteSeatModel(text: string, name: string, fields: SeatModelFi
   const values = new Map<string, string | undefined>([
     ['cli', fields.cli],
     ['vendor', fields.vendor],
+    ['launcher', fields.launcher],
     ['account', fields.account],
     ['model_from', fields.modelFrom],
     ['model', fields.model],
@@ -336,7 +338,7 @@ export function rewriteSeatPreset(text: string, name: string, fields: SeatModelF
   cwd: string; mode: string; launcher?: string;
 }): string {
   let next = rewriteSeatModel(text, name, fields);
-  for (const [key, value] of [['cwd', fields.cwd], ['mode', fields.mode], ['launcher', fields.launcher]] as const) {
+  for (const [key, value] of [['cwd', fields.cwd], ['mode', fields.mode]] as const) {
     const ready = prepared(next, name);
     if (!ready) return next;
     const lines = body(ready.text, ready.block);

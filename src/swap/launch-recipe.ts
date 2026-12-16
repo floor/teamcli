@@ -3,6 +3,7 @@ import type { Seat, TeamFile } from '../file/types.ts';
 import { loadTeamLaunchers } from '../launch/resolve-flag.ts';
 import { shellWords } from '../launch/shell-words.ts';
 import { resolveLaunch } from '../launchers/resolve.ts';
+import { launchAccountFor } from '../launchers/accounts.ts';
 import { isShippedLauncher } from '../launchers/shipped.ts';
 import { profileFor, resolveModelOverride, shellQuote, withLaunchOverrides } from '../profiles/profile.ts';
 import { listModelRuleBreaches, type RuleDonor } from './rule.ts';
@@ -14,7 +15,10 @@ export function swapLaunchRecipe(input: {
   home: string; root: string; team: TeamFile; declared: Seat; recipe: Recipe; effort?: string;
 }): { recipe: Recipe; donor?: RuleDonor } | { why: string } {
   const { home, root, team, declared, recipe } = input;
-  if (declared.cli === recipe.cli) {
+  // Keeping the seat's existing launch line is valid only on the same CLI and vendor: swapping a
+  // Claude Code seat between Anthropic and another provider must never reuse the old vendor's
+  // launch line or strip the shipped provider launcher.
+  if (declared.cli === recipe.cli && declared.vendor === recipe.vendor) {
     const source = materializeLauncher(declared, root, home);
     if ('why' in source) return source;
     return { recipe: keepLaunch(recipe, source) };
@@ -31,7 +35,15 @@ export function swapLaunchRecipe(input: {
   candidates.sort((a, b) => Number(b.source.root === root) - Number(a.source.root === root)
     || a.source.name.localeCompare(b.source.name) || a.seat.name.localeCompare(b.seat.name));
   const picked = candidates[0];
-  if (picked === undefined) return { why: `no seat of this entity and visibility on this machine runs ${recipe.cli}: ${recipe.display}; use --plain-launch to launch plain` };
+  if (picked === undefined) {
+    // When no existing donor runs the target provider yet, a shipped Claude provider launcher
+    // with a configured entity launch account supplies its own provider base URL, model, and key.
+    if (recipe.launcher === 'claude-code' && recipe.vendor !== 'anthropic'
+      && launchAccountFor(home, team.entity, recipe.account, recipe.vendor) !== null) {
+      return { recipe };
+    }
+    return { why: `no seat of this entity and visibility on this machine runs ${recipe.cli}: ${recipe.display}; use --plain-launch to launch plain` };
+  }
   const donor = { team: picked.source.name, root: picked.source.root, seat: picked.seat.name };
   const source = materializeLauncher(picked.seat, picked.source.root, home);
   if ('why' in source) return { why: `cannot copy ${picked.seat.name}@${picked.source.name}: ${source.why}` };

@@ -264,6 +264,8 @@ export async function performSwapLaunch(
     if (note !== '') said.push(note.replace(/^; /, ''));
     if (!wasRunning) {
       said.push('It was not running before the swap, so nothing was relaunched.');
+    } else if (performed.kind === 'not-ready' && performed.modelMismatch === true) {
+      said.push('The seat is left stopped.');
     } else if (stuck !== null) {
       said.push(`${declared.display} was not relaunched while that pane stands.`);
     } else {

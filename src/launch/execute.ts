@@ -454,6 +454,8 @@ export type Report = {
   failureReasons?: Readonly<Record<string, string>>;
   /** Seat names whose relaunched CLI exited back to the shell without reaching a ready prompt. */
   exitedToShell?: readonly string[];
+  /** Seat names refused at startup because the launched screen showed a different model than declared. */
+  modelMismatches?: readonly string[];
   /** The restore sweep's outcome per seat, in the plan's order. Empty when the caller passed
    *  no `restoreSeats` (`down`, `restart`, `reload`, `add`, `remove`). */
   restoreBuckets: readonly SeatRestoreBucket[];
@@ -840,6 +842,9 @@ export type ExecuteOptions = {
   /** TalkyAI carrier registration target. When set, registers each launched seat with the hub
    *  and ensures TALKYAI_CARRIER=1, TALKY_SEAT, and TALKY_TOKEN_FILE are present on launch. */
   talkyCarrier?: { sockPath?: string; root: string; team: string; lite?: boolean; env?: Record<string, string | undefined> };
+  /** Stop the mismatched CLI (and close a workspace created by this run) when the startup screen
+   *  shows a different model than declared, leaving the seat stopped rather than running unnamed. */
+  stopOnModelMismatch?: true;
 };
 
 /** Runs a plan. Steps carry the operation beside the command the dry run prints. */
@@ -1015,6 +1020,7 @@ export async function executePlan(
   const leftOutReasons = new Map<string, string>();
   const namingFailures = new Map<string, string>();
   const exitedToShell = new Set<string>();
+  const modelMismatches = new Set<string>();
   const skippedWorking = new Set<string>();
   const provedRestored = new Set<string>();
   /** The seats this run is restoring, when the caller named them. A plan-time refusal is held
@@ -2982,6 +2988,37 @@ export async function executePlan(
               && (version === '0' ? running.model !== model : modelDiffers(running, declared));
             if (differs) {
               dropped.add(op.seat);
+              modelMismatches.add(op.seat);
+              if (options?.stopOnModelMismatch === true) {
+                const workspace = here.workspace ?? places.get(op.seat)?.workspace;
+                let stoppedCleanly = false;
+                if (workspace !== undefined && created.has(op.seat)) {
+                  stoppedCleanly = host.closeWorkspace(session, workspace);
+                  if (stoppedCleanly) closed.add(op.seat);
+                } else if (identity !== null && identity.cli.length > 0) {
+                  stoppedCleanly = identity.cli.every((pid) => host.kill(pid));
+                  if (stoppedCleanly && workspace !== undefined && !reusedPanes.has(op.seat)) {
+                    stoppedCleanly = host.closeWorkspace(session, workspace);
+                    if (stoppedCleanly) closed.add(op.seat);
+                  }
+                } else if (workspace !== undefined && !reusedPanes.has(op.seat)) {
+                  stoppedCleanly = host.closeWorkspace(session, workspace);
+                  if (stoppedCleanly) closed.add(op.seat);
+                }
+                if (stoppedCleanly) {
+                  dropRecord(op.seat);
+                } else {
+                  held = true;
+                }
+                const reason =
+                  `runs ${running.model} ${running.version}; the recipe declares ${declared.model} ${declared.version}; ` +
+                  (stoppedCleanly ? 'seat stopped' : 'its workspace did not close; left unnamed');
+                const detail = stoppedCleanly
+                  ? '  its workspace was closed and the seat left stopped\n'
+                  : `  pane ${here.pane}; ${op.repairLine}, clears it\n`;
+                final(op.seat, { kind: 'left out', reason }, detail);
+                return;
+              }
               final(
                 op.seat,
                 { kind: 'left out', reason: modelLeft(running, declared, op.cli) },
@@ -5187,6 +5224,7 @@ export async function executePlan(
     ...(namingFailures.size === 0 ? {} : { namingFailures: Object.fromEntries(namingFailures) }),
     ...(leftOutReasons.size === 0 ? {} : { failureReasons: Object.fromEntries(leftOutReasons) }),
     ...(exitedToShell.size === 0 ? {} : { exitedToShell: [...exitedToShell] }),
+    ...(modelMismatches.size === 0 ? {} : { modelMismatches: [...modelMismatches] }),
   };
 }
 

@@ -328,6 +328,7 @@ export type QueuedSwap = {
   from: SwapModel;
   to: SwapModel & {
     launch: string;
+    launcher?: string;
     modelFrom?: 'launcher';
     effort?: string;
     account?: string;
@@ -748,6 +749,7 @@ function isQueuedSwap(value: unknown): value is QueuedSwap {
   if (!isSwapModel(swap.from) || !isSwapModel(swap.to)) return false;
   const to = swap.to as Partial<QueuedSwap['to']>;
   if (typeof to.launch !== 'string' || to.launch === '') return false;
+  if (to.launcher !== undefined && (typeof to.launcher !== 'string' || to.launcher === '')) return false;
   if (to.modelFrom !== undefined && to.modelFrom !== 'launcher') return false;
   if (to.effort !== undefined && typeof to.effort !== 'string') return false;
   if (to.account !== undefined && typeof to.account !== 'string') return false;
