@@ -4,7 +4,7 @@ import type { Io } from '../io.ts';
 import { processStartOf } from '../launch/codex-endpoint.ts';
 
 const TTL_MS = 2_000;
-const READ_TIMEOUT_MS = 1_500;
+export const PLACEMENT_READ_TIMEOUT_MS = 1_500;
 
 type Observation = { pane: string; agents: HerdrAgent[]; shell: number; processes: PaneProcesses | null; foreground: string[] | null; birth: number; observedAt: number };
 
@@ -28,7 +28,7 @@ export function placementObservation(
   reads = realReads,
 ) {
   const controller = new AbortController();
-  const options = { timeoutMs: READ_TIMEOUT_MS, signal: controller.signal };
+  const options = { timeoutMs: PLACEMENT_READ_TIMEOUT_MS, signal: controller.signal };
   let observed: Observation | null = null;
   let flight: Promise<void> | null = null;
   const current = (): Observation | null => {

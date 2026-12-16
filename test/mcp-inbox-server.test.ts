@@ -9,7 +9,10 @@ import { fileURLToPath } from 'node:url';
 import { readEvents } from '../src/bus/log.ts';
 import { runMcp } from '../src/commands/mcp.ts';
 import { listenerPath, receiptPath } from '../src/mcp/inbox.ts';
-import { runMcpServe } from '../src/mcp/serve.ts';
+import { runMcpServe, placementOf, placementReading } from '../src/mcp/serve.ts';
+import type { CallerSources } from '../src/caller.ts';
+import { inboxStartup } from '../src/mcp/startup.ts';
+import { acquireLock } from '../src/state.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { signRecord, verifyReceipt, type SignedReceipt } from '../src/send/record.ts';
 import { messageKeyState } from '../src/store/keys.ts';
@@ -1134,3 +1137,161 @@ describe('inbox startup diagnostics are observations, never placement', () => {
     } finally { at.cleanup(); }
   });
 });
+
+
+describe('an owned endpoint waits for the terminal host without closing discovery', () => {
+  function detached(at: Place) {
+    const io = testIo(at.root);
+    io.env = {};
+    let available = false;
+    let owner: { session: string; seat: string; pane?: string } | null = { session: SESSION, seat: 'worker', pane: paneOf('worker') };
+    let listedName = 'worker';
+    io.callerSources = (): CallerSources => ({
+      ancestors: () => [{ pid: 800, name: 'bun' }, { pid: 900, name: 'codex' }, { pid: 1, name: 'init' }],
+      agents: () => available ? [{ name: listedName, agent: 'codex', pane: paneOf('worker'), workspace: 'fixture-space', status: 'idle', cwd: at.root }] : null,
+      managedEndpointSeat: pid => pid === 900 ? owner : null,
+      paneRootPid: () => available ? 700 : null,
+      env: {}, stdinIsTTY: false,
+    });
+    return { io, ready: () => { available = true; }, other: () => { available = true; listedName = 'other-seat'; },
+      owner: (value: typeof owner) => { owner = value; } };
+  }
+
+  test('unavailable host is a wait only for the exact current managed owner, never admission', () => {
+    const at = place();
+    try {
+      const client = detached(at);
+      expect(placementOf(client.io, join(at.root, '.agents'), SESSION, 'worker').ok).toBe(false);
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker')).toMatchObject({ ok: false, wait: true });
+      client.owner({ session: SESSION, seat: 'lead', pane: paneOf('worker') });
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker')).toMatchObject({ ok: false, wait: false });
+      client.owner({ session: SESSION, seat: 'worker', pane: 'foreign-pane' });
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker')).toMatchObject({ ok: false, wait: false });
+      client.owner(null);
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker')).toMatchObject({ ok: false, wait: false });
+      client.owner({ session: SESSION, seat: 'worker', pane: paneOf('worker') });
+      client.other();
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker')).toMatchObject({ ok: false, wait: false });
+    } finally { at.cleanup(); }
+  });
+
+  test('initialize and tools list answer while unbound; mail resumes only after ordinary placement returns', async () => {
+    const at = place();
+    const feed = queue();
+    const client = detached(at);
+    signed(at, 'worker', WORKER_ID, 'synthetic held body');
+    feed.push(JSON.stringify({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: {} }));
+    feed.push(JSON.stringify({ jsonrpc: '2.0', id: 'tools', method: 'tools/list' }));
+    feed.push(call('held', 'inbox_read', { id: WORKER_ID }));
+    const running = runMcpServe({ seat: 'worker', session: SESSION }, client.io, feed, { home: at.home });
+    try {
+      for (let n = 0; n < 100 && feed.replies.length < 3; n++) await new Promise(resolve => setTimeout(resolve, 5));
+      const replies = feed.replies.map(line => JSON.parse(line));
+      expect(replies[0]?.result.serverInfo.name).toBe('team-inbox');
+      expect(replies[1]?.result.tools.some((tool: { name: string }) => tool.name === 'inbox_read')).toBe(true);
+      expect(replies[1]?.result.tools.some((tool: { name: string }) => tool.name === 'remote_check')).toBe(true);
+      expect(replies[2]?.result.isError).toBe(true);
+      expect(JSON.stringify(replies[2])).toContain('not bound yet');
+      expect(existsSync(receiptPath(at.dropDir('worker'), WORKER_ID))).toBe(false);
+      expect(existsSync(listenerPath(at.dropDir('worker')))).toBe(false);
+      client.ready();
+      for (let n = 0; n < 200 && !existsSync(listenerPath(at.dropDir('worker'))); n++) await new Promise(resolve => setTimeout(resolve, 5));
+      expect(existsSync(listenerPath(at.dropDir('worker')))).toBe(true);
+      feed.push(call('read', 'inbox_read', { id: WORKER_ID }));
+      for (let n = 0; n < 100 && feed.replies.length < 4; n++) await new Promise(resolve => setTimeout(resolve, 5));
+      expect(feed.replies[3]).toContain('synthetic held body');
+      expect(existsSync(receiptPath(at.dropDir('worker'), WORKER_ID))).toBe(true);
+    } finally { feed.end(); await running; at.cleanup(); }
+  });
+});
+
+
+describe('a recorded native CLI waits for host observation without serving mail', () => {
+  function native(at: Place) {
+    const path = join(at.root, '.agents/team.yaml');
+    writeFileSync(path, readFileSync(path, 'utf8').replace('cli: codex', 'cli: claude-code').replace('launch: codex', 'launch: claude'));
+    const statePath = join(at.root, '.agents/team.state.json');
+    const state = JSON.parse(readFileSync(statePath, 'utf8'));
+    Object.assign(state.sessions[SESSION].seats.worker, {
+      pane_shell: 700, pane_shell_start: 42, launched: { shell: 700, cli: [900], cli_start: [99] },
+    });
+    writeFileSync(statePath, JSON.stringify(state));
+    let available = false;
+    let cliBorn = 99;
+    let shellBorn = 42;
+    const io = testIo(at.root); io.env = {};
+    io.callerSources = (): CallerSources => ({
+      ancestors: () => [{ pid: 800, name: 'bun' }, { pid: 900, name: 'claude' }, { pid: 700, name: 'shell' }, { pid: 600, name: 'herdr' }, { pid: 1, name: 'init' }],
+      agents: () => available ? [{ name: 'worker', agent: 'claude', pane: paneOf('worker'), workspace: 'fixture-space', status: 'idle', cwd: at.root }] : null,
+      paneRootPid: pane => available && pane === paneOf('worker') ? 700 : null,
+      paneProcesses: pane => available && pane === paneOf('worker') ? { shell: 700, foreground: [900] } : null,
+      processStartOf: pid => pid === 900 ? cliBorn : pid === 700 ? shellBorn : null,
+      env: {}, stdinIsTTY: false,
+    });
+    return { io, ready: () => { available = true; }, reuse: () => { cliBorn = 100; },
+      boot: () => { state.sessions[SESSION].seats.worker.launched.cli = []; writeFileSync(statePath, JSON.stringify(state)); },
+      replaceShell: () => { shellBorn = 43; } };
+  }
+
+  test('the native wait requires its actual supervisor, current PID birth and recorded seat', () => {
+    const at = place();
+    try {
+      const client = native(at);
+      expect(placementOf(client.io, join(at.root, '.agents'), SESSION, 'worker').ok).toBe(false);
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker', ['claude'], 800)).toMatchObject({ ok: false, wait: true });
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'lead', ['claude'], 800)).toMatchObject({ ok: false, wait: false });
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker', ['claude'], 801)).toMatchObject({ ok: false, wait: false });
+      client.reuse();
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker', ['claude'], 800)).toMatchObject({ ok: false, wait: false });
+      client.boot();
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker', ['claude'], 800)).toMatchObject({ ok: false, wait: true });
+      client.replaceShell();
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker', ['claude'], 800)).toMatchObject({ ok: false, wait: false });
+    } finally { at.cleanup(); }
+  });
+
+  test('a Claude-shaped startup lists tools, refuses a read, then binds only when the host returns', async () => {
+    const at = place();
+    const feed = queue(); const client = native(at);
+    signed(at, 'worker', WORKER_ID, 'synthetic native held body');
+    feed.push(JSON.stringify({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: {} }));
+    feed.push(JSON.stringify({ jsonrpc: '2.0', id: 'tools', method: 'tools/list' }));
+    feed.push(call('held', 'inbox_read', { id: WORKER_ID }));
+    const running = runMcpServe({ seat: 'worker', session: SESSION }, client.io, feed, { home: at.home, supervisorPid: 800 });
+    try {
+      for (let n = 0; n < 100 && feed.replies.length < 3; n++) await new Promise(resolve => setTimeout(resolve, 5));
+      const replies = feed.replies.map(line => JSON.parse(line));
+      expect(replies[0]?.result.serverInfo.name).toBe('team-inbox');
+      expect(replies[1]?.result.tools.some((tool: { name: string }) => tool.name === 'inbox_read')).toBe(true);
+      expect(replies[2]?.result.isError).toBe(true);
+      expect(JSON.stringify(replies[2])).toContain('not bound yet');
+      expect(existsSync(receiptPath(at.dropDir('worker'), WORKER_ID))).toBe(false);
+      expect(existsSync(listenerPath(at.dropDir('worker')))).toBe(false);
+      client.ready();
+      for (let n = 0; n < 200 && !existsSync(listenerPath(at.dropDir('worker'))); n++) await new Promise(resolve => setTimeout(resolve, 5));
+      expect(existsSync(listenerPath(at.dropDir('worker')))).toBe(true);
+      feed.push(call('read', 'inbox_read', { id: WORKER_ID }));
+      for (let n = 0; n < 100 && feed.replies.length < 4; n++) await new Promise(resolve => setTimeout(resolve, 5));
+      expect(feed.replies[3]).toContain('synthetic native held body');
+      expect(existsSync(receiptPath(at.dropDir('worker'), WORKER_ID))).toBe(true);
+    } finally { feed.end(); await running; at.cleanup(); }
+  });
+});
+
+
+test('startup diagnostics never wait on the state lock and recover on the next observation', () => {
+  const at = place();
+  let release: (() => void) | undefined;
+  try {
+    release = acquireLock(join(at.root, '.agents'));
+    const began = performance.now();
+    const observed = inboxStartup(join(at.root, '.agents'), SESSION, 'lead',
+      { version: 'fixture', build: null, head: null, builtAt: 0 });
+    const elapsed = performance.now() - began;
+    release(); release = undefined;
+    expect(elapsed).toBeLessThan(1000);
+    observed.note('waiting', 'synthetic host unavailable');
+    const row = JSON.parse(readFileSync(join(at.root, '.agents/team.state.json'), 'utf8')).sessions[SESSION].seats.lead;
+    expect(row.inbox_startup).toMatchObject({ authority: 'none', phase: 'waiting', reason: 'synthetic host unavailable' });
+  } finally { release?.(); at.cleanup(); }
+}, 15_000);

@@ -25,8 +25,8 @@ import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { followBus, followBusRetrying, type BusFollow } from '../bus/follow.ts';
 import { raiseRefusalEvent } from '../bus/refusals.ts';
-import { callerAncestors, callerOf, callerVerdict, describeCaller, type SeatAtPane } from '../caller.ts';
-import { placementObservation } from './placement-observation.ts';
+import { callerAncestors, callerOf, callerVerdict, describeCaller, managedEndpointIdentity, processCallerSources, type CallerSources, type SeatAtPane } from '../caller.ts';
+import { placementObservation, PLACEMENT_READ_TIMEOUT_MS } from './placement-observation.ts';
 import { inboxStartup } from './startup.ts';
 import { holdGitRoots } from '../file/load.ts';
 import { enterRunMemo, leaveRunMemo } from '../run-memo.ts';
@@ -75,7 +75,7 @@ import { accountQuotaHold, accountQuotaProbeDue, claimAccountQuotaProbe, quotaRe
 import { acquireSeatLock } from '../launch/seat-lock.ts';
 import { wakePauseOf } from '../watch/wake-pause.ts';
 import { buildIdentity, installIdentity, version } from '../version.ts';
-import { agentList, paneProcesses, paneRootPid } from '../herdr.ts';
+import { herdrRecoveryReadBudget, withHerdrReadBudget, agentList, paneProcesses, paneRootPid } from '../herdr.ts';
 import { profileFor } from '../profiles/profile.ts';
 import type { BuildIdentity, InstallIdentity } from '../version.ts';
 import { admitChannelDelivery } from './channel-admit.ts';
@@ -197,6 +197,9 @@ function installChanged(running: BuildIdentity, onDisk: InstallIdentity): boolea
 const PLACEMENT_REFRESHING = 'the terminal host placement is being refreshed; try again';
 
 type Serving = {
+  /** Keep the eventual catalog stable during startup. This only exposes schemas; alive() still
+   * refuses every call until placement and the launch have been proved. */
+  unboundDiscovery?: true;
   mail?: MailContext;
   remoteCheck?: RemoteCheckContext;
   remoteCheckCalls?: Map<RequestId, AbortController>;
@@ -276,7 +279,7 @@ function toolList(serving: Serving): unknown[] {
     },
   ];
   tools.push(...MAIL_TOOL_SCHEMAS);
-  if (serving.remoteCheck !== undefined) tools.push(REMOTE_CHECK_TOOL_SCHEMA);
+  if (serving.remoteCheck !== undefined || serving.unboundDiscovery === true) tools.push(REMOTE_CHECK_TOOL_SCHEMA);
   if (serving.channel) {
     tools.push({
       name: 'ack',
@@ -1813,6 +1816,37 @@ export function restoredLineageMiss(
   return null;
 }
 
+/** Wait-only ownership of a native CLI start. The actual IPC parent, profile name, recorded
+ * pane shell and live births must agree. A boot with no recorded CLI yet may wait by its
+ * create-time shell birth. Neither proof substitutes for live placement before serving mail. */
+function recordedNativeStart(
+  sources: CallerSources, stateDir: string, session: string, name: string, recorded: string,
+  cliNames: readonly string[], supervisorPid?: number,
+): boolean {
+  const chain = sources.ancestors();
+  if (!chain?.length || sources.processStartOf === undefined) return false;
+  if (supervisorPid !== undefined && chain[0]?.pid !== supervisorPid) return false;
+  const cliAt = supervisorPid === undefined ? 0 : 1;
+  const cli = chain[cliAt];
+  if (cli === undefined || !cliNames.includes(cli.name)) return false;
+  let row: SeatState | undefined;
+  try { row = readState(stateDir).sessions[session]?.seats[name]; } catch { return false; }
+  if (row === undefined || row.pane !== recorded) return false;
+  const shell = row.pane_shell ?? row.launched?.shell;
+  if (shell === undefined || !chain.slice(cliAt + 1).some(parent => parent.pid === shell)
+    || (row.launched !== undefined && row.launched.shell !== shell)) return false;
+  if (row.pane_shell_start !== undefined && sources.processStartOf(shell) !== row.pane_shell_start) return false;
+  const launched = row.launched;
+  if (launched !== undefined && launched.cli.length > 0) {
+    const index = launched.cli.indexOf(cli.pid);
+    if (index < 0) return false;
+    const birth = launched.cli_start?.[index];
+    if (birth !== undefined) return sources.processStartOf(cli.pid) === birth;
+  }
+  return row.pane_shell !== undefined && row.pane_shell_start !== undefined
+    && sources.processStartOf(row.pane_shell) === row.pane_shell_start;
+}
+
 /**
  * The placement alone, as a start reading. A state that cannot be read yet is waited for. A
  * caller herdr has not named yet, or a seat whose pane the state does not record yet (a restart
@@ -1829,7 +1863,25 @@ export function placementReading(
   cliNames: readonly string[] = [],
   supervisorPid?: number,
 ): StartReading {
-  const verdict = placementOf(io, stateDir, session, name);
+  // Reuse the post-bind observation's 1.5 s host-read ceiling for the whole startup reading.
+  // Repeated socket/CLI fallbacks must not exhaust the client's startup deadline before the
+  // pending loop can answer initialize or tools/list (Codex 0.177.3 defaults to 30 s).
+  const budget = herdrRecoveryReadBudget(PLACEMENT_READ_TIMEOUT_MS, PLACEMENT_READ_TIMEOUT_MS);
+  return withHerdrReadBudget(budget.take,
+    () => placementReadingWithin(io, stateDir, session, name, cliNames, supervisorPid), budget.charge);
+}
+
+function placementReadingWithin(io: Io, stateDir: string, session: string, name: string,
+  cliNames: readonly string[], supervisorPid?: number): StartReading {
+  const inherited = io.caller === undefined ? io.callerSources?.(session) ?? processCallerSources(io, session) : undefined;
+  let readAgents = false;
+  let agents: ReturnType<NonNullable<typeof inherited>['agents']> = null;
+  const sources = inherited === undefined ? undefined : { ...inherited, agents: () => {
+    if (!readAgents) { agents = inherited.agents(); readAgents = true; }
+    return agents;
+  } };
+  const proofIo = sources === undefined ? io : { ...io, callerSources: () => sources };
+  const verdict = placementOf(proofIo, stateDir, session, name);
   if (verdict.ok) return { ok: true, value: true };
   if (verdict.kind === 'unreadable') return { ok: false, wait: true, why: verdict.why };
   if (verdict.kind === 'other-seat' || verdict.kind === 'another-pane') return { ok: false, wait: false, why: verdict.why };
@@ -1837,13 +1889,26 @@ export function placementReading(
   const recorded = recordedPaneOf(stateDir, session, name);
   const wait = pane !== undefined && pane !== '' && (recorded === undefined || recorded === pane);
   if (wait) return { ok: false, wait, why: verdict.why };
+  if (sources !== undefined && recorded !== undefined && (pane === undefined || pane === '')) {
+    const owned = managedEndpointIdentity(sources.ancestors() ?? [], sources);
+    if (owned?.session === session && owned.seat === name && owned.pane === recorded
+      && sources.agents() === null) {
+      // A filtered MCP environment carries no pane hint. Exact current endpoint ownership
+      // permits discovery to stay alive during a host outage, never inbox access. The existing
+      // startup retry (250 ms, then 2 s) rechecks ordinary placement before anything binds.
+      return { ok: false, wait: true, why: `the terminal host is unavailable for this owned managed endpoint: ${verdict.why}` };
+    }
+    if (sources.agents() === null && recordedNativeStart(sources, stateDir, session, name, recorded, cliNames, supervisorPid)) {
+      return { ok: false, wait: true, why: `the terminal host is unavailable for this recorded CLI start: ${verdict.why}` };
+    }
+  }
   // A caller herdr has not named, with no pane variable, whose process runs in the pane the seat's
   // record names (herdr's root for that pane is its ancestor): the restored-pane window (the state
   // named the same pane both times, so only a missing variable explains the refusal there). It is
   // waited for, bounded, and proven by the same placement. A variable that names another pane than
   // the record's, a process in another pane, and a caller outside herdr are refused at once.
   if ((pane === undefined || pane === '') && recorded !== undefined
-    && restoredLineageMiss(io, stateDir, session, name, recorded, cliNames, supervisorPid) === null) {
+    && restoredLineageMiss(proofIo, stateDir, session, name, recorded, cliNames, supervisorPid) === null) {
     return {
       ok: false, wait: true, why: verdict.why, waitBoundMs: SERVE_RESTORED_PLACEMENT_WAIT_MS,
       lineage: () => restoredLineageMiss(io, stateDir, session, name, recorded, cliNames, supervisorPid),
@@ -2358,6 +2423,7 @@ async function runMcpServeAttempt(options: ServeOptions, io: Io, streams: ServeS
   let unplacedWhy = 'the start has not been read yet';
   const pendingTeam: TeamFile | null = firstRead.ok ? firstRead.team : null;
   const pending: Serving = {
+    unboundDiscovery: true,
     project: pendingTeam?.project ?? '',
     seat: seatName,
     session: pendingTeam?.session ?? options.session ?? '',
@@ -2368,7 +2434,7 @@ async function runMcpServeAttempt(options: ServeOptions, io: Io, streams: ServeS
     team: (pendingTeam ?? { seats: [] }) as TeamFile,
     loadTeam: () => null,
     channel: pendingChannel,
-    alive: () => `this server has not proven its seat and launch yet, so it serves no inbox: ${unplacedWhy}`,
+    alive: () => `not bound yet: ${unplacedWhy}; this server serves no inbox until its seat and launch are proven`,
   };
   const placed = await proveWhileServing<Admitted>({
     check: admit,

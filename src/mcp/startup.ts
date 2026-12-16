@@ -27,9 +27,11 @@ export function inboxStartup(dir: string, session: string, seat: string, build: 
     ...(epoch === undefined ? {} : { requested_epoch: epoch }),
     ...(supervisor === undefined ? {} : { supervisor_pid: supervisor }) };
   let first = true;
+  let pendingWrite = true;
   const note = (phase: InboxStartup['phase'], reason?: string, code?: number): void => {
     const clean = reason?.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 1024);
-    if (!first && record.phase === phase && record.reason === clean && record.exit_code === code) return;
+    if (!pendingWrite && record.phase === phase && record.reason === clean && record.exit_code === code) return;
+    pendingWrite = true;
     record = { ...record, phase, at: new Date().toISOString(),
       ...(phase === 'bound' ? { bound_at: new Date().toISOString() } : {}) };
     delete record.reason;
@@ -37,7 +39,9 @@ export function inboxStartup(dir: string, session: string, seat: string, build: 
     if (clean !== undefined) record.reason = clean;
     if (code !== undefined) record.exit_code = code;
     try {
-      updateState(dir, state => {
+      // Evidence is best-effort: a busy state lock must not consume the MCP handshake deadline.
+      // A later observation retries the same evidence instead of treating a missed write as saved.
+      const written = updateState(dir, state => {
         const row = state.sessions[session]?.seats[seat];
         if (row === undefined) return false;
         const prior = row.inbox_startup;
@@ -45,9 +49,10 @@ export function inboxStartup(dir: string, session: string, seat: string, build: 
           : prior?.pid !== process.pid || prior.started_at !== started) return false;
         row.inbox_startup = { ...record };
         return true;
-      }, { writeWhen: written => written });
+      }, { waitMs: 0, writeWhen: written => written });
+      pendingWrite = !written;
+      if (written) first = false;
     } catch { /* Diagnostics never change serving or admission. The stderr refusal remains. */ }
-    first = false;
   };
   note('starting');
   return { note };
