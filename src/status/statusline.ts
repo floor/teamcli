@@ -190,7 +190,7 @@ function hasProviderBaseUrl(launch: string | undefined): boolean {
   if (launch === undefined || launch.trim() === '') return false;
   const leading = leadingAssignments(launch);
   if (leading === null) return false;
-  return leading.some((word) => /^ANTHROPIC_BASE_URL=\S/.test(word.text));
+  return leading.some((word) => word.name === 'ANTHROPIC_BASE_URL' && word.source.length > 'ANTHROPIC_BASE_URL='.length);
 }
 
 /** An id or a declaration as its tokens: lowercased, split where the id uses its own separators,
@@ -294,7 +294,7 @@ function findVersion(tokens: string[], version: string[], family: boolean): { at
  *  version words are compared as the order they are written in: `glm-3.5` names 3.5, not 5.3.
  *  An id with no version part names the family alone (`deepseek-flash`), and is compared with
  *  the model's tokens. */
-function bannerNames(id: string, declared: Running): boolean {
+export function bannerNames(id: string, declared: Running): boolean {
   const tokens = idTokens(id);
   const version = versionWords(declared.version);
   const name = nameTokens(declared.model, version, true);

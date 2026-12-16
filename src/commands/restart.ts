@@ -150,7 +150,7 @@ import { beginSession } from '../sessions/registry.ts';
 import { seatSocketDirs, liveSocketOf } from '../send/address.ts';
 import { livePlacement } from '../send/placement.ts';
 import { launchPermissionMode, runningPermissionMode } from '../status/permission-mode.ts';
-import { bannerModel, modelDiffers, seatModel, wrapperSeat } from '../status/statusline.ts';
+import { bannerModel, bannerNames, modelDiffers, seatModel, wrapperSeat } from '../status/statusline.ts';
 import { quotaSeat, accountQuotaHold, accountQuotaWords } from '../quota/account-hold.ts';
 import { approvalStanding, findStore, readApproval, type Ceilings, type Standing } from '../store/store.ts';
 import { seatSessionName, senderNameModeFor } from '../send/names.ts';
@@ -2844,7 +2844,8 @@ export function readBackOf(seat: Seat, screen: string | undefined): ReadBack {
         const wantedVer = wantedBase.slice(1).map((w) => (/^k[0-9]/.test(w) ? w.slice(1) : w));
         return stripped.length === wantedVer.length && stripped.every((w, idx) => wantedVer[idx] === w);
       })();
-    return exactSame || baseSame || suffixSame || kimiSame ? { kind: 'match', model: banner } : { kind: 'mismatch', expected, shown: banner };
+    const providerSame = fromLaunch === null && bannerNames(banner, seat);
+    return exactSame || baseSame || suffixSame || kimiSame || providerSame ? { kind: 'match', model: banner } : { kind: 'mismatch', expected, shown: banner };
   }
   return { kind: 'unread' };
 }
