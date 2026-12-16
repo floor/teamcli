@@ -15,7 +15,7 @@ import { dialogPayloadAllowed } from './dialog-payload.ts';
 // (`cursor + 1 < oldestSeq`), `readEventsFromCursor` answers `gap` with `oldest_seq` so the
 // subscriber resyncs from the underlying records before following on; a window every retained
 // drop record covers also carries `reason: 'retention'`.
-import { closeSync, constants, existsSync, fstatSync, readSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, readSync, statSync } from 'node:fs';
 import { chmodSync, fchmodSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
 import { createHash, type KeyObject } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -41,7 +41,7 @@ import {
 } from './kinds.ts';
 import { eventLogSettingsFor } from './log-settings.ts';
 import { PLAIN_INDEX_SUFFIX, PLAIN_MANIFEST_SUFFIX, copyVerifiedPlainIndex, movePlainIndexes, plainIndexMoveProof, plainIndexWriter, readPlainIndex, rememberPlainIndex } from './plain-index.ts';
-import { advanceOwnedEventAppend, cachedLiveEventOffsets, eventOffsetsSteps, eventAt, offsetKey, scanEventRange, EventOffset, type OffsetIndex, type SealedOffsetSource, type SourceReadObserver } from './offsets.ts';
+import { advanceOwnedEventAppend, cachedLiveEventOffsets, eventOffsetsSteps, eventAt, offsetKey, scanEventRange, segmentEventOffsets, EventOffset, type OffsetIndex, type SealedOffsetSource, type SourceReadObserver } from './offsets.ts';
 import {
   INDEX_SUFFIX,
   SEAL_DOMAIN,
@@ -1129,31 +1129,33 @@ function* backfillPlainIndexesSteps(store: string, index: OffsetIndex, known: Re
   if (!index.files.slice(0, -1).some(file => !known.has(file))) return;
   const lockDir = join(store, 'locks', 'events');
   let release: (() => void) | undefined, writer: ReturnType<typeof plainIndexWriter> | undefined;
-  let file = -1, rows = 0;
+  let rows = 0;
   const finish = () => { try { writer?.finish(); } finally { writer = undefined; if (release) { heldEventLocks.delete(lockDir); release(); release = undefined; } } };
   try {
-    for (const entry of index.entries) {
-      if (entry.file === index.files.length - 1) break;
-      if (known.has(index.files[entry.file]!)) continue;
-      if (file !== entry.file) {
-        finish(); file = entry.file;
-        // Synchronous append may already hold this lock. A sliced read must
-        // acquire its own hold and mark every yield so nested appends refuse.
-        if (heldEventLocks.has(lockDir)) {
-          if (eventLockYielding.has(lockDir)) return;
-        } else {
-          try { release = acquireLock(lockDir, { waitMs: 0 }); }
-          catch (error) { if (error instanceof LockBusyError) return; throw error; }
-          heldEventLocks.add(lockDir);
-        }
-        const path = index.files[file]!, expected = index.stamps[file];
-        if (expected == null || !sameStamp(expected, fileStamp(path))) return;
-        writer = plainIndexWriter(path, expected, onRead);
+    // Missing indexes need only their own spans. Iterating all entries before
+    // skipping known files decoded history and retained its random-access pages
+    // (2026-12-16 OFF daemon memory comparison).
+    for (let file = 0; file < index.files.length - 1; file++) {
+      const path = index.files[file]!;
+      if (known.has(path)) continue;
+      // Synchronous append may already hold this lock. A sliced read must
+      // acquire its own hold and mark every yield so nested appends refuse.
+      if (heldEventLocks.has(lockDir)) {
+        if (eventLockYielding.has(lockDir)) return;
+      } else {
+        try { release = acquireLock(lockDir, { waitMs: 0 }); }
+        catch (error) { if (error instanceof LockBusyError) return; throw error; }
+        heldEventLocks.add(lockDir);
       }
-      writer!.add({ ...entry.brief, offset: entry.offset, ...(entry.attempt === undefined ? {} : { attempt: entry.attempt }) }, entry.length);
-      if (++rows % READ_EVENTS_SLICE_LINES === 0) yield* yieldEventLock(lockDir);
+      const expected = index.stamps[file];
+      if (expected == null || !sameStamp(expected, fileStamp(path))) return;
+      writer = plainIndexWriter(path, expected, onRead);
+      for (const entry of segmentEventOffsets(index, file)) {
+        writer.add({ ...entry.brief, offset: entry.offset, ...(entry.attempt === undefined ? {} : { attempt: entry.attempt }) }, entry.length);
+        if (++rows % READ_EVENTS_SLICE_LINES === 0) yield* yieldEventLock(lockDir);
+      }
+      finish();
     }
-    finish();
   } finally {
     writer?.abort();
     if (release) { heldEventLocks.delete(lockDir); release(); }
@@ -2554,9 +2556,13 @@ function eventKey(payload: Pick<EventPayload, 'kind' | 'record_id' | 'session' |
 }
 
 function fileStamp(path: string): LogFileStamp | null {
-  if (heldAt(path).kind !== 'file') return null;
   try {
-    const stat = statSync(path);
+    // Plain indexes are optional. The 2026-12-16 OFF gate's extra sidecar
+    // probes allocated an Error/Exception for every normal missing path.
+    // A non-throwing missing entry keeps the same null result; lstat still
+    // refuses links, and unexpected read failures keep the refusal below.
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat === undefined || !stat.isFile()) return null;
     return { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs };
   } catch {
     return null;

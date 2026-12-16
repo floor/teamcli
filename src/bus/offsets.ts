@@ -330,6 +330,62 @@ export class OffsetEntries implements Iterable<EventOffset> {
   *[Symbol.iterator](): Generator<EventOffset> {
     for (let at = 0; at < this.length; at++) yield this.get(at)!;
   }
+  /** Stream a logical row range without filling the random-access cache. The
+   *  2026-12-16 OFF memory gate isolated derived-index backfill walking known
+   *  history through get(): its pages survived the backfill in `indexes`.
+   *  Decode only selected rows, retaining at most the current page locally. */
+  *uncachedRange(from: number, to: number): Generator<EventOffset, void, void> {
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from || to > this.length) {
+      throw new Error('the offset catalog range is invalid');
+    }
+    if (from === to) return;
+    const rawFrom = this.rawStart + from, rawTo = this.rawStart + to;
+    const fd = this.file.fd;
+    let pageBuf = acquirePageBuf(PAGE_BUF_MIN_BYTES), pagesRead = 0;
+    try {
+      for (let page = Math.floor(rawFrom / PAGE_ENTRIES); page <= Math.floor((rawTo - 1) / PAGE_ENTRIES); page++) {
+        const actual = fstatSync(fd);
+        if (!actual.isFile() || actual.nlink !== 0 || (process.getuid && actual.uid !== process.getuid())
+          || actual.ino !== this.stamp.ino || actual.size < this.stamp.size
+          || (actual.size === this.stamp.size && !same(actual, this.stamp))) throw new Error('the offset catalog changed');
+        const start = this.pages[page]!;
+        const end = this.pages[page + 1] ?? this.stamp.size;
+        const size = end - start;
+        if (pageBuf.length < size) {
+          releasePageBuf(pageBuf);
+          pageBuf = acquirePageBuf(size);
+        }
+        let count = 0;
+        while (count < size) {
+          const n = readSync(fd, pageBuf, count, size - count, start + count);
+          if (n === 0) throw new Error('the offset catalog ended inside a page');
+          count += n;
+        }
+        if (!same(actual, fstatSync(fd))) throw new Error('the offset catalog changed during its read');
+        const text = pageBuf.toString('utf8', 0, size);
+        const pageBase = page * PAGE_ENTRIES;
+        const first = Math.max(0, rawFrom - pageBase), last = Math.min(PAGE_ENTRIES, rawTo - pageBase);
+        let begin = 0;
+        for (let row = 0; row < first; row++) {
+          const nl = text.indexOf('\n', begin);
+          if (nl < 0) throw new Error('the offset catalog range ended early');
+          begin = nl + 1;
+        }
+        let finish = begin;
+        for (let row = first; row < last; row++) {
+          const nl = text.indexOf('\n', finish);
+          if (nl < 0) throw new Error('the offset catalog range ended early');
+          finish = nl + 1;
+        }
+        const rows = decodeCatalogPage(text.slice(begin, finish), this.slotToFile, this.internFn);
+        if (rows.length !== last - first) throw new Error('the offset catalog range ended early');
+        yield* rows;
+        if (++pagesRead % BRIEFS_GC_PAGES === 0) maybeCollectTransient();
+      }
+    } finally {
+      releasePageBuf(pageBuf);
+    }
+  }
   /** Streams `EventBrief` records sequentially without populating the random-access page cache,
    *  allocating `EventOffset` wrappers, or building per-page row arrays. */
   *briefs(): Generator<EventBrief, void, void> {
@@ -935,10 +991,22 @@ export function cachedLiveEventOffsets(path: string): { stamp: Stamp; entries():
     if (index.complete && index.files.at(-1) === path && same(index.stamps.at(-1), expected)) found = index;
   }
   if (found === undefined || !(found.entries instanceof OffsetEntries)) return null;
-  const segment = found.segments?.at(-1), entries = found.entries;
+  const segment = found.segments?.at(-1);
   if (segment === undefined || !same(segment.stamp, expected)) return null;
-  const start = segment.startRow - entries.rawStart, end = segment.endRow - entries.rawStart;
-  return { stamp: expected, *entries() { for (let at = start; at < end; at++) { const row = entries.get(at); if (row === undefined) throw new Error('the cached active index ended early'); yield row; } } };
+  const index = found;
+  return { stamp: expected, *entries() { yield* segmentEventOffsets(index, index.files.length - 1); } };
+}
+
+/** Only this checked segment's rows, with no persistent page-cache pollution.
+ *  Physical span coordinates remain valid when retention drops older rows. */
+export function* segmentEventOffsets(index: OffsetIndex, file: number): Generator<EventOffset, void, void> {
+  const entries = index.entries, segment = index.segments?.[file];
+  if (!(entries instanceof OffsetEntries) || segment === undefined) throw new Error('the segment catalog cannot be streamed');
+  const from = segment.startRow - entries.rawStart, to = segment.endRow - entries.rawStart;
+  for (const row of entries.uncachedRange(from, to)) {
+    if (row.file !== file) throw new Error('the offset catalog range names another segment');
+    yield row;
+  }
 }
 
 /** Advance only an append this process made while holding the event lock.
