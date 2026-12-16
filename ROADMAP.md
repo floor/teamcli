@@ -8,9 +8,9 @@ TeamCLI sets up and runs a team of AI agents for a project. The agents can come 
 
 Managing the team must be smooth. Adding, removing, swapping, pausing, restarting and seeing every seat should just work, whether a team lead or the coordinator does it, with no step by the owner.
 
-## 0.6: the efficient TeamCLI
+## 1.0: the efficient TeamCLI
 
-0.6 is a full refactor. It removes every mechanism that gets in the way of ordinary team work.
+1.0 is built from scratch on a clean `1.0` branch, bringing modules over from 0.5.x one at a time, each with its tests, and only when 1.0 needs them. It is the efficient TeamCLI, removing every mechanism that gets in the way of ordinary team work. 0.5.x stays on `main` and receives only fixes that keep teams running until teams have moved to 1.0.
 
 ### Principles
 
@@ -31,7 +31,7 @@ Managing the team must be smooth. Adding, removing, swapping, pausing, restartin
 | 5 | **Policies, rethought and scoped** | Policies have four levels: entity (your organisation), project, team and seat. There are few keys, each with a written default and meaning. The fallback labs for running out of quota are set once per entity, in order. | The list of policy keys is short and each key is documented. The effective value of any key can be explained in one line. |
 | 6 | **Roles, skills and workflows, per seat** | A role carries its skills, its permission profile for each CLI and its effort. Adding a seat means choosing a role and a lab. Workflows (triggers, steps, an owning seat, alerts) are TeamCLI objects, created from the command line or the console. | `team add <name> --role <role> --lab <lab>` gives a working seat. A table maps each lab to a launch recipe, and refuses a model it cannot prove is running. The first workflows (release, review, usage pace) run as TeamCLI workflows. |
 | 7 | **Seat health and quota** | TeamCLI detects seats that are blocked, idle, done or out of usage, including each CLI's own limit screens. It alerts the team lead and the coordinator once per episode, saying what the seat was holding. A daily digest shows each lab's usage pace. A seat that is out of quota can be swapped. | **In progress, mostly built:** honest replies when sending to a blocked seat; no keys typed into dialogs; one alert per episode to the lead and the coordinator; out-of-usage screens recognised; swapping a seat that is out of quota; no owner step to swap a seat. **Still open:** the daily digest, and an alert when a lab runs ahead of its pace, before it runs out. |
-| 8 | **Command review** | Each of the 90 commands in 0.5 is kept, merged or dropped. The target is about 25. | Every command has a decision. Merged commands keep a short alias through 0.6.x; the aliases are removed in 0.7. |
+| 8 | **Command review** | Each of the 90 commands in 0.5 is kept, merged or dropped. The target is about 25. | Every command has a decision. Merged commands keep a short alias through 1.0.x; the aliases are removed in 1.1. |
 
 ### Order
 
@@ -40,20 +40,21 @@ Managing the team must be smooth. Adding, removing, swapping, pausing, restartin
 3. Item 2, first on a test team, then on live teams.
 4. Items 4 and 6 together, so that turning off bypass doesn't stall the seats.
 5. Items 5 and 8, with the design documents rewritten. The 0.5 documents are archived, not deleted.
-6. The rest of item 3. Every removed security piece is listed and reviewed by an agent from a different lab before the release, because a removal can open a hole next to it. 0.6 ships after that.
+6. The rest of item 3. Every removed security piece is listed and reviewed by an agent from a different lab before the release, because a removal can open a hole next to it. 1.0.0 ships after that; publishing a major release stays with the owner.
 
-### Exit criteria for 0.6
+### Exit criteria for 1.0
 
 - The daily acceptance run for team management passes on every supported machine for a week.
 - No owner step was needed for team work during that week.
 - The getting-started path runs on a clean machine in five minutes.
 
-## Before 0.6
+## 0.5.x (frozen: fixes only)
+
+0.5.x receives only fixes that keep teams running while 1.0 is built.
 
 - Prove that a machine reboot and agent swaps recover cleanly on a server.
-- Finish the open 0.5.x items.
 
-## Later (0.7 and beyond)
+## Later (1.x)
 
 - **Security returns, designed for the new core:** an identity and signing key for each seat, and confinement by default.
 - **Projects as first-class objects,** holding teams, issues and planning.
