@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { fileURLToPath } from 'node:url';
 import { plainText } from '../src/launch/plain.ts';
 import {
   buildActionSchemaSpec,
@@ -16,6 +17,7 @@ import {
   jsonError,
   pluralCount,
   projectContextLine,
+  publishCommandOutputSchema,
   renderActionSummary,
   renderDeprecationWarnings,
   renderDifference,
@@ -302,6 +304,7 @@ describe('src/output/ — JSON envelope, error writer, and schema validation', (
   });
 
   test('status schema accepts every resolved reach leg and an unknown reason', () => {
+    expect(publishCommandOutputSchema(fileURLToPath(new URL('..', import.meta.url)), STATUS_OUTPUT_SCHEMA, 'check').ok).toBe(true);
     for (const reach of ['socket', 'typed', 'drop', 'channel', 'native', 'session', 'headless-resume', 'webhook', 'unknown']) {
       const doc = jsonEnvelope('team.status', {
         format: 1 as const, project: 'beacon', session: 'beacon',
