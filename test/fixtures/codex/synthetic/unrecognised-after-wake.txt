@@ -1,0 +1,5 @@
+Synthetic redraw: the normal status row is temporarily absent.
+
+› team: 1 unread message waiting — read them all with: team drops --read --seat helper
+
+  Status redraw pending
