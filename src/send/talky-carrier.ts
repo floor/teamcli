@@ -5,7 +5,9 @@
 // - Unix-socket HTTP v0 client gated on `protocol === 0` + `capabilities.tokenAuth && capabilities.secretGuard`
 // - Fail-closed on hub-down when carrier is active (`talky hub unreachable`, zero fallback)
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
+import { hostedCommit } from '../host/request-scope.ts';
 import { homedir, hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { isLite } from '../lite.ts';
@@ -240,6 +242,9 @@ async function unixJson(
   if (init.bearerToken !== undefined) {
     headers.Authorization = `Bearer ${init.bearerToken}`;
   }
+  // Recheck the hosted client and latch the request before the carrier can act.
+  // Keep the guard outside the transport catch: a refusal is never a hub failure.
+  hostedCommit('fetch');
   let res: Response;
   try {
     res = await fetch(`http://localhost${urlPath}`, {
