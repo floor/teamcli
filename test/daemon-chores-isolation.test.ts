@@ -3300,7 +3300,9 @@ describe('the machine reminders under the fleet', () => {
       const machine = configs.find((input) => input.config.machine !== undefined);
       if (machine === undefined) throw new Error('the daemon started no machine child');
       expect(machine.config.routes).toEqual([]);
-      expect(machine.config.machine).toEqual({ reminders: { hosted: [made.root] } });
+      // Since 8f4278ed84, machine housekeeping can run without reminders; this
+      // reminder-hosted child must explicitly enable its reminder work.
+      expect(machine.config.machine).toEqual({ reminders: { enabled: true, hosted: [made.root] } });
       // Beats reach the children, and the daemon's own loop read the list none of those times:
       // the beat it used to run here now runs in the machine child.
       await waitUntil(() => fakes.some((fake) => fake.sends.some((message) => message.type === 'tick')));
