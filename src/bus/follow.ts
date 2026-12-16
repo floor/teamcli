@@ -27,6 +27,7 @@ export function followBus(
   root: string,
   request: { seat: string; pane?: string; cursor?: number; kinds?: EventKind[]; skipBacklog?: boolean },
   handlers: FollowHandlers,
+  context: { home?: string } = {},
 ): BusFollow {
   const full: BusSubscribeRequest = {
     op: 'subscribe',
@@ -57,7 +58,7 @@ export function followBus(
       }
       const line = buffer.slice(0, at);
       buffer = buffer.slice(at + 1);
-      const parsed = parseBusAnswer(line);
+      const parsed = parseBusAnswer(line, { root, home: context.home });
       if (!parsed) return fail('the bus answered something this build cannot read');
       if (!parsed.ok) return fail(parsed.message);
       if (parsed.kind === 'gap') {
@@ -68,7 +69,7 @@ export function followBus(
         if (first && request.skipBacklog === true && (request.cursor ?? 0) < parsed.newest_seq) {
           down = true;
           conn.destroy();
-          if (!closed) next = followBus(root, { ...request, cursor: parsed.newest_seq }, handlers);
+          if (!closed) next = followBus(root, { ...request, cursor: parsed.newest_seq }, handlers, context);
           return;
         }
         return fail('the bus no longer holds this cursor');
@@ -119,7 +120,7 @@ export function followBusRetrying(
   root: string,
   request: Parameters<typeof followBus>[1],
   handlers: FollowHandlers,
-  options: { minMs?: number; maxMs?: number; follow?: typeof followBus } = {},
+  options: { minMs?: number; maxMs?: number; follow?: typeof followBus; home?: string } = {},
 ): BusFollow {
   const minMs = options.minMs ?? FOLLOW_RETRY_MIN_MS;
   const maxMs = options.maxMs ?? FOLLOW_RETRY_MAX_MS;
@@ -149,7 +150,7 @@ export function followBusRetrying(
         timer = setTimeout(dial, wait);
         wait = Math.min(maxMs, wait * 2);
       },
-    });
+    }, { home: options.home });
   };
   dial();
   return {

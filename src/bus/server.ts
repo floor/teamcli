@@ -48,6 +48,8 @@ import {
   appendEvent,
   parseEventPayload,
   parseSignedEventLine,
+  parsePlainEventLine,
+  verifySignedEvent,
   pruneEventLog,
   readEventsFromCursorSliced,
   verifyEventLogSeals,
@@ -559,7 +561,17 @@ export function parseBusRequest(line: string): BusRequest | null {
   return null;
 }
 
-export function parseBusAnswer(line: string): BusAnswer | null {
+/** History wrappers follow the receiving checkout's policy, never a mode supplied by the peer.
+ * Incoming message admission remains in verifiedArrival. A codec-only call without context can
+ * read control answers, but cannot accept an event without a policy and verification home. */
+export function parseBusAnswer(line: string, context?: { root: string; home?: string }): BusAnswer | null {
+  const parseRecord = (value: unknown): SignedEventRecord | null => {
+    if (context === undefined) return null;
+    const home = context.home ?? homedir();
+    const signed = eventLogSettingsFor(context.root, home).signedHistory;
+    const record = signed ? parseSignedEventLine(JSON.stringify(value)) : parsePlainEventLine(JSON.stringify(value));
+    return record !== null && (!signed || verifySignedEvent(record, home)) ? record : null;
+  };
   let raw: unknown;
   try {
     raw = JSON.parse(line);
@@ -570,14 +582,14 @@ export function parseBusAnswer(line: string): BusAnswer | null {
   const obj = raw as Record<string, unknown>;
   if (obj.ok === true) {
     if (obj.kind === 'published') {
-      const rec = parseSignedEventLine(JSON.stringify(obj.event));
+      const rec = parseRecord(obj.event);
       if (!rec || typeof obj.duplicate !== 'boolean') return null;
       return { ok: true, kind: 'published', event: rec, duplicate: obj.duplicate };
     }
     if (obj.kind === 'nudged') {
       if (typeof obj.duplicate !== 'boolean') return null;
       if (obj.event === null) return { ok: true, kind: 'nudged', event: null, duplicate: obj.duplicate };
-      const rec = parseSignedEventLine(JSON.stringify(obj.event));
+      const rec = parseRecord(obj.event);
       if (!rec) return null;
       return { ok: true, kind: 'nudged', event: rec, duplicate: obj.duplicate };
     }
@@ -587,14 +599,14 @@ export function parseBusAnswer(line: string): BusAnswer | null {
       }
       const events: SignedEventRecord[] = [];
       for (const item of obj.events) {
-        const rec = parseSignedEventLine(JSON.stringify(item));
+        const rec = parseRecord(item);
         if (!rec) return null;
         events.push(rec);
       }
       return { ok: true, kind: 'events', events, cursor: obj.cursor };
     }
     if (obj.kind === 'event') {
-      const rec = parseSignedEventLine(JSON.stringify(obj.event));
+      const rec = parseRecord(obj.event);
       if (!rec) return null;
       return { ok: true, kind: 'event', event: rec };
     }
@@ -1604,7 +1616,7 @@ type BusAsk =
 
 /** One request to a running bus, bounded by `deadlineMs`. The socket is the bus's own: a bus
  *  that is not serving refuses the connection, and the caller hears `unavailable`. */
-function askBus(root: string, request: BusRequest, deadlineMs: number): Promise<BusAsk> {
+function askBus(root: string, request: BusRequest, deadlineMs: number, home?: string): Promise<BusAsk> {
   return new Promise((done) => {
     let settled = false;
     let connected = false;
@@ -1624,7 +1636,7 @@ function askBus(root: string, request: BusRequest, deadlineMs: number): Promise<
         if (buffer.length > MAX_BUS_ANSWER_BYTES) finish({ kind: 'wrong' });
         return;
       }
-      const parsed = parseBusAnswer(buffer.slice(0, at));
+      const parsed = parseBusAnswer(buffer.slice(0, at), { root, home });
       if (!parsed) {
         finish({ kind: 'wrong' });
         return;
@@ -1648,9 +1660,9 @@ function askBus(root: string, request: BusRequest, deadlineMs: number): Promise<
 export async function publishToBus(
   root: string,
   event: EventAppendInput,
-  options: { deadlineMs?: number } = {},
+  options: { deadlineMs?: number; home?: string } = {},
 ): Promise<BusPublishOutcome> {
-  const asked = await askBus(root, { op: 'publish', event }, options.deadlineMs ?? BUS_DEADLINE_MS);
+  const asked = await askBus(root, { op: 'publish', event }, options.deadlineMs ?? BUS_DEADLINE_MS, options.home);
   if (asked.kind !== 'answer') return asked;
   const answer = asked.answer;
   if (!answer.ok) return { kind: 'refused', at: answer.at, message: answer.message };
@@ -1667,12 +1679,13 @@ export async function publishToBus(
 export async function nudgeBus(
   root: string,
   record: { session: string; seat: string; record_id: string },
-  options: { deadlineMs?: number } = {},
+  options: { deadlineMs?: number; home?: string } = {},
 ): Promise<BusNudgeOutcome> {
   const asked = await askBus(
     root,
     { op: 'nudge', session: record.session, seat: record.seat, record_id: record.record_id },
     options.deadlineMs ?? BUS_DEADLINE_MS,
+    options.home,
   );
   if (asked.kind !== 'answer') return asked;
   const answer = asked.answer;
@@ -1751,7 +1764,7 @@ export type BusSubscribeOutcome =
 export function subscribeBusOnce(
   root: string,
   request: Omit<BusSubscribeRequest, 'op' | 'follow'>,
-  options: { deadlineMs?: number } = {},
+  options: { deadlineMs?: number; home?: string } = {},
 ): Promise<BusSubscribeOutcome> {
   const deadlineMs = options.deadlineMs ?? BUS_DEADLINE_MS;
   const full: BusSubscribeRequest = { op: 'subscribe', ...request, follow: false };
@@ -1773,7 +1786,7 @@ export function subscribeBusOnce(
         if (buffer.length > MAX_BUS_ANSWER_BYTES) finish({ kind: 'wrong' });
         return;
       }
-      const parsed = parseBusAnswer(buffer.slice(0, at));
+      const parsed = parseBusAnswer(buffer.slice(0, at), { root, home: options.home });
       if (!parsed) {
         finish({ kind: 'wrong' });
         return;

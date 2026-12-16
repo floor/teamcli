@@ -236,7 +236,7 @@ export function createPresenceHeld(input: PresenceHeldInput): PresenceHeldStep {
         try {
           await nudgeBus(report.notice.root, {
             session: report.notice.session, seat: report.notice.to, record_id: report.notice.id,
-          }, { deadlineMs: ARRIVAL_NUDGE_MS });
+          }, { deadlineMs: ARRIVAL_NUDGE_MS, home: input.home });
         } catch {
           // The signed notice stays in the lead's inbox for its ordinary reader.
         }

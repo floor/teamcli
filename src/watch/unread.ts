@@ -2154,7 +2154,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
             session: scene.session,
             seat: seat.name,
             record_id: message.id,
-          }, { deadlineMs: 300 })).kind === 'nudged';
+          }, { deadlineMs: 300, home })).kind === 'nudged';
         } catch {
           pushed = false;
         }

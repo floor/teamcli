@@ -78,22 +78,17 @@ function drop(world: ReturnType<typeof fixture>, signed = true) {
   writeFileSync(join(dir, id), JSON.stringify(signed ? signRecord(payload, world.home) : { payload, signature: '' }), { mode: 0o600 });
   return { session: 'synthetic', seat: 'worker', record_id: id };
 }
-// Pass the policy context through this typed alias while the old API is the red baseline.
-const parse = parseBusAnswer as (line: string, context: { root: string; home: string }) => ReturnType<typeof parseBusAnswer>;
-const nudge = nudgeBus as (root: string, record: Parameters<typeof nudgeBus>[1], options: { home: string }) => ReturnType<typeof nudgeBus>;
-const subscribe = subscribeBusOnce as (root: string, request: Parameters<typeof subscribeBusOnce>[1], options: { home: string }) => ReturnType<typeof subscribeBusOnce>;
-const follow = followBus as (root: string, request: Parameters<typeof followBus>[1], handlers: Parameters<typeof followBus>[2], options: { home: string }) => BusFollow;
 
 for (const signed of [false, true]) {
   test(`${signed ? 'signed' : 'default unsigned'} history acknowledges a verified incoming drop and serves a batch`, async () => {
     const world = fixture(signed);
     await serving(world);
-    const result = await nudge(world.root, drop(world), { home: world.home });
+    const result = await nudgeBus(world.root, drop(world), { home: world.home });
     expect(result.kind).toBe('nudged');
     if (result.kind !== 'nudged') return;
     expect(result.event?.payload.record_id).toBe('a1234567-abcd-4567-abcd-123456789abc');
     expect(Boolean(result.event?.signature)).toBe(signed);
-    const batch = await subscribe(world.root, { seat: 'owner', cursor: 0 }, { home: world.home });
+    const batch = await subscribeBusOnce(world.root, { seat: 'worker', cursor: 0 }, { home: world.home });
     expect(batch.kind).toBe('events');
     if (batch.kind === 'events') expect(batch.events.some(row => row.payload.record_id === result.event?.payload.record_id)).toBe(true);
   });
@@ -104,12 +99,12 @@ for (const signed of [false, true]) {
     const ready = new Promise<void>(resolve => { up = resolve; });
     const arrived = new Promise<string>(resolve => { receive = resolve; });
     let down: string | undefined;
-    follows.push(follow(world.root, { seat: 'owner', skipBacklog: true }, {
+    follows.push(followBus(world.root, { seat: 'worker', skipBacklog: true }, {
       onUp: up, onEvent: event => receive(event.payload.record_id), onDown: why => { down = why; },
     }, { home: world.home }));
     await ready;
     const record = drop(world);
-    await nudge(world.root, record, { home: world.home });
+    await nudgeBus(world.root, record, { home: world.home });
     // The test runner's deadline is the failure bound; no production timing is changed.
     expect(await Promise.race([arrived, Bun.sleep(500).then(() => down ?? 'no event')])).toBe(record.record_id);
   });
@@ -120,14 +115,14 @@ for (const signed of [false, true]) {
       if (!added.ok) throw new Error(added.reason);
       const answer = kind === 'events' ? { ok: true, kind, events: [added.record], cursor: 1 }
         : { ok: true, kind, event: added.record, duplicate: false };
-      expect(parse(JSON.stringify(answer), world)).not.toBeNull();
+      expect(parseBusAnswer(JSON.stringify(answer), world)).not.toBeNull();
       if (signed) {
         const changed = structuredClone(answer);
         if ('events' in changed) changed.events[0]!.payload.record_id = 'tampered';
         else changed.event.payload.record_id = 'tampered';
-        expect(parse(JSON.stringify(changed), world)).toBeNull();
+        expect(parseBusAnswer(JSON.stringify(changed), world)).toBeNull();
         const unsigned = JSON.stringify(answer).replace(added.record.signature, '');
-        expect(parse(unsigned, world)).toBeNull();
+        expect(parseBusAnswer(unsigned, world)).toBeNull();
       }
     });
   }
@@ -135,7 +130,7 @@ for (const signed of [false, true]) {
 test('unsigned history does not admit an unsigned arriving message', async () => {
   const world = fixture();
   await serving(world);
-  expect(await nudge(world.root, drop(world, false), { home: world.home })).toMatchObject({ kind: 'nudged', event: null });
+  expect(await nudgeBus(world.root, drop(world, false), { home: world.home })).toMatchObject({ kind: 'nudged', event: null });
 });
 test('the feed starts at the end of unsigned history without rereading its prefix', () => {
   const world = fixture();

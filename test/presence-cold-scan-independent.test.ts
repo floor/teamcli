@@ -656,7 +656,7 @@ describe('fix/presence-cold-scan independent verification', () => {
         if (nl < 0) break;
         const line = buffer.slice(0, nl);
         buffer = buffer.slice(nl + 1);
-        const parsed = parseBusAnswer(line);
+        const parsed = parseBusAnswer(line, { root, home: world.home });
         if (!parsed) throw new Error(`invalid bus answer line: ${line}`);
         receivedAnswers.push(parsed);
         if (parsed.ok && parsed.kind === 'events') {
