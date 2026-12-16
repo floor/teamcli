@@ -1641,6 +1641,11 @@ export function* dropRetirementSteps(
     }
 
     const candidates: CandidateFamily[] = [];
+    // If a custom backlog threshold exceeds the steady allowance, defer only metadata
+    // until the threshold is crossed. Do not lose that original backlog allowance or
+    // accumulate the deferred candidates in the suspended generator heap.
+    const deferred = index?.values<CandidateFamily>();
+    let deferredDrained = false;
 
     for (const session of sessionEntries) {
       yield;
@@ -1897,12 +1902,22 @@ export function* dropRetirementSteps(
           }
           eligible++;
           const passLimit = eligible > backlogAbove ? Math.max(steadyLimit,backlogLimit) : steadyLimit;
-          if (!turn || selectedTotal < passLimit) {
-            candidates.push({ session, seat, id: name, seatHeld, files: familyFiles, newestMs,
-              ...(discoveryProof === undefined ? {} : {proofStamp: discoveryProof}),
-            });
-            selectedTotal++;
+          if (turn && !deferredDrained && eligible > backlogAbove) {
+            deferredDrained = true;
+            for (const earlier of deferred!) {
+              if (selectedTotal >= passLimit) break;
+              candidates.push(earlier); selectedTotal++;
+              if (candidates.length >= DROP_TRANSACTION_FAMILIES) {
+                const issue = yield* moveChosen(candidates.splice(0));
+                if (issue !== null) return issue;
+              }
+            }
           }
+          const candidate = { session, seat, id: name, seatHeld, files: familyFiles, newestMs,
+            ...(discoveryProof === undefined ? {} : {proofStamp: discoveryProof}) };
+          if (!turn || selectedTotal < passLimit) {
+            candidates.push(candidate); selectedTotal++;
+          } else if (!deferredDrained) deferred?.push(candidate);
           if (turn && candidates.length >= DROP_TRANSACTION_FAMILIES) {
             const issue = yield* moveChosen(candidates.splice(0));
             if (issue !== null) return issue;
@@ -1915,6 +1930,10 @@ export function* dropRetirementSteps(
       }
     }
 
+    if (turn) {
+      const passLimit = eligible > backlogAbove ? Math.max(steadyLimit,backlogLimit) : steadyLimit;
+      fallbackCheck('drop-retirement-limit', eligible > passLimit, passLimit);
+    }
     if (candidates.length > 0) {
       candidates.sort((a,b) => a.newestMs-b.newestMs || a.session.localeCompare(b.session) || a.seat.localeCompare(b.seat) || a.id.localeCompare(b.id));
       const passLimit = candidates.length > backlogAbove ? Math.max(steadyLimit,backlogLimit) : steadyLimit;
