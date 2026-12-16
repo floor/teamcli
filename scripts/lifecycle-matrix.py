@@ -302,13 +302,14 @@ def install_stub_cli(bun_bin: str, bindir: Path, source_dir: Path) -> Path:
         'let header = "";\n'
         'const draw = () => {\n'
         '  const top = header ? `${header}\\r\\n` : "";\n'
-        '  const shown = buf.slice(-36);\n'
+        '  const shown = buf.slice(-46);\n'
         '  process.stdout.write(\n'
+        '    "\\x1b]0;✳ Claude Code\\x07" +\n'
         '    `\\x1b[2J\\x1b[H${top}` +\n'
-        '    "────────────────────────────────────────\\r\\n" +\n'
+        '    "─────────────────────────────────────────────────────\\r\\n" +\n'
         '    `❯ ${shown}\\r\\n` +\n'
-        '    "────────────────────────────────────────\\r\\n" +\n'
-        '    `  ⏵⏵ bypass permissions on · ${modelLabel}\\r\\n`,\n'
+        '    "─────────────────────────────────────────────────────\\r\\n" +\n'
+        '    `  ⏵⏵ bypass permissions on (shift+tab to cycle) · ${modelLabel}\\r\\n`,\n'
         '  );\n'
         '};\n'
         'for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {\n'
@@ -779,6 +780,23 @@ class ScratchSession:
                     pass
 
 
+def wait_seat_idle(herdr_bin: str, session: str, env: dict[str, str], seat_name: str, timeout: float = 5.0):
+    """Waits briefly for herdr's agent-status detector (~1 s debounce) to settle to idle."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        res = run_herdr(herdr_bin, session, ['agent', 'list'], env, timeout=5)
+        if res.returncode == 0:
+            try:
+                data = json.loads(res.stdout)
+                agents = data.get('result', data).get('agents', [])
+                for agent in agents:
+                    if agent.get('name') == seat_name and agent.get('agent_status') in ('idle', 'done'):
+                        return
+            except Exception:
+                pass
+        time.sleep(0.2)
+
+
 def run_in_placed_pane(caller_pane: dict[str, str], team_bin: Path, argv: list[str], cwd: Path, timeout: int = 120):
     ready_file = Path(caller_pane['ready'])
     cmd_file = Path(caller_pane['cmd'])
@@ -1006,6 +1024,11 @@ def execute_matrix(team_explicit: str, bun_bin: str, herdr_bin: str, effects: bo
                         kind, shown, code = 'other', f'resume after pause failed ({r_code}): {r_shown}', r_code
                     else:
                         shown = f'{shown} | resume ok'[:220]
+                if effects and kind == 'admit':
+                    if verb in ('up', 'swap', 'restart'):
+                        wait_seat_idle(herdr_bin, sess_sub, env1, 'worker')
+                    elif verb == 'add':
+                        wait_seat_idle(herdr_bin, sess_sub, env1, 'extra')
                 results[('lead', verb, 'local')] = (kind, shown, code)
 
             for verb in VERBS:
@@ -1038,6 +1061,11 @@ def execute_matrix(team_explicit: str, bun_bin: str, herdr_bin: str, effects: bo
                         kind, shown, code = 'other', f'resume after pause failed ({r_code}): {r_shown}', r_code
                     else:
                         shown = f'{shown} | resume ok'[:220]
+                if effects and kind == 'admit':
+                    if verb in ('up', 'swap', 'restart'):
+                        wait_seat_idle(herdr_bin, sess_sub, env1, 'worker')
+                    elif verb == 'add':
+                        wait_seat_idle(herdr_bin, sess_sub, env1, 'extra')
                 results[('coordinator', verb, 'local')] = (kind, shown, code)
 
             # 5. Coordinator --machine (7 verbs) against second synthetic HOME with one-time allow record.
@@ -1064,6 +1092,11 @@ def execute_matrix(team_explicit: str, bun_bin: str, herdr_bin: str, effects: bo
                         kind, shown, code = 'other', f'remote resume after pause failed ({r_code}): {r_shown}', r_code
                     else:
                         shown = f'{shown} | remote resume ok'[:220]
+                if effects and kind == 'admit':
+                    if verb in ('up', 'swap', 'restart'):
+                        wait_seat_idle(herdr_bin, sess_peer, env2, 'worker')
+                    elif verb == 'add':
+                        wait_seat_idle(herdr_bin, sess_peer, env2, 'extra')
                 results[('coordinator', verb, 'machine')] = (kind, shown, code)
         finally:
             for sess in reversed(sessions):
