@@ -4532,6 +4532,82 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(run.did.runs.join('\n')).not.toContain('--resume');
   });
 
+  // Synthetic rows quoted in the corrected restart report: 134 spaces separate the hints.
+  // Unicode/spaced controls retain their existing readings; no abbreviation is product chrome.
+  test.each([' '.repeat(134), '…', '    '])('a resume warning footer keeps its endpoint conversation (%s)', async (gap) => {
+    const THREAD = '019a0000-aaaa-7bbb-8ccc-ddddeeeeffff';
+    const BINDING = 'prs_fedcba987654';
+    const { fixture, run } = seeded({
+      registry: THREAD, state: THREAD, declaredCli: 'codex', workerSession: THREAD, launched: true,
+    });
+    updateAgent(fixture.home, findAgent(fixture.home, { team: teamIdOf(fixture.root), seat: 'worker' })!.id, { lab: 'openai' });
+    const frame = `\n› Ask Codex to do anything\n\n  GPT-6.1-Sol high · main · Context 54% left · weekly 26% left\n  ← for agents · ? for shortcuts ${gap} ⚠ 1 warning · f2 to view\n`;
+    run.sources.upLaunch.codexEndpoint = managedEndpoint(fixture, BINDING);
+    run.sources.codexThreads = async () => ({ kind: 'read', ids: [THREAD] });
+    run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
+    run.sources.upLaunch.paneText = (_session, pane) => pane === 'pane-old' ? CODEX_OLD_IDLE : frame;
+    run.sources.screenText = (_session, pane) => pane === 'pane-old' ? CODEX_OLD_IDLE : frame;
+    const io = testIo(fixture.root, { kind: 'owner' });
+
+    const code = await runRestart(['worker'], io, run.sources);
+    expect({ code, output: io.out, error: io.err }).toMatchObject({ code: 0 });
+    expect(readScreen('codex', frame).kind).toBe('idle');
+    expect(run.did.runs.join('\n')).toContain(`resume ${THREAD}`);
+    const state = readState(fixture.dir).sessions.acme?.seats.worker;
+    expect(state?.stage).toBe('ready');
+    expect(state?.agent_session).toBe(THREAD);
+    expect(findAgent(fixture.home, { team: teamIdOf(fixture.root), seat: 'worker' })?.reach.agent_session).toBe(THREAD);
+    expect(recordedSeatSession({ home: fixture.home, root: fixture.root, herdrSession: 'acme',
+      seat: { name: 'worker', cli: 'codex' }, state }).kind).toBe('bound');
+    const delivery = seatDeliveryClass({ home: fixture.home, root: fixture.root, dir: fixture.dir,
+      session: 'acme', seat: 'worker', declared: { cli: 'codex', launch: 'codex -m gpt-6.1-sol' }, state });
+    expect(delivery.class).toBe('between-turns');
+    expect(delivery.evidence.conversation).toBe(true);
+    expect(io.out + io.err).not.toContain('timeout');
+  });
+
+  test('a warning footer does not make a draft, working turn, choice or unknown tail idle', () => {
+    const bottom = `  GPT-6.1-Sol high · main · Context 54% left · weekly 26% left\n  ← for agents · ? for shortcuts${' '.repeat(134)}⚠ 1 warning · f2 to view\n`;
+    expect(readScreen('codex', `\n› keep this draft\n\n${bottom}`).kind).toBe('unsent');
+    expect(readScreen('codex', `• Working (1s • esc to interrupt)\n\n› Ask Codex to do anything\n\n${bottom}`).kind).toBe('working');
+    expect(readScreen('codex', `\n› Ask Codex to do anything\n\n${bottom}  1. Accept this change\n`).kind).toBe('unknown');
+    expect(readScreen('codex', `› Ask Codex to do anything\n\n${bottom.replace('⚠', 'unknown ⚠')}`).kind).toBe('unknown');
+    const question = readFileSync(new URL('./fixtures/codex/0.161.0/question.txt', import.meta.url), 'utf8');
+    expect(readScreen('codex', question).kind).toBe('question');
+  });
+
+  test('a resumed endpoint binds before an unread prompt can time out', async () => {
+    const THREAD = '019a0000-aaaa-7bbb-8ccc-ddddeeeeffff';
+    const { fixture, run, agentId } = seeded({
+      registry: THREAD, state: THREAD, declaredCli: 'codex', workerSession: THREAD, launched: true,
+    });
+    updateAgent(fixture.home, agentId!, { lab: 'openai' });
+    const BINDING = 'prs_fedcba987654';
+    run.sources.upLaunch.codexEndpoint = managedEndpoint(fixture, BINDING);
+    const asked: string[] = [];
+    run.sources.codexThreads = async (endpoint) => { asked.push(endpoint); return { kind: 'read', ids: [THREAD] }; };
+    run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
+    run.sources.upLaunch.paneText = (_session, pane) => pane === 'pane-old' ? CODEX_OLD_IDLE : 'synthetic unread startup frame';
+    run.sources.screenText = (_session, pane) => pane === 'pane-old' ? CODEX_OLD_IDLE : 'synthetic unread startup frame';
+    const io = testIo(fixture.root, { kind: 'owner' });
+
+    expect(await runRestart(['worker'], io, run.sources)).toBe(1);
+    expect(io.out + io.err).toContain('timeout');
+    const line = io.err.split('\n').find(row => row.includes('idle-wait diagnostic: '));
+    expect(line).toBeDefined();
+    const diagnostic = JSON.parse(line!.split('idle-wait diagnostic: ')[1]!);
+    expect(diagnostic).toMatchObject({ cli: 'codex', lastDuringWait: 'unknown', reading: 'unknown',
+      composer: 'unknown', reason: 'no status row with accepted trailing chrome', rows: ['synthetic unread startup frame'] });
+    expect(run.did.runs.join('\n')).toContain(`resume ${THREAD}`);
+    expect(asked).toEqual([ownedEndpointUrl(fixture, BINDING)]);
+    const state = readState(fixture.dir).sessions.acme?.seats.worker;
+    expect(state?.stage).toBe('launched');
+    expect(state?.agent_session).toBe(THREAD);
+    expect(findAgent(fixture.home, { team: teamIdOf(fixture.root), seat: 'worker' })?.reach.agent_session).toBe(THREAD);
+    expect(recordedSeatSession({ home: fixture.home, root: fixture.root, herdrSession: 'acme',
+      seat: { name: 'worker', cli: 'codex' }, state }).kind).toBe('bound');
+  });
+
   test('a restarted Codex seat resumes its recorded thread on an endpoint carrying its permissions', async () => {
     const launch = 'zsh /home/owner/as-floor.sh codex -m gpt-6.1-sol';
     const { fixture, run } = seeded({
