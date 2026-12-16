@@ -112,9 +112,10 @@ test('Claude adds the own scratch root through native writable roots and permiss
   const next = claudeDirectorySettings({ sandbox: { enabled: true, filesystem: { allowWrite: [w.root] } }, permissions: { deny: ['Bash(git *)'] } }, { readOnly: [w.vault], readWrite: [own] });
   expect(next.sandbox).toEqual({ enabled: true, filesystem: { allowWrite: [w.root, own] } });
   expect(next.permissions).toMatchObject({ additionalDirectories: [own], deny: ['Bash(git *)', `Edit(/${w.vault}/**)`] });
-  expect(next.permissions.allow).toContain(`Read(/${own}/**)`);
-  expect(next.permissions.allow).toContain(`Edit(/${own}/**)`);
-  expect(next.permissions.allow.some(rule => rule.startsWith('Write('))).toBe(false);
+  const permissions = next.permissions as { allow: string[] };
+  expect(permissions.allow).toContain(`Read(/${own}/**)`);
+  expect(permissions.allow).toContain(`Edit(/${own}/**)`);
+  expect(permissions.allow.some(rule => rule.startsWith('Write('))).toBe(false);
 });
 
 test('execution prepares and grants only the own scratch folder before the native launch', async () => {
