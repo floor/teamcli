@@ -537,7 +537,7 @@ async function execute(argv: string[], rawIo: Io, options: SwapCommandOptions): 
 
   const base: Base = { project: team.project, session: team.session, entity: team.entity, notice: notice ?? null };
   if (sub === 'view') return view(rawIo, io, json, team, dir, now, base);
-  if (sub === 'rule') return ruleListing(rawIo, io, json, team, root, home, base);
+  if (sub === 'rule') return ruleListing(rawIo, io, json, team, root, home, base, now);
 
   if (sub === 'run' || sub === 'now') {
     // A run writes the file's new declaration and launches from it: the saved copy an invalid
@@ -649,7 +649,7 @@ async function execute(argv: string[], rawIo: Io, options: SwapCommandOptions): 
   }
   let listing: RuleListing;
   try {
-    const lookup = listModelRuleBreaches({ home, team, root, teamId: teamIdOf(root) });
+    const lookup = listModelRuleBreaches({ home, team, root, teamId: teamIdOf(root), now });
     if (!lookup.ok) {
       refuse(rawIo, io, json, 'swap.rule', plainText(lookup.why), null, notice, null);
       return 'rule';
@@ -1061,8 +1061,8 @@ function view(rawIo: Io, io: Io, json: boolean, team: TeamFile, dir: string, now
 }
 
 /** `team swap --rule`: every breach of the entity's rule, with the donor each recipe came from. */
-function ruleListing(rawIo: Io, io: Io, json: boolean, team: TeamFile, root: string, home: string, base: Base): Outcome {
-  const lookup = listModelRuleBreaches({ home, team, root, teamId: teamIdOf(root) });
+function ruleListing(rawIo: Io, io: Io, json: boolean, team: TeamFile, root: string, home: string, base: Base, now: Date): Outcome {
+  const lookup = listModelRuleBreaches({ home, team, root, teamId: teamIdOf(root), now });
   if (!lookup.ok) {
     refuse(rawIo, io, json, 'swap.rule', plainText(lookup.why), null, base.notice ?? undefined, null);
     return 'rule';

@@ -6,18 +6,25 @@
 //
 // A replacement is a recipe copied from a seat already running in the entity's teams — never
 // invented. The target keeps its role, name, nickname and place; it takes the donor's model
-// fields only. Donors from the same team come first, a same-CLI donor first within that (a
-// same-CLI swap is the one the tool may try to resume), and a team's visibility is never
-// widened: a public team draws no recipe from a private one.
+// fields only. When the winning rule lists allowed labs (`<subject>=<lab>+<lab>`), candidates
+// are ranked by the rule's lab order first, skipping any donor whose lab or seat is currently
+// walled/out-of-quota. Within a lab (or for a negated rule), donors from the same team come
+// first, a same-CLI donor first within that (a same-CLI swap is the one the tool may try to
+// resume), then alphabetical team and seat; a team's visibility is never widened.
 
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { readTeamConfig } from '../file/team-config.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
+import { payingAccountOf, payingPoolOf } from '../information/machine-accounts.ts';
+import { readMachineReadings, type MachineReading } from '../information/machine-readings.ts';
+import { QUOTA_STALE_MS, quotaExpired } from '../information/quota.ts';
 import { readEntityModelRule } from '../policy/entity-rule.ts';
-import { labOfModel, modelRuleAllows, type ModelRuleEntry } from '../policy/model-rule.ts';
+import { formatModelRule, labOfModel, modelRuleAllows, modelRuleEntryFor, type ModelRuleEntry } from '../policy/model-rule.ts';
 import { canonicalProviderModel } from '../profiles/provider-model.ts';
 import { isShippedLauncher } from '../launchers/shipped.ts';
 import { profileFor, resolveModelOverride } from '../profiles/profile.ts';
+import { accountQuotaHold, quotaRefusalOf, quotaSeat } from '../quota/account-hold.ts';
+import { heldWakeRefusal, resetInstant } from '../quota/limit-reset.ts';
 import { readTeams, type TeamRecord } from '../registry/teams.ts';
 
 /** The model fields a seat takes when it moves to another vendor's model. */
@@ -80,6 +87,8 @@ export type RuleInput = {
   root: string;
   /** The team's registry id, when the caller knows it: skips its own registry record. */
   teamId?: string | null;
+  /** Clock for checking whether a donor's lab or seat is currently walled/out-of-quota. */
+  now?: Date;
 };
 
 /**
@@ -150,11 +159,18 @@ export function listModelRuleBreaches(input: RuleInput): RuleLookup {
     });
   }
 
+  const nowMs = (input.now ?? new Date()).getTime();
+  const quotaCtx: QuotaCheckContext = {
+    home: input.home,
+    nowMs,
+    walledReadings: walledReadingsOf(readMachineReadings(input.home), nowMs),
+  };
+
   const breaches: RuleBreach[] = [];
   for (const team of teams) {
     for (const seat of team.file.seats) {
       if (modelRuleAllows(entries, { name: seat.name, role: seat.role, vendor: seat.vendor })) continue;
-      const proposal = propose(entries, teams, team, seat);
+      const proposal = propose(entries, teams, team, seat, quotaCtx);
       breaches.push({
         team: team.name,
         root: team.root,
@@ -224,15 +240,67 @@ export function findRecipe(
   };
 }
 
+type QuotaCheckContext = {
+  home: string;
+  nowMs: number;
+  walledReadings: readonly MachineReading[];
+};
+
+function walledReadingsOf(readings: readonly MachineReading[], nowMs: number): MachineReading[] {
+  return readings.filter((r) =>
+    r.observedAt <= nowMs
+    && !quotaExpired(r.window, r.observedAt, r.resetsAt, nowMs)
+    && (r.left <= 0 || r.used >= 100)
+    && (r.resetsAt === null ? nowMs - r.observedAt < QUOTA_STALE_MS : r.resetsAt > nowMs));
+}
+
+/** Whether a candidate donor seat (or its lab/account) is currently walled or out of quota. */
+function donorIsWalled(ctx: QuotaCheckContext, team: RuleTeam, seat: Seat): boolean {
+  const session = team.file.session;
+  const qSeat = quotaSeat(team.root, session, seat);
+  if (accountQuotaHold(ctx.home, qSeat, ctx.nowMs) !== undefined) return true;
+  const payingAccount = payingAccountOf(seat);
+  if (seat.account === undefined) {
+    const sharedHold = accountQuotaHold(ctx.home, quotaSeat(team.root, session, { ...seat, account: payingAccount }), ctx.nowMs);
+    if (sharedHold !== undefined) return true;
+  }
+
+  const vendorLower = seat.vendor.trim().toLowerCase();
+  const seatPool = payingPoolOf(seat);
+  for (const r of ctx.walledReadings) {
+    const matchesAccount = r.account === payingAccount
+      || (seat.account !== undefined && r.account === seat.account)
+      || r.account.toLowerCase() === vendorLower;
+    if (!matchesAccount) continue;
+    if (r.pool !== undefined && seatPool !== undefined && r.pool !== seatPool) continue;
+    return true;
+  }
+
+  const dir = join(team.root, '.agents');
+  const rawRefusal = heldWakeRefusal(dir, session, seat.name);
+  const refusal = quotaRefusalOf(ctx.home, qSeat, rawRefusal);
+  if (refusal?.quota === true) {
+    const until = refusal.reset === null ? null : resetInstant(refusal.reset, refusal.since, seat.vendor);
+    if (until === null || ctx.nowMs < until) return true;
+  }
+
+  return false;
+}
+
 /** The recipe a breaching seat would take, and the donor it came from. */
 function propose(
   entries: readonly ModelRuleEntry[],
   teams: readonly RuleTeam[],
   targetTeam: RuleTeam,
   target: Seat,
+  quotaCtx: QuotaCheckContext,
 ): { proposal: RuleBreach['proposal']; reason?: string } {
-  type Candidate = { donor: RuleDonor; seat: Seat; rank: number; sameTeam: boolean };
+  const entry = modelRuleEntryFor(entries, { name: target.name, role: target.role });
+  type Candidate = { donor: RuleDonor; seat: Seat; labRank: number; rank: number; sameTeam: boolean };
   const candidates: Candidate[] = [];
+  const seenVendor = new Set<string>();
+  const skippedWalledLabs = new Set<string>();
+
   for (const team of teams) {
     if (team.visibility !== targetTeam.visibility) continue;
     const sameTeam = team.root === targetTeam.root;
@@ -240,11 +308,40 @@ function propose(
       if (sameTeam && seat.name === target.name) continue;
       if (!sameTeam && seat.launcher !== undefined && !isShippedLauncher(seat.launcher)) continue;
       if (!modelRuleAllows(entries, { name: target.name, role: target.role, vendor: seat.vendor })) continue;
+      const vendor = seat.vendor.trim().toLowerCase();
+      seenVendor.add(vendor);
+      if (donorIsWalled(quotaCtx, team, seat)) {
+        skippedWalledLabs.add(vendor);
+        continue;
+      }
+      const labRank = entry !== undefined && entry.allow ? entry.labs.indexOf(vendor) : 0;
       const rank = (sameTeam ? 0 : 2) + (seat.cli === target.cli ? 0 : 1);
-      candidates.push({ donor: { team: team.name, root: team.root, seat: seat.name }, seat, rank, sameTeam });
+      candidates.push({ donor: { team: team.name, root: team.root, seat: seat.name }, seat, labRank, rank, sameTeam });
     }
   }
   if (candidates.length === 0) {
+    const visPhrase = targetTeam.visibility === 'public' ? 'on a public team' : 'on a team of the same visibility';
+    if (entry !== undefined && entry.allow) {
+      const ruleText = formatModelRule([entry]);
+      const walledLabs = entry.labs.filter((lab) => skippedWalledLabs.has(lab));
+      const missingLabs = entry.labs.filter((lab) => !seenVendor.has(lab));
+      const detail = walledLabs.length > 0 && missingLabs.length > 0
+        ? `walled/out-of-quota: ${walledLabs.join(', ')}; no donor ${visPhrase} for: ${missingLabs.join(', ')}`
+        : walledLabs.length > 0
+          ? `all matching donors ${visPhrase} are walled/out-of-quota (${walledLabs.join(', ')})`
+          : `no donor seat ${visPhrase} runs any allowed lab (${entry.labs.join(', ')})`;
+      return {
+        proposal: null,
+        reason: `no available donor for model-rule "${ruleText}": ${detail}`,
+      };
+    }
+    if (skippedWalledLabs.size > 0) {
+      const ruleText = entry !== undefined ? formatModelRule([entry]) : formatModelRule(entries);
+      return {
+        proposal: null,
+        reason: `no available donor for model-rule "${ruleText}": all matching donors ${visPhrase} are walled/out-of-quota (${[...skippedWalledLabs].sort().join(', ')})`,
+      };
+    }
     return {
       proposal: null,
       reason: targetTeam.visibility === 'public'
@@ -254,7 +351,11 @@ function propose(
   }
   const order = (a: string, b: string): number => (a === b ? 0 : a < b ? -1 : 1);
   candidates.sort(
-    (a, b) => a.rank - b.rank || order(a.donor.team, b.donor.team) || order(a.donor.seat, b.donor.seat),
+    (a, b) =>
+      a.labRank - b.labRank
+      || a.rank - b.rank
+      || order(a.donor.team, b.donor.team)
+      || order(a.donor.seat, b.donor.seat),
   );
   const winner = candidates[0]!;
   return {
