@@ -109,12 +109,12 @@ describe('the caller is placed by its parent processes', () => {
       paneRootPid: () => null,
       env,
       managedEndpointSeat: served,
-    }), 'main')).toMatchObject({ kind: 'unplaced', reason: expect.stringMatching(/detached from that pane/) });
+    }), 'main')).toMatchObject({ kind: 'unplaced', reason: expect.stringMatching(/owned managed endpoint/) });
     expect(placeCaller(sources(underEndpoint, {
       agents: () => null,
       env,
       managedEndpointSeat: served,
-    }), 'main')).toMatchObject({ kind: 'unplaced', reason: expect.stringMatching(/detached from that pane/) });
+    }), 'main')).toMatchObject({ kind: 'unplaced', reason: expect.stringMatching(/owned managed endpoint/) });
     // A Codex process that is no recorded endpoint stays the detached refusal.
     expect(placeCaller(sources(underEndpoint, { env, managedEndpointSeat: () => null }), 'main'))
       .toMatchObject({ kind: 'unplaced', reason: expect.stringMatching(/detached from that pane/) });

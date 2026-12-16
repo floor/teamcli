@@ -1886,20 +1886,20 @@ function placementReadingWithin(io: Io, stateDir: string, session: string, name:
   const verdict = placementOf(proofIo, stateDir, session, name);
   if (verdict.ok) return { ok: true, value: true };
   if (verdict.kind === 'unreadable') return { ok: false, wait: true, why: verdict.why };
+  const recorded = recordedPaneOf(stateDir, session, name);
+  const owned = sources === undefined ? null : managedEndpointIdentity(sources.ancestors() ?? [], sources);
+  if (owned !== null) {
+    if (owned.session === session && owned.seat === name && owned.pane === recorded && sources?.agents() === null) {
+      return { ok: false, wait: true, why: `the terminal host is unavailable for this owned managed endpoint: ${verdict.why}` };
+    }
+    // Current ownership that contradicts the request or the live pane is never a pane-hint wait.
+    return { ok: false, wait: false, why: verdict.why };
+  }
   if (verdict.kind === 'other-seat' || verdict.kind === 'another-pane') return { ok: false, wait: false, why: verdict.why };
   const pane = io.env.HERDR_PANE_ID;
-  const recorded = recordedPaneOf(stateDir, session, name);
   const wait = pane !== undefined && pane !== '' && (recorded === undefined || recorded === pane);
   if (wait) return { ok: false, wait, why: verdict.why };
   if (sources !== undefined && recorded !== undefined && (pane === undefined || pane === '')) {
-    const owned = managedEndpointIdentity(sources.ancestors() ?? [], sources);
-    if (owned?.session === session && owned.seat === name && owned.pane === recorded
-      && sources.agents() === null) {
-      // A filtered MCP environment carries no pane hint. Exact current endpoint ownership
-      // permits discovery to stay alive during a host outage, never inbox access. The existing
-      // startup retry (250 ms, then 2 s) rechecks ordinary placement before anything binds.
-      return { ok: false, wait: true, why: `the terminal host is unavailable for this owned managed endpoint: ${verdict.why}` };
-    }
     if (sources.agents() === null && recordedNativeStart(sources, stateDir, session, name, recorded, cliNames, supervisorPid)) {
       return { ok: false, wait: true, why: `the terminal host is unavailable for this recorded CLI start: ${verdict.why}` };
     }
