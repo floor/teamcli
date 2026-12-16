@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
 import { existsSync, realpathSync } from 'node:fs';
 import { anthropicClaudeSeat, claudeTokenSeats } from '../settings/claude-auth-policy.ts';
@@ -5861,6 +5862,8 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       exitStateDir: dir,
       ...(upTalkyOn ? { talkyCarrier: { root, team: team.project, lite: upLiteOn, env: io.env } } : {}),
       restoreConversation: (name) => managedTargets.get(name)?.id,
+      restoreCarriedRules: (name, rules) => managedFinishing.has(name)
+        && readState(dir).sessions[session]?.seats[name]?.launch_rules_sha256 === createHash('sha256').update(rules).digest('hex'),
       restoreEndpoint: (name) => {
         if (!managedFinishing.has(name) || !managedTargets.get(name)?.requireEndpoint) return undefined;
         const held = readState(dir).sessions[session]?.seats[name];

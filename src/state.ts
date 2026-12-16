@@ -118,6 +118,8 @@ export type SeatState = {
   start_cwd?: string;
   cli_version?: string;
   rules?: 'option' | 'message' | 'prepend' | 'undelivered';
+  /** Rules this fresh managed launch carried before its ready/conversation proof finished. */
+  launch_rules_sha256?: string;
   worked?: boolean;
   /**
    * The process `team` launched for this seat, read after its idle prompt appeared: the pane's

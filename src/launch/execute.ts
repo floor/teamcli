@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { installVibeBlockHooks } from './vibe-block-hooks.ts';
 import { expectSeatExit, prepareExitWatch, seatExitOf } from './exit-record.ts';
 import { withExitReturn } from './exit-command-adapter.ts';
@@ -776,6 +777,8 @@ export type ExecuteOptions = {
   restoreConversation?: (seat: string) => string | undefined;
   /** Resume a ready check against the seat's already recorded owned endpoint. Null refuses. */
   restoreEndpoint?: (seat: string) => string | null | undefined;
+  /** Rules already carried by this exact recorded managed launch, with unchanged text. */
+  restoreCarriedRules?: (seat: string, rules: string) => boolean;
   verifyRestoreEndpoint?: (endpoint: string, conversation: string) => Promise<boolean>;
   /** Maximum number of seats to launch and wait on concurrently. Defaults to 1 (serial). */
   concurrency?: number;
@@ -2899,6 +2902,27 @@ export async function executePlan(
             }
           }
         };
+        let pendingManagedRecorded = false;
+        const rememberManagedLaunch = (): void => {
+          const expected = options?.restoreConversation?.(op.seat);
+          if (pendingManagedRecorded || expected === undefined || !ranLines.has(op.seat)
+            || !reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames)) return;
+          // Fresh submission owns this capture even while prompt/conversation proof
+          // is pending. Never add births to a CLI that this invocation did not start.
+          const process = host.processInfo?.(session, here.pane, true) ?? null;
+          const reader = { processNames: profileFor(op.cli)?.processNames ?? [], read: host.readProcess ?? readWithPs };
+          const live = op.cli === 'antigravity'
+            ? freshLaunchedIdentity(process, bornOf, reader, host.processGone ?? processHasExited).identity
+            : launchedIdentity(process, bornOf, reader);
+          const born = live === null ? null : bornOf(live.shell);
+          if (live === null || born === null || live.cli_start?.length !== live.cli.length) return;
+          const rules = steps.map(step => step.do).find((step): step is Extract<Op, { do: 'deliver' }> => step?.do === 'deliver' && step.seat === op.seat);
+          identities.set(op.seat, live);
+          pendingManagedRecorded = recordSeat(op.seat, { stage: 'launched', pane: here.pane,
+            ...(here.workspace ? { workspace: here.workspace } : {}), launched: live,
+            pane_shell: live.shell, pane_shell_start: born, agent_session: expected,
+            launch_rules_sha256: rulesAtLaunch.has(op.seat) && rules !== undefined ? createHash('sha256').update(rules.rules).digest('hex') : undefined });
+        };
         // Only a managed endpoint readback needs to yield. Ordinary launches keep their
         // existing ordering relative to the other seats in the parallel launch window.
         const idleOnwards = (): Promise<void> | void => {
@@ -2920,25 +2944,7 @@ export async function executePlan(
             recordIdle(grok);
             return;
           }
-          // This invocation submitted the managed launch and has now seen its CLI
-          // in front. Keep its ownership while ready/conversation proof is pending;
-          // otherwise a failed readback leaves the predecessor identity at launched
-          // and no later pass can prove the new process belongs to this handoff.
-          // Existing running panes never gain fresh birth proof here.
-          if (ranLines.has(op.seat)) {
-            const process = host.processInfo?.(session, here.pane, true) ?? null;
-            const reader = { processNames: profileFor(op.cli)?.processNames ?? [], read: host.readProcess ?? readWithPs };
-            const live = op.cli === 'antigravity'
-              ? freshLaunchedIdentity(process, bornOf, reader, host.processGone ?? processHasExited).identity
-              : launchedIdentity(process, bornOf, reader);
-            const born = live === null ? null : bornOf(live.shell);
-            if (live !== null && born !== null) {
-              identities.set(op.seat, live);
-              recordSeat(op.seat, { stage: 'launched', pane: here.pane,
-                ...(here.workspace ? { workspace: here.workspace } : {}), launched: live,
-                pane_shell: live.shell, pane_shell_start: born, agent_session: expected });
-            }
-          }
+          rememberManagedLaunch();
           const reported = liveSession(op.seat, here.pane, op.cli);
           const finishRestore = (matches: boolean): void => {
             if (matches) {
@@ -3027,6 +3033,7 @@ export async function executePlan(
         for (;;) {
           if (stopped || closing()) break;
           if (!guardRestore(op.seat)) return;
+          rememberManagedLaunch();
           const returned = seatExitOf(host.seatStates?.(session)?.[op.seat]);
           if (returned) {
             outcome = 'ended';
@@ -3765,7 +3772,7 @@ export async function executePlan(
         // Absolute: rules are never typed into any pane. Only a launch line that carried them
         // delivers them; any other seat, launched by this run or not, gets its file written and
         // is left out until a launch carries them.
-        if (here && !rulesAtLaunch.has(op.seat)) {
+        if (here && !rulesAtLaunch.has(op.seat) && options?.restoreCarriedRules?.(op.seat, op.rules) !== true) {
           const written = await host.deliverRules?.(session, here.pane, op.cli, { ...file, writeOnly: true }, op.seconds);
           if (stopped) break;
           dropped.add(op.seat);
