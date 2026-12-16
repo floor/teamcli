@@ -11,6 +11,7 @@ import { reconcileStatusWithScreen } from '../src/watch/status-events.ts';
 const frame = (name: string) => readFileSync(new URL(`./fixtures/antigravity/${name}.txt`, import.meta.url), 'utf8');
 const SUMMARY = frame('midturn-action-summary-synthetic');
 const READY = frame('background-ready-tail');
+const IDLE = frame('1.5.32/idle-runtime-history');
 const NOW = new Date('2026-12-16T08:49:00Z');
 
 async function wake(before: string) {
@@ -33,6 +34,12 @@ test('completed action summaries at the visible tail without a composer are stil
   expect(readScreen('antigravity', SUMMARY)).toEqual({ kind: 'working' });
   expect(readSeatState({ cli: 'antigravity', name: 'worker', status: 'idle', screenText: SUMMARY,
     unsentSince: undefined, now: NOW }).state).toBe('working');
+});
+
+test('the neutralized idle capture uses the last rule-bounded prompt after runtime history', () => {
+  expect(readScreen('antigravity', IDLE)).toEqual({ kind: 'idle' });
+  expect(readSeatState({ cli: 'antigravity', name: 'worker', status: 'done', screenText: IDLE,
+    unsentSince: undefined, now: NOW }).state).toBe('ready');
 });
 
 test('a mid-turn action summary defers its wake instead of raising a blocked wake', async () => {
