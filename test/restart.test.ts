@@ -5983,7 +5983,11 @@ describe('independent checks: a restart stops its seat without typing', () => {
       const io = testIo(fixture.root, { kind: 'owner' });
       expect(await runRestart(['worker'], io, run.sources)).toBe(1);
       expect(io.err).toContain(said);
-      if (!('session' in over)) expect(io.err).toMatch(/close it by hand/);
+      if (!('session' in over)) {
+        expect(io.err).toContain('listed' in over && over.listed === false
+          ? 'look at the pane: close it by hand'
+          : "after verifying this pane is the seat's, run herdr --session acme agent rename pane-old worker, then team restart worker; otherwise leave it alone or have the owner close it");
+      }
       expect(run.did.signals).toEqual([]);
       expect(run.did.closed).toEqual([]);
       expect(run.did.created).toBe(0);
@@ -5993,8 +5997,8 @@ describe('independent checks: a restart stops its seat without typing', () => {
 
   for (const [name, over, way] of [
     ['its launch proven', {}, 'team up --rebind worker'], ['its launch proven, in another conversation', { session: 'ses_new' }, 'team up --rebind worker'],
-    ['another birth', { birth: 2 }, 'herdr agent rename pane-old worker'], ['no recorded births', { legacy: true }, 'herdr agent rename pane-old worker'],
-    ['another CLI beside it', { beside: 302 }, 'herdr agent rename pane-old worker'],
+    ['another birth', { birth: 2 }, 'herdr --session acme agent rename pane-old worker'], ['no recorded births', { legacy: true }, 'herdr --session acme agent rename pane-old worker'],
+    ['another CLI beside it', { beside: 302 }, 'herdr --session acme agent rename pane-old worker'],
     ['its launch proven, listed as no agent', { listed: false }, 'close it by hand'], ['another birth, listed as no agent', { birth: 2, listed: false }, 'close it by hand'],
   ] as const) {
     test(`--abandon never closes an unnamed pane with ${name}, and names the way on`, async () => {
