@@ -1202,3 +1202,69 @@ describe('an owned endpoint waits for the terminal host without closing discover
     } finally { feed.end(); await running; at.cleanup(); }
   });
 });
+
+
+describe('a recorded native CLI waits for host observation without serving mail', () => {
+  function native(at: Place) {
+    const path = join(at.root, '.agents/team.yaml');
+    writeFileSync(path, readFileSync(path, 'utf8').replace('cli: codex', 'cli: claude-code').replace('launch: codex', 'launch: claude'));
+    const statePath = join(at.root, '.agents/team.state.json');
+    const state = JSON.parse(readFileSync(statePath, 'utf8'));
+    Object.assign(state.sessions[SESSION].seats.worker, {
+      pane_shell: 700, pane_shell_start: 42, launched: { shell: 700, cli: [900], cli_start: [99] },
+    });
+    writeFileSync(statePath, JSON.stringify(state));
+    let available = false;
+    let cliBorn = 99;
+    const io = testIo(at.root); io.env = {};
+    io.callerSources = (): CallerSources => ({
+      ancestors: () => [{ pid: 800, name: 'bun' }, { pid: 900, name: 'claude' }, { pid: 700, name: 'shell' }, { pid: 600, name: 'herdr' }, { pid: 1, name: 'init' }],
+      agents: () => available ? [{ name: 'worker', agent: 'claude', pane: paneOf('worker'), workspace: 'fixture-space', status: 'idle', cwd: at.root }] : null,
+      paneRootPid: pane => available && pane === paneOf('worker') ? 700 : null,
+      paneProcesses: pane => available && pane === paneOf('worker') ? { shell: 700, foreground: [900] } : null,
+      processStartOf: pid => pid === 900 ? cliBorn : pid === 700 ? 42 : null,
+      env: {}, stdinIsTTY: false,
+    });
+    return { io, ready: () => { available = true; }, reuse: () => { cliBorn = 100; } };
+  }
+
+  test('the native wait requires its actual supervisor, current PID birth and recorded seat', () => {
+    const at = place();
+    try {
+      const client = native(at);
+      expect(placementOf(client.io, join(at.root, '.agents'), SESSION, 'worker').ok).toBe(false);
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker', ['claude'], 800)).toMatchObject({ ok: false, wait: true });
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'lead', ['claude'], 800)).toMatchObject({ ok: false, wait: false });
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker', ['claude'], 801)).toMatchObject({ ok: false, wait: false });
+      client.reuse();
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker', ['claude'], 800)).toMatchObject({ ok: false, wait: false });
+    } finally { at.cleanup(); }
+  });
+
+  test('a Claude-shaped startup lists tools, refuses a read, then binds only when the host returns', async () => {
+    const at = place();
+    const feed = queue(); const client = native(at);
+    signed(at, 'worker', WORKER_ID, 'synthetic native held body');
+    feed.push(JSON.stringify({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: {} }));
+    feed.push(JSON.stringify({ jsonrpc: '2.0', id: 'tools', method: 'tools/list' }));
+    feed.push(call('held', 'inbox_read', { id: WORKER_ID }));
+    const running = runMcpServe({ seat: 'worker', session: SESSION }, client.io, feed, { home: at.home, supervisorPid: 800 });
+    try {
+      for (let n = 0; n < 100 && feed.replies.length < 3; n++) await new Promise(resolve => setTimeout(resolve, 5));
+      const replies = feed.replies.map(line => JSON.parse(line));
+      expect(replies[0]?.result.serverInfo.name).toBe('team-inbox');
+      expect(replies[1]?.result.tools.some((tool: { name: string }) => tool.name === 'inbox_read')).toBe(true);
+      expect(replies[2]?.result.isError).toBe(true);
+      expect(JSON.stringify(replies[2])).toContain('not bound yet');
+      expect(existsSync(receiptPath(at.dropDir('worker'), WORKER_ID))).toBe(false);
+      expect(existsSync(listenerPath(at.dropDir('worker')))).toBe(false);
+      client.ready();
+      for (let n = 0; n < 200 && !existsSync(listenerPath(at.dropDir('worker'))); n++) await new Promise(resolve => setTimeout(resolve, 5));
+      expect(existsSync(listenerPath(at.dropDir('worker')))).toBe(true);
+      feed.push(call('read', 'inbox_read', { id: WORKER_ID }));
+      for (let n = 0; n < 100 && feed.replies.length < 4; n++) await new Promise(resolve => setTimeout(resolve, 5));
+      expect(feed.replies[3]).toContain('synthetic native held body');
+      expect(existsSync(receiptPath(at.dropDir('worker'), WORKER_ID))).toBe(true);
+    } finally { feed.end(); await running; at.cleanup(); }
+  });
+});
