@@ -12,6 +12,7 @@ import { startMachineDaemon } from '../src/daemon/host.ts';
 import { daemonStatePath } from '../src/daemon/paths.ts';
 import { readDaemonState, writeDaemonState, type DaemonRootState, type DaemonState } from '../src/daemon/state.ts';
 import { liveFloorActors } from '../src/queue/floor-actors.ts';
+import { activate, checkActors } from '../src/queue/floor.ts';
 
 const DAEMON_ROOTS_BYTES = 4 * 1024 * 1024;
 const daemonRootsPath = (home: string): string => join(dirname(daemonStatePath(home)), 'daemon.roots.json');
@@ -216,4 +217,43 @@ seats:
     expect(existsSync(daemonStatePath(home))).toBe(false);
     expect(existsSync(daemonRootsPath(home))).toBe(false);
   }, 15_000);
+
+  test('old-format daemon.json with inline roots and no daemon.roots.json is read by status, health, and floor actors', async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'daemon-roots-legacy-')));
+    dirs.push(base);
+    const home = join(base, 'home');
+    const root = join(base, 'repo');
+    mkdirSync(join(home, '.config', 'team'), { recursive: true });
+    mkdirSync(join(root, '.agents'), { recursive: true });
+
+    const activated = activate(root, {
+      home,
+      build: '0.5.26-test',
+      actors: () => [{ kind: 'daemon', name: 'daemon', pid: process.pid, build: '0.5.26-test', level: 3 }],
+    });
+    expect(activated.kind).toBe('activated');
+
+    // Write an older-build daemon.json directly with inline roots[] and NO daemon.roots.json.
+    const legacy = makeState(home, 2);
+    writeFileSync(daemonStatePath(home), `${JSON.stringify(legacy)}\n`, { mode: 0o600 });
+    expect(existsSync(daemonRootsPath(home))).toBe(false);
+
+    const read = readDaemonState(home);
+    expect(read.kind).toBe('ok');
+    if (read.kind === 'ok') {
+      expect(read.state.roots).toHaveLength(2);
+      expect(read.state.roots.map((r) => r.team)).toEqual(['team-project-000', 'team-project-001']);
+    }
+
+    const health = await daemonHealth(home, { timeoutMs: 50 });
+    expect(health.state).toBe('running');
+    expect(health.roots).toHaveLength(2);
+    expect(health.roots.map((r) => r.team)).toEqual(['team-project-000', 'team-project-001']);
+
+    const actors = liveFloorActors(root, home);
+    expect(actors).toEqual([
+      { kind: 'daemon', name: 'daemon', pid: process.pid, build: '0.5.26-test', level: 3 },
+    ]);
+    expect(checkActors(root, home, actors, 120_000).kind).toBe('active');
+  });
 });
