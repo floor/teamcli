@@ -77,7 +77,7 @@ function makeRepoWorld(yaml: string, opts?: { briefMessage?: boolean }) {
   writeFileSync(join(root, 'README.md'), 'fixture\n');
   execFileSync('git', ['add', 'README.md'], { cwd: root, env: gitEnv() });
   execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: root, env: gitEnv() });
-  installKey(TEST_KEY, home);
+  installKey(home, TEST_KEY);
 
   const file = join(dir, 'team.yaml');
   writeFileSync(file, yaml);
