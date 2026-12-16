@@ -166,7 +166,10 @@ type ReceiptEntry = {
   /** The lead or owner a lead-ack read receipt names: the step is a clearance, not a seat read. */
   clearedBy?: string;
 };
-type PendingEntry = { kind: 'pending'; drop: PendingDrop | null };
+// Reconcile never presents message bodies: the verified drop supplies the arrival. The
+// copied-root heap (2026-12-16) showed payloads retained by its long-lived history cache.
+type PendingBrief = Pick<PendingDrop, 'id' | 'ts' | 'leg'>;
+type PendingEntry = { kind: 'pending'; drop: PendingBrief | null };
 type MessageEntry = {
   kind: 'message';
   keyPrint: string;
@@ -195,7 +198,8 @@ type LogCache = {
    *  reconnect — still names the sender. */
   arrivedFrom: Map<string, string>;
 };
-type HistoryCache = { path: string; stamp: string; entries: HistoryEntry[] };
+type HistoryBrief = Pick<HistoryEntry, 'id' | 'to' | 'ts' | 'outcome' | 'via'>;
+type HistoryCache = { path: string; stamp: string; entries: HistoryBrief[] };
 
 /** An append the pass could not make because another process held the event lock. The async
  *  driver retries it with its own wait, so the record is neither lost nor allowed to freeze the
@@ -495,7 +499,7 @@ function storeEntry(state: ReconcileState, dir: string, name: string, stamp: str
   state.dirs.get(dir)?.files.set(name, { stamp, entry });
 }
 
-function parsePendingDropFile(seatDir: string, name: string): PendingDrop | null {
+function parsePendingDropFile(seatDir: string, name: string): PendingBrief | null {
   try {
     const parsed = JSON.parse(readFileSync(join(seatDir, name), 'utf8')) as Partial<PendingDrop>;
     if (
@@ -513,14 +517,8 @@ function parsePendingDropFile(seatDir: string, name: string): PendingDrop | null
     }
     return {
       id: parsed.id,
-      from: parsed.from,
-      to: parsed.to,
-      body: parsed.body,
       ts: parsed.ts,
-      tries: typeof parsed.tries === 'number' && Number.isInteger(parsed.tries) && parsed.tries >= 0 ? parsed.tries : 0,
       ...(parsed.leg === 'mcp-inbox' || parsed.leg === 'drop' || parsed.leg === 'channel' ? { leg: parsed.leg } : {}),
-      ...(typeof parsed.redelivered === 'string' && parsed.redelivered !== '' ? { redelivered: parsed.redelivered } : {}),
-      ...(typeof parsed.thread === 'string' && parsed.thread !== '' ? { thread: parsed.thread } : {}),
     };
   } catch {
     return null;
@@ -533,8 +531,8 @@ function* readPendingCachedSteps(
   state: ReconcileState,
   seatDir: string,
   files: readonly string[],
-): Generator<void, PendingDrop[], void> {
-  const drops: PendingDrop[] = [];
+): Generator<void, PendingBrief[], void> {
+  const drops: PendingBrief[] = [];
   let scanned = 0;
   for (const name of files) {
     scanned += 1;
@@ -1253,7 +1251,8 @@ export function* reconcileSteps(options: ReconcileOptions): Generator<void, Reco
   if (state.history === null) {
     const read = yield* readHistorySteps(project, root, home, RECONCILE_SCAN_CHUNK);
     if (read.ok) {
-      state.history = { path: read.path, stamp: retainedStamp(read.path, HISTORY_KEPT), entries: read.entries };
+      state.history = { path: read.path, stamp: retainedStamp(read.path, HISTORY_KEPT),
+        entries: read.entries.map(({ id, to, ts, outcome, via }) => ({ id, to, ts, outcome, ...(via === undefined ? {} : { via }) })) };
     }
   }
   const history = state.history;
