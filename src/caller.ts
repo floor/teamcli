@@ -315,6 +315,17 @@ function confinedCaller(sources: CallerSources, session?: string): Caller | null
     : { kind: 'seat', name: seat.name, pane: hint, session, confined: true };
 }
 
+/** Exact managed-process ownership only. This is not placement: the terminal host must still
+ * vouch for the recorded pane. Startup can use it to wait for an unavailable observation. */
+export function managedEndpointIdentity(
+  ancestors: readonly Process[],
+  sources: Pick<CallerSources, 'managedEndpointSeat'>,
+): ReturnType<NonNullable<CallerSources['managedEndpointSeat']>> {
+  const nearest = ancestors.find(process => processNameMatches(process.name, CLI_PROCESSES));
+  return nearest === undefined || basename(nearest.name) !== 'codex'
+    ? null : sources.managedEndpointSeat?.(nearest.pid) ?? null;
+}
+
 /** A caller whose nearest Codex ancestor is a seat's own managed app-server is that seat: the
  *  seat's tools run there once its TUI is attached by `--remote`. When a session is asked about,
  *  the endpoint must serve that session and herdr must still hold its recorded pane (either
@@ -325,10 +336,7 @@ function endpointSeat(
   sources: Pick<CallerSources, 'managedEndpointSeat' | 'agents' | 'paneRootPid'>,
   session?: string,
 ): Caller | null {
-  if (sources.managedEndpointSeat === undefined) return null;
-  const nearest = ancestors.find((process) => processNameMatches(process.name, CLI_PROCESSES));
-  if (nearest === undefined || basename(nearest.name) !== 'codex') return null;
-  const served = sources.managedEndpointSeat(nearest.pid);
+  const served = managedEndpointIdentity(ancestors, sources);
   if (served === null || served.pane === undefined) return null;
   if (session !== undefined) {
     if (served.session !== session) return null;
