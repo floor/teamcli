@@ -25,7 +25,7 @@ import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { followBus, followBusRetrying, type BusFollow } from '../bus/follow.ts';
 import { raiseRefusalEvent } from '../bus/refusals.ts';
-import { callerAncestors, callerOf, callerVerdict, describeCaller, managedEndpointIdentity, processCallerSources, type SeatAtPane } from '../caller.ts';
+import { callerAncestors, callerOf, callerVerdict, describeCaller, managedEndpointIdentity, processCallerSources, type CallerSources, type SeatAtPane } from '../caller.ts';
 import { placementObservation, PLACEMENT_READ_TIMEOUT_MS } from './placement-observation.ts';
 import { inboxStartup } from './startup.ts';
 import { holdGitRoots } from '../file/load.ts';
@@ -1816,6 +1816,37 @@ export function restoredLineageMiss(
   return null;
 }
 
+/** Wait-only ownership of a native CLI start. The actual IPC parent, profile name, recorded
+ * pane shell and live births must agree. A boot with no recorded CLI yet may wait by its
+ * create-time shell birth. Neither proof substitutes for live placement before serving mail. */
+function recordedNativeStart(
+  sources: CallerSources, stateDir: string, session: string, name: string, recorded: string,
+  cliNames: readonly string[], supervisorPid?: number,
+): boolean {
+  const chain = sources.ancestors();
+  if (!chain?.length || sources.processStartOf === undefined) return false;
+  if (supervisorPid !== undefined && chain[0]?.pid !== supervisorPid) return false;
+  const cliAt = supervisorPid === undefined ? 0 : 1;
+  const cli = chain[cliAt];
+  if (cli === undefined || !cliNames.includes(cli.name)) return false;
+  let row: SeatState | undefined;
+  try { row = readState(stateDir).sessions[session]?.seats[name]; } catch { return false; }
+  if (row === undefined || row.pane !== recorded) return false;
+  const shell = row.pane_shell ?? row.launched?.shell;
+  if (shell === undefined || !chain.slice(cliAt + 1).some(parent => parent.pid === shell)
+    || (row.launched !== undefined && row.launched.shell !== shell)) return false;
+  if (row.pane_shell_start !== undefined && sources.processStartOf(shell) !== row.pane_shell_start) return false;
+  const launched = row.launched;
+  if (launched !== undefined && launched.cli.length > 0) {
+    const index = launched.cli.indexOf(cli.pid);
+    if (index < 0) return false;
+    const birth = launched.cli_start?.[index];
+    if (birth !== undefined) return sources.processStartOf(cli.pid) === birth;
+  }
+  return row.pane_shell !== undefined && row.pane_shell_start !== undefined
+    && sources.processStartOf(row.pane_shell) === row.pane_shell_start;
+}
+
 /**
  * The placement alone, as a start reading. A state that cannot be read yet is waited for. A
  * caller herdr has not named yet, or a seat whose pane the state does not record yet (a restart
@@ -1866,6 +1897,9 @@ function placementReadingWithin(io: Io, stateDir: string, session: string, name:
       // permits discovery to stay alive during a host outage, never inbox access. The existing
       // startup retry (250 ms, then 2 s) rechecks ordinary placement before anything binds.
       return { ok: false, wait: true, why: `the terminal host is unavailable for this owned managed endpoint: ${verdict.why}` };
+    }
+    if (sources.agents() === null && recordedNativeStart(sources, stateDir, session, name, recorded, cliNames, supervisorPid)) {
+      return { ok: false, wait: true, why: `the terminal host is unavailable for this recorded CLI start: ${verdict.why}` };
     }
   }
   // A caller herdr has not named, with no pane variable, whose process runs in the pane the seat's

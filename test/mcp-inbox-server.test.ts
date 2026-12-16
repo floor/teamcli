@@ -1216,16 +1216,19 @@ describe('a recorded native CLI waits for host observation without serving mail'
     writeFileSync(statePath, JSON.stringify(state));
     let available = false;
     let cliBorn = 99;
+    let shellBorn = 42;
     const io = testIo(at.root); io.env = {};
     io.callerSources = (): CallerSources => ({
       ancestors: () => [{ pid: 800, name: 'bun' }, { pid: 900, name: 'claude' }, { pid: 700, name: 'shell' }, { pid: 600, name: 'herdr' }, { pid: 1, name: 'init' }],
       agents: () => available ? [{ name: 'worker', agent: 'claude', pane: paneOf('worker'), workspace: 'fixture-space', status: 'idle', cwd: at.root }] : null,
       paneRootPid: pane => available && pane === paneOf('worker') ? 700 : null,
       paneProcesses: pane => available && pane === paneOf('worker') ? { shell: 700, foreground: [900] } : null,
-      processStartOf: pid => pid === 900 ? cliBorn : pid === 700 ? 42 : null,
+      processStartOf: pid => pid === 900 ? cliBorn : pid === 700 ? shellBorn : null,
       env: {}, stdinIsTTY: false,
     });
-    return { io, ready: () => { available = true; }, reuse: () => { cliBorn = 100; } };
+    return { io, ready: () => { available = true; }, reuse: () => { cliBorn = 100; },
+      boot: () => { state.sessions[SESSION].seats.worker.launched.cli = []; writeFileSync(statePath, JSON.stringify(state)); },
+      replaceShell: () => { shellBorn = 43; } };
   }
 
   test('the native wait requires its actual supervisor, current PID birth and recorded seat', () => {
@@ -1237,6 +1240,10 @@ describe('a recorded native CLI waits for host observation without serving mail'
       expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'lead', ['claude'], 800)).toMatchObject({ ok: false, wait: false });
       expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker', ['claude'], 801)).toMatchObject({ ok: false, wait: false });
       client.reuse();
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker', ['claude'], 800)).toMatchObject({ ok: false, wait: false });
+      client.boot();
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker', ['claude'], 800)).toMatchObject({ ok: false, wait: true });
+      client.replaceShell();
       expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker', ['claude'], 800)).toMatchObject({ ok: false, wait: false });
     } finally { at.cleanup(); }
   });
