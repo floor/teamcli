@@ -62,6 +62,8 @@ export type PresenceIngestResult = {
   pending: boolean;
   closed: boolean;
   healthy: boolean;
+  /** True when every inspected seat's log/index settled with no errors, backlog, or close. */
+  settled?: boolean;
 };
 
 export type PresenceIngestInput = {
@@ -997,7 +999,10 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
     try {
       entries = await readdir(sessionDir, { withFileTypes: true });
     } catch (error) {
-      if (codeOf(error) === 'ENOENT') return result;
+      if (codeOf(error) === 'ENOENT') {
+        result.settled = !closing;
+        return result;
+      }
       const why = `the presence session folder could not be read: ${messageOf(error)}`;
       result.errors.push({ seat: '', id: '', why });
       if (everSawSpool) await writeStatus('failed', why, result);
@@ -1298,8 +1303,9 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
         && !indexBlocked.has(seat) && !bindingBlocked.has(seat);
     });
     const continuity = seats.some((seat) => (indexes.get(seat)?.current ?? null) !== null);
-    result.healthy = everSawSpool && continuity && settled
-      && result.errors.length === 0 && !result.pending && !result.closed;
+    const cleanSettled = settled && result.errors.length === 0 && !result.pending && !result.closed;
+    result.settled = cleanSettled;
+    result.healthy = everSawSpool && continuity && cleanSettled;
     return result;
   }
 
