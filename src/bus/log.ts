@@ -1053,18 +1053,18 @@ function* streamEventsSteps(project: string, root: string, home: string, kept: n
   let count = 0;
   let start = 0;
   const end = opened.index.entries.length;
-  const oldestSeq = opened.index.entries[0]?.seq ?? null;
-  const newestSeq = opened.index.entries[end - 1]?.seq ?? null;
+  const oldestSeq = opened.index.entries.get(0)?.seq ?? null;
+  const newestSeq = opened.index.entries.get(end - 1)?.seq ?? null;
   if (after !== undefined && opened.index.ordered) {
     let high = end;
     while (start < high) {
       const middle = Math.floor((start + high) / 2);
-      if (opened.index.entries[middle]!.seq <= after) start = middle + 1; else high = middle;
+      if (opened.index.entries.get(middle)!.seq <= after) start = middle + 1; else high = middle;
     }
   }
   try {
     for (let at = start; at < end; at++) {
-      const entry = opened.index.entries[at]!;
+      const entry = opened.index.entries.get(at)!;
       if (wanted(entry)) {
         const record = eventAt(opened.index, entry, opened.parse);
         if (record === null) throw new Error('the event log changed while reading a record');
@@ -1081,10 +1081,8 @@ function streamAppendIndexOf(project: string, root: string, home: string, kept: 
   const opened = drainSteps(streamOffsetsOf(project, root, home, kept, signedHistory));
   if (!opened.ok) return opened;
   const duplicates = new Map<string, SignedEventRecord>();
-  const held = wanted !== null && wanted !== 'all' ? opened.index.byId.get(wanted.recordId) : undefined;
-  const candidates = held === undefined ? [] : Array.isArray(held) ? held : [held];
   const entries = wanted === 'all' ? opened.index.entries.filter(entry => entry.kind === 'team.event-log-dropped')
-    : wanted === null ? [] : candidates.filter(entry => offsetKey(entry) === wanted.key);
+    : wanted === null ? [] : opened.index.entries.matching(wanted.key);
   for (const entry of entries) {
     const record = eventAt(opened.index, entry, opened.parse);
     if (record === null) return { ok: false as const, reason: 'the event log changed while reading a duplicate' };
@@ -1103,6 +1101,54 @@ function streamAppendIndexOf(project: string, root: string, home: string, kept: 
   }
   return { ok: true as const, index: { duplicates, newestSeq,
     path: opened.path, files: opened.index.stamps } };
+}
+
+type BriefLookup = { kind: string; record_id: string; session: string; attempt?: number };
+type BriefFound = { ok: true; entry: EventBrief | null } | { ok: false; reason: string };
+export type EventBriefCatalog = {
+  entries(): Generator<EventBrief, void, void>;
+  find(wanted: BriefLookup): BriefFound;
+};
+
+/** A pass takes one checked source snapshot. Membership probes use the disk
+ * hash table and selected original records, without statting every retained
+ * file or retaining every id on each query. A changed record still fails closed. */
+export function openEventBriefCatalog(project: string, root: string, home: string,
+  options: { kept?: number } = {},
+): { ok: true; catalog: EventBriefCatalog } | { ok: false; reason: string } {
+  const settings = eventLogSettingsFor(root, home);
+  const opened = drainSteps(streamOffsetsOf(project, root, home, options.kept ?? settings.kept, settings.signedHistory));
+  if (!opened.ok) return opened;
+  return { ok: true, catalog: {
+    *entries() { for (const entry of opened.index.entries) yield entry.brief; },
+    find(wanted) {
+      try {
+        for (const entry of opened.index.entries.matching(offsetKey(wanted))) {
+          const record = eventAt(opened.index, entry, opened.parse);
+          if (record === null) return { ok: false, reason: 'the event log changed while reading a record' };
+          return { ok: true, entry: entry.brief };
+        }
+        return { ok: true, entry: null };
+      } catch { return { ok: false, reason: 'the event log changed or could not be read' }; }
+    },
+  } };
+}
+
+/** One-off history membership. Repeated probes should share a pass catalog. */
+export function findEventBrief(project: string, root: string, home: string,
+  wanted: BriefLookup, options: { kept?: number } = {},
+): BriefFound {
+  const opened = openEventBriefCatalog(project, root, home, options);
+  return opened.ok ? opened.catalog.find(wanted) : opened;
+}
+
+/** Streaming bootstrap for per-seat reductions, with no full retained array. */
+export function* iterateEventBriefs(project: string, root: string, home: string,
+  options: { kept?: number } = {},
+): Generator<EventBrief, void, void> {
+  const opened = openEventBriefCatalog(project, root, home, options);
+  if (!opened.ok) throw new Error(opened.reason);
+  yield* opened.catalog.entries();
 }
 
 export function verifySignedEvent(record: SignedEventRecord, home: string): boolean {
@@ -1933,7 +1979,7 @@ export function* hydrateEventLogSteps(
   // the offset index needs no legacy bulk seal migration or full payload cache.
   return { ok: true, entries: opened.index.entries.map(entry => entry.brief),
     checked: opened.checked(), full: opened.index.full, path: opened.path,
-    oldestSeq: opened.index.entries[0]?.seq ?? null, newestSeq: opened.index.entries.at(-1)?.seq ?? null,
+    oldestSeq: opened.index.entries.get(0)?.seq ?? null, newestSeq: opened.index.entries.at(-1)?.seq ?? null,
     unverified: opened.index.unverified, unsealed: 0, sealedNewestSeq: null };
 }
 
