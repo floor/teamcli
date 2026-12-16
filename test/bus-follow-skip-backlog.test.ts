@@ -393,11 +393,21 @@ test('skipBacklog attaches at newestSeq across an empty rotated live file and re
 
 test('8 followers reconnecting concurrently with skipBacklog while appends arrive all come up', async () => {
   const world = realWorld(8);
-  seedPlainEvents(world.root, world.home, 10_000, 8);
+  seedPlainEvents(world.root, world.home, 25_000, 8);
 
   const started = await startBus({ ...world, stderr: () => {}, reconcileIntervalMs: 0, bufferLimit: 256 });
   if (started.kind !== 'serving') throw new Error(`bus ${started.kind}`);
   buses.push(started.handle);
+
+  // Prime the append index once so concurrent appends stay fast while followers connect.
+  appendEvent('synthetic', world.root, world.home, {
+    kind: 'message.arrived',
+    record_id: 'bg-prime',
+    session: 'synthetic',
+    ts: '2026-12-16T00:05:00.000Z',
+    from: 'lead',
+    to: 'worker-1',
+  });
 
   // Continuously append while all 8 subscribers reconnect concurrently.
   let appending = true;
@@ -413,7 +423,7 @@ test('8 followers reconnecting concurrently with skipBacklog while appends arriv
       from: 'lead',
       to: `worker-${String(((seqTick - 1) % 8) + 1)}`,
     });
-  }, 2);
+  }, 5);
 
   const downs: string[] = [];
   const received = new Map<string, string[]>();
