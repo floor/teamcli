@@ -46,6 +46,7 @@ import { appendDaemonLog, startMachineDaemon, type MachineRootStatus, type Start
 import { defaultRebootRestoreDeps, formatTeamDryRunLine, runRebootRestorePass } from '../daemon/restore/reboot-restore.ts';
 import { daemonReaperAtStart, type ReaperRecord } from '../orphan-reaper.ts';
 import { DAEMON_LABEL, daemonLabel } from '../daemon/paths.ts';
+import { clearPlannedDaemonRestart, writePlannedDaemonRestart } from '../daemon/planned-restart.ts';
 import { readInstalledProgram, recordInstalledProgram } from '../daemon/runtime-entry.ts';
 import {
   migrateRuntimeHome,
@@ -1432,8 +1433,10 @@ async function restartInstalled(
   // old copy: the new code never reaches the daemon (seen 2026-11-12: a day of builds that a
   // restart never loaded). The restart then refreshes the copy as an install does, with the
   // installed unit's own opt-ins (`--presence`, `--watch`) and roots, and reports that it did.
+  writePlannedDaemonRestart(home, 'restart', sources.now?.() ?? new Date());
   const refreshed = refreshStaleCopy(manager, io, parsed, home, sources, retainedOnly);
   if (refreshed !== 'current' && 'failure' in refreshed) {
+    clearPlannedDaemonRestart(home);
     refuse(io, parsed.json, 'daemon', {
       id: 'daemon.restart-refresh-failed',
       ...await restartFailureState(home, sources, manager, refreshed.failure),
@@ -1444,6 +1447,7 @@ async function restartInstalled(
   const restarted = refreshed === 'current' ? manager.restart(home) : refreshed.restarted;
   if (refreshed !== 'current' && !parsed.json) io.stdout('team daemon: the installed program changed since the last install; its runtime copy was refreshed\n');
   if (!restarted.ok) {
+    clearPlannedDaemonRestart(home);
     appendDaemonLog(home, `restart: ${restarted.detail ?? restarted.why}`, sources.now?.() ?? new Date());
     const observed = await restartFailureState(home, sources, manager, restarted.why);
     if (restarted.reason === 'not-installed') {
@@ -1463,6 +1467,8 @@ async function restartInstalled(
   // at the end of the window is reported as starting, never stopped.
   const answer = await daemonAnswers(home, sources, { waits: COLD_START_WAIT_MS, manager });
   if (!answer.answered && answer.starting) {
+    // Keep the bounded planned-restart marker standing while the live daemon finishes starting;
+    // the reader enforces its hard PLANNED_RESTART_GRACE_MS cap.
     appendDaemonLog(home, 'restart: the restarted daemon is alive and has not answered yet; left starting', sources.now?.() ?? new Date());
     if (parsed.json) {
       writeJson(io, 'team.daemon-restart', {
@@ -1481,6 +1487,7 @@ async function restartInstalled(
     return 0;
   }
   if (answer.answered) {
+    clearPlannedDaemonRestart(home);
     if (parsed.json) {
       writeJson(io, 'team.daemon-restart', {
         format: 1,
@@ -1498,7 +1505,9 @@ async function restartInstalled(
   }
   appendDaemonLog(home, 'restart: the restarted daemon did not answer the health probe', sources.now?.() ?? new Date());
   const undone = restarted.undo();
-  if (undone.ok && (await daemonAnswers(home, sources, { waits: COLD_START_WAIT_MS, manager })).answered) {
+  const undoneAnswered = undone.ok && (await daemonAnswers(home, sources, { waits: COLD_START_WAIT_MS, manager })).answered;
+  clearPlannedDaemonRestart(home);
+  if (undoneAnswered) {
     refuse(io, parsed.json, 'daemon', {
       id: 'daemon.restart-rolled-back',
       message: 'the restarted daemon did not answer the health probe; the installed unit was started again and its daemon answers',
@@ -2091,8 +2100,10 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
   }
   // exit: daemon.approval-refused
   if (!spent()) return 1;
+  writePlannedDaemonRestart(targetHome, 'install', sources.now?.() ?? new Date());
   const installed = manager.install(targetHome, fullProgram);
   if (!installed.ok) {
+    clearPlannedDaemonRestart(targetHome);
     return await reportInstallFailure(installed, io, parsed, named.roots, plan.unitPath, targetHome, sources, manager);
   }
   // A load the manager accepted is registration, not proof that a program runs. The install is
@@ -2103,6 +2114,8 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
   // out through the adapter's own undo, so a success line never stands for an empty machine.
   const answer = await daemonAnswers(targetHome, sources, { waits: COLD_START_WAIT_MS, manager });
   if (!answer.answered && answer.starting) {
+    // Keep the bounded planned-restart marker standing while the live daemon finishes starting;
+    // the reader enforces its hard PLANNED_RESTART_GRACE_MS cap.
     appendDaemonLog(targetHome, 'install: the new daemon is still starting and has not answered the health probe', sources.now?.() ?? new Date());
     return installFailed(io, parsed, {
       id: 'daemon.install-failed',
@@ -2112,6 +2125,7 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
     });
   }
   if (!answer.answered) {
+    clearPlannedDaemonRestart(targetHome);
     const failure: ServiceInstallFailure = installed.undo === undefined
       ? {
         ok: false,
@@ -2123,6 +2137,7 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
       : installed.undo();
     return await reportInstallFailure(failure, io, parsed, named.roots, plan.unitPath, targetHome, sources, manager);
   }
+  clearPlannedDaemonRestart(targetHome);
   // The installed CLI this copy was made from, beside the copies: the restore pass runs `up` in
   // this process, and every hook settings file it installs must name a program that outlives the
   // retained copy the unit runs. Best effort — a record that cannot be written only means those

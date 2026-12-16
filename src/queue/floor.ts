@@ -34,6 +34,7 @@
 // activation check that proves every live actor at the floor again removes FENCED (under the lock).
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { plannedRestartGraceActive } from '../daemon/planned-restart.ts';
 import { acquireLockAt } from '../launch/seat-lock.ts';
 import { messageKeyOf, messageKeyState, signDomain, verifyDomain, type Json } from '../store/keys.ts';
 import { createExclusive, ensureFolder, fsyncFolder, readFence, removeDurable, type DurableFaults } from './durable.ts';
@@ -337,17 +338,24 @@ export function checkActors(root: string, home: string, actors: FloorActor[] | n
     actorsUnreadableSince.delete(root);
     return state;
   }
+  const plannedRestart = plannedRestartGraceActive(home, nowMs);
   if (actors === null) {
     // A torn or briefly missing daemon state, as a daemon reinstall makes, is ridden out: only an
     // actor list unreadable on every check for UNREADABLE_ACTORS_ROLLBACK_MS rolls the root back.
+    // A planned daemon restart (`team daemon restart` or `team daemon install`) writes a bounded
+    // machine marker that extends this hold while the restart completes; once the marker expires
+    // or is cleared, a still-unreadable daemon rolls back immediately if past 90 s.
     const since = actorsUnreadableSince.get(root) ?? nowMs;
     actorsUnreadableSince.set(root, since);
-    if (nowMs - since < UNREADABLE_ACTORS_ROLLBACK_MS) return state;
+    if (plannedRestart || nowMs - since < UNREADABLE_ACTORS_ROLLBACK_MS) return state;
   } else {
     actorsUnreadableSince.delete(root);
   }
   const below = actors === null ? null : belowFloor(actors, state.level);
   if (below !== null && below.length === 0) return state;
+  // During an active planned daemon restart, hold active if the only actor below the floor is the
+  // daemon itself mid-handoff. Non-daemon actors below the floor always trip rollback immediately.
+  if (plannedRestart && below !== null && below.every((actor) => actor.kind === 'daemon')) return state;
   // E7b (the coordinator's decision after design round 4): an actor below the floor or of unknown
   // level rolls the root back to dark at once; an actor list that cannot be read does so once it
   // has stayed unreadable for the grace above (decided 2026-11-24, before the Mac install). Stamped

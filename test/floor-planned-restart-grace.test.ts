@@ -116,7 +116,7 @@ test('team daemon restart writes the planned-restart marker during restart so fl
 
   const t0 = Date.parse('2026-12-16T03:30:00.000Z');
   let sawMarkerDuringRestart = false;
-  let midRestartFloor: string | null = null;
+  let midRestartFloor = '';
   const origRestart = fixture.manager.restart.bind(fixture.manager);
   fixture.manager.restart = (home: string) => {
     sawMarkerDuringRestart = readPlannedDaemonRestart(home, t0 + 1_000) !== null;
@@ -173,7 +173,7 @@ test('team daemon install writes the planned-restart marker during install and c
 
   const t0 = Date.parse('2026-12-16T03:30:00.000Z');
   let sawMarkerDuringInstall = false;
-  let midInstallFloor: string | null = null;
+  let midInstallFloor = '';
   const origInstall = fixture.manager.install.bind(fixture.manager);
   fixture.manager.install = (home, program) => {
     const marker = readPlannedDaemonRestart(home, t0 + 1_000);

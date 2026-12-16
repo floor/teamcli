@@ -63,6 +63,7 @@ import type { ChoresPresenceProof, ChoresPresenceReading, ChoresPresenceStatus }
 import { FALLBACK_STORE_PASS_LIMIT, FALLBACK_STORE_PASS_MS, storeBacklogLimits, sweepFallbackEscalationsSliced, type FallbackSweepResult, type SweepRoot } from './fallback-sweep.ts';
 import { createHeartbeatPolicy } from './heartbeat.ts';
 import { daemonLockPath, daemonLogPath, daemonSocketPath, daemonStatePath } from './paths.ts';
+import { clearPlannedDaemonRestart } from './planned-restart.ts';
 import { createHostServer } from '../../packages/relay/host/server.js';
 import { canonicalRoot, resolveScope, routeOf, type HostedRoute } from './routes.ts';
 import type { NextAnswer, NextClaim, NextHandlerInput } from './next.ts';
@@ -4139,6 +4140,11 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       }
     });
   }
+
+  // The daemon is bound, serving, and has written its live floorLevel state: clear any planned
+  // restart marker left by a slow `team daemon restart` / `install` so a later unplanned crash
+  // is never masked by leftover grace.
+  clearPlannedDaemonRestart(home);
 
   return {
     kind: 'serving',
