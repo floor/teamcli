@@ -28,7 +28,15 @@ import { noteTypedWake } from '../../send/fallback-events.ts';
 import { legStep } from '../../send/steps.ts';
 import { typedPaneRefusal } from '../../send/main-pane-fallback.ts';
 import { isWakeStuckInBox, type TypedWakeHost, type TypedWakeResult } from '../../send/typed-wake.ts';
-import { markWake, releaseWake, wakeMarkAt, wakePath } from '../../send/wake-marker.ts';
+import {
+  clearWakeResult,
+  markWake,
+  releaseWake,
+  wakeMarkAt,
+  wakePath,
+  wakeResultPath,
+  writeWakeResult,
+} from '../../send/wake-marker.ts';
 import { findSeatAgent, isBareShellPane, type SeatAgents } from '../seat-live.ts';
 import type { WakeChildRequest } from './token.ts';
 import { seatMailDirIn } from '../../queue/mail-tree.ts';
@@ -71,6 +79,7 @@ function submissionUnproven(walk: TypedWakeResult): boolean {
  */
 export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildDeps): Promise<WakeChildOutcome> {
   const marker = wakePath(dirname(request.dropPath), request.id);
+  const resultPath = wakeResultPath(dirname(request.dropPath), request.id);
   const before = wakeMarkAt(marker);
 
   /** A mark the walk took on its own clock, counted from the moment the message was staged —
@@ -148,9 +157,11 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
     );
   };
 
-  /** A guard refused before the walk could type: the reason is the line, and the reservation
-   *  goes back so the message keeps its one wake. */
+  /** A guard refused before the walk could type: the reason is written to the delivery outcome
+   *  sidecar BEFORE the reservation goes back, so a waiting caller reads the real reason without
+   *  racing the marker unlink or touching team.log. */
   const refuse = async (reason: string): Promise<WakeChildOutcome> => {
+    writeWakeResult(resultPath, { id: request.id, at: deps.now().toISOString(), outcome: 'failed', reason });
     releaseWake(marker);
     await record(reason, false, Math.max(0, deps.now().getTime() - request.stagedAt));
     return { outcome: 'failed', reason };
@@ -165,6 +176,7 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
     const reason = existsSync(marker)
       ? 'the wake reservation could not be read; nothing was typed'
       : 'the wake reservation for this id was not found; nothing was typed';
+    writeWakeResult(resultPath, { id: request.id, at: deps.now().toISOString(), outcome: 'failed', reason });
     await record(reason, false, Math.max(0, deps.now().getTime() - request.stagedAt));
     return { outcome: 'failed', reason };
   }
@@ -177,6 +189,7 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
   const receipt = (): boolean => verifiedWakeRead(request, dirname(request.dropPath));
   const read = async (): Promise<WakeChildOutcome> => {
     const reason = 'the signed read receipt is present; no wake was needed';
+    clearWakeResult(resultPath);
     markWake(marker, { id: request.id, at: deps.now().toISOString(), state: 'read', evidence: 'receipt' });
     await noteWakeDelivery({ ...request, at: deps.now(), delivered: true, reason }, { durableOnly: true });
     return { outcome: 'delivered', reason };
@@ -207,6 +220,7 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
     const seatDrops = seatMailDirIn(request.dir, request.session, request.seat);
     if (!walk.delivered) {
       if (walk.deferred === true && !walk.typed) {
+        writeWakeResult(resultPath, { id: request.id, at: deps.now().toISOString(), outcome: 'queued', reason: walk.reason });
         releaseWake(marker);
         await record(walk.reason, false, ms, walk);
         return { outcome: 'queued', reason: walk.reason };
@@ -219,15 +233,18 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
       // A key that went out, with no proof the line is still unsent, may already have been
       // submitted. The reservation stays, and a second request for this id cannot reserve it.
       if (submissionUnproven(walk)) {
+        writeWakeResult(resultPath, { id: request.id, at: deps.now().toISOString(), outcome: 'failed', reason: walk.reason });
         await record(walk.reason, false, ms, walk);
         return { outcome: 'failed', reason: walk.reason };
       }
+      writeWakeResult(resultPath, { id: request.id, at: deps.now().toISOString(), outcome: 'failed', reason: walk.reason });
       releaseWake(marker);
       await record(walk.reason, false, ms, walk);
       return { outcome: 'failed', reason: walk.reason };
     }
     clearUnrecognisedScreen(seatDrops);
     recordDeliveredBody({ dropDir: seatDrops, id: request.id, root: request.root, session: request.session, seat: request.seat, home: request.home, wake: request.line, via: 'typed' });
+    clearWakeResult(resultPath);
     markWake(marker, {
       id: request.id,
       at: deps.now().toISOString(),

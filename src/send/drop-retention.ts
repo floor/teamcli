@@ -96,6 +96,7 @@ const SKIP_DETAILS = 20;
 const PRE_RECEIPT_SUFFIXES: readonly string[] = [
   '.wake',
   '.wake-try',
+  '.wake-result',
   '.reported',
   '.draft',
   '.closed.json',

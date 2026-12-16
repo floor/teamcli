@@ -16,6 +16,7 @@ import { canonicalScope, LOCAL_PRESENCE_CHANNEL } from '../client/emission.ts';
 import { ownerPageFallback } from '../client/owner-page-link.ts';
 import { devModeCallerGate, devModeExpiryNote, logDevMode, logDevModeState, machineLocalFast, placedDevLead, resolveDevMode } from '../dev_mode.ts';
 import { bootstrapProtectedHash } from '../config/team-bootstrap.ts';
+import { LEAD_CHURN_FILE, LEAD_CHURN_LOCK } from '../config/staffing-limits.ts';
 import { TEAM_FILE, findRoot } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { validateTeamFile } from '../file/validate.ts';
@@ -51,7 +52,7 @@ import { liveFloorActors } from '../queue/floor-actors.ts';
 // the services included: the socket and its lock, the lock's takeover claim (a killed
 // claim-holder can leave it), and the private temps an atomic write keeps only while it runs —
 // the team file's own and the state's included, which a killed process can leave behind.
-export const EXCLUDED = [TEAM_FILE, `${TEAM_FILE}.*.tmp`, `.agents/${STATE_FILE}`, `.agents/${STATE_FILE}.*.tmp`, `.agents/${LOG_FILE}*`, `.agents/${LOCK_FILE}`, '.agents/seat-locks', '.agents/messages/', `.agents/${LEGACY_TREE}/`, `.agents/${STAMPED_TREE}/`, '.agents/queues/', '.agents/leases/', '.agents/hooks/', '.agents/seat-state/', '.agents/broker.sock', '.agents/broker.sock.lock', '.agents/broker.sock.lock.takeover', '.agents/broker.sock.lock.*.new', '.agents/bus.sock', '.agents/bus.sock.lock', '.agents/bus.sock.lock.takeover', '.agents/bus.sock.lock.*.new', '.cursor/mcp.json', '.gemini/settings.json'];
+export const EXCLUDED = [TEAM_FILE, `${TEAM_FILE}.*.tmp`, `.agents/${STATE_FILE}`, `.agents/${STATE_FILE}.*.tmp`, `.agents/${LEAD_CHURN_FILE}`, `.agents/.${LEAD_CHURN_FILE}.*.tmp`, `.agents/${LEAD_CHURN_LOCK}`, `.agents/${LOG_FILE}*`, `.agents/${LOCK_FILE}`, '.agents/seat-locks', '.agents/messages/', `.agents/${LEGACY_TREE}/`, `.agents/${STAMPED_TREE}/`, '.agents/queues/', '.agents/leases/', '.agents/hooks/', '.agents/seat-state/', '.agents/broker.sock', '.agents/broker.sock.lock', '.agents/broker.sock.lock.takeover', '.agents/broker.sock.lock.*.new', '.agents/bus.sock', '.agents/bus.sock.lock', '.agents/bus.sock.lock.takeover', '.agents/bus.sock.lock.*.new', '.cursor/mcp.json', '.gemini/settings.json'];
 
 export const PRIVACY = `The team file is private to this clone: it is listed in .git/info/exclude, never in .gitignore,
 so git doesn't see it and a fresh clone doesn't carry it. A collaborator writes their own, or

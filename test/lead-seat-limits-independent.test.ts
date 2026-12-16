@@ -10,7 +10,7 @@ import { runConfig } from '../src/commands/config.ts';
 import type { RemoveSources } from '../src/commands/remove.ts';
 import { runSwap } from '../src/commands/swap.ts';
 import type { RestartSources } from '../src/commands/restart.ts';
-import { recentLeadChurn } from '../src/config/staffing-limits.ts';
+import { LEAD_CHURN_FILE, recentLeadChurn, recordLeadChurn } from '../src/config/staffing-limits.ts';
 import { keyOf } from '../src/store/keys.ts';
 import { gitEnv, testIo } from './helpers.ts';
 
@@ -163,15 +163,6 @@ function atMinute(i: number, body: string): string {
   return `2026-12-12T22:${String(10 + i).padStart(2, '0')}:00.000Z ${body}`;
 }
 
-function countedLines(n: number): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < n; i++) {
-    const command = i % 2 === 0 ? 'add' : 'swap';
-    out.push(atMinute(i, `lead-churn [seat lead acme/pane-1] ${command} old-name`));
-  }
-  return out;
-}
-
 function producedLines(n: number): string[] {
   const out: string[] = [];
   for (let i = 0; i < n; i++) {
@@ -185,18 +176,28 @@ function seed(root: string, lines: string[]) {
   writeFileSync(join(root, '.agents', 'team.log'), `${lines.join('\n')}\n`);
 }
 
+function seedChurn(root: string, n: number) {
+  const dir = join(root, '.agents');
+  rmSync(join(dir, LEAD_CHURN_FILE), { force: true });
+  for (let i = 0; i < n; i++) {
+    const command = i % 2 === 0 ? 'add' : 'swap';
+    const at = new Date(`2026-12-12T22:${String(10 + i).padStart(2, '0')}:00.000Z`);
+    recordLeadChurn(dir, command, 'seat lead acme/pane-1', 'old-name', at);
+  }
+}
+
 const configOpts = (home: string, agents: ReturnType<typeof makeScene>['agentsList'] = []) => ({
   home,
   now: () => NOW,
   agents: () => agents,
 });
 
-test('counted lead-add and swap lines reach the default cap of 12', () => {
+test('counted lead-add and swap records reach the default cap of 12', () => {
   const { root } = makeScene();
   const dir = join(root, '.agents');
-  seed(root, countedLines(12));
+  seedChurn(root, 12);
   expect(recentLeadChurn(dir, NOW)).toBe(12);
-  seed(root, countedLines(11));
+  seedChurn(root, 11);
   expect(recentLeadChurn(dir, NOW)).toBe(11);
 });
 
@@ -208,7 +209,7 @@ test('record-write audit lines are not the churn counter', () => {
 
 test('12th counted add is under the cap', async () => {
   const { root, sources } = makeScene();
-  seed(root, countedLines(11));
+  seedChurn(root, 11);
   const io = testIo(root, LEAD);
   await runAdd(['helper', '--like', 'worker', '--dry-run'], io, sources);
   expect(`${io.out}\n${io.err}`).not.toContain('churn_per_hour');
@@ -216,7 +217,7 @@ test('12th counted add is under the cap', async () => {
 
 test('13th counted add is refused and names limits.churn_per_hour', async () => {
   const { root, sources } = makeScene();
-  seed(root, countedLines(12));
+  seedChurn(root, 12);
   const before = yamlOf(root);
   const io = testIo(root, LEAD);
   const code = await runAdd(['helper', '--like', 'worker', '--dry-run'], io, sources);
@@ -228,7 +229,7 @@ test('13th counted add is refused and names limits.churn_per_hour', async () => 
 
 test('a renamed seat does not reset the churn counter', async () => {
   const { root, sources } = makeScene();
-  seed(root, countedLines(12));
+  seedChurn(root, 12);
   const before = yamlOf(root);
   const io = testIo(root, LEAD);
   const code = await runAdd(['brand-new-name', '--like', 'worker', '--dry-run'], io, sources);
@@ -239,7 +240,7 @@ test('a renamed seat does not reset the churn counter', async () => {
 
 test('an index-shaped new name does not reset the churn counter', async () => {
   const { root, sources } = makeScene();
-  seed(root, countedLines(12));
+  seedChurn(root, 12);
   const before = yamlOf(root);
   const io = testIo(root, LEAD);
   const code = await runAdd(['2', '--like', 'worker', '--dry-run'], io, sources);
@@ -248,9 +249,9 @@ test('an index-shaped new name does not reset the churn counter', async () => {
   expect(yamlOf(root)).toBe(before);
 });
 
-test('13th add is refused when the log holds lead-churn markers', async () => {
+test('13th add is refused when the churn ledger holds 12 entries', async () => {
   const { root, sources } = makeScene();
-  seed(root, countedLines(12));
+  seedChurn(root, 12);
   const before = yamlOf(root);
   const io = testIo(root, LEAD);
   const code = await runAdd(['helper', '--like', 'worker', '--dry-run'], io, sources);
@@ -259,9 +260,9 @@ test('13th add is refused when the log holds lead-churn markers', async () => {
   expect(yamlOf(root)).toBe(before);
 });
 
-test('13th swap is refused from lead-churn markers', async () => {
+test('13th swap is refused from lead-churn ledger entries', async () => {
   const { root, home } = makeScene();
-  seed(root, countedLines(12));
+  seedChurn(root, 12);
   const before = yamlOf(root);
   const io = testIo(root, LEAD);
   const code = await runSwap(['worker', 'codex', '--dry-run'], io, {
@@ -276,7 +277,7 @@ test('13th swap is refused from lead-churn markers', async () => {
 
 test('13th counted swap is refused by name, and an index alias does not swap', async () => {
   const { root, home } = makeScene();
-  seed(root, countedLines(12));
+  seedChurn(root, 12);
   const before = yamlOf(root);
   const named = testIo(root, LEAD);
   const namedCode = await runSwap(['worker', 'codex', '--dry-run'], named, {
