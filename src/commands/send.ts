@@ -57,7 +57,7 @@ import { rulesOf, rulesOriginOf } from '../launch/rules.ts';
 import { acquireSeatLock, holderText, seatLockHolder, seatLockPath, type LockHolder } from '../launch/seat-lock.ts';
 import { RUN_LOCK } from '../launch/run-lock.ts';
 import { readState, temporarySeatLike, updateState, type SeatState } from '../state.ts';
-import { readWakeResult, wakeMarkAt, wakePath, wakeResultPath } from '../send/wake-marker.ts';
+import { readWakeResult, wakeMarkAt, wakePath, wakeResultPath, writeWakeResult } from '../send/wake-marker.ts';
 import { cliHookStatePath, reportedModel } from '../launch/cli-hook.ts';
 
 /** How long a real send waits for the daemon's typed-wake child to report. Zero: the send returns
@@ -5875,6 +5875,14 @@ async function deliverTypedWakeSeat(
       ...(isWakeStuckInBox(wake) ? { retried: true } : {}) });
     if (!wake.delivered) {
       settleLegBody(typedBody, wake.typed ? 'unknown' : 'no');
+      if (wake.deferred === true && !wake.typed) {
+        writeWakeResult(wakeResultPath(dropDir, payload.id), {
+          id: payload.id,
+          at: host.now().toISOString(),
+          outcome: 'queued',
+          reason: wake.reason,
+        });
+      }
       if (wake.unrecognised === true) {
         noteUnrecognisedScreen({ dropDir, root, session, home: host.home, seat: seatName, pane, lead: leadOfRoot(root, host.home), at: host.now() });
       }

@@ -8,7 +8,9 @@
 //
 // `assistant` (by role or `assistant: true`), `standby`, `parked`, and `watch_wake: off` seats
 // also skip all typed and live wakes including explicit `team send` (`skipsAllTypedWakes`), while
-// `tester` and `reviewer` seats can still be woken on demand by an explicit `team send`.
+// `tester` and `reviewer` seats can still be woken on demand by an explicit `team send` (and a
+// drop whose send-time typed wake was attempted and not delivered is retried by the watch under
+// the normal retry ledger until delivered or read; mail that never asked for a wake stays skipped).
 
 export const IDLE_BY_DESIGN_ROLES: ReadonlySet<string> = new Set(['tester', 'reviewer', 'assistant']);
 

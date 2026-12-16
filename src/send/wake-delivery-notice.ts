@@ -32,6 +32,7 @@ export const WAKE_DELIVERY_EPISODE_WINDOW_MS = 60 * 60_000;
 type Episode = {
   incarnation: string; episode: string; message: string; since: number; failures: number; attempt: string;
   phase: 'failed' | 'delivered'; reason: string; failedTo: string[]; clearedTo: string[];
+  sendIds?: string[];
 };
 export type WakeDeliveryNoticeInput = {
   home: string; root: string; session: string; seat: string; id: string; at: Date;
@@ -82,7 +83,10 @@ export async function noteWakeDelivery(input: WakeDeliveryNoticeInput, deps: Wak
       || !Number.isSafeInteger(one.failures) || one.failures < 0 || typeof one.attempt !== 'string'
       || !['failed', 'delivered'].includes(one.phase) || typeof one.reason !== 'string'
       || !Array.isArray(one.failedTo) || !one.failedTo.every(v => typeof v === 'string')
-      || !Array.isArray(one.clearedTo) || !one.clearedTo.every(v => typeof v === 'string')) throw new Error('the wake delivery notice ledger is unreadable');
+      || !Array.isArray(one.clearedTo) || !one.clearedTo.every(v => typeof v === 'string')
+      || (one.sendIds !== undefined && (!Array.isArray(one.sendIds) || !one.sendIds.every(v => typeof v === 'string')))) {
+      throw new Error('the wake delivery notice ledger is unreadable');
+    }
     return one;
   };
   const save = (one: Episode): void => { writeStateFile(path, `${JSON.stringify(one)}\n`, { root: input.root }); };
@@ -100,7 +104,11 @@ export async function noteWakeDelivery(input: WakeDeliveryNoticeInput, deps: Wak
         else one = null;
       }
       if (input.delivered) {
-        if (one === null || one.message !== input.id) return null;
+        if (one === null) return null;
+        const matches = one.message === input.id
+          || one.attempt === `send:${input.id}`
+          || one.sendIds?.includes(input.id) === true;
+        if (!matches) return null;
         one.phase = 'delivered';
       } else {
         const attempt = input.attempt ?? `${input.id}:${input.at.toISOString()}`;
@@ -109,6 +117,20 @@ export async function noteWakeDelivery(input: WakeDeliveryNoticeInput, deps: Wak
           one = { incarnation: binding, episode: createHash('sha256').update(`${binding}:${attempt}`).digest('hex').slice(0, 24),
             message: input.id, since: Number.isFinite(since) ? Math.min(since, input.at.getTime()) : input.at.getTime(),
             failures: 0, attempt: '', phase: 'failed', reason: '', failedTo: [], clearedTo: [] };
+        }
+        const addSendId = (id: string): void => {
+          if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/.test(id)) return;
+          const list = one!.sendIds ?? [];
+          if (!list.includes(id)) {
+            list.push(id);
+            if (list.length > 64) list.splice(0, list.length - 64);
+            one!.sendIds = list;
+          }
+        };
+        if (one.attempt.startsWith('send:')) addSendId(one.attempt.slice('send:'.length));
+        if (attempt.startsWith('send:')) {
+          addSendId(attempt.slice('send:'.length));
+          addSendId(input.id);
         }
         if (attempt !== one.attempt) { one.failures += 1; one.attempt = attempt; }
         if (input.retried === true && one.failures < 2) one.failures = 2;
@@ -205,4 +227,29 @@ export function wakeDeliveryMessage(root: string, session: string, seat: string)
     return value !== null && typeof value.message === 'string'
       && /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/.exec(value.message)?.[0] === value.message ? value.message : null;
   } catch { return null; }
+}
+
+/** Drop ids whose explicit send-time typed wake was attempted and not delivered in the current
+ *  failed episode (`attempt: "send:<id>"` or preserved `sendIds`). Used by watch/unread so
+ *  on-demand idle-by-design seats (reviewer/tester) retry owed wakes without waking on
+ *  unsolicited mail, and so `.reported` does not block retrying an owed wake. */
+export function owedSendWakeIds(root: string, session: string, seat: string): ReadonlySet<string> {
+  const ids = new Set<string>();
+  const valid = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/.test(v);
+  try {
+    const path = join(seatMailDirIn(join(root, '.agents'), session, seat), '.wake-delivery-notice.json');
+    const value = JSON.parse(readStateFile(path, undefined, root) ?? 'null') as Episode | null;
+    if (value === null || value.phase !== 'failed') return ids;
+    if (typeof value.attempt === 'string' && value.attempt.startsWith('send:')) {
+      const attemptId = value.attempt.slice('send:'.length);
+      if (valid(attemptId)) ids.add(attemptId);
+      if (valid(value.message)) ids.add(value.message);
+    }
+    if (Array.isArray(value.sendIds)) {
+      for (const id of value.sendIds) if (valid(id)) ids.add(id);
+    }
+  } catch {
+    // Unreadable or missing notice owes nothing.
+  }
+  return ids;
 }
