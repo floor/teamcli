@@ -11,6 +11,7 @@ export type WatchCycleReading = {
   intervalSeconds?: number;
   ordinaryIntervalSeconds?: number;
   waitingAtGate?: boolean;
+  gateProgressAt?: string;
   gateWaitMs?: number;
 };
 
@@ -31,12 +32,19 @@ export function watchCycleLimitMs(watch: Pick<HostedWatchState, 'intervalSeconds
  * unreadable instant never proves elapsed time and is not grounds for a restart. */
 export function watchCycleStalled(watch: WatchCycleReading, now: Date): boolean {
   if (watch.phase !== 'running') return false;
-  if (watch.waitingAtGate === true) return false;
+  const limit = watchCycleLimitMs(watch);
   const last = Date.parse(watch.lastCycleAt ?? watch.startedAt ?? '');
+  if (!Number.isFinite(last)) return false;
+  if (watch.waitingAtGate === true) {
+    const gateAt = Date.parse(watch.gateProgressAt ?? '');
+    if (Number.isFinite(gateAt) && now.getTime() - gateAt < limit) return false;
+    // The gate itself has completed no pass for the limit: waiting is no longer alive.
+    return now.getTime() - last >= limit;
+  }
   const gateWait = typeof watch.gateWaitMs === 'number' && Number.isFinite(watch.gateWaitMs) && watch.gateWaitMs > 0
     ? watch.gateWaitMs
     : 0;
-  return Number.isFinite(last) && now.getTime() - last - gateWait >= watchCycleLimitMs(watch);
+  return now.getTime() - last - gateWait >= limit;
 }
 
 export function watchStalledLine(watch: WatchCycleReading, now: Date): string {

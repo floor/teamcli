@@ -114,8 +114,8 @@ function makePipeChild(
     }
     for (const listener of listeners) listener(event);
   };
-  let resolveExited!: (value: { code: number | null; signal: NodeJS.Signals | null }) => void;
-  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+  let resolveExited!: () => void;
+  const exited = new Promise<void>((resolve) => {
     resolveExited = resolve;
   });
 
@@ -199,7 +199,14 @@ function makePipeChild(
   };
 
   const served = serveChoresChild({
-    config: { beatMs: config.beatMs, routes: config.routes, home: config.home },
+    config: {
+      version: '0.5.26-test',
+      beatMs: config.beatMs,
+      sliceMs: 50,
+      since: now().toISOString(),
+      routes: config.routes,
+      home: config.home,
+    },
     maxConcurrent: config.maxConcurrent,
     stdin,
     stdout,
@@ -210,7 +217,7 @@ function makePipeChild(
   void served.then(() => {
     alive = false;
     emitEvent({ kind: 'exit', code: 0, signal: null });
-    resolveExited({ code: 0, signal: null });
+    resolveExited();
   });
 
   const endChild = (): void => {
@@ -250,22 +257,25 @@ function makePipeChild(
     },
     stop() {
       endChild();
-      return exited.then(() => {});
+      return exited;
     },
     exited,
   };
 }
 
 describe('hosted watch waiting fairly at the shared pass gate', () => {
-  test('a starting watch waiting in the shared pass gate past 120s is NOT falsely restarted and keeps its FIFO queue place', async () => {
+  test('a starting watch waiting in a progressing shared pass gate past 120s is NOT falsely restarted and keeps its FIFO queue place', async () => {
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'watch-start-gate-')));
     dirs.push(base);
     const home = join(base, 'home');
     mkdirSync(home, { recursive: true });
 
-    const names = ['team-slow-1', 'team-slow-2', 'team-waiter', 'team-behind'];
+    // Six roots behind a 2-slot gate: slow-1..4 each take 70s, completing passes along the way
+    // so the gate makes genuine progress while waiter and behind wait > 120s in the FIFO queue.
+    const names = ['team-slow-1', 'team-slow-2', 'team-slow-3', 'team-slow-4', 'team-waiter', 'team-behind'];
     const roots = names.map((n) => makeRoot(base, n, home));
-    const [slow1, slow2, waiter, behind] = roots as [string, string, string, string];
+    const [slow1, slow2, slow3, slow4, waiter, behind] = roots as [string, string, string, string, string, string];
+    const slowSet = new Set([slow1, slow2, slow3, slow4]);
 
     const clock = { at: Date.parse('2026-12-16T14:00:00.000Z') };
     const faultedRoots: string[] = [];
@@ -292,9 +302,10 @@ describe('hosted watch waiting fairly at the shared pass gate', () => {
         { beatMs: 60_000, routes: config.routes, home, maxConcurrent: 2, slowThresholdMs: 5_000 },
         clock,
         {
+          betweenMs: 600_000,
           runPass: async (root, loop) => {
             activeLoops.set(root, loop);
-            if (root === slow1 || root === slow2) {
+            if (slowSet.has(root)) {
               await new Promise<void>((resolve) => {
                 blockers.set(root, resolve);
                 loop.signal.addEventListener('abort', () => resolve(), { once: true });
@@ -311,27 +322,35 @@ describe('hosted watch waiting fairly at the shared pass gate', () => {
     if (started.kind !== 'serving') return;
     closers.push(() => started.daemon.close());
 
-    // Wait until slow1 and slow2 hold both gate slots and waiter/behind are queued.
-    await until(() => blockers.has(slow1) && blockers.has(slow2), 'slow roots never acquired both gate slots');
-
-    // Advance 140s in 10s steps while slow1 and slow2 actively pulse at seat seams.
-    // Waiter has been in phase 'starting' for 140s (> 120s watch_start_limit), solely waiting at the gate.
-    for (let step = 1; step <= 14; step += 1) {
+    // Wave 1: slow1 and slow2 hold both gate slots for 70s, then complete pass 1.
+    await until(() => blockers.has(slow1) && blockers.has(slow2), 'wave 1 slow roots never acquired gate slots');
+    for (let step = 1; step <= 7; step += 1) {
       clock.at += 10_000;
       activeLoops.get(slow1)?.beat?.();
       activeLoops.get(slow2)?.beat?.();
-      await new Promise((r) => setTimeout(r, 40));
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    blockers.get(slow1)?.();
+    blockers.get(slow2)?.();
+
+    // Wave 2: slow3 and slow4 take the freed slots and run another 70s (total 140s > 120s for waiter).
+    await until(() => blockers.has(slow3) && blockers.has(slow4), 'wave 2 slow roots never acquired gate slots');
+    for (let step = 1; step <= 7; step += 1) {
+      clock.at += 10_000;
+      activeLoops.get(slow3)?.beat?.();
+      activeLoops.get(slow4)?.beat?.();
+      await new Promise((r) => setTimeout(r, 30));
     }
 
-    // Waiter must NOT have been faulted/restarted for waiting fairly at the gate.
+    // Waiter has waited 140s (> 120s watch_start_limit) while the gate completed wave 1 at t=70s.
+    // It must NOT have been faulted/restarted.
     expect(faultedRoots).toEqual([]);
     const logText = readFileSync(daemonLogPath(home), 'utf8');
     expect(logText).not.toContain('still starting for');
 
-    // Release slow1 and slow2; waiter must take the freed slot AHEAD of behind (FIFO preserved)
-    // and finish pass 1 cleanly with zero failures.
-    blockers.get(slow1)?.();
-    blockers.get(slow2)?.();
+    // Release wave 2; waiter must take the freed slot AHEAD of behind (FIFO preserved).
+    blockers.get(slow3)?.();
+    blockers.get(slow4)?.();
     await until(() => completed.has(waiter) && completed.has(behind), 'queued roots never completed after slots opened');
 
     expect(startOrder.indexOf('team-waiter#1')).toBeGreaterThan(-1);
@@ -347,15 +366,87 @@ describe('hosted watch waiting fairly at the shared pass gate', () => {
     }
   }, 20_000);
 
+  test('a stalled gate (no pass completes anywhere for 120s) STILL faults the waiting watch', async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'watch-gate-stalled-')));
+    dirs.push(base);
+    const home = join(base, 'home');
+    mkdirSync(home, { recursive: true });
+
+    const names = ['team-holder-1', 'team-holder-2', 'team-starved'];
+    const roots = names.map((n) => makeRoot(base, n, home));
+    const [holder1, holder2, starved] = roots as [string, string, string];
+
+    const clock = { at: Date.parse('2026-12-16T14:00:00.000Z') };
+    const faultedRoots: string[] = [];
+    const startOrder: string[] = [];
+    const blockers = new Map<string, () => void>();
+    const activeLoops = new Map<string, HostedLoop>();
+
+    const started = await startMachineDaemon({
+      home,
+      roots,
+      startedBy: 'test',
+      version: '0.5.26-test',
+      now: () => new Date(clock.at),
+      heartbeatMs: 25,
+      restoreSweep: false,
+      selfRestart: false,
+      choresHosting: true,
+      watchHosting: true,
+      sendStart: async () => ({ kind: 'already-running', socketPath: join(home, 'send.sock'), pid: null }),
+      initialBusStart: async () => ({ kind: 'busy' }),
+      choresCpuTimeOf: () => null,
+      choresFactory: ({ config }) => makePipeChild(
+        { beatMs: 60_000, routes: config.routes, home, maxConcurrent: 2, slowThresholdMs: 5_000 },
+        clock,
+        {
+          betweenMs: 600_000,
+          runPass: async (root, loop) => {
+            activeLoops.set(root, loop);
+            if (root === holder1 || root === holder2) {
+              await new Promise<void>((resolve) => {
+                blockers.set(root, resolve);
+                loop.signal.addEventListener('abort', () => resolve(), { once: true });
+              });
+            }
+          },
+        },
+        faultedRoots,
+        startOrder,
+      ),
+    });
+    expect(started.kind).toBe('serving');
+    if (started.kind !== 'serving') return;
+    closers.push(() => started.daemon.close());
+
+    await until(() => blockers.has(holder1) && blockers.has(holder2), 'holders never acquired gate slots');
+
+    // Holders pulse so they themselves aren't faulted, yet NO pass completes anywhere on the gate
+    // for 130s (> 120s watch_start_limit). Starved waiter MUST be faulted because the gate stalled.
+    for (let step = 1; step <= 13; step += 1) {
+      clock.at += 10_000;
+      activeLoops.get(holder1)?.beat?.();
+      activeLoops.get(holder2)?.beat?.();
+      await new Promise((r) => setTimeout(r, 35));
+    }
+    await until(
+      () => faultedRoots.some((entry) => entry.startsWith(`${starved}:`) && entry.includes('still starting for')),
+      'watch waiting on a stalled gate was never faulted',
+    );
+    blockers.get(holder1)?.();
+    blockers.get(holder2)?.();
+  }, 20_000);
+
   test('a real hang AFTER acquiring a gate slot IS caught and faulted at 120s', async () => {
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'watch-start-hang-')));
     dirs.push(base);
     const home = join(base, 'home');
     mkdirSync(home, { recursive: true });
 
-    const names = ['team-slow-1', 'team-slow-2', 'team-hanger'];
+    const names = ['team-slow-1', 'team-slow-2', 'team-slow-3', 'team-slow-4', 'team-hanger'];
     const roots = names.map((n) => makeRoot(base, n, home));
-    const [slow1, slow2, hanger] = roots as [string, string, string];
+    const [slow1, slow2, slow3, slow4, hanger] = roots as [string, string, string, string, string];
+    const slowSet = new Set([slow1, slow2, slow3, slow4]);
 
     const clock = { at: Date.parse('2026-12-16T14:00:00.000Z') };
     const faultedRoots: string[] = [];
@@ -382,9 +473,10 @@ describe('hosted watch waiting fairly at the shared pass gate', () => {
         { beatMs: 60_000, routes: config.routes, home, maxConcurrent: 2, slowThresholdMs: 5_000 },
         clock,
         {
+          betweenMs: 600_000,
           runPass: async (root, loop) => {
             activeLoops.set(root, loop);
-            if (root === slow1 || root === slow2) {
+            if (slowSet.has(root)) {
               await new Promise<void>((resolve) => {
                 blockers.set(root, resolve);
                 loop.signal.addEventListener('abort', () => resolve(), { once: true });
@@ -406,40 +498,50 @@ describe('hosted watch waiting fairly at the shared pass gate', () => {
     if (started.kind !== 'serving') return;
     closers.push(() => started.daemon.close());
 
-    await until(() => blockers.has(slow1) && blockers.has(slow2), 'slow roots never started');
-
-    // Wait 130s in the gate: hanger must NOT be faulted yet.
-    for (let step = 1; step <= 13; step += 1) {
+    // Wave 1 completes at t=70s so the gate makes progress while hanger waits.
+    await until(() => blockers.has(slow1) && blockers.has(slow2), 'wave 1 never started');
+    for (let step = 1; step <= 7; step += 1) {
       clock.at += 10_000;
       activeLoops.get(slow1)?.beat?.();
       activeLoops.get(slow2)?.beat?.();
-      await new Promise((r) => setTimeout(r, 35));
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    blockers.get(slow1)?.();
+    blockers.get(slow2)?.();
+
+    // Wave 2 runs 60s more (total 130s > 120s for hanger): hanger must NOT be faulted yet.
+    await until(() => blockers.has(slow3) && blockers.has(slow4), 'wave 2 never started');
+    for (let step = 1; step <= 6; step += 1) {
+      clock.at += 10_000;
+      activeLoops.get(slow3)?.beat?.();
+      activeLoops.get(slow4)?.beat?.();
+      await new Promise((r) => setTimeout(r, 30));
     }
     expect(faultedRoots).toEqual([]);
 
-    // Now release slow1 so hanger acquires a slot and immediately hangs.
-    blockers.get(slow1)?.();
+    // Release slow3 so hanger acquires a slot and immediately hangs.
+    blockers.get(slow3)?.();
     await until(() => hangerEntered, 'hanger never acquired a gate slot');
 
     // Wait 60s inside hanger's active pass: NOT faulted yet (full 120s budget from slot grant).
     for (let step = 1; step <= 6; step += 1) {
       clock.at += 10_000;
-      activeLoops.get(slow2)?.beat?.();
-      await new Promise((r) => setTimeout(r, 35));
+      activeLoops.get(slow4)?.beat?.();
+      await new Promise((r) => setTimeout(r, 30));
     }
     expect(faultedRoots.filter((entry) => entry.startsWith(`${hanger}:`))).toEqual([]);
 
     // Wait another 70s (total 130s hung in active pass, zero pulses): MUST now be faulted!
     for (let step = 1; step <= 7; step += 1) {
       clock.at += 10_000;
-      activeLoops.get(slow2)?.beat?.();
-      await new Promise((r) => setTimeout(r, 35));
+      activeLoops.get(slow4)?.beat?.();
+      await new Promise((r) => setTimeout(r, 30));
     }
     await until(
       () => faultedRoots.some((entry) => entry.startsWith(`${hanger}:`) && entry.includes('still starting for')),
       'real hang after acquiring gate slot was never faulted',
     );
-    blockers.get(slow2)?.();
+    blockers.get(slow4)?.();
   }, 25_000);
 
   test('a starting watch paused at yieldSlice reports waitingAtGate and preserves protocol validation', async () => {
@@ -494,24 +596,32 @@ describe('hosted watch waiting fairly at the shared pass gate', () => {
     await Promise.all([slowWatch.stop('done'), fastWatch.stop('done')]);
   });
 
-  test('a running watch waiting at the gate past watchCycleLimitMs is not falsely marked stalled during wait or right after slot grant', () => {
+  test('a running watch waiting at a progressing gate past watchCycleLimitMs is not stalled, while a stalled gate or active hang IS caught', () => {
     const t0 = Date.parse('2026-12-16T14:00:00.000Z');
     const limit = watchCycleLimitMs({ intervalSeconds: 30, ordinaryIntervalSeconds: 30 });
     expect(limit).toBe(120_000);
 
-    // Waiting at gate for 150s since lastCycleAt (total 180s elapsed): NOT stalled.
+    // Waiting at a progressing gate (last gate completion 20s ago): NOT stalled.
     const whileWaiting = {
       phase: 'running',
       lastCycleAt: new Date(t0).toISOString(),
       intervalSeconds: 30,
       ordinaryIntervalSeconds: 30,
       waitingAtGate: true,
+      gateProgressAt: new Date(t0 + 160_000).toISOString(),
       gateWaitMs: 150_000,
     };
     expect(watchCycleStalled(whileWaiting, new Date(t0 + 180_000))).toBe(false);
 
+    // Waiting at a STALLED gate (no gate completion for 130s >= 120s limit): STALLED!
+    const whileStalledGate = {
+      ...whileWaiting,
+      gateProgressAt: new Date(t0 + 50_000).toISOString(),
+    };
+    expect(watchCycleStalled(whileStalledGate, new Date(t0 + 180_000))).toBe(true);
+
     // Immediately after acquiring the slot (waitingAtGate cleared, gateWaitMs = 150s, 31s non-gate time): NOT stalled.
-    const justGranted = { ...whileWaiting, waitingAtGate: undefined };
+    const justGranted = { ...whileWaiting, waitingAtGate: undefined, gateProgressAt: undefined };
     expect(watchCycleStalled(justGranted, new Date(t0 + 181_000))).toBe(false);
 
     // After hanging 90s MORE inside the active pass (non-gate time 121s >= 120s): STALLED!
@@ -519,12 +629,46 @@ describe('hosted watch waiting fairly at the shared pass gate', () => {
 
     const book = createStuckBook();
     expect(book.consider('/r/run', {
+      nowMs: t0 + 180_000,
+      watchPhase: 'running',
+      watchProgressAtMs: null,
+      watchLastCycleAtMs: t0,
+      watchCycleLimitMs: limit,
+      watchWaitingAtGate: true,
+      watchGateProgressAtMs: t0 + 160_000,
+      watchGateWaitMs: 150_000,
+      cycles: 1,
+      missed: 0,
+      watchStartLimitMs: 120_000,
+      childLateLimit: 30,
+      child: 'watch',
+    }).action).toBe('none');
+
+    // Stalled gate on running watch -> MUST restart even with waitingAtGate: true.
+    expect(book.consider('/r/run-stalled', {
+      nowMs: t0 + 180_000,
+      watchPhase: 'running',
+      watchProgressAtMs: null,
+      watchLastCycleAtMs: t0,
+      watchCycleLimitMs: limit,
+      watchWaitingAtGate: true,
+      watchGateProgressAtMs: t0 + 50_000,
+      watchGateWaitMs: 150_000,
+      cycles: 1,
+      missed: 0,
+      watchStartLimitMs: 120_000,
+      childLateLimit: 30,
+      child: 'watch',
+    }).action).toBe('restart');
+
+    expect(book.consider('/r/run', {
       nowMs: t0 + 181_000,
       watchPhase: 'running',
       watchProgressAtMs: null,
       watchLastCycleAtMs: t0,
       watchCycleLimitMs: limit,
       watchWaitingAtGate: false,
+      watchGateProgressAtMs: null,
       watchGateWaitMs: 150_000,
       cycles: 1,
       missed: 0,
@@ -540,6 +684,7 @@ describe('hosted watch waiting fairly at the shared pass gate', () => {
       watchLastCycleAtMs: t0,
       watchCycleLimitMs: limit,
       watchWaitingAtGate: false,
+      watchGateProgressAtMs: null,
       watchGateWaitMs: 150_000,
       cycles: 1,
       missed: 0,

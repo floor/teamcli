@@ -74,6 +74,9 @@ export type HostedWatchState = {
   why: string | null;
   /** True while this watch is fairly queued in a shared pass gate or paused at a slice yield. */
   waitingAtGate?: boolean;
+  /** ISO instant of the shared pass gate's last completed pass (or gate creation before the first),
+   *  reported with `waitingAtGate: true` so waiting is alive only while the gate makes progress. */
+  gateProgressAt?: string;
   /** Milliseconds spent waiting at the shared pass gate since `lastCycleAt` (reset on cycle). */
   gateWaitMs?: number;
 };

@@ -902,10 +902,17 @@ function handleChildEvent(input: ChoresFleetInput, group: Group, child: ChoresCh
         if (previous?.phase !== 'starting' || previous.startedAt !== message.state.startedAt) {
           const startedAt = Date.parse(message.state.startedAt);
           group.watchStartupProgress.set(message.root, Number.isFinite(startedAt) ? Math.min(startedAt, readAt) : readAt);
-        } else if (message.state.waitingAtGate === true || previous?.waitingAtGate === true) {
-          // A watch waiting fairly in the shared pass gate is alive, not stuck. Advance its
-          // startup progress clock while it waits and once on the transition out of the gate so
-          // the active pass starts with its full watch_start_limit allowance.
+        } else if (message.state.waitingAtGate === true) {
+          // Waiting at the gate is alive ONLY while the gate itself is completing passes:
+          // advance startup progress no further than the gate's reported last completion instant.
+          const gateAt = Date.parse(message.state.gateProgressAt ?? '');
+          if (Number.isFinite(gateAt)) {
+            const lastProgress = group.watchStartupProgress.get(message.root) ?? readAt;
+            group.watchStartupProgress.set(message.root, Math.max(lastProgress, Math.min(gateAt, readAt)));
+          }
+        } else if (previous?.waitingAtGate === true) {
+          // Transitioning out of the gate into an active pass: start the active pass's full
+          // watch_start_limit allowance from the slot-grant instant.
           const lastProgress = group.watchStartupProgress.get(message.root) ?? readAt;
           group.watchStartupProgress.set(message.root, Math.max(lastProgress, readAt));
         }

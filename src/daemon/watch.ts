@@ -44,6 +44,10 @@ export type WatchPassGate = {
   yieldSlice(root: string, signal?: AbortSignal): Promise<void>;
   /** Whether `root` holds a slot that is currently paused inside `yieldSlice`. */
   isPaused(root: string): boolean;
+  /** Records a genuine completed pass on this gate so waiting roots prove gate progress. */
+  noteCompletion(at?: Date): void;
+  /** Epoch milliseconds of the gate's last completed pass (or gate creation before the first). */
+  lastProgressAtMs(): number;
   /** Releases `root`'s active-pass slot (idempotent) and records the finished pass duration for slow classification. */
   release(root: string, durationMs?: number): void;
   /** Live counts for diagnostics and tests. */
@@ -77,6 +81,8 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
   const slowQueue: QueuedRequest[] = [];
   const resumeQueue: PausedWaiter[] = [];
   let draining = false;
+  const createdAtMs = now().getTime();
+  let lastCompletionAtMs: number | null = null;
 
   const hasFastWaiting = (): boolean => fastQueue.some((entry) => !entry.cancelled);
   const hasNudgedFastWaiting = (): boolean =>
@@ -254,6 +260,13 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
     },
     isPaused(root: string): boolean {
       return active.get(root)?.paused === true;
+    },
+    noteCompletion(at?: Date): void {
+      const ms = (at ?? now()).getTime();
+      if (Number.isFinite(ms)) lastCompletionAtMs = lastCompletionAtMs === null ? ms : Math.max(lastCompletionAtMs, ms);
+    },
+    lastProgressAtMs(): number {
+      return lastCompletionAtMs ?? createdAtMs;
     },
     release,
     snapshot() {
@@ -537,6 +550,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
         phase = 'running';
         input.onStartupState?.(state());
       }
+      input.passGate?.noteCompletion(at);
       endPass(at);
       input.onCycle?.(at);
     },
@@ -766,8 +780,8 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
     if (restartPending && !inFlight) {
       begin(now());
     }
-    if (phase === 'starting' && isWaitingAtGate()) {
-      startupProgressAt = Math.max(startupProgressAt, at.getTime());
+    if (phase === 'starting' && isWaitingAtGate() && input.passGate !== undefined) {
+      startupProgressAt = Math.max(startupProgressAt, Math.min(at.getTime(), input.passGate.lastProgressAtMs()));
     }
     const ms = at.getTime();
     for (const waiter of [...waiters]) {
@@ -787,6 +801,9 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
   function state(): HostedWatchState {
     const waitingAtGate = isWaitingAtGate();
     const gateWaitMs = Math.round(currentGateWaitMs(now().getTime()));
+    const gateProgressAt = waitingAtGate && input.passGate !== undefined
+      ? new Date(input.passGate.lastProgressAtMs()).toISOString()
+      : undefined;
     return {
       routeId: routeId(input.route),
       root: input.route.root,
@@ -804,6 +821,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
       required,
       why,
       ...(waitingAtGate ? { waitingAtGate: true } : {}),
+      ...(gateProgressAt === undefined ? {} : { gateProgressAt }),
       ...(gateWaitMs > 0 ? { gateWaitMs } : {}),
     };
   }

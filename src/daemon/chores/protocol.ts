@@ -296,6 +296,8 @@ export function readWatchState(raw: unknown): HostedWatchState | null {
   if (typeof entry.required !== 'boolean') return null;
   if (!(entry.why === null || typeof entry.why === 'string')) return null;
   if (entry.waitingAtGate !== undefined && typeof entry.waitingAtGate !== 'boolean') return null;
+  if (entry.gateProgressAt !== undefined && !(typeof entry.gateProgressAt === 'string'
+    && entry.gateProgressAt !== '' && Number.isFinite(Date.parse(entry.gateProgressAt)))) return null;
   if (entry.gateWaitMs !== undefined && !(typeof entry.gateWaitMs === 'number'
     && Number.isFinite(entry.gateWaitMs) && entry.gateWaitMs >= 0)) return null;
   return {
@@ -317,6 +319,8 @@ export function readWatchState(raw: unknown): HostedWatchState | null {
     required: entry.required,
     why: entry.why as string | null,
     ...(entry.waitingAtGate === true ? { waitingAtGate: true } : {}),
+    ...(typeof entry.gateProgressAt === 'string' && entry.gateProgressAt !== ''
+      ? { gateProgressAt: entry.gateProgressAt } : {}),
     ...(typeof entry.gateWaitMs === 'number' && Number.isFinite(entry.gateWaitMs) && entry.gateWaitMs > 0
       ? { gateWaitMs: entry.gateWaitMs } : {}),
   };
