@@ -40,7 +40,7 @@ import {
   type EventKind,
 } from './kinds.ts';
 import { eventLogSettingsFor } from './log-settings.ts';
-import { eventOffsetsSteps, eventAt, offsetKey, scanEventRange, EventOffset, type OffsetIndex, type SealedOffsetSource } from './offsets.ts';
+import { eventOffsetsSteps, eventAt, offsetKey, scanEventRange, EventOffset, type OffsetIndex, type SealedOffsetSource, type SourceReadObserver } from './offsets.ts';
 import {
   INDEX_SUFFIX,
   SEAL_DOMAIN,
@@ -1008,7 +1008,7 @@ export function parsePlainEventLine(raw: string): SignedEventRecord | null {
   } catch { return null; }
 }
 
-function* streamOffsetsOf(project: string, root: string, home: string, kept: number, signedHistory = false, useSeals = true): Generator<void,
+function* streamOffsetsOf(project: string, root: string, home: string, kept: number, signedHistory = false, useSeals = true, onRead?: SourceReadObserver): Generator<void,
   { ok: true; index: OffsetIndex; path: string; parse: (line: string) => SignedEventRecord | null; checked: () => number } | { ok: false; reason: string }, void> {
   const store = storePath(project, root, home);
   for (const level of [dirname(storesFolder(home)), storesFolder(home), store]) {
@@ -1046,7 +1046,7 @@ function* streamOffsetsOf(project: string, root: string, home: string, kept: num
   try {
     const index = yield* eventOffsetsSteps(files, parse,
       { scope: signedHistory ? `signed:${keyPrintOf(home)}:${useSeals ? createHash('sha256').update(sealStamp).digest('hex') : 'raw'}` : 'plain',
-        verifyPrefix: signedHistory, ...(sealed.size === 0 ? {} : { sealed }) });
+        verifyPrefix: signedHistory, ...(onRead === undefined ? {} : { onRead }), ...(sealed.size === 0 ? {} : { sealed }) });
     if (signedHistory && useSeals && sealStamp !== closedSealStamp(project, root, home, kept)) {
       return { ok: false, reason: 'the event log changed while checking its seals' };
     }
@@ -1097,14 +1097,14 @@ type StreamAppendResult = { ok: true; index: {
   duplicates: Map<string, SignedEventRecord>; newestSeq: number | null; path: string; files: (LogFileStamp | null)[];
 } } | { ok: false; reason: string };
 function streamAppendIndexOf(project: string, root: string, home: string, kept: number, wanted: WantedKey | 'all' | null, signedHistory = false, useSeals = true): StreamAppendResult {
-  const opened = drainSteps(streamOffsetsOf(project, root, home, kept, signedHistory, useSeals));
+  const opened = drainSteps(streamOffsetsOf(project, root, home, kept, signedHistory, useSeals, observeAppendRead));
   if (!opened.ok) return opened;
   const duplicates = new Map<string, SignedEventRecord>();
   const entries = wanted === 'all' ? opened.index.drops
     : wanted === null ? [] : opened.index.entries.matching(wanted.key);
   try {
     for (const entry of entries) {
-      const record = eventAt(opened.index, entry, opened.parse);
+      const record = eventAt(opened.index, entry, opened.parse, observeAppendRead);
       if (record === null) throw new Error('the event log changed while reading a duplicate');
       if ((!signedHistory || verifySignedEvent(record, home)) && !duplicates.has(offsetKey(record.payload))) duplicates.set(offsetKey(record.payload), record);
     }
@@ -1118,10 +1118,10 @@ function streamAppendIndexOf(project: string, root: string, home: string, kept: 
   const last = opened.index.entries.at(-1);
   const end = last === undefined ? 0 : last.offset + last.length + 1;
   if (signedHistory && (opened.index.stamps.at(-1)?.size ?? 0) > (last?.file === opened.index.files.length - 1 ? end : 0)) {
-    const plain = drainSteps(streamOffsetsOf(project, root, home, kept));
+    const plain = drainSteps(streamOffsetsOf(project, root, home, kept, false, true, observeAppendRead));
     if (!plain.ok) return plain;
     const tail = plain.index.entries.at(-1);
-    if (tail !== undefined && eventAt(plain.index, tail, parsePlainEventLine)?.signature === '') newestSeq = Math.max(newestSeq ?? 0, tail.seq);
+    if (tail !== undefined && eventAt(plain.index, tail, parsePlainEventLine, observeAppendRead)?.signature === '') newestSeq = Math.max(newestSeq ?? 0, tail.seq);
   }
   return { ok: true as const, index: { duplicates, newestSeq,
     path: opened.path, files: opened.index.stamps } };
@@ -2359,6 +2359,15 @@ type AppendIndex = {
 let appendIndexFileReads = 0;
 let appendIndexLineReads = 0;
 let appendIndexBytesRead = 0;
+
+/** One accounting hook on the active offset scanner and selected original-line
+ * reader. Legacy scan helpers below are not on appendEvent's path. Count prefix
+ * hashes too: diagnostics must expose repeated IO rather than report it free. */
+function observeAppendRead(kind: 'file' | 'line' | 'bytes', bytes: number): void {
+  if (kind === 'file') appendIndexFileReads++;
+  else if (kind === 'line') appendIndexLineReads++;
+  else appendIndexBytesRead += bytes;
+}
 
 /** The append index's read counts. A diagnostic, and the witness a test reads to hold the index
  *  to one pass over the retained bytes: the bytes it read for a whole first pass stay near the

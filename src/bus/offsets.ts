@@ -46,6 +46,10 @@ type SegmentSpan = {
 };
 /** A seal-verified sidecar supplies only metadata; payload reads still open and
  * verify the selected original line. The generator is never retained as history. */
+/** Actual retained-source IO only; catalog/sidecar reads are separate work.
+ * files counts scan/hash opens, lines counts selected-line reads, bytes counts
+ * successful source readSync bytes, including prefix authentication. */
+export type SourceReadObserver = (kind: 'file' | 'line' | 'bytes', bytes: number) => void;
 export type SealedOffsetSource = { digest: string; entries(slot: number): Generator<EventOffset, void, void> };
 export type OffsetIndex = {
   files: string[];
@@ -598,7 +602,7 @@ function matchReusablePrefix(
  *  One record at a time is parsed into a reusable buffer, then discarded. */
 export function* eventOffsetsSteps(
   files: string[], parse: (line: string) => SignedEventRecord | null,
-  options: { scope?: string; verifyPrefix?: boolean; cache?: boolean; sealed?: ReadonlyMap<string, SealedOffsetSource> } = {},
+  options: { scope?: string; verifyPrefix?: boolean; cache?: boolean; sealed?: ReadonlyMap<string, SealedOffsetSource>; onRead?: SourceReadObserver } = {},
 ): Generator<void, OffsetIndex, void> {
   // Different retained-slot limits often name the same live log padded with
   // absent segments. They must share one index, not duplicate its whole metadata.
@@ -651,12 +655,14 @@ export function* eventOffsetsSteps(
         const segHash = createHash('sha256');
         if (size > 0) {
           const fd = openSync(files[k]!, constants.O_RDONLY | NOFOLLOW);
+          options.onRead?.('file', 0);
           try {
             if (!same(stamps[k], fstatSync(fd))) throw new Error('the event log changed while opening its prefix');
             let offset = 0;
             while (offset < size) {
               const n = readSync(fd, verifyBuf, 0, Math.min(verifyBuf.length, size - offset), offset);
               if (n === 0) throw new Error('the event log ended inside its verified prefix');
+              options.onRead?.('bytes', n);
               segHash.update(verifyBuf.subarray(0, n));
               offset += n;
               yield;
@@ -750,6 +756,7 @@ export function* eventOffsetsSteps(
         }
         const segHash: Hash | null = verifyPrefix ? (extendingTail && tailHash ? tailHash : createHash('sha256')) : null;
         const fd = openSync(files[file]!, constants.O_RDONLY | NOFOLLOW);
+        options.onRead?.('file', 0);
         try {
           const actual = fstatSync(fd);
           if (!actual.isFile() || !same(expected, actual)) throw new Error('the event log changed while opening it');
@@ -765,6 +772,7 @@ export function* eventOffsetsSteps(
             const toRead = Math.min(CHUNK, expected.size - offset);
             const n = readSync(fd, readBuf, buffered, toRead, offset);
             if (n === 0) throw new Error('the event log ended while reading it');
+            options.onRead?.('bytes', n);
             segHash?.update(readBuf.subarray(buffered, buffered + n));
             offset += n;
             const total = buffered + n;
@@ -909,7 +917,7 @@ export function scanEventRange(
   }
 }
 
-export function eventAt(index: OffsetIndex, entry: EventOffset, parse: (line: string) => SignedEventRecord | null): SignedEventRecord | null {
+export function eventAt(index: OffsetIndex, entry: EventOffset, parse: (line: string) => SignedEventRecord | null, onRead?: SourceReadObserver): SignedEventRecord | null {
   const path = index.files[entry.file];
   if (!path) return null;
   const fd = openSync(path, constants.O_RDONLY | NOFOLLOW);
@@ -919,11 +927,13 @@ export function eventAt(index: OffsetIndex, entry: EventOffset, parse: (line: st
     // record. Replacement or truncation can; never follow either by accident.
     if (!expected || !opened.isFile() || opened.ino !== expected.ino || opened.size < expected.size
       || (opened.size === expected.size && !same(expected, opened))) return null;
+    onRead?.('line', 0);
     const bytes = Buffer.allocUnsafe(entry.length);
     let read = 0;
     while (read < bytes.length) {
       const n = readSync(fd, bytes, read, bytes.length - read, entry.offset + read);
       if (n === 0) return null;
+      onRead?.('bytes', n);
       read += n;
     }
     const record = parse(bytes.toString('utf8'));
