@@ -56,7 +56,7 @@ export type SealedOffsetSource = { digest: string; entries(slot: number): Genera
 export type OffsetIndex = {
   files: string[];
   stamps: (Stamp | null)[];
-  entries: OffsetEntries | EmptyOffsetEntries;
+  entries: OffsetEntries | EmptyOffsetEntries | JoinedOffsetEntries;
   drops: EventOffset[];
   unverified: number;
   full: boolean;
@@ -66,6 +66,9 @@ export type OffsetIndex = {
   /** Per-segment spans (internal cache metadata for rotation-preserving reuse). */
   segments?: SegmentSpan[];
   nextSlotId?: number;
+  /** Immutable sealed prefix plus a separately checked active snapshot. */
+  prefix?: OffsetIndex;
+  active?: OffsetIndex;
 };
 const indexes = new Map<string, OffsetIndex>();
 const PAGE_ENTRIES = 128;
@@ -148,7 +151,14 @@ function remember(key: string, index: OffsetIndex): void {
   // Each root owns a small page cache. A large root cannot evict every other
   // root and force its unchanged history to be rebuilt on the next pass.
   indexes.delete(key); indexes.set(key, index);
-  while (indexes.size > MAX_INDEX_STORES) indexes.delete(indexes.keys().next().value!);
+  // One root may own a closed-prefix view and an independent active catalog.
+  // Keep the existing 64-root bound, evicting both parts together.
+  const roots = new Set([...indexes.values()].map(value => value.files.at(-1)!));
+  while (roots.size > MAX_INDEX_STORES) {
+    const oldest = roots.values().next().value!;
+    for (const [name, value] of indexes) if (value.files.at(-1) === oldest) indexes.delete(name);
+    roots.delete(oldest);
+  }
 }
 
 function idHash(key: string): [number, number] {
@@ -433,6 +443,54 @@ class EmptyOffsetEntries implements Iterable<EventOffset> {
   filter(_fn: (entry: EventOffset) => boolean): EventOffset[] { return []; }
 }
 
+/** Two disk-backed views, never a concatenated metadata array. The sealed
+ * prefix shares its existing anonymous file; active rebuilds own a separate
+ * bounded catalog. In particular, replacing active rows cannot corrupt a
+ * suspended reader's prefix or append stale active keys into its lookup. */
+class JoinedOffsetEntries implements Iterable<EventOffset> {
+  readonly length: number;
+  readonly rawEnd: number;
+  readonly prefix: OffsetEntries;
+  readonly tail: OffsetEntries | EmptyOffsetEntries;
+  readonly closedFiles: number;
+  constructor(prefix: OffsetEntries, tail: OffsetEntries | EmptyOffsetEntries, closedFiles: number) {
+    this.prefix = prefix; this.tail = tail; this.closedFiles = closedFiles;
+    this.length = prefix.length + tail.length; this.rawEnd = this.length;
+  }
+  private shifted(entry: EventOffset | undefined): EventOffset | undefined {
+    return entry === undefined ? undefined : new EventOffset(entry.brief, entry.file + this.closedFiles, entry.offset, entry.length, entry.attempt);
+  }
+  get(at: number): EventOffset | undefined {
+    return at < this.prefix.length ? this.prefix.get(at) : this.shifted(this.tail.get(at - this.prefix.length));
+  }
+  at(at: number): EventOffset | undefined { return this.get(at < 0 ? this.length + at : at); }
+  *[Symbol.iterator](): Generator<EventOffset> { yield* this.prefix; for (const row of this.tail) yield this.shifted(row)!; }
+  *briefs(): Generator<EventBrief> { yield* this.prefix.briefs(); yield* this.tail.briefs(); }
+  *matching(key: string): Generator<EventOffset> { yield* this.prefix.matching(key); for (const row of this.tail.matching(key)) yield this.shifted(row)!; }
+  map<T>(fn: (entry: EventOffset) => T): T[] { return Array.from(this, fn); }
+  filter(fn: (entry: EventOffset) => boolean): EventOffset[] { const rows: EventOffset[] = []; for (const row of this) if (fn(row)) rows.push(row); return rows; }
+}
+
+function unchangedSealedPrefix(previous: OffsetIndex, files: string[], stamps: (Stamp | null)[], sealed?: ReadonlyMap<string, SealedOffsetSource>): OffsetIndex | null {
+  const count = files.length - 1;
+  if (!previous.complete || count < 1 || previous.files.length !== files.length || !previous.files.every((path, at) => path === files[at])) return null;
+  const old = previous.prefix ?? previous;
+  if (!(old.entries instanceof OffsetEntries) || old.segments === undefined || old.segments.length < count) return null;
+  for (let at = 0; at < count; at++) {
+    if (!same(previous.stamps[at], stamps[at]) || sealed?.get(files[at]!)?.digest !== old.segments[at]!.digest
+      || !sealed?.has(files[at]!)) return null;
+  }
+  if (previous.prefix !== undefined) return previous.prefix;
+  const rows = old.segments[count - 1]!.endRow - old.entries.rawStart;
+  const entries = new OffsetEntries(old.entries.file, rows, old.entries.pages.slice(), old.entries.lookup,
+    old.entries.capacity, old.entries.stamp, old.entries.rawStart, old.entries.slotToFile);
+  const segments = old.segments.slice(0, count);
+  return { ...old, files: files.slice(0, count), stamps: stamps.slice(0, count), entries, segments,
+    drops: old.drops.filter(entry => entry.file < count), unverified: segments.reduce((sum, segment) => sum + segment.unverified, 0),
+    ordered: segments.every(segment => segment.ordered) && [...segments].every((segment, at) => at === 0 || segment.firstSeq === null
+      || segments[at - 1]!.lastSeq === null || segment.firstSeq > segments[at - 1]!.lastSeq!), full: false };
+}
+
 /** A rebuild streams small pages to a new catalog; an append or rotation writes only the
  * new tail. Unchanged source segments never rewrite or re-parse the catalog. No whole-history
  * stringify, payload array or process-wide entry budget is involved. */
@@ -606,14 +664,23 @@ export function* eventOffsetsSteps(
   files: string[], parse: (line: string) => SignedEventRecord | null,
   options: { scope?: string; verifyPrefix?: boolean; cache?: boolean; sealed?: ReadonlyMap<string, SealedOffsetSource>; onRead?: SourceReadObserver } = {},
 ): Generator<void, OffsetIndex, void> {
+  return yield* readEventOffsetsSteps(files, parse, options);
+}
+
+function* readEventOffsetsSteps(
+  files: string[], parse: (line: string) => SignedEventRecord | null,
+  options: { scope?: string; verifyPrefix?: boolean; cache?: boolean; sealed?: ReadonlyMap<string, SealedOffsetSource>; onRead?: SourceReadObserver },
+  component: 'root' | 'active' = 'root',
+): Generator<void, OffsetIndex, void> {
   // Different retained-slot limits often name the same live log padded with
   // absent segments. They must share one index, not duplicate its whole metadata.
   files = files.filter((path, at) => at === files.length - 1 || stamp(path) !== null);
   const livePath = files[files.length - 1]!;
-  const key = `${livePath}\0mode:${options.scope ?? 'plain'}`;
+  const keyPrefix = `${livePath}\0${component}\0mode:`;
+  const key = `${keyPrefix}${options.scope ?? 'plain'}`;
   const stamps = files.map(stamp);
   if (options.cache !== false) {
-    for (const name of indexes.keys()) if (name.startsWith(`${livePath}\0mode:`) && name !== key) indexes.delete(name);
+    for (const name of indexes.keys()) if (name.startsWith(keyPrefix) && name !== key) indexes.delete(name);
   }
   const previous = options.cache === false ? undefined : indexes.get(key);
   if (previous && previous.files.length === files.length
@@ -632,7 +699,29 @@ export function* eventOffsetsSteps(
     return index;
   }
 
-  let match = previous ? matchReusablePrefix(previous, stamps) : null;
+  // The architect's 2026-12-16 cross-process append measurement replayed all
+  // sealed sidecars on every active change. Reuse ONLY unchanged, currently
+  // seal-verified closed segments. Unknown active changes still re-parse and
+  // verify their entire active prefix; unsealed closed sources take the old
+  // full-verification path. No new persisted trust or checkpoint is inferred.
+  const prefix = options.verifyPrefix === true && previous !== undefined
+    ? unchangedSealedPrefix(previous, files, stamps, options.sealed) : null;
+  if (prefix !== null && prefix.entries instanceof OffsetEntries) {
+    const active = yield* readEventOffsetsSteps([livePath], parse,
+      { scope: options.scope, verifyPrefix: true, cache: options.cache, onRead: options.onRead }, 'active');
+    if (active.entries instanceof JoinedOffsetEntries || !files.every((path, at) => same(stamps[at], stamp(path)))) throw new Error('the event log changed during its read');
+    const entries = new JoinedOffsetEntries(prefix.entries, active.entries, files.length - 1);
+    const tailFirst = active.entries.at(0)?.seq, prefixLast = prefix.entries.at(-1)?.seq;
+    const index: OffsetIndex = { files, stamps, entries, prefix, active, full: false,
+      unverified: prefix.unverified + active.unverified, complete: prefix.complete && active.complete,
+      ordered: prefix.ordered && active.ordered && (tailFirst === undefined || prefixLast === undefined || tailFirst > prefixLast),
+      digest: `${prefix.digest ?? ''}:${active.digest ?? ''}`,
+      drops: [...prefix.drops, ...active.drops.map(row => new EventOffset(row.brief, row.file + files.length - 1, row.offset, row.length, row.attempt))] };
+    if (options.cache !== false && index.complete) remember(key, index);
+    return index;
+  }
+
+  let match = previous && !(previous.entries instanceof JoinedOffsetEntries) ? matchReusablePrefix(previous, stamps) : null;
   // Compact the anonymous catalog file once dropped prefix rows reach half of all written rows,
   // so disk usage stays bounded to <= 2x live metadata across unbounded rotations.
   if (match && previous?.segments) {
@@ -662,7 +751,7 @@ export function* eventOffsetsSteps(
   const rawStart = reusing ? reusedSegments[0]!.startRow : 0;
   let nextSlotId = reusing ? (previous!.nextSlotId ?? previous!.segments!.length) : 0;
   const totalBytes = stamps.reduce((bytes, value) => bytes + (value?.size ?? 0), 0);
-  const catalog = new CatalogWriter(`${livePath}.offsets.jsonl`, reusing ? previous!.entries : undefined, totalBytes, rawStart);
+  const catalog = new CatalogWriter(`${livePath}.offsets.jsonl`, reusing && !(previous!.entries instanceof JoinedOffsetEntries) ? previous!.entries : undefined, totalBytes, rawStart);
 
   try {
     let unverified = 0;
@@ -843,6 +932,8 @@ export function* eventOffsetsSteps(
  * process identity, payload cache or persisted checkpoint is inferred here. */
 export function advanceOwnedEventAppend(index: OffsetIndex, record: SignedEventRecord, bytes: Buffer,
   before: Stats, after: Stats, verifyPrefix: boolean): boolean {
+  if (index.active !== undefined) return advanceOwnedEventAppend(index.active, record, bytes, before, after, verifyPrefix);
+  if (index.entries instanceof JoinedOffsetEntries) return false;
   const found = [...indexes].find(([, cached]) => cached.entries === index.entries);
   if (found === undefined) return false;
   const [key] = found;
