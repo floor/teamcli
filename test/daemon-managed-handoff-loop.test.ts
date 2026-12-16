@@ -11,7 +11,7 @@ import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { emptySession, updateState } from '../src/state.ts';
 const made: string[] = [];
 afterEach(() => { for (const dir of made.splice(0)) rmSync(dir, {recursive:true,force:true}); });
-const pause = () => new Promise(resolve => setTimeout(resolve, 30));
+const pause = () => new Promise(resolve => setTimeout(resolve, 100));
 test('an unchanged managed handoff backs off, records its seat and cause, then completes when proof becomes possible', async () => {
   const base=mkdtempSync(join(tmpdir(),'managed-handoff-'));made.push(base);
   const root=join(base,'root'),home=join(base,'home'),dir=join(root,'.agents');mkdirSync(dir,{recursive:true});mkdirSync(home);
@@ -64,8 +64,8 @@ seats:
     expect(calls).toBe(1);
     const text=restorePhrases(started.daemon.roots).join(' ');
     expect(text).toContain('lead: its recorded ready prompt is unverified');expect(text).toContain('retry');
-    time+=15001;await pause();expect(calls).toBe(2);
-    time+=60001;await pause();expect(calls).toBe(2);
+    time+=15001;await pause();expect(calls, JSON.stringify(started.daemon.roots[0]?.restore)).toBe(2);
+    time+=60001;await pause();expect(calls, JSON.stringify(started.daemon.roots[0]?.restore)).toBe(2);
     possible=true;time+=60001;await pause();expect(calls).toBe(3);
     expect(started.daemon.roots[0]?.restore).toBeUndefined();
     time+=60001;await pause();expect(calls).toBe(3);

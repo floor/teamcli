@@ -717,8 +717,9 @@ test.each([
     expect(unproven).toMatchObject({ kind: 'ran', failed: true });
     expect(readState(stateDir).sessions.sweep?.seats.worker?.stage).toBe('launched');
     endpointWrong = false;
+    const beforeFinish = readState(stateDir).sessions.sweep?.seats.worker;
     const finished = await runRestoreSweepForRoute(input);
-    expect(finished).toMatchObject({ kind: 'ran', failed: false });
+    expect(finished, JSON.stringify(beforeFinish)).toMatchObject({ kind: 'ran', failed: false });
     expect(readState(stateDir).sessions.sweep?.seats.worker).toMatchObject({ stage: 'ready', agent_session: id });
     expect(made.runs.filter(run => run.command.includes(binary))).toHaveLength(1);
     expect(managedHandoffDue(root, stateDir, 'sweep')).toBe(false);
