@@ -111,7 +111,7 @@ ${workers}
   return { base, root, home, team: parsed.team };
 }
 
-function seedPlainEvents(root: string, home: string, count: number, workerCount = 1): void {
+function seedPlainEvents(root: string, home: string, count: number, workerCount = 1, pad?: string): void {
   const logPath = eventLogPath('synthetic', root, home);
   mkdirSync(join(logPath, '..'), { recursive: true });
   const lines: string[] = [];
@@ -127,6 +127,7 @@ function seedPlainEvents(root: string, home: string, count: number, workerCount 
         record_id: `seed-${String(seq)}`,
         from: 'lead',
         to,
+        ...(pad === undefined ? {} : { subject: pad }),
       },
       signature: '',
     }));
@@ -393,8 +394,8 @@ test('skipBacklog attaches at newestSeq across an empty rotated live file and re
 
 test('8 followers reconnecting concurrently with skipBacklog while appends arrive all come up', async () => {
   const world = realWorld(8);
-  const seeded = 10_000;
-  seedPlainEvents(world.root, world.home, seeded, 8);
+  const seeded = 12_000;
+  seedPlainEvents(world.root, world.home, seeded, 8, 'x'.repeat(500));
   const logPath = eventLogPath('synthetic', world.root, world.home);
 
   const started = await startBus({ ...world, stderr: () => {}, reconcileIntervalMs: 0, bufferLimit: 256 });
@@ -421,7 +422,7 @@ test('8 followers reconnecting concurrently with skipBacklog while appends arriv
       signature: '',
     });
     appendFileSync(logPath, `${line}\n`, { mode: 0o600 });
-  }, 5);
+  }, 2);
 
   const downs: string[] = [];
   const received = new Map<string, string[]>();
