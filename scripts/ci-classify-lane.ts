@@ -243,6 +243,7 @@ export const ROUTINE_ALLOWLIST: readonly LaneRule[] = [
       'CHANGELOG.md',
       'CONTRIBUTING.md',
       'REVIEW.md',
+      'ROADMAP.md',
       'SECURITY.md',
       'npm-readme.md',
       'UPGRADE-0.3.md',
