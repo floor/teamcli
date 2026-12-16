@@ -187,7 +187,7 @@ function finiteInt(value: unknown): number | null {
 }
 
 /** Source: 2026-12-16 check-server calibration on Bun 1.4.5: three 64 MiB
- * retained/free cycles returned current to ~3 MB while total rose to ~206 MB.
+ * allocation/release cycles reduced current to about 3 MB; total reached about 206 MB.
  * Read each metric independently; a missing bucket cannot prove a complete sum. */
 function allocatorBytes(raw: BunJscHeapStats, field: 'current' | 'total'): number | undefined {
   const normal = nonNegInt(raw.mimalloc?.malloc_normal?.[field]);
