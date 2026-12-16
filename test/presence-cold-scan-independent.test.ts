@@ -607,7 +607,10 @@ describe('fix/presence-cold-scan independent verification', () => {
     const openBytes = statSync(log2Path).size;
     const stats = appendIndexReads();
     expect(openBytes).toBeLessThan(sealedBytes);
-    expect(stats.bytes).toBeGreaterThan(openBytes / 2);
+    // log.ts streamOffsetsOf trusts the sealed segment's signed sidecar;
+    // offsets.ts advanceOwnedEventAppend carries all new keys under the lock.
+    // No original payload, source scan or prefix hash is needed in this phase.
+    expect(stats).toEqual({ files: 0, lines: 0, bytes: 0 });
     expect(stats.bytes).toBeLessThan(openBytes * 1.15);
   }, 30_000);
 
