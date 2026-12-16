@@ -132,7 +132,10 @@ function baseHost(over: Partial<Host> = {}): {
     startServer: () => true,
     sessionUp: () => true,
     createWorkspace: () => ({ pane: PANE, workspace: WORKSPACE }),
-    paneRun: () => true,
+    paneRun: (_session, _pane, command) => {
+      typed.push(command);
+      return true;
+    },
     typeLine: async (_session, _pane, line) => {
       typed.push(line);
       return true;
