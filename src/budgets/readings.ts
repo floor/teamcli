@@ -3,7 +3,7 @@
 // decides the screen readings.
 import type { QuotaFigure, WindowName } from '../profiles/quota.ts';
 import type { CheckWindow } from './run.ts';
-import { readState, updateState } from '../state.ts';
+import { readState, readStateShared, updateState } from '../state.ts';
 
 /** Where a reading came from: a pane's own status line, or an approved check command (§ 3). */
 export type ReadingSource = 'status_line' | 'check';
@@ -342,7 +342,7 @@ export function updateReadings<T>(
 }
 
 export function loadReadings(dir: string): Seen[] {
-  return recall(readState(dir).budgets);
+  return recall(readStateShared(dir).budgets);
 }
 
 /**

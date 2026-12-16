@@ -830,7 +830,7 @@ function readKeyed(path: string): { key: string; changedNs: bigint; text: string
   try {
     const stat = fstatSync(fd, { bigint: true });
     return {
-      key: `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
+      key: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
       changedNs: stat.mtimeNs > stat.ctimeNs ? stat.mtimeNs : stat.ctimeNs,
       text: readFileSync(fd, 'utf8'),
     };
@@ -840,8 +840,8 @@ function readKeyed(path: string): { key: string; changedNs: bigint; text: string
 }
 
 /** The state for a caller that only reads it, such as the presence pass polling every seat: one
- *  frozen object, parsed again only when the file changes. The key is the opened file's inode,
- *  size and times; a file changed within the racy margin of its read is also compared by its text,
+ *  frozen object, parsed again only when the file changes. The key is the opened file's device,
+ *  inode, size and times; a file changed within the racy margin of its read is also compared by its text,
  *  so a write the times cannot show is still seen. The text compared, the key and the state parsed
  *  come from one open of the file, so a cached state is never another version's. A caller that
  *  edits the state uses `readState` or `updateState`. */
@@ -853,7 +853,7 @@ export function readStateShared(dir: string): Readonly<State> {
   if (hit !== undefined && !hit.racy) {
     try {
       const stat = statSync(path, { bigint: true });
-      if (hit.key === `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`) return hit.state;
+      if (hit.key === `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`) return hit.state;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       if (hit.key === 'absent') return hit.state;
