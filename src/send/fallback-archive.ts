@@ -16,18 +16,23 @@ const EPISODES_PER_PASS = 64;
 const SCAN_PER_PASS = 4096;
 const MAX_PROGRESS_BYTES = 1024 * 1024;
 type Candidates = Map<string, Map<string, string[]>>;
-type Scan = { reader: Dir | null; phase: number; expected: string; wrote: boolean; retry: boolean; done: string | null; pending: Candidates };
+type Scan = { readers: [Dir | null, Dir | null]; ended: [boolean, boolean]; next: number; identity: string; expected: string; wrote: boolean; retry: boolean; done: string | null; pending: Candidates };
 const scans = new Map<string, Scan>();
 const active = new Set<string>();
 const totals = { scanned: 0, skipped: 0, writtenPacks: 0, maxStagedBytes: 0, budgetYields: 0 };
 export const fallbackArchiveStats = () => ({ ...totals });
-function closeScan(scan: {reader: Dir | null}): void { try { scan.reader?.closeSync(); } catch { /* Already exhausted. */ } scan.reader = null; }
+function closeReader(scan: Scan, at: number): void { try { scan.readers[at]?.closeSync(); } catch { /* Already exhausted. */ } scan.readers[at] = null; }
+function closeScan(scan: Scan): void { closeReader(scan, 0); closeReader(scan, 1); }
+function resetScan(scan: Scan): void { closeScan(scan); scan.ended = [false, false]; scan.wrote = false; scan.retry = false; scan.done = null; }
 function directoryStamp(folder: string): string {
   const s = lstatSync(folder, { bigint: true });
   if (!s.isDirectory() || (process.getuid && s.uid !== BigInt(process.getuid()))) throw new Error('the fallback archive folder changed');
   return `${s.dev}:${s.ino}:${s.mtimeNs}:${s.ctimeNs}`;
 }
 function snapshot(archive: string): string { return `${directoryStamp(join(archive, 'markers'))}|${directoryStamp(join(archive, 'attempts'))}|${directoryStamp(join(archive, 'packs'))}`; }
+function directoryIdentity(archive: string): string {
+  return ['markers', 'attempts', 'packs'].map((name) => { const s = lstatSync(join(archive, name), { bigint: true }); return `${s.dev}:${s.ino}`; }).join('|');
+}
 // Exact JSON string size, without first creating a possibly six-times-larger
 // escaped string. Lone surrogates have the same escaped spelling as stringify.
 function quotedBytes(text: string): number {
@@ -160,12 +165,20 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
     let scan = scans.get(store);
     if (!scan) {
       const progress = progressAt(statePath, store, archive);
-      scan = { reader: null, phase: 0, expected: before, wrote: false, retry: false, ...progress };
+      scan = { readers: [null, null], ended: [false, false], next: 0, identity: directoryIdentity(archive), expected: before, wrote: false, retry: false, ...progress };
       scans.set(store, scan);
       while (scans.size > 64) { const key = scans.keys().next().value!; closeScan(scans.get(key)!); scans.delete(key); }
     }
     if (scan.done === before) { totals.skipped++; completed = true; return report; }
-    if (scan.expected !== before) { closeScan(scan); scan.phase = 0; scan.wrote = false; scan.retry = false; scan.done = null; }
+    const identity = directoryIdentity(archive);
+    if (scan.identity !== identity) {
+      resetScan(scan); scan.pending.clear(); scan.identity = identity;
+    } else if (scan.expected !== before) {
+      // New arrivals must not rewind a large flat-folder walk every turn. Only replacement
+      // of a directory invalidates its cursor; additions force a final verification cycle.
+      if (scan.done !== null) resetScan(scan);
+      else scan.retry = true;
+    }
     scan.expected = before;
     const candidates = scan.pending;
     const expired = () => options.deadline !== undefined && performance.now() >= options.deadline;
@@ -177,14 +190,16 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
     };
     // No whole-folder readdir result. Each root retains only its directory
     // cursor; this turn's filename map is bounded independently of store size.
-    for (let count = 0, collecting = candidates.size === 0; collecting && count < SCAN_PER_PASS && scan.phase < 2; count++) {
+    for (let count = 0, collecting = candidates.size === 0; collecting && count < SCAN_PER_PASS && !scan.ended.every(Boolean); count++) {
       if (expired()) return defer();
-      const folder = join(archive, scan.phase === 0 ? 'markers' : 'attempts');
-      scan.reader ??= opendirSync(folder);
-      const entry = scan.reader.readSync();
-      if (entry === null) { closeScan(scan); scan.phase++; count--; continue; }
+      const phase = scan.ended[scan.next] ? 1 - scan.next : scan.next;
+      scan.next = 1 - phase;
+      const folder = join(archive, phase === 0 ? 'markers' : 'attempts');
+      scan.readers[phase] ??= opendirSync(folder);
+      const entry = scan.readers[phase]!.readSync();
+      if (entry === null) { closeReader(scan, phase); scan.ended[phase] = true; count--; continue; }
       totals.scanned++;
-      const hash = scan.phase === 0 ? markerHash(entry.name) : attemptsHash(entry.name);
+      const hash = phase === 0 ? markerHash(entry.name) : attemptsHash(entry.name);
       if (hash !== null && entry.isFile()) {
         const prefix = hash.slice(0, 2), group = candidates.get(prefix) ?? new Map<string, string[]>();
         const files = group.get(hash) ?? []; files.push(join(folder, entry.name)); group.set(hash, files); candidates.set(prefix, group);
@@ -270,14 +285,14 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
     }
     const after = snapshot(archive);
     scan.expected = after;
-    if (scan.phase === 2) {
+    if (scan.ended.every(Boolean)) {
       if (!scan.wrote && !scan.retry && before === after) {
         scan.done = after;
         saveProgress(statePath, store, scan);
       } else {
         // A final no-write verification pass notices additions that appeared
         // while a directory cursor was open, including after a crash.
-        closeScan(scan); scan.phase = 0; scan.wrote = false; scan.retry = false;
+        resetScan(scan);
       }
     }
     if (scan.done === null) saveProgress(statePath, store, scan);
