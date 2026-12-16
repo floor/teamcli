@@ -286,7 +286,14 @@ export function createPresenceActivity(input: PresenceActivityInput): PresenceAc
     let sliceStart = clock();
     for (let index = 0; index < seats.length; index += 1) {
       const seat = seats[index]!;
-      const base = cursorOf(state.sessions[session]?.seats?.[seat]);
+      const seatState = state.sessions[session]?.seats?.[seat];
+      if (seatState === undefined) {
+        // Only an existing seat record is reconciled; never scan a removed seat's presence log
+        // from byte 0 on every beat.
+        reported.push(unchanged(seat, { binding: null, seq: 0, offset: 0 }));
+        continue;
+      }
+      const base = cursorOf(seatState);
       const read = await readPresenceTransitions({
         stateDir,
         session,
