@@ -80,6 +80,7 @@ import {
 } from '../send/record.ts';
 import { publishRecordRead } from '../send/read-receipt.ts';
 import { attributedBody, attributeSenderClaim, copySender, senderReading, type SenderAttribution } from '../send/sender-claim.ts';
+import { messageSummaryOf } from '../settings/message-display.ts';
 import { seatDropDir, seatMailParts, sessionMailDir, type MailTree } from '../queue/mail-tree.ts';
 
 export const USAGE = `Usage: team messages [--json]
@@ -362,8 +363,48 @@ function recordReadHeld(candidate: Candidate, root: string, session: string, key
   return isReadOrCleared(recordDir(root, context.session, candidate.seat), candidate.id, context, key);
 }
 
+// Source: matches the existing 4,096-entry cache bound at ~512 B per summary-only entry (with
+// `body` capped to `MESSAGE_SUMMARY_MAX` = 80 chars) and the 2 MiB per-cache ceiling in
+// `src/send/fallback-events.ts` (`MARKER_CACHE_BYTES_PER_ROOT`).
 const UNACKED_STAMP_CACHE_LIMIT = 4096;
-const unackedStampCache = new Map<string, { stamp: string; scope: string; value: UnackedMessage | null }>();
+const UNACKED_STAMP_CACHE_BYTES = 2 * 1024 * 1024;
+const unackedStampCache = new Map<string, { stamp: string; scope: string; value: UnackedMessage | null; bytes: number }>();
+let unackedStampCacheBytes = 0;
+
+/** Materializes a standalone string so a short summary never pins a multi-KB parent body string. */
+function ownedSummaryText(text: string): string {
+  return text.length === 0 ? '' : Buffer.from(text, 'utf16le').toString('utf16le');
+}
+
+function boundedUnackedBody(body: string): string {
+  return ownedSummaryText(messageSummaryOf(body));
+}
+
+function cacheUnackedEntry(path: string, stamp: string, scope: string, value: UnackedMessage | null): void {
+  const prev = unackedStampCache.get(path);
+  if (prev !== undefined) {
+    unackedStampCacheBytes -= prev.bytes;
+    unackedStampCache.delete(path);
+  }
+  let chars = path.length + stamp.length + scope.length;
+  if (value !== null) {
+    chars += value.id.length + value.to.length + value.at.length + value.from.length
+      + (value.from_id?.length ?? 0) + value.body.length + (value.subject?.length ?? 0);
+  }
+  const bytes = chars * 2 + 256;
+  if (bytes > UNACKED_STAMP_CACHE_BYTES) return;
+  while (
+    unackedStampCache.size >= UNACKED_STAMP_CACHE_LIMIT
+    || unackedStampCacheBytes + bytes > UNACKED_STAMP_CACHE_BYTES
+  ) {
+    const oldest = unackedStampCache.keys().next().value;
+    if (oldest === undefined) break;
+    unackedStampCacheBytes -= unackedStampCache.get(oldest)?.bytes ?? 0;
+    unackedStampCache.delete(oldest);
+  }
+  unackedStampCache.set(path, { stamp, scope, value, bytes });
+  unackedStampCacheBytes += bytes;
+}
 
 /**
  * The payload of a record another user owns, read the way this list read every record before the
@@ -456,11 +497,17 @@ export function* listUnackedMessageSteps(
         verifyDomain(MESSAGE_DOMAIN, payload as Json, parsed.signature, state.key)
       ) {
         // A legacy message carries no agent id and no subject: its sender is its signed `from`.
-        entry = { id: candidate.id, to: candidate.seat, at: payload.at, from: payload.from, from_id: null, body: payload.body };
+        entry = {
+          id: candidate.id,
+          to: candidate.seat,
+          at: ownedSummaryText(payload.at),
+          from: ownedSummaryText(payload.from),
+          from_id: null,
+          body: boundedUnackedBody(payload.body),
+        };
       }
       if (stamp !== null && keyPrint !== '') {
-        if (unackedStampCache.size >= UNACKED_STAMP_CACHE_LIMIT) unackedStampCache.clear();
-        unackedStampCache.set(candidate.path, { stamp, scope, value: entry });
+        cacheUnackedEntry(candidate.path, stamp, scope, entry);
       }
       if (entry !== null) out.push(entry);
       continue;
@@ -482,13 +529,18 @@ export function* listUnackedMessageSteps(
     let entry: UnackedMessage | null = null;
     if (payload !== null && payload.id === candidate.id && payload.to === candidate.seat &&
         payload.session === targetSession && samePath(payload.root, root)) {
-      entry = { id: candidate.id, to: candidate.seat, at: payload.at, from: payload.from,
-        from_id: payload.from_id, body: payload.body,
-        ...(payload.subject === undefined ? {} : { subject: payload.subject }) };
+      entry = {
+        id: candidate.id,
+        to: candidate.seat,
+        at: ownedSummaryText(payload.at),
+        from: ownedSummaryText(payload.from),
+        from_id: payload.from_id === null ? null : ownedSummaryText(payload.from_id),
+        body: boundedUnackedBody(payload.body),
+        ...(payload.subject === undefined ? {} : { subject: ownedSummaryText(payload.subject) }),
+      };
     }
     if (stamp !== null && keyPrint !== '') {
-      if (unackedStampCache.size >= UNACKED_STAMP_CACHE_LIMIT) unackedStampCache.clear();
-      unackedStampCache.set(candidate.path, { stamp, scope, value: entry });
+      cacheUnackedEntry(candidate.path, stamp, scope, entry);
     }
     if (entry !== null) out.push(entry);
     } finally {

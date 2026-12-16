@@ -1154,6 +1154,11 @@ function pauseDrops(
  *  one. A restored seat's pane is not trusted on its first cycle: the record's line is
  *  painted, and a later cycle reads the pane again. A later cycle paints only a line that
  *  changed. A temporary seat has no file seat and is not passed here. */
+/** Materializes a standalone string so a short cached label/effort never pins a full pane screen. */
+function ownedLabelText(text: string): string {
+  return text.length === 0 ? '' : Buffer.from(text, 'utf16le').toString('utf16le');
+}
+
 function labelOf(
   seat: Seat,
   pane: string,
@@ -1164,10 +1169,11 @@ function labelOf(
 ): PassResult['labels'] {
   const prior = memory.seatLabels[seat.name];
   const live = liveDisplayAgent(seat, restored && prior === undefined ? undefined : screen, prior?.effort);
-  if (live.effort) (memory.seatLabels[seat.name] ??= {}).effort = live.effort;
+  if (live.effort) (memory.seatLabels[seat.name] ??= {}).effort = ownedLabelText(live.effort);
   const title = workspaceLabel(seat);
+  const line = ownedLabelText(live.line);
   const push: PassResult['labels'][number] = { name: seat.name, pane, workspace };
   if (prior?.title !== title) push.title = title;
-  if (prior?.line !== live.line) push.displayAgent = live.line;
+  if (prior?.line !== line) push.displayAgent = line;
   return push.title || push.displayAgent ? [push] : [];
 }
