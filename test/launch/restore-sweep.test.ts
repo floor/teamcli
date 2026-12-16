@@ -620,6 +620,7 @@ test.each([
   recordSeat();
   await approve();
   const made = world();
+  let endpointWrong = wrongEndpoint;
   let handoff: string | undefined;
   let shell = SEAT.shell;
   let running = true;
@@ -663,7 +664,7 @@ test.each([
   });
   const input = { home, root, teamFile, sources: sources(made, {
     hostSessions: () => [{ name: 'sweep', running: true }, { name: 'other', running: true }],
-    codexThreads: async () => ({ kind: 'read', ids: [wrongEndpoint ? '01a00000-0000-7000-8000-000000000004' : id] }),
+    codexThreads: async () => ({ kind: 'read', ids: [endpointWrong ? '01a00000-0000-7000-8000-000000000004' : id] }),
   }) };
   const enrolled = await runRestoreSweepForRoute(input);
   expect(handoff, JSON.stringify(enrolled)).toBeDefined();
@@ -704,6 +705,14 @@ test.each([
   if (wrongEndpoint) {
     expect(restoredPass).toMatchObject({ kind: 'ran', handoffHold: expect.stringContaining('did not prove its recorded conversation') });
     expect(readState(stateDir).sessions.sweep?.seats.worker).toMatchObject({ stage: 'launched', agent_session: id });
+    // The existing CLI must be finishable after its endpoint becomes provable,
+    // without another launch line or a fresh conversation.
+    endpointWrong = false;
+    const finished = await runRestoreSweepForRoute(input);
+    expect(finished).toMatchObject({ kind: 'ran', failed: false });
+    expect(readState(stateDir).sessions.sweep?.seats.worker).toMatchObject({ stage: 'ready', agent_session: id });
+    expect(made.runs.filter(run => run.command.includes(binary))).toHaveLength(1);
+    expect(managedHandoffDue(root, stateDir, 'sweep')).toBe(false);
   } else {
     expect(restoredPass).toMatchObject({ kind: 'ran', summary: { repaired_seats: [SEAT.name] } });
     expect(managedHandoffDue(root, stateDir, 'sweep')).toBe(false);
