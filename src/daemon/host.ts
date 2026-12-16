@@ -1,3 +1,4 @@
+import { createFallbackStatsWriter } from './fallback-stats-store.ts';
 import type { AlarmStreamsStatus } from './alarm-stream-status.ts';
 import { createBeatWork, observeBeatWork, traceBeatWork } from '../diagnostics/beat-work.ts';
 // The one machine-wide daemon process: it serves the machine socket (protocol v1, health only
@@ -1053,6 +1054,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // one already written, writing or queued. The probe answers from memory, so a slow disk
   // delays only the file, never the answer.
   const stateWriter = input.stateWriter ?? writeDaemonStateText;
+  const writeStats = createFallbackStatsWriter(home, logLine);
+  let stateWriteError: string | null = null;
   let lastWrittenStateText: string | null = null;
   let writingStateText: string | null = null;
   let queuedStateText: string | null = null;
@@ -1070,8 +1073,11 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
           writingStateText = current;
           try {
             await stateWriter(home, current);
-            lastWrittenStateText = current;
-          } catch {
+            lastWrittenStateText = current; stateWriteError = null;
+          } catch (error) {
+            const why = error instanceof Error ? error.message : String(error);
+            if (why !== stateWriteError) logLine(`daemon state not written: ${why}`);
+            stateWriteError = why;
             // The next beat tries again; an unwritable record is reported as unknown, never healthy.
           } finally {
             writingStateText = null;
@@ -1098,7 +1104,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         if (chores !== undefined) status.chores = chores;
       }
     }
-    return queueStateWrite(serializeDaemonState({
+    const snapshot: import('./state.ts').DaemonState = {
       ...(externalAlarm === null ? {} : { externalAlarm: externalAlarm.status() }),
       ...(input.alarmStreams === undefined ? {} : { alarmStreams: input.alarmStreams() }),
       format: 1,
@@ -1120,7 +1126,9 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       ...(mailboxRouter === null ? {} : { mailbox: { heartbeatAt: mailboxRouter.state().heartbeatAt } }),
       ...(input.reaper === undefined || input.reaper === null ? {} : { reaper: input.reaper }),
       ...(input.tempDir === undefined ? {} : { tempDir: input.tempDir }),
-    }));
+    };
+    writeStats(snapshot);
+    return queueStateWrite(serializeDaemonState(snapshot));
   }, 'sync');
 
   /**

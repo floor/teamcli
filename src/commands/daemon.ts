@@ -1,3 +1,4 @@
+import { withFallbackStats } from '../daemon/fallback-stats-store.ts';
 // `team daemon`: the one machine-wide TeamCLI daemon. `run` is the foreground process the
 // system's service manager starts (it hosts the existing send and bus servers in this one process
 // and serves the machine socket); `run --presence` additionally hosts the presence pipeline, and
@@ -1674,9 +1675,9 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
   }
 
   if (parsed.verb === 'status') {
-    const health = await daemonHealth(home, {
+    const health = withFallbackStats(home, await daemonHealth(home, {
       ...(sources.now !== undefined ? { now: sources.now } : {}),
-    });
+    }));
     let skippedTeams: SkippedRegistryTeam[] = [];
     let registryError: string | undefined;
     try { skippedTeams = registryHosting(readTeams(home), home).skipped; }
@@ -1693,7 +1694,9 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
       });
     } else {
       const skipped = skippedTeams.map((team) => `skipped team ${plainLine(team.team)} (${plainLine(team.session)}): ${plainLine(team.why)}`);
-      io.stdout(`${[statusLine(health), ...skipped, ...(registryError === undefined ? [] : [registryError])].join('; ')}\n`);
+      const stats = health.roots.filter(root => root.chores !== undefined).map(root =>
+        `fallback stats ${plainLine(root.root)}: ${root.chores?.fallbackError ?? (root.chores?.fallback ? `last ${root.chores.fallback.last.wallMs}ms; slowest ${root.chores.fallback.slowest.wallMs}ms` : 'stats unavailable')}`);
+      io.stdout(`${[statusLine(health), ...stats, ...skipped, ...(registryError === undefined ? [] : [registryError])].join('; ')}\n`);
     }
     // exit: daemon.status
     return 0;
