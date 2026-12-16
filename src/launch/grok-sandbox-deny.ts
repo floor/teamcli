@@ -160,7 +160,7 @@ export function grokSandboxDenies(scope: GrokDenyScope, reads = pathReads): { pa
   ].filter((path): path is string => path !== undefined).map((path) => requiredPath(resolve(path), reads));
   const required = [
     home, root, team, scope.cwd, ...ownRules, ...ownState, ownHook, process.execPath,
-    teamsFile(home), projectsFile(home), join(team, 'send-host.sock'),
+    teamsFile(home), projectsFile(home), join(team, 'send-host.sock'), join(team, 'daemon.sock'),
     join(agents, 'team.yaml'), join(agents, 'team.state.json'),
     // Approval verification still reads the private key; message reads sign receipts.
     join(keyFolder(home), 'key.json'), messageKeyPath(home),
