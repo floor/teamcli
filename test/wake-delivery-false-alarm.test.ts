@@ -6,7 +6,7 @@
 // 3. A fresh, unpushed message that fails initial + retry still notifies lead and main once.
 import { afterEach, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { channelPushPath } from '../src/mcp/channel.ts';
@@ -16,7 +16,10 @@ import { seatDropDir } from '../src/queue/mail-tree.ts';
 import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { dropMessage } from '../src/send/native.ts';
-import { signRecord } from '../src/send/record.ts';
+import { signReceiptPayload, writeReceipt, signRecord } from '../src/send/record.ts';
+import { publishRecordRead } from '../src/send/read-receipt.ts';
+import { messageKeyOf } from '../src/store/keys.ts';
+import { deliverTypedWake, type TypedWakeHost } from '../src/send/typed-wake.ts';
 import { noteWakeDelivery } from '../src/send/wake-delivery-notice.ts';
 import { emptySession, updateState } from '../src/state.ts';
 import type { RetryScene } from '../src/watch/retry.ts';
@@ -239,3 +242,73 @@ test('noteWakeDelivery ignores both already-channel-pushed fresh messages and st
   expect(notices.map((n) => n.to).sort()).toEqual(['chief', 'lead']);
   expect(notices.every((n) => n.text.includes('message not delivered') && n.text.includes('no live route'))).toBe(true);
 });
+
+
+for (const readBy of ['channel', 'ack', 'reply']) test(`a verified ${readBy} read closes its episode synchronously and a stale failed attempt cannot reopen it`, async () => {
+  const w = setupWorld(), id = '11111111-2222-4333-8444-555555555560';
+  const dropDir = writeDrop(w, id, NOW);
+  const notices: string[] = [];
+  const deps = { deliver: async (_target: unknown, text: string) => { notices.push(text); return true; }, keepRemote: () => false };
+  const input = { home: w.home, root: w.root, session: 'alpha', seat: 'lead', id,
+    delivered: false, reason: 'runtime presence unproven', since: NOW.toISOString() };
+  await noteWakeDelivery({ ...input, at: new Date(NOW.getTime() + 1000) }, deps);
+  const outcome = publishRecordRead({ dropDir, id, to: 'lead', root: w.root, session: 'alpha',
+    home: w.home, key: messageKeyOf(w.home), at: NOW.toISOString(), readBy });
+  expect(outcome.kind).toBe('published');
+  expect(JSON.parse(readFileSync(join(dropDir, '.wake-delivery-notice.json'), 'utf8')).phase).toBe('delivered');
+  await noteWakeDelivery({ ...input, at: new Date(NOW.getTime() + 2000) }, deps);
+  expect(notices).toEqual([]);
+});
+
+test('a verified read written outside the publisher also fences a stale failure, while a forged read does not', async () => {
+  const w = setupWorld(), id = '11111111-2222-4333-8444-555555555561';
+  const dropDir = writeDrop(w, id, NOW);
+  const notices: string[] = [];
+  const deps = { deliver: async (_target: unknown, text: string) => { notices.push(text); return true; }, keepRemote: () => false };
+  const input = { home: w.home, root: w.root, session: 'alpha', seat: 'lead', id,
+    delivered: false, reason: 'no live route', since: NOW.toISOString() };
+  const receipt = signReceiptPayload({ kind: 'receipt', status: 'read', id, to: 'lead', root: w.root,
+    session: 'alpha', at: NOW.toISOString(), read_by: 'channel' }, w.home);
+  writeFileSync(join(dropDir, `${id}.read.json`), JSON.stringify({ ...receipt, signature: 'unproven' }));
+  await noteWakeDelivery({ ...input, at: new Date(NOW.getTime() + 1000) }, deps);
+  await noteWakeDelivery({ ...input, at: new Date(NOW.getTime() + 2000) }, deps);
+  expect(notices).toHaveLength(2);
+  writeFileSync(join(dropDir, `${id}.read.json`), JSON.stringify(receipt));
+  await noteWakeDelivery({ ...input, at: new Date(NOW.getTime() + 3000) }, deps);
+  expect(notices).toHaveLength(4);
+  expect(notices.slice(2).every(text => text.includes('message delivered'))).toBe(true);
+  await noteWakeDelivery({ ...input, at: new Date(NOW.getTime() + 4000) }, deps);
+  expect(notices).toHaveLength(4);
+});
+
+test('a replied receipt closes only its own message, not another unread message episode', async () => {
+  const w = setupWorld(), id = '11111111-2222-4333-8444-555555555562';
+  const dropDir = writeDrop(w, id, NOW), other = '11111111-2222-4333-8444-555555555563';
+  writeDrop(w, other, NOW);
+  const input = { home: w.home, root: w.root, session: 'alpha', seat: 'lead', id,
+    delivered: false, reason: 'no live route', since: NOW.toISOString(), at: NOW };
+  await noteWakeDelivery(input, { deliver: async () => true, keepRemote: () => false });
+  for (const answered of [other, id]) {
+    expect(writeReceipt(dropDir, signReceiptPayload({ kind: 'receipt', status: 'replied', id: answered,
+      to: 'lead', root: w.root, session: 'alpha', at: NOW.toISOString() }, w.home), w.home).ok).toBe(true);
+    expect(JSON.parse(readFileSync(join(dropDir, '.wake-delivery-notice.json'), 'utf8')).phase)
+      .toBe(answered === id ? 'delivered' : 'failed');
+  }
+});
+
+for (const route of ['claude-code', 'codex', 'antigravity']) for (const when of ['before', 'idle-read', 'proof']) {
+  test(`${route}: a verified read ${when} suppresses every typed/prompt leg`, async () => {
+    let read = when === 'before', keys = 0, looks = 0;
+    const frame = route === 'claude-code' ? claudeBox('') : readFileSync(new URL(route === 'codex'
+      ? './fixtures/codex/0.160.0/idle.txt' : './fixtures/antigravity/1.5.30/idle-medium.txt', import.meta.url), 'utf8');
+    const host: TypedWakeHost = { read: () => { if (++looks === 2 && when === 'idle-read') read = true; return frame; },
+      type: () => { keys++; return false; }, enter: () => { keys++; return false; }, prompt: () => { keys++; return false; },
+      key: () => { keys++; return false; }, wait: async () => {} };
+    const result = await deliverTypedWake(host, 'fixture-pane', 'Synthetic wake', route, {
+      receipt: () => read, beforeEachKey: async () => { if (when === 'proof') read = true; return true; },
+      settleMs: 1, pollMs: 1, verifyMs: 1 });
+    expect(keys).toBe(0);
+    expect(result.delivered).toBe(true);
+    expect(result.typed).toBe(false);
+  });
+}
