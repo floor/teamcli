@@ -155,6 +155,7 @@ function startRoute(
     // daemon never renews this one through its own pass's lock.
     onBeat: () => input.pulse(hosted.root, now()),
     onStartupState: (state) => input.report(hosted.root, state),
+    onWaitState: (state) => input.report(hosted.root, state),
     onCycle: (at) => input.cycle?.(hosted.root, at),
     onPassStart: (at) => input.passStart?.(hosted.root, at),
     onPassEnd: (at) => input.passEnd?.(hosted.root, at),

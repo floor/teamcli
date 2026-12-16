@@ -97,7 +97,7 @@ import type { BrokerWorkSnapshot, BrokerWorkSource } from '../idle_work.ts';
 import { nativeHeldSeats, presenceUnproven, presenceIdleSince, presenceWorkingSince, type PresenceUnproven } from '../watch/idle-work.ts';
 import { prefetchPresence } from '../watch/presence.ts';
 import { actingWatchHandover, readWatchHandover } from '../watch/handover.ts';
-import type { HostedLoop } from '../watch/hosted.ts';
+import type { HostedLoop, WatchWaitReason } from '../watch/hosted.ts';
 import { declaredUnreadAfter, unreadWindowSeconds, watchInForceWithPace, watchPaceNotes, watchPaceOf } from '../watch/rhythm.ts';
 import { judgeTemporary, judgeWorktree } from '../watch/close.ts';
 import { readEnd, type EndView } from '../watch/end.ts';
@@ -252,7 +252,7 @@ export type WatchSources = {
   // Waits between passes; false ends the watch. `onTick`, when the source honours it, runs
   // about every five seconds inside the wait: the label sweep, so a running seat's status line
   // reaches line 2 without a whole interval.
-  wait(seconds: number, onTick?: () => void): Promise<boolean>;
+  wait(seconds: number, onTick?: () => void, reason?: WatchWaitReason): Promise<boolean>;
   alive(pid: number): boolean;
   pid: number;
   /** This process's pane, `'gone'` when herdr answered and none has it, null when herdr can't say. */
@@ -1322,7 +1322,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
   try {
     type PassOutcome =
       | { stop: true }
-      | { stop: false; hostedWaitSeconds: number }
+      | { stop: false; hostedWaitSeconds: number; waitReason: WatchWaitReason }
       | { stop: false; waitSeconds: number; sweepSeats: Seat[]; sweepSidebar: ReturnType<typeof sidebarPolicy> };
 
     // Each pass runs in its own async frame so `mail`, `mailbox`, `live`, `state`, `result`, and
@@ -2625,12 +2625,16 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       // refusals to the daemon's log, so its wait carries no sweep.
       if (hosted !== undefined) {
         let nextWatch = startupMail?.pending === true && !gate.cut ? Math.min(waitSeconds, 5) : waitSeconds;
+        let waitReason: WatchWaitReason = gate.cut ? 'cut-retry'
+          : startupMail?.pending === true ? 'startup-backlog' : 'ordinary';
         const load = sources.loadPerCore?.() ?? sampledLoad;
         // The threshold is the team's existing machine.load_start (the launch gate's load
         // reader), not another load policy. One ordinary interval per whole threshold of load
         // reduces polling in proportion to contention; unread load keeps the current cadence.
         if (load !== null && Number.isFinite(load) && team.machine.loadStart > 0 && load > team.machine.loadStart) {
-          nextWatch = Math.max(nextWatch, inForce.interval * Math.ceil(load / team.machine.loadStart));
+          const pacedWait = Math.max(nextWatch, inForce.interval * Math.ceil(load / team.machine.loadStart));
+          if (pacedWait > nextWatch) waitReason = 'ordinary'; // Load pacing supersedes a shorter retry.
+          nextWatch = pacedWait;
           if (!told.has('read-load-backoff')) {
             rememberBounded(told, 'read-load-backoff');
             say(`read passes are paced at ${nextWatch}s: load ${load.toFixed(1)} per core is above ${team.machine.loadStart}`, false);
@@ -2640,7 +2644,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // retries must not lower the ordinary stall allowance; longer load backoffs
         // must still raise it. Arrival nudges keep their existing early-wake behavior.
         hosted.paced?.(Math.max(nextWatch, inForce.interval), inForce.interval);
-        return { stop: false, hostedWaitSeconds: nextWatch };
+        return { stop: false, hostedWaitSeconds: nextWatch, waitReason };
       }
       return {
         stop: false,
@@ -2654,7 +2658,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       const outcome = await runOnePass();
       if (outcome.stop) break;
       if ('hostedWaitSeconds' in outcome) {
-        if (!(await sources.wait(outcome.hostedWaitSeconds))) break;
+        if (!(await sources.wait(outcome.hostedWaitSeconds, undefined, outcome.waitReason))) break;
         continue;
       }
       const { waitSeconds, sweepSeats, sweepSidebar } = outcome;

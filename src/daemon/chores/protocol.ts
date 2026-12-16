@@ -12,7 +12,7 @@ import { readFallbackStats, type FallbackPassStats } from '../../diagnostics/fal
 // through a one-use token, and the daemon's own policy decides where the chores run.
 
 import type { TeamFile } from '../../file/types.ts';
-import type { HostedWatchState } from '../../watch/hosted.ts';
+import { readWatchWaitFields, type HostedWatchState } from '../../watch/hosted.ts';
 import {
   readChoresActivePhases,
   readChoresPhaseGrowth,
@@ -283,6 +283,8 @@ const WATCH_PHASES = new Set<string>(['starting', 'running', 'standby', 'stoppin
 export function readWatchState(raw: unknown): HostedWatchState | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const entry = raw as Record<string, unknown>;
+  const wait = readWatchWaitFields(entry);
+  if (wait === null) return null;
   for (const key of ['routeId', 'root', 'team', 'session', 'startedAt'] as const) {
     if (typeof entry[key] !== 'string' || entry[key] === '') return null;
   }
@@ -311,6 +313,7 @@ export function readWatchState(raw: unknown): HostedWatchState | null {
     phase: entry.phase as HostedWatchState['phase'],
     startedAt: entry.startedAt as string,
     lastCycleAt: entry.lastCycleAt as string | null,
+    ...wait,
     ...(typeof entry.intervalSeconds === 'number' && Number.isFinite(entry.intervalSeconds) && entry.intervalSeconds > 0
       ? { intervalSeconds: entry.intervalSeconds } : {}),
     ...(typeof entry.ordinaryIntervalSeconds === 'number' && Number.isFinite(entry.ordinaryIntervalSeconds) && entry.ordinaryIntervalSeconds > 0

@@ -200,12 +200,16 @@ describe('the chores child\'s hosted watch', () => {
       // The first cycle reports running before any subsequent daemon beat.
       await waitUntil(() => (reports.at(-1)?.state.cycles ?? 0) >= 1);
       expect(reports.at(-1)?.state).toMatchObject({ phase: 'running', cycles: 1, failures: 0, lastCycleOutcome: 'pass' });
+      await waitUntil(() => reports.at(-1)?.state.nextWaitReason === 'ordinary');
+      expect(reports.at(-1)?.state).toMatchObject({ nextWaitAt: iso(NOW + 120_000), nextWaitReason: 'ordinary' });
 
       // A beat renews the captured record on this child's own clock and reports the state again.
       clock.at = NOW + 120_000;
       const before = reports.length;
       watch.beat(root, new Date(clock.at), null);
-      expect(reports.length).toBe(before + 1);
+      // Consuming the wait reports its cleared diagnostics before the ordinary beat report.
+      expect(reports.length).toBe(before + 2);
+      expect(reports.slice(before).every((one) => one.state.nextWaitAt === undefined)).toBe(true);
       expect(reports.at(-1)?.state).toMatchObject({ root, phase: 'running' });
       expect(record()?.heartbeat).toBe(iso(clock.at));
 

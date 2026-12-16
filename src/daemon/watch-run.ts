@@ -86,7 +86,7 @@ export function hostedWatchSources(
     sleep: (ms) => loop.wait(ms).then(() => undefined),
     // The loop's wait between passes is the one a nudge may end (`HostedLoop.nudge`); every
     // sleep inside a pass, the typing path's included, runs its full time.
-    wait: (seconds) => loop.wait(seconds * 1000, { between: true }),
+    wait: (seconds, _onTick, reason) => loop.wait(seconds * 1000, { between: true, ...(reason === undefined ? {} : { reason }) }),
     pushWork,
     ...(presenceChannelHealthy === undefined ? {} : { presenceChannelHealthy }),
     ...(presenceChannelReason === undefined ? {} : { presenceChannelReason }),

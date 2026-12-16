@@ -8,7 +8,7 @@ import { chmodSync, mkdirSync, openSync, renameSync, writeFileSync } from '../ho
 import { chmod, mkdir, rename, writeFile } from '../host/guarded-fs-promises.ts';
 import { pidAlive } from '../state.ts';
 import { DAEMON_HEARTBEAT_SECONDS } from '../policy/index.ts';
-import type { HostedWatchState } from '../watch/hosted.ts';
+import { readWatchWaitFields, type HostedWatchState } from '../watch/hosted.ts';
 import { reaperRecordOf, type ReaperRecord } from '../orphan-reaper.ts';
 import { daemonStatePath, machineConfigDir } from './paths.ts';
 import { readDaemonRoots, writeDaemonRootsSync } from './roots-store.ts';
@@ -550,6 +550,7 @@ function watchOf(raw: unknown): HostedWatchState | null {
     phase: entry.phase as HostedWatchState['phase'],
     startedAt: entry.startedAt,
     lastCycleAt: entry.lastCycleAt as string | null,
+    ...(readWatchWaitFields(entry) ?? {}),
     ...(typeof entry.intervalSeconds === 'number' && Number.isFinite(entry.intervalSeconds) && entry.intervalSeconds > 0
       ? { intervalSeconds: entry.intervalSeconds } : {}),
     ...(typeof entry.ordinaryIntervalSeconds === 'number' && Number.isFinite(entry.ordinaryIntervalSeconds) && entry.ordinaryIntervalSeconds > 0
