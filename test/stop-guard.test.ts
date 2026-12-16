@@ -63,7 +63,7 @@ describe('a signal', () => {
       ['a working entry', [entry({ status: 'working' })]], ['a blocked entry', [entry({ status: 'blocked' })]],
     ];
     for (const [label, agents] of listed) test(`${signal}: ${label} refuses`, () => { expect(ask(signal, { agents: () => agents })).not.toBeNull(); });
-    for (const status of ['working', 'blocked', 'unknown', '', null]) test(`${signal}: the host word ${String(status)} refuses`, () => { expect(ask(signal, { status: () => status })).not.toBeNull(); });
+    for (const status of ['working', 'blocked', '', null]) test(`${signal}: the host word ${String(status)} refuses`, () => { expect(ask(signal, { status: () => status })).not.toBeNull(); });
     const frames: [string, string | null | undefined][] = [
       ['null', null], ['undefined', undefined], ['empty', ''], ['garbled', '\u0000\u0001\n??'], ['a draft', claudeBox('my words')],
       ['scrolled back', fixture('claude-code/scrolled-shortcuts.txt')], ['a permission dialog', fixture('claude-code/2.1.289/permission-create-ansi.txt')],
@@ -312,4 +312,10 @@ describe('the empty prompts of the machines', () => {
     expect(await bash('/srv/other')).not.toBeNull();
     expect(await bash(null)).not.toBeNull();
   });
+});
+
+for (const signal of ['SIGTERM', 'SIGKILL'] as const) test(`${signal}: a recognized empty composer stands while host status is unknown`, () => {
+  expect(ask(signal, { status: () => 'unknown', agents: () => [entry({ status: 'unknown' })] })).toBeNull();
+  expect(ask(signal, { status: () => 'unknown', screen: () => 'unrecognized fixture frame' })).not.toBeNull();
+  expect(ask(signal, { status: () => 'unknown', screen: () => claudeBox('draft') })).not.toBeNull();
 });

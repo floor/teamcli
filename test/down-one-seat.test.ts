@@ -196,3 +196,13 @@ test('remove --keep refuses an unnamed process that is not the recorded CLI', as
   expect(w.closed).toEqual([]); expect(w.signals).toEqual([]);
   expect(readFileSync(w.file, 'utf8')).toBe(w.text);
 });
+
+for (const dry of [true, false]) test(`named down accepts recognized idle before host settles (${dry ? 'dry' : 'live'})`, async () => {
+  const w = world(); const agents = w.sources.agents;
+  w.sources.agents = session => agents(session)?.map(agent => ({ ...agent, status: 'unknown' })) ?? null;
+  w.sources.status = () => 'unknown';
+  const result = await w.run(['worker', ...(dry ? ['--dry-run'] : [])]);
+  expect(result.code, result.out + result.err).toBe(0);
+  expect(w.signals.length).toBe(dry ? 0 : 1);
+  expect(w.closed).toEqual(dry ? [] : ['ws-worker']);
+});

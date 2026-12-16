@@ -1776,3 +1776,12 @@ describe('team remove, the session mutator lock', () => {
     expect(made.typed).toEqual([]);
   });
 });
+
+for (const dry of [true, false]) test(`remove accepts recognized idle before host settles (${dry ? 'dry' : 'live'})`, async () => {
+  const made = world(readScreen('claude-code', claudeBox('')), 'unknown');
+  made.agents.push({ name: 'worker', agent: 'claude', pane: 'fixture-pane', workspace: 'fixture-space', status: 'unknown', cwd: null });
+  const io = testIo(dir, owner);
+  expect(await runRemove(['worker', ...(dry ? ['--dry-run'] : [])], io, made.sources), io.out + io.err).toBe(0);
+  expect(made.signals.length).toBe(dry ? 0 : 1);
+  expect(made.typed).toEqual([]);
+});
