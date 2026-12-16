@@ -1,0 +1,105 @@
+// Model only the sandbox's file grants; no live seat, sandbox, pane or CLI is used.
+import { afterEach, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, symlinkSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
+import { type CallerSources } from '../src/caller.ts';
+import { runAck } from '../src/commands/ack.ts';
+import { plantRecord, recordDir } from '../src/commands/messages.ts';
+import type { TeamFile } from '../src/file/types.ts';
+import { executePlan, type Host } from '../src/launch/execute.ts';
+import { cliHookStatePath } from '../src/launch/cli-hook.ts';
+import { codexEndpointConfig, upPlan } from '../src/launch/plan.ts';
+import { confinedSeatAt, realConfinedSources } from '../src/placement/confined.ts';
+import { receiptFile } from '../src/send/record.ts';
+import { updateState } from '../src/state.ts';
+import { testIo } from './helpers.ts';
+import { world, type World } from './send-native-fixtures.ts';
+
+const MINE = 'ac100000-0000-4000-8000-000000000001';
+const THEIRS = 'ac100000-0000-4000-8000-000000000002';
+const NOW = new Date('2026-12-16T03:00:00Z');
+const made: World[] = [];
+afterEach(() => { for (const w of made.splice(0)) w.cleanup(); });
+
+function fixture() {
+  const w = world(null); made.push(w);
+  const cwd = join(dirname(w.root), 'private-worktree'); mkdirSync(cwd);
+  updateState(w.dir, (state) => {
+    state.sessions.acme = { seats: { helper: { stage: 'ready', pane: 'pane-self' }, native: { stage: 'ready', pane: 'pane-peer' } }, worktrees: {} };
+  });
+  const own = dirname(cliHookStatePath(w.dir, 'acme', 'helper')!);
+  const peer = dirname(cliHookStatePath(w.dir, 'acme', 'native')!);
+  mkdirSync(peer, { recursive: true });
+  return { ...w, cwd, own, peer };
+}
+type Fixture = ReturnType<typeof fixture>;
+
+async function launch(w: Fixture) {
+  const team = { entity: 'acme', project: 'acme', workspace: { mode: 'shared' },
+    seats: [{ name: 'helper', role: 'implementer', cli: 'codex' }] } as unknown as TeamFile;
+  const steps = upPlan({ root: w.root, home: w.home, team, session: 'acme', stateDir: w.dir,
+    sessionRunning: true, watchAlive: true, watchLabel: 'Watch', confinement: false, talkyCarrier: false,
+    seats: [{ name: 'helper', cli: 'codex', channelOff: true, launch: 'codex -s workspace-write -a never', cwd: w.cwd,
+      label: 'helper', stopped: false, rules: 'Rules.', repairLine: 'repair' }],
+  });
+  const op = steps.find((step) => step.do?.do === 'launch')?.do;
+  if (op?.do !== 'launch') throw new Error('fixture has no launch');
+  delete op.channel; delete op.codexEndpoint;
+  const runs: string[] = [], notes: string[] = [];
+  const host: Host = {
+    startServer: () => true, sessionUp: () => true, createWorkspace: () => ({ pane: 'pane-self', workspace: 'workspace-self' }),
+    paneRun: (_s, _p, line) => { runs.push(line); return true; }, typeLine: () => false, renameAgent: () => true,
+    closeWorkspace: () => true, stopSession: () => true, kill: () => true, agentPanes: () => ['pane-self'],
+    classify: () => 'idle', sleep: async () => {}, now: () => 0, allow: () => null, record: () => {}, running: () => {},
+    drop: () => {}, say: (line) => { notes.push(line); }, log: () => {},
+  };
+  await executePlan(steps, 'acme', host);
+  const setting = codexEndpointConfig(runs.join('\n')).find((word) => word.startsWith('sandbox_workspace_write.writable_roots='));
+  const grants = setting === undefined ? [] : JSON.parse(setting.slice(setting.indexOf('=') + 1)) as string[];
+  return { runs, notes, grants };
+}
+
+function sources(w: Fixture, grants: string[], pane = 'pane-self'): (session: string | undefined) => CallerSources {
+  return () => ({ ancestors: () => null, agents: () => null, paneRootPid: () => null,
+    env: { HERDR_PANE_ID: pane }, stdinIsTTY: false, sandboxed: () => true,
+    confinedSeat: (hint, session) => confinedSeatAt(w.cwd, hint, session, {
+      ...realConfinedSources, agentDirs: () => [w.dir],
+      // These are the roots produced by execution, not a pre-assumed seat identity.
+      probe: (folder) => grants.some((root) => { const tail = relative(root, folder); return tail === '' || (tail !== '..' && !tail.startsWith(`..${sep}`) && !tail.startsWith(sep)); }) ? 'created' : 'sandbox-refused',
+    }),
+  });
+}
+
+test('a managed sandbox launch grants only its own state leaf and its proven seat can acknowledge its mail', async () => {
+  const w = fixture();
+  plantRecord(w.home, w.root, 'acme', 'helper', MINE, 'synthetic own mail', { from: 'lead', at: NOW.toISOString() });
+  const { grants, runs } = await launch(w);
+  expect(runs.length).toBeGreaterThan(0);
+  expect(grants).toContain(w.own);
+  expect(grants).not.toContain(w.peer);
+  expect(grants).not.toContain(dirname(w.own));
+  expect(grants).not.toContain(w.dir);
+  const io = testIo(w.root); io.callerSources = sources(w, grants);
+  expect(await runAck([MINE], io, { home: w.home, now: () => NOW })).toBe(0);
+  expect(existsSync(receiptFile(join(recordDir(w.root, 'acme', 'helper'), MINE)))).toBe(true);
+});
+
+test('another seat grant or a parent grant cannot prove this seat, and own placement cannot acknowledge another seat mail', async () => {
+  const w = fixture(); const { grants } = await launch(w);
+  plantRecord(w.home, w.root, 'acme', 'native', THEIRS, 'synthetic peer mail', { from: 'lead', at: NOW.toISOString() });
+  for (const roots of [[w.peer], [...grants, w.dir], [...grants, dirname(w.own)]]) {
+    const io = testIo(w.root); io.callerSources = sources(w, roots);
+    expect(await runAck([THEIRS], io, { home: w.home, now: () => NOW })).toBe(1);
+    expect(io.err).toContain('unplaced');
+  }
+  const io = testIo(w.root); io.callerSources = sources(w, grants);
+  expect(await runAck([THEIRS], io, { home: w.home, now: () => NOW })).toBe(1);
+  expect(existsSync(receiptFile(join(recordDir(w.root, 'acme', 'native'), THEIRS)))).toBe(false);
+});
+
+test('a linked state leaf refuses before launching and grants no alias', async () => {
+  const w = fixture(); symlinkSync(w.peer, w.own);
+  const result = await launch(w);
+  expect(result.runs).toEqual([]);
+  expect(result.notes.join(' ')).toContain('seat-state');
+});
