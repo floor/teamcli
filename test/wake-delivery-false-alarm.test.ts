@@ -17,6 +17,8 @@ import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { dropMessage } from '../src/send/native.ts';
 import { signReceiptPayload, writeReceipt, signRecord } from '../src/send/record.ts';
+import { serveWakeChild } from '../src/daemon/wake/child.ts';
+import { reserveWake, wakePath } from '../src/send/wake-marker.ts';
 import { publishRecordRead } from '../src/send/read-receipt.ts';
 import { messageKeyOf } from '../src/store/keys.ts';
 import { deliverTypedWake, type TypedWakeHost } from '../src/send/typed-wake.ts';
@@ -312,3 +314,22 @@ for (const route of ['claude-code', 'codex', 'antigravity']) for (const when of 
     expect(result.typed).toBe(false);
   });
 }
+
+
+test('an accepted native wake child skips its walk when the channel has already confirmed the message', async () => {
+  const w = setupWorld(), id = '11111111-2222-4333-8444-555555555564';
+  const dropDir = writeDrop(w, id, NOW);
+  expect(publishRecordRead({ dropDir, id, to: 'lead', root: w.root, session: 'alpha', home: w.home,
+    key: messageKeyOf(w.home), at: NOW.toISOString(), readBy: 'channel' }).kind).toBe('published');
+  expect(reserveWake(wakePath(dropDir, id), { id, at: NOW.toISOString(), state: 'reserved' })).toBe(true);
+  let walked = 0;
+  const result = await serveWakeChild({ version: 1, id, seat: 'lead', session: 'alpha', cli: 'claude-code',
+    line: 'Synthetic pointer', dropPath: join(dropDir, id), dir: w.dir, root: w.root,
+    project: 'alpha', home: w.home, from: 'chief', body: 'Synthetic check message', stagedAt: NOW.getTime() }, {
+    agents: () => [{ name: 'lead', pane: 'pane-lead' }], processes: () => ({ shell: 100, foreground: [101] }),
+    walk: async () => { walked++; return { delivered: true, typed: true, tries: 1, reason: 'synthetic working screen' }; },
+    wakeHost: () => ({ read: () => claudeBox(''), type: () => false, enter: () => false, wait: async () => {} }), now: () => NOW,
+  });
+  expect(walked).toBe(0);
+  expect(result.outcome).toBe('delivered');
+});
