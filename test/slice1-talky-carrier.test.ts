@@ -4,11 +4,16 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { envelopeApprovalOf } from '../src/approve/approval.ts';
 import { runAck } from '../src/commands/ack.ts';
 import { runDrops } from '../src/commands/drops.ts';
 import { runReply } from '../src/commands/reply.ts';
-import { runSend } from '../src/commands/send.ts';
+import { runSend, type SendHost } from '../src/commands/send.ts';
 import type { Io } from '../src/io.ts';
+import { loadTeamFile } from '../src/file/load.ts';
+import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { emptySession, updateState } from '../src/state.ts';
+import { storePath, writeApproval } from '../src/store/store.ts';
 import { registerSeatWithTalky } from '../src/send/talky-carrier.ts';
 import {
   createTalkyCarrier,
@@ -21,6 +26,7 @@ import { startFakeTalkyHub, type FakeTalkyHub } from './helpers/fake-talky-hub.t
 
 const dirs: string[] = [];
 const hubs: FakeTalkyHub[] = [];
+const NOW = new Date('2026-12-10T12:00:00Z');
 afterEach(() => {
   for (const hub of hubs.splice(0)) hub.close();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -187,6 +193,22 @@ describe('slice 1 TalkyAI carrier bridge', () => {
       '',
     ].join('\n'));
 
+    // The carrier now follows ordinary admission: prove the synthetic placement and standing.
+    const loaded = loadTeamFile(root, { home: base });
+    if (!loaded.ok) throw new Error(loaded.errors.map((error) => error.message).join('; '));
+    writeApproval(storePath('acme', root, base),
+      { approval: envelopeApprovalOf(loaded.team, root, NOW), file: readFileSync(join(root, '.agents', 'team.yaml'), 'utf8') },
+      loaded.team.seats, base, NOW);
+    upsertTeam(base, teamIdOf(root), { root, project: 'acme', session: 'acme', lifecycle: 'running',
+      roster: [
+        { agent: 'agt_000000000001', seat: 'lead', role: 'coordinator', leads: true },
+        { agent: 'agt_000000000002', seat: 'worker', role: 'builder' },
+      ] });
+    updateState(join(root, '.agents'), (state) => {
+      const session = (state.sessions.acme ??= emptySession());
+      for (const seat of ['lead', 'worker']) session.seats[seat] = { stage: 'ready', pane: `pane-${seat}` };
+    });
+
     const regLead = await registerSeatWithTalky({ sockPath: sock, root, session: 'acme', team: 'acme', seat: 'lead', cli: 'claude-code', cwd: root });
     const regWorker = await registerSeatWithTalky({ sockPath: sock, root, session: 'acme', team: 'acme', seat: 'worker', cli: 'codex', cwd: root });
     expect(regLead.kind).toBe('registered');
@@ -208,8 +230,23 @@ describe('slice 1 TalkyAI carrier bridge', () => {
     };
 
     // 1. team send worker "hello from lead"
+    // SendHost.now is mandatory before the carrier route: ordinary admission runs first.
+    const clock = { home: base, now: () => NOW };
+    const sendHost: SendHost = {
+      ...clock,
+      agents: () => ['lead', 'worker'].map((name) => ({ name, pane: `pane-${name}` })),
+      processInfo: () => null,
+      socketsDir: join(base, 'sockets'),
+      deliver: async () => { throw new Error('the carrier scene must not use a socket leg'); },
+      native: {
+        typeText: () => { throw new Error('the carrier scene must not type'); },
+        pressEnter: () => { throw new Error('the carrier scene must not press a key'); },
+        status: () => null,
+        wait: async () => {},
+      },
+    };
     const sendIo = makeIo('lead', regLead.tokenPath);
-    const sendCode = await runSend(['worker', 'hello', 'from', 'lead'], sendIo, { home: base } as never);
+    const sendCode = await runSend(['worker', 'hello', 'from', 'lead'], sendIo, sendHost);
     expect(sendCode, `${sendIo.out}\n${sendIo.err}`).toBe(0);
     expect(sendIo.out).toContain('delivered (talky');
     expect(sendIo.out).toContain('proven=seat');
@@ -219,14 +256,14 @@ describe('slice 1 TalkyAI carrier bridge', () => {
 
     // 2. team drops (worker sees unread message)
     const dropsIo = makeIo('worker', regWorker.tokenPath);
-    const dropsCode = await runDrops([], dropsIo, { home: base } as never);
+    const dropsCode = await runDrops([], dropsIo, { home: base });
     expect(dropsCode, `${dropsIo.out}\n${dropsIo.err}`).toBe(0);
     expect(dropsIo.out).toContain(sentMsg.messageId);
     expect(dropsIo.out).toContain('hello from lead');
 
     // 3. team reply <id> "ack from worker"
     const replyIo = makeIo('worker', regWorker.tokenPath);
-    const replyCode = await runReply([sentMsg.messageId, 'ack', 'from', 'worker'], replyIo, { home: base } as never);
+    const replyCode = await runReply([sentMsg.messageId, 'ack', 'from', 'worker'], replyIo, { ...clock, send: sendHost });
     expect(replyCode, `${replyIo.out}\n${replyIo.err}`).toBe(0);
     expect(replyIo.out).toContain('replied (talky');
     const replyMsg = hub.messages()[1]!;
@@ -234,7 +271,7 @@ describe('slice 1 TalkyAI carrier bridge', () => {
 
     // 4. team ack <replyId> (lead marks reply read)
     const ackIo = makeIo('lead', regLead.tokenPath);
-    const ackCode = await runAck([replyMsg.messageId], ackIo, { home: base } as never);
+    const ackCode = await runAck([replyMsg.messageId], ackIo, clock);
     expect(ackCode, `${ackIo.out}\n${ackIo.err}`).toBe(0);
     expect(ackIo.out).toContain(`${replyMsg.messageId}: read`);
 
@@ -242,7 +279,7 @@ describe('slice 1 TalkyAI carrier bridge', () => {
     hub.close();
     hubs.pop();
     const downIo = makeIo('lead', regLead.tokenPath);
-    const downCode = await runSend(['worker', 'after', 'hub', 'down'], downIo, { home: base } as never);
+    const downCode = await runSend(['worker', 'after', 'hub', 'down'], downIo, sendHost);
     expect(downCode).toBe(1);
     expect(downIo.err).toContain('talky hub unreachable');
   });
