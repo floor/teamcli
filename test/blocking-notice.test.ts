@@ -102,11 +102,13 @@ describe('the out-of-tokens notice', () => {
     const reports = runPass(dir, onceRule(), [tokens(reset), tokens(reset, 'second-worker')], first).reports;
     expect(reports.map(({ to, text }) => [to, text])).toEqual([
       ['orchestrator', `worker (zai) is out of tokens, holding a task, resets at ${reset}`],
+      ['entity', `worker (zai) is out of tokens, holding a task, resets at ${reset}`],
       ['orchestrator', `second-worker (zai) is out of tokens, holding a task, resets at ${reset}`],
+      ['entity', `second-worker (zai) is out of tokens, holding a task, resets at ${reset}`],
     ]);
 
     expect(walledSeat(dir, 's', name)).toBe(false); // The normal hosted mailbox notice is still enabled.
-    expect(runPass(dir, onceRule(), [wall(name)], first + STEP).reports).toHaveLength(2);
+    expect(runPass(dir, onceRule(), [wall(name)], first + STEP).reports).toHaveLength(3);
     for (const [time, screen] of [
       ['2026-12-03T21:51:39.000Z', { ...idle(name), screen: { kind: 'unknown' } }],
       ['2026-12-03T21:51:40.579Z', tokens(null)],
@@ -123,7 +125,10 @@ describe('the out-of-tokens notice', () => {
     expect(runPass(dir, rule, [tokens(reset)], passed).reports).toEqual([]);
     const next = '2026-12-13 16:33:28';
     expect(runPass(dir, rule, [tokens(next)], passed + STEP).reports.map((report) => report.text))
-      .toEqual([`worker (zai) is out of tokens, holding a task, resets at ${next}`]);
+      .toEqual([
+        `worker (zai) is out of tokens, holding a task, resets at ${next}`,
+        `worker (zai) is out of tokens, holding a task, resets at ${next}`,
+      ]);
   });
 });
 
@@ -140,14 +145,16 @@ describe('a quota wall is reported once', () => {
     expect(told.map((report) => `${report.to}: ${report.text}`)).toEqual([
       `operator: seat-a ${REASON}, resets at 2026-11-29 16:33:28`,
       `owner: seat-a ${REASON}, resets at 2026-11-29 16:33:28`,
+      `entity: seat-a ${REASON}, resets at 2026-11-29 16:33:28`,
       `operator: seat-b ${REASON}, resets at 2026-11-29 16:33:28`,
       `owner: seat-b ${REASON}, resets at 2026-11-29 16:33:28`,
+      `entity: seat-b ${REASON}, resets at 2026-11-29 16:33:28`,
     ]);
   });
 
   test('a daemon restart between passes repeats nothing', () => {
     const dir = watchDir();
-    expect(quota(runPass(dir, onceRule(), [wall('seat-a')], T0).reports)).toHaveLength(2);
+    expect(quota(runPass(dir, onceRule(), [wall('seat-a')], T0).reports)).toHaveLength(3);
     // A new process: the once-rule's memory is empty, the ledger on disk is not.
     expect(quota(runPass(dir, onceRule(), [wall('seat-a')], T0 + STEP).reports)).toEqual([]);
     expect(readBlockingLedger(dir).sessions.s?.['seat-a']?.condition).toBe(`seat-a ${REASON}, resets at 2026-11-29 16:33:28`);
@@ -156,9 +163,10 @@ describe('a quota wall is reported once', () => {
   test('a new reset time is a new notice', () => {
     const dir = watchDir();
     const rule = onceRule();
-    expect(quota(runPass(dir, rule, [wall('seat-a')], T0).reports)).toHaveLength(2);
+    expect(quota(runPass(dir, rule, [wall('seat-a')], T0).reports)).toHaveLength(3);
     const next = quota(runPass(dir, onceRule(), [wall('seat-a', '2026-12-06 16:33:28')], T0 + STEP).reports);
     expect(next.map((report) => report.text)).toEqual([
+      `seat-a ${REASON}, resets at 2026-12-06 16:33:28`,
       `seat-a ${REASON}, resets at 2026-12-06 16:33:28`,
       `seat-a ${REASON}, resets at 2026-12-06 16:33:28`,
     ]);
@@ -195,7 +203,8 @@ describe('a quota wall is reported once', () => {
     }
     told.push(...quota(runPass(dir, rule, [wall('seat-a'), wall('seat-b')], T0 + 9 * STEP).reports));
     expect(told.map((report) => report.key)).toEqual([
-      'rate-limit:seat-a', 'rate-limit:seat-a:owner', 'rate-limit:seat-b', 'rate-limit:seat-b:owner',
+      'rate-limit:seat-a', 'rate-limit:seat-a:owner', 'rate-limit:seat-a:entity',
+      'rate-limit:seat-b', 'rate-limit:seat-b:owner', 'rate-limit:seat-b:entity',
     ]);
     expect(readBlockingLedger(dir).sessions.s?.['seat-a']).toBeDefined();
   });
@@ -225,7 +234,7 @@ describe('a quota wall is reported once', () => {
     // The worst case seen live: the check's key drops before every pass, so each one repeats it.
     for (let at = 0; at <= 12; at += 1) {
       const fold = runPass(dir, onceRule(), [wall('seat-a')], T0 + at * 10 * 60_000);
-      expect(quota(fold.reports)).toHaveLength(at === 0 ? 2 : 0);
+      expect(quota(fold.reports)).toHaveLength(at === 0 ? 3 : 0);
       logs.push(...fold.logs);
     }
     expect(logs).toHaveLength(Math.floor((12 * 10 * 60_000) / STILL_HOLDS_MS));

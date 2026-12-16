@@ -35,6 +35,8 @@ export const CLEARED_PREFIX = 'rate-limit-cleared:';
 export type BlockingEntry = {
   /** The sentence the lead was told. */
   condition: string;
+  /** Episode key (seat + vendor + cli) so one wall is one alarm across audiences and redraws. */
+  episodeKey?: string;
   since: number;
   loggedAt: number;
   /** The first pass since the wall was last read that saw the seat working. */
@@ -50,7 +52,7 @@ export type BlockingEntry = {
   refusal?: WakeRefusal & { launch: string; since: number; relaunched?: true };
 };
 
-type TokenNotice = { condition: string; resetAt: number | null; workingSince?: number };
+type TokenNotice = { condition: string; episodeKey?: string; resetAt: number | null; workingSince?: number };
 
 export type BlockingLedger = {
   v: 1;
@@ -62,6 +64,8 @@ export type BlockingLedger = {
 export type BlockingSeat = {
   name: string;
   state: 'wall' | 'working' | 'idle' | 'off' | 'other';
+  vendor?: string;
+  cli?: string;
   refusal?: WakeRefusal;
 };
 
@@ -96,13 +100,29 @@ function writeBlockingLedger(dir: string, ledger: BlockingLedger): boolean {
   }
 }
 
-/** The seat a quota report names, or null for any other report. */
+/** The seat a quota report names, or null for any other report. Strips `:owner` and `:entity`
+ *  audience suffixes so all copies of one wall fold into a single seat episode. */
 function seatOf(key: string): string | null {
   const prefix = key.startsWith(PREFIX) ? PREFIX : key.startsWith(REFUSAL_PREFIX) ? REFUSAL_PREFIX : null;
   if (prefix === null) return null;
   const rest = key.slice(prefix.length);
-  const seat = rest.endsWith(':owner') ? rest.slice(0, -':owner'.length) : rest;
+  const seat = rest.endsWith(':owner')
+    ? rest.slice(0, -':owner'.length)
+    : rest.endsWith(':entity')
+      ? rest.slice(0, -':entity'.length)
+      : rest;
   return seat === '' ? null : seat;
+}
+
+function episodeKeyOf(seat: string, vendor?: string, cli?: string): string {
+  return `${seat}\0${vendor ?? ''}\0${cli ?? ''}`;
+}
+
+/** Strips the dynamic `; holding: ...` clause when comparing two passes of the same wall so
+ *  changing unread counts during one wall never emit duplicate alarms. */
+function baseConditionOf(text: string): string {
+  const at = text.indexOf('; holding: ');
+  return at < 0 ? text : text.slice(0, at);
 }
 
 /** What one observation says about a wall's end. The wall's own screen outranks every working
@@ -110,14 +130,18 @@ function seatOf(key: string): string | null {
  *  wall, and the check, which stays quiet while herdr says working, has not dropped it. Work is
  *  only ever the screen's own turn or the CLI's native word, never herdr's status alone. */
 export function blockingSeatOf(seat: SeatObservation, nativeWorking: ReadonlySet<string>): BlockingSeat {
-  if (seat.stopped || seat.parked) return { name: seat.name, state: 'off' };
-  if (!seat.running) return { name: seat.name, state: 'other' };
+  const identity = {
+    ...(seat.vendor !== undefined && seat.vendor !== '' ? { vendor: seat.vendor } : {}),
+    ...(seat.cli !== undefined && seat.cli !== '' ? { cli: seat.cli } : {}),
+  };
+  if (seat.stopped || seat.parked) return { name: seat.name, state: 'off', ...identity };
+  if (!seat.running) return { name: seat.name, state: 'other', ...identity };
   const refusal = wakeRefusalOf(seat.screen);
-  if (refusal !== null) return { name: seat.name, state: 'wall', refusal };
-  if (seat.screen.kind === 'rate limit') return { name: seat.name, state: 'wall' };
-  if (seat.screen.kind === 'working' || nativeWorking.has(seat.name)) return { name: seat.name, state: 'working' };
-  if (seat.screen.kind === 'idle' && !seat.working) return { name: seat.name, state: 'idle' };
-  return { name: seat.name, state: 'other' };
+  if (refusal !== null) return { name: seat.name, state: 'wall', refusal, ...identity };
+  if (seat.screen.kind === 'rate limit') return { name: seat.name, state: 'wall', ...identity };
+  if (seat.screen.kind === 'working' || nativeWorking.has(seat.name)) return { name: seat.name, state: 'working', ...identity };
+  if (seat.screen.kind === 'idle' && !seat.working) return { name: seat.name, state: 'idle', ...identity };
+  return { name: seat.name, state: 'other', ...identity };
 }
 
 const clock = (at: number): string => `${new Date(at).toISOString().slice(11, 16)}Z`;
@@ -148,23 +172,36 @@ export function foldBlockingReports(
   const reports: Report[] = [];
   const logs: string[] = [];
   const walls = new Map<string, string>();
-  // The seats whose wall is new this pass: every copy (operator and owner) of it goes out.
+  // The seats whose wall is new this pass: every copy (lead, owner, entity) of it goes out.
   const fresh = new Set<string>();
+  const freshTokens = new Set<string>();
   const observations = new Map(input.seats.map((seat) => [seat.name, seat]));
   for (const report of input.reports) {
     if (report.tokenResetAt !== undefined) {
-      const seat = report.key.slice('out-of-tokens:'.length);
+      const rawSeat = report.key.slice('out-of-tokens:'.length);
+      const seat = rawSeat.endsWith(':entity') ? rawSeat.slice(0, -':entity'.length) : rawSeat;
+      if (freshTokens.has(seat)) {
+        reports.push(report);
+        continue;
+      }
+      const obs = observations.get(seat);
+      const epKey = episodeKeyOf(seat, obs?.vendor, obs?.cli);
       const previous = tokens[seat];
-      if (previous !== undefined) {
+      if (previous !== undefined && (previous.episodeKey === undefined || previous.episodeKey === epKey)) {
         // If a later redraw supplies a missing reset, retain the original episode.
         if (previous.resetAt === null) {
           previous.resetAt = report.tokenResetAt;
           previous.condition = report.text;
           continue;
         }
-        if (report.tokenResetAt === null || report.tokenResetAt === previous.resetAt || report.text === previous.condition) continue;
+        if (
+          report.tokenResetAt === null
+          || report.tokenResetAt === previous.resetAt
+          || baseConditionOf(report.text) === baseConditionOf(previous.condition)
+        ) continue;
       }
-      tokens[seat] = { resetAt: report.tokenResetAt, condition: report.text };
+      tokens[seat] = { resetAt: report.tokenResetAt, condition: report.text, episodeKey: epKey };
+      freshTokens.add(seat);
       reports.push(report);
       continue;
     }
@@ -178,9 +215,22 @@ export function foldBlockingReports(
       reports.push(report);
       continue;
     }
-    if (held[seat]?.condition === report.text) continue;
-    const refusal = held[seat]?.refusal;
-    held[seat] = { condition: report.text, since: input.now, loggedAt: input.now, ...(refusal === undefined ? {} : { refusal }) };
+    const obs = observations.get(seat);
+    const epKey = episodeKeyOf(seat, obs?.vendor, obs?.cli);
+    const existing = held[seat];
+    if (
+      existing !== undefined
+      && (existing.episodeKey === undefined || existing.episodeKey === epKey)
+      && baseConditionOf(existing.condition) === baseConditionOf(report.text)
+    ) continue;
+    const refusal = existing?.refusal;
+    held[seat] = {
+      condition: report.text,
+      episodeKey: epKey,
+      since: input.now,
+      loggedAt: input.now,
+      ...(refusal === undefined ? {} : { refusal }),
+    };
     fresh.add(seat);
     reports.push(report);
   }

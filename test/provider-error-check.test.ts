@@ -7,13 +7,14 @@ import { attention } from '../src/watch/checks/attention.ts';
 import { providerError } from '../src/watch/checks/provider-error.ts';
 import type { Reset, Screen } from '../src/watch/screen.ts';
 
-function seat(name: string, screen: { kind: string; reset?: Reset | null; reason?: string }, running = true, working = false, account?: string): SeatObservation {
+function seat(name: string, screen: { kind: string; reset?: Reset | null; reason?: string }, running = true, working = false, account?: string, vendor?: string): SeatObservation {
   return {
     name,
     running,
     working,
     screen: screen as Screen,
     account,
+    vendor,
   } as SeatObservation;
 }
 
@@ -70,26 +71,30 @@ describe('provider-error check', () => {
     expect(texts(providerError.run(limited, ctx))).toEqual([
       'operator: claude-b is out of quota: usage limit, resets at 11:00',
       'owner: claude-b is out of quota: usage limit, resets at 11:00',
+      'entity: claude-b is out of quota: usage limit, resets at 11:00',
     ]);
     finish();
     const quiet = harness();
     expect(texts(providerError.run(seat('claude-b', { kind: 'rate limit', reset: null }), quiet.ctx))).toEqual([
       'operator: claude-b is out of quota: usage limit, and the screen names no reset time',
       'owner: claude-b is out of quota: usage limit, and the screen names no reset time',
+      'entity: claude-b is out of quota: usage limit, and the screen names no reset time',
     ]);
   });
 
-  test('a rate limit names the pool the seat spends, and leaves it out when the seat names none', () => {
+  test('a rate limit names the vendor and omits private account names', () => {
     const { ctx } = harness();
-    const limited = seat('claude-b', { kind: 'rate limit', reset: { kind: 'at', value: '11:00' } }, true, false, 'claude-glm');
+    const limited = seat('claude-b', { kind: 'rate limit', reset: { kind: 'at', value: '11:00' } }, true, false, 'claude-glm', 'zai');
     expect(texts(providerError.run(limited, ctx))).toEqual([
-      'operator: claude-b is out of quota on claude-glm: usage limit, resets at 11:00',
-      'owner: claude-b is out of quota on claude-glm: usage limit, resets at 11:00',
+      'operator: claude-b is out of quota on zai: usage limit, resets at 11:00',
+      'owner: claude-b is out of quota on zai: usage limit, resets at 11:00',
+      'entity: claude-b is out of quota on zai: usage limit, resets at 11:00',
     ]);
     const bare = harness();
-    expect(texts(providerError.run(seat('claude-b', { kind: 'rate limit', reset: null }, true, false, ''), bare.ctx))).toEqual([
+    expect(texts(providerError.run(seat('claude-b', { kind: 'rate limit', reset: null }, true, false, 'claude-glm', ''), bare.ctx))).toEqual([
       'operator: claude-b is out of quota: usage limit, and the screen names no reset time',
       'owner: claude-b is out of quota: usage limit, and the screen names no reset time',
+      'entity: claude-b is out of quota: usage limit, and the screen names no reset time',
     ]);
   });
 
@@ -132,7 +137,7 @@ describe('provider-error check', () => {
     const limited = harness();
     expect(
       providerError.run(seat('claude-b', { kind: 'rate limit', reset: { kind: 'at', value: '11:00' } }), limited.ctx).map((report) => report.key),
-    ).toEqual(['rate-limit:claude-b', 'rate-limit:claude-b:owner']);
+    ).toEqual(['rate-limit:claude-b', 'rate-limit:claude-b:owner', 'rate-limit:claude-b:entity']);
     const lost = harness();
     expect(
       providerError.run(seat('claude-b', { kind: 'provider error' }), lost.ctx).map((report) => report.key),

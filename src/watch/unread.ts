@@ -3208,9 +3208,10 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
               word: 'no wake read the pane this pass, no wake reached it',
             };
           } else {
-            const kind = readScreen(seat.cli, screen).kind;
+            const classified = readScreen(seat.cli, screen);
+            const kind = classified.kind;
             reason = kind === 'unknown'
-              ? { class: 'screen', kind: 'unknown', word: 'screen not recognised' }
+              ? { class: 'screen', kind: 'unknown', word: classified.provenance === 'floor' ? 'choice dialog' : 'screen not recognised' }
               : { class: 'screen', kind, word: `screen ${kind}, no wake reached it` };
           }
         }

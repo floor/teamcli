@@ -19,6 +19,7 @@ import type { ModelRecipe, RuleDonor } from '../swap/rule.ts';
 import type { LimitState } from '../quota/limit-reset.ts';
 import type { Machine } from './machine.ts';
 import type { Screen } from './screen.ts';
+import type { SeatHeldSummary } from './seat-held.ts';
 import type { QueueDepths } from '../queues.ts';
 
 // A report says what is. The model and launcher reports also name the restart; a report never
@@ -150,6 +151,8 @@ export type SeatObservation = {
   agentsDir?: string;
   // The file's role, when the seat is declared. A reviewer was holding a review.
   role?: string;
+  /** Held-work summary (task line, unread count, operator merge briefs) for quota-blocked seats. */
+  held?: SeatHeldSummary;
   attention: Attention;
   // The dialog's own question, read off the pane when the profile places one: what the seat waits
   // to be asked about, quoted in the report. Null for every other screen.

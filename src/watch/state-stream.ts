@@ -531,6 +531,8 @@ export function deliverStreamAlarm(input: {
   idPrefix?: string;
   session?: string;
   teamName?: string;
+  /** Route directly to the entity's main orchestrator even when the source team sits in a project. */
+  entityMain?: true;
 }): { outcome: 'told' | 'queued' | 'nobody'; mailboxPath?: string } {
   const target = readEntityOrchestrator(input.home, teamIdOf(input.root));
   const id = `${input.idPrefix ?? 'evt-prompt-lead'}-${input.seat}-${input.episode}`;
@@ -553,12 +555,14 @@ export function deliverStreamAlarm(input: {
       seat: input.seat,
       text,
       at: input.at,
+      ...(input.entityMain === true ? { entity_main: true as const } : {}),
       ...(input.session === undefined ? {} : { session: input.session }),
       ...(inProject === null ? {} : { in_project: inProject }),
     }) !== 'failed';
     return { outcome: queued ? 'queued' : 'nobody' };
   }
-  if (target.seat === input.seat) return { outcome: 'nobody' };
+  const sameTeam = target.root === input.root && (input.session === undefined || target.session === input.session);
+  if (sameTeam && target.seat === input.seat) return { outcome: 'nobody' };
   if (input.deliver?.({ seat: input.seat, id, text, at: input.at, target }) === true) return { outcome: 'told' };
   const written = writeRuntimeMailboxRecord({
     root: target.root,
