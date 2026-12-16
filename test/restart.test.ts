@@ -2362,6 +2362,36 @@ describe('team restart <seat>', () => {
     });
   });
 
+  test.each([['file', 'owner'], ['file', 'lead'], ['registry', 'owner'], ['registry', 'lead']] as const)(
+    'a channel revival preflights its active declaration before clearing the sign-off (%s, %s)', async (backing, caller) => {
+      const fixture = makeFixture();
+      if (backing === 'registry') intoRegistry(fixture.root, fixture.home);
+      updateState(fixture.dir, state => {
+        (state.sessions.acme ??= emptySession()).seats.lead = { stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' };
+      });
+      const { sources, did } = makeHarness(fixture);
+      const who: Caller = caller === 'owner' ? { kind: 'owner' }
+        : { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' };
+      const run = async () => {
+        const before = readTeamText(fixture.file, { home: fixture.home });
+        const preview = testIo(fixture.root, who);
+        expect(await runRestart(['parked-seat', '--dry-run'], preview, sources), preview.err).toBe(0);
+        expect(readTeamText(fixture.file, { home: fixture.home })).toBe(before);
+        expect(did.runs).toEqual([]);
+        expect(did.created).toBe(0);
+        expect(did.signals).toEqual([]);
+        const live = testIo(fixture.root, who);
+        expect(await runRestart(['parked-seat'], live, sources), live.err + live.out).toBe(0);
+        expect(did.runs).toHaveLength(1);
+        expect(did.runs[0]).toContain(CHANNEL_FLAG);
+        expect(seatIsStopped(readTeamText(fixture.file, { home: fixture.home }), 'parked-seat')).toBe(false);
+        expect(readState(fixture.dir).sessions.acme?.seats['parked-seat']?.stage).toBe('ready');
+      };
+      if (backing === 'registry') await underRegistry(run);
+      else await run();
+    },
+  );
+
   // A stopped seat is its own team's to revive: the owner, or a seat that leads this team on its
   // own recorded pane. The run clears `stopped: true` in the same write that records the launch,
   // then relaunches; a launch that does not reach ready puts the mark back. Every scene below
