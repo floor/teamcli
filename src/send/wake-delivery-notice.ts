@@ -1,4 +1,6 @@
-import { CHANNEL_PUSH_GRACE_MS } from '../mcp/channel.ts';
+import { existsSync } from 'node:fs';
+import { CHANNEL_PUSH_GRACE_MS, channelPushPath } from '../mcp/channel.ts';
+import { liveChannelCopy } from '../queue/handover.ts';
 import { writeRuntimeNotice } from './endpoint-notice.ts';
 import { withHerdrReadBudget } from '../herdr.ts';
 // Wake outcomes are delivery facts, not screen states. One retry means two distinct failed
@@ -19,6 +21,10 @@ import { skipsAllTypedWakes } from './idle-by-design.ts';
 /** Existing watch seat-notice allowance (commands/watch.ts): five channel-push grace windows
  * per route. There are exactly two destinations, the team lead and the entity main. */
 export const WAKE_NOTICE_ROUTE_BUDGET_MS = 5 * CHANNEL_PUSH_GRACE_MS;
+
+/** Maximum age of a message eligible to open or fire an undelivered-wake failure episode.
+ *  Historical backlog drops (e.g. days-old unacknowledged mail) are outside a live episode. */
+export const WAKE_DELIVERY_EPISODE_WINDOW_MS = 60 * 60_000;
 
 type Episode = {
   incarnation: string; episode: string; message: string; since: number; failures: number; attempt: string;
@@ -45,6 +51,13 @@ export async function noteWakeDelivery(input: WakeDeliveryNoticeInput, deps: Wak
   if (input.id.startsWith('evt-wake-delivery-')) return;
   const dir = join(input.root, '.agents');
   const folder = seatMailDirIn(dir, input.session, input.seat);
+  if (!input.delivered) {
+    // A message whose channel already pushed it is not an undelivered-wake failure.
+    if (existsSync(channelPushPath(folder, input.id)) || liveChannelCopy(folder, input.id) !== null) return;
+    // Messages older than the live episode window are stale backlog, not active failures.
+    const sinceMs = Date.parse(input.since ?? '');
+    if (Number.isFinite(sinceMs) && input.at.getTime() - sinceMs > WAKE_DELIVERY_EPISODE_WINDOW_MS) return;
+  }
   const path = join(folder, '.wake-delivery-notice.json');
   const lock = join(folder, '.wake-delivery-notice-lock');
   const incarnation = (): string => {
@@ -94,7 +107,7 @@ export async function noteWakeDelivery(input: WakeDeliveryNoticeInput, deps: Wak
       if (JSON.stringify(one) !== before) save(one);
       return one;
     }, { waitMs: 0 });
-    if (episode === null || (episode.phase === 'failed' && episode.failures < 2)) return;
+    if (episode === null || (episode.phase === 'failed' && (episode.failures < 2 || input.at.getTime() - episode.since > WAKE_DELIVERY_EPISODE_WINDOW_MS))) return;
     // Do not publish a queued failure after delivery or after a replacement launch.
     const current = (): boolean => {
       const held = read();

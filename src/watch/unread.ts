@@ -396,13 +396,15 @@ async function reofferOnEventLegs(
     let route: 'channel' | 'socket' | null = null;
     let reason = '';
     const channelUnpushed = legs.channel && !existsSync(channelPushPath(dropDir, message.id)) && liveChannelCopy(dropDir, message.id) === null;
+    const channelAlreadyPushed = legs.channel && !channelUnpushed;
+    let socketFailed = false;
     if (channelUnpushed) {
       markPending(dropDir, { ts: at, from: payload.from, to: seat.name, body: payload.body, id: message.id, thread: payload.thread, leg: 'channel' });
       route = 'channel';
     } else if (legs.socket && scene.socketRedeliver !== undefined && !socketSuppressed(scene.root, home)) {
       const socket = await scene.socketRedeliver(dropDir, { id: message.id, from: payload.from, to: seat.name, body: payload.body, ts: at, tries: 0 });
       if (socket.ok) route = 'socket';
-      else reason = socket.reason;
+      else { reason = socket.reason; socketFailed = true; }
     } else {
       reason = legs.socket ? 'this watch carries no socket redelivery' : 'its channel already pushed it, and its order permits no socket';
     }
@@ -413,7 +415,10 @@ async function reofferOnEventLegs(
     recordWakeTry(dropDir, message.id, route === null
       ? { tries, typed: false, next_at: nextAt, reason }
       : { tries, typed: false, next_at: nextAt, route });
-    if (route === null) { await noteSceneWake(scene, seat.name, message, false, reason); continue; }
+    if (route === null) {
+      if (!channelAlreadyPushed || socketFailed) await noteSceneWake(scene, seat.name, message, false, reason);
+      continue;
+    }
     if (route === 'socket') await noteSceneWake(scene, seat.name, message, true, 'the socket took the wake');
     offered = true;
     appendHistory(scene.team.project, scene.root, home, {
