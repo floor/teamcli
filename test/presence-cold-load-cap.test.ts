@@ -286,24 +286,33 @@ describe('presence cold-load concurrency cap', () => {
     }));
 
     let inFlight = 0;
+    let maxInFlight = 0;
     let started = 0;
     const ing = createPresenceIngester({
       stateDir,
       session,
       now: () => new Date(nowIso),
       onColdLoad: (phase) => {
-        if (phase === 'start') { inFlight += 1; started += 1; }
-        else { inFlight -= 1; }
+        if (phase === 'start') {
+          inFlight += 1;
+          started += 1;
+          if (inFlight > maxInFlight) maxInFlight = inFlight;
+        } else {
+          inFlight -= 1;
+        }
       },
     });
 
     await ing.step();
+    const startedBeforeClose = started;
     const tClose = performance.now();
     await ing.close();
     const closeMs = performance.now() - tClose;
 
     expect(inFlight).toBe(0);
-    expect(started).toBeLessThanOrEqual(PRESENCE_COLD_LOAD_MAX_CONCURRENT);
+    expect(maxInFlight).toBeLessThanOrEqual(PRESENCE_COLD_LOAD_MAX_CONCURRENT);
+    expect(started).toBe(startedBeforeClose);
+    expect(started).toBeLessThan(8);
     expect(closeMs).toBeLessThan(2000);
   }, 60_000);
 });
