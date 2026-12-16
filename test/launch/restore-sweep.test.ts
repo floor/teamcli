@@ -622,7 +622,7 @@ test.each([
   const startCwd = cli === 'claude-code'
     ? join(resolveLobby(home, { entity: ownerPane ? 'sweep' : null }), 'worker') : root;
   if (cli === 'claude-code') {
-    mkdirSync(startCwd, { recursive: true });
+    mkdirSync(startCwd, { recursive: true, mode: 0o700 });
     writeFileSync(teamFile, readFileSync(teamFile, 'utf8').replace('    launch: claude', `    launch: claude\n    cwd: ${relative(root, startCwd)}`));
   }
   recordSeat();
