@@ -1,4 +1,4 @@
-// `team check remote typecheck|build|test <files...> [--json]` (FLO-2186):
+// `team check remote typecheck|build|test <files...> [--json]`: run allowlisted checks on the check server via the machine daemon.
 //
 // Runs an allowlisted heavy check on the one fixed check server configured in machine config
 // (`check_server` in `~/.config/team/config.yaml` or `config.json`). A placed seat never touches

@@ -1,4 +1,4 @@
-// Machine daemon `remote-check` engine (FLO-2186):
+// Machine daemon `remote-check` engine: dispatches allowlisted checks to the check server set in machine config.
 //
 // Seats keep no network. A seat asks the machine daemon over its local socket (`daemon.sock`)
 // to run an allowlisted heavy check (`typecheck`, `build`, or `test <files...>`) on the one
