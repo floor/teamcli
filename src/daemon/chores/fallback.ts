@@ -1,3 +1,6 @@
+import { compactFallbackArchive } from '../../send/fallback-archive.ts';
+import { historyPath } from '../../send/history.ts';
+import { dirname } from 'node:path';
 // The fallback sweep as one of the child's chores.
 //
 // The daemon's beat used to run this on its own loop; it now belongs to whichever process hosts
@@ -227,6 +230,11 @@ export function createFallbackPass(
       }
     }
     const notes = passNotes(entry, drops);
+    if (housekeeping && entry.why === null && !slices.stopping()) {
+      const archived = compactFallbackArchive(dirname(historyPath(route.team, route.root, config.home)));
+      if (archived.compacted > 0) notes.push(`fallback archive: compacted ${String(archived.compacted)} files; replay proofs retained`);
+      if (archived.reason !== null) notes.push(`fallback archive: ${archived.reason}`);
+    }
     if (housekeeping && entry.why === null && route.teamFile !== undefined && !slices.stopping()) {
       try {
         const pass = await inboxArchivePass({

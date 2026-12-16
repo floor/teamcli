@@ -21,6 +21,7 @@ import { createChildSteps, traceChildStep, withChildRoot } from '../../diagnosti
 // The child leaves when its host asks it to and when its input ends — a daemon that died closes
 // the pipe, so a child never outlives the daemon that started it.
 import { markerCacheStats } from '../../send/fallback-events.ts';
+import { eventLogSettingsFor } from '../../bus/log-settings.ts';
 import type { ReminderProvider } from '../../reminder/provider.ts';
 import type { ReminderSend, ReminderSpec } from '../../reminder/run.ts';
 import { createFallbackPass } from './fallback.ts';
@@ -253,6 +254,17 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
   };
 
   const diagnostics = createChildSteps((text) => write({ type: 'note', text }));
+  const historyLogged = new Set<string>();
+  for (const route of config.routes) {
+    if (historyLogged.has(route.root)) continue;
+    historyLogged.add(route.root);
+    const history = eventLogSettingsFor(route.root, config.home, now());
+    const unknown = history.unknown?.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 512) ?? null;
+    write({ type: 'note', text: `bus history ${JSON.stringify({ root: route.root,
+      signedHistory: history.signedHistory, level: history.signedHistoryLevel, unknown,
+      policyHome: config.home,
+    })}` });
+  }
   const firstCycles = new Set(config.routes.filter((route) => route.watch !== undefined).map((route) => route.root));
   const firstPasses = new Set(config.routes.map((route) => route.root));
   const finishDiagnostics = (): void => {

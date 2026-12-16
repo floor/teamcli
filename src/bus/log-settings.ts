@@ -79,7 +79,9 @@ export function eventLogSettingsOf(
 ): EventLogSettings {
   if (team === null) return { ...UNCONFIGURED };
   const defaults: EventLogSettings = {
-    signedHistory: true,
+    // History is an owner opt-in, including when its declaration cannot be
+    // resolved. Unknown remains visible; it never enables the expensive path.
+    signedHistory: false,
     signedHistoryLevel: 'unknown',
     segmentBytes: EVENT_SEGMENT_BYTES,
     retentionSeconds: DEFAULT_EVENT_RETENTION_SECONDS,
@@ -196,7 +198,7 @@ function resolveEventLogSettings(
     loaded = readTeamConfigForMail(root, { home });
   } catch (error) {
     return {
-      signedHistory: true,
+      signedHistory: false,
       signedHistoryLevel: 'unknown',
       segmentBytes: EVENT_SEGMENT_BYTES,
       retentionSeconds: DEFAULT_EVENT_RETENTION_SECONDS,
@@ -208,7 +210,7 @@ function resolveEventLogSettings(
     if (loaded.errors.length > 0 && loaded.errors.every(noTeamProblem)) return { ...UNCONFIGURED };
     const why = loaded.errors.map((problem) => problem.message).join('; ');
     return {
-      signedHistory: true,
+      signedHistory: false,
       signedHistoryLevel: 'unknown',
       segmentBytes: EVENT_SEGMENT_BYTES,
       retentionSeconds: DEFAULT_EVENT_RETENTION_SECONDS,

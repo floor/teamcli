@@ -1,3 +1,4 @@
+import { readPackedFallback } from './fallback-archive.ts';
 import { directoryEntriesSteps } from '../file/directory-snapshot.ts';
 // The fallback episode: what TeamCLI records when the delivery order is exhausted.
 //
@@ -509,9 +510,8 @@ function noteLocked(
     // retirement: a delivered or refused one is a duplicate that writes nothing, an expired one
     // reopens because the walk evidently was not finished, and another digest or recipient is
     // the same conflict a live marker would give.
-    const archived = markerAt(
-      episodeArchiveMarkerPath(storeDirOf(ctx, fact.recipient), fact.recipient, fact.messageId),
-    );
+    const archivedPath = episodeArchiveMarkerPath(storeDirOf(ctx, fact.recipient), fact.recipient, fact.messageId);
+    const archived = markerAt(archivedPath, () => readPackedFallback(storeDirOf(ctx, fact.recipient), basename(archivedPath)));
     if (archived.kind === 'unreadable') return { ok: false, kind: 'marker', reason: archived.reason };
     const archivedKind = archived.kind === 'ok' ? finishedKind(archived.marker) : null;
     if (archived.kind === 'ok' && archivedKind !== null) {
@@ -1411,14 +1411,15 @@ function moveAttemptLedger(storeDir: string, recipient: CanonicalRecipient, mess
   if (text === '') return null;
   const dest = episodeArchiveAttemptsPath(storeDir, recipient, messageId);
   try {
-    const existing = readNoFollow(dest);
+    const loose = readNoFollow(dest);
+    const existing = loose === '' ? readPackedFallback(storeDir, basename(dest)) : loose;
     if (existing === null) return `${dest}: the archived attempt ledger could not be read; the episode stays`;
     if (existing === '') {
       renameSync(source, dest);
       return null;
     }
-    if (!existing.endsWith(text)) {
-      dropMessage(dirname(dest), basename(dest), existing + text);
+    if (loose === '' || !existing.endsWith(text)) {
+      dropMessage(dirname(dest), basename(dest), existing.endsWith(text) ? existing : existing + text);
     }
     unlinkSync(source);
     return null;
@@ -1833,8 +1834,9 @@ type MarkerRead =
   | { kind: 'ok'; marker: FallbackMarker }
   | { kind: 'unreadable'; reason: string };
 
-function markerAt(path: string): MarkerRead {
-  const text = readNoFollow(path);
+function markerAt(path: string, packed?: () => string | null): MarkerRead {
+  const live = readNoFollow(path);
+  const text = live === '' && packed !== undefined ? packed() : live;
   if (text === null) return { kind: 'unreadable', reason: `${path}: the fallback marker could not be read` };
   if (text === '') return { kind: 'none', marker: null };
   let parsed: unknown;
