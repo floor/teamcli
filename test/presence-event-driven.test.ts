@@ -545,4 +545,43 @@ describe('event-driven daemon presence hosting', () => {
       hung.release?.();
     }
   }, 15_000);
+
+  test('idle caught-up hook-only route runs no presence proofs or 100 ms spin past PRESENCE_REBIND_RETRY_MS (5 s)', async () => {
+    const w = makeWorld({ createPresenceDir: true, binding: 'prs_000000000001' });
+    let ingestCalls = 0;
+    let activityCalls = 0;
+    const started = await startMachineDaemon({
+      home: w.home,
+      roots: [w.root],
+      startedBy: 'manual',
+      version: '0.5.26-test',
+      presenceHosting: true,
+      restoreSweep: false,
+      selfRestart: false,
+      presenceIngest: () => makeIngester(() => {
+        ingestCalls += 1;
+        return { healthy: true, pending: false };
+      }),
+      presenceActivity: () => async () => {
+        activityCalls += 1;
+        return { failed: null, seats: [] };
+      },
+      presencePublish: () => async () => ({ failed: null, seats: [] }),
+      presenceHeld: () => makeHeld(),
+    });
+    expect(started.kind).toBe('serving');
+    if (started.kind !== 'serving') return;
+    daemons.push(started.daemon);
+
+    expect(await waitFor(() => ingestCalls >= 1 && activityCalls >= 1, 1_000)).toBe(true);
+    const afterStartIngest = ingestCalls;
+    const afterStartActivity = activityCalls;
+
+    // Wait past PRESENCE_REBIND_RETRY_MS (5_000 ms) + 800 ms so any stale non-Codex rebind slot
+    // would fire and clamp into the 100 ms spin loop.
+    await new Promise((r) => setTimeout(r, 5_800));
+    expect(started.daemon.health().roots?.[0]?.presence?.healthy).toBe(true);
+    expect(ingestCalls).toBe(afterStartIngest);
+    expect(activityCalls).toBe(afterStartActivity);
+  }, 15_000);
 });
