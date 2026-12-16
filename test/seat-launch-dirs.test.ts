@@ -133,7 +133,8 @@ test('execution prepares and grants only the own scratch folder before the nativ
     expect(op?.do).toBe('launch'); if (op?.do !== 'launch') continue;
     delete op.channel;
     op.command = cli === 'claude-code' ? `claude --settings '${settings}'` : cli;
-    op.directoryAccess = { home: w.home, readOnly: [w.vault], readWrite: [temp.path], settingsPath: settings };
+    op.directoryAccess = { home: w.home, readOnly: [w.vault], readWrite: [temp.path], settingsPath: settings,
+      settingsBinding: { root: w.root, session: 'scratch', seat: 'worker' } };
     const sandbox = grokSandboxOf({ home: w.home, root: w.root, cwd: w.root, project: 'demo', seat: 'worker', session: 'scratch', env: {} });
     if (cli === 'grok') op.grokSandbox = sandbox;
     const notes: string[] = [];
@@ -202,4 +203,30 @@ test('the launch plan carries operator roots and the executor forwards them to t
   expect(config, notes.join('\n')).toBeDefined();
   expect(config).toContain(`sandbox_workspace_write.writable_roots=${JSON.stringify([own, w.worktrees, join(w.root, '.git'), w.briefs, join(w.root, '.agents', 'seat-state', 'scratch', 'operator')])}`);
   expect(runs).toEqual([]);
+});
+
+test('a refused launch directory set retires the post-launch writer grants without launching', async () => {
+  const w = world(), settings = join(w.base, 'refused-settings.json');
+  writeFileSync(settings, '{"hooks":{"Stop":[]}}', { mode: 0o600 });
+  const binding = { root: w.root, session: 'scratch', seat: 'worker' };
+  expect(grantCliHookDirectories(settings, { readOnly: [], readWrite: [w.vault] }, binding)).toBe(true);
+  const steps = upPlan({ root: w.root, home: w.home, session: 'scratch', sessionRunning: true, watchAlive: true,
+    watchLabel: 'Watch', stateDir: join(w.root, '.agents'),
+    seats: [{ name: 'worker', cli: 'claude-code', channelOff: true, launch: 'claude', cwd: w.root,
+      label: 'worker', stopped: false, rules: 'Rules.', repairLine: 'repair' }],
+  });
+  const op = steps.find(step => step.do?.do === 'launch')?.do;
+  expect(op?.do).toBe('launch'); if (op?.do !== 'launch') return;
+  delete op.channel;
+  op.directoryAccess = { home: w.home, settingsPath: settings, settingsBinding: binding,
+    readOnly: [w.vault], readWrite: [w.vault] };
+  const runs: string[] = [];
+  const report = await executePlan(steps, 'scratch', host({ paneRun: (_s, _p, line) => { runs.push(line); return true; } }));
+  expect(report.dropped).toContain('worker');
+  expect(runs).toEqual([]);
+  const after = JSON.parse(readFileSync(settings, 'utf8'));
+  expect(after.permissions.additionalDirectories).not.toContain(w.vault);
+  expect(after.permissions.allow).not.toContain(`Read(/${w.vault}/**)`);
+  expect(after.permissions.allow).not.toContain(`Edit(/${w.vault}/**)`);
+  expect(after.sandbox.filesystem.allowWrite).not.toContain(w.vault);
 });
