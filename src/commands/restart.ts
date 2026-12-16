@@ -104,7 +104,7 @@ import { inspectRecordedCodexEndpoint } from '../daemon/presence/endpoint-record
 import { GENERAL_BRIEF_SHA256, currentBriefEpochs, deliverBriefForAttribution, walkBriefDeliveries } from '../launch/general-brief.ts';
 import { leadBriefsDirForLaunch, leadBriefsHookFields } from '../file/briefs.ts';
 import { installCliHooks, plannedCliHooks, resetCliHookState, setsSettings } from '../launch/cli-hook.ts';
-import { bindPane, boxHoldsOwnExit, closeProblem, isBlockingDialogKind, isOwnerReservedDialogKind, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
+import { bindPane, boxHoldsOwnExit, closeProblem, isBlockingDialogKind, isOwnerReservedDialogKind, isWalledScreenKind, restingStatus, walledScreenStop, type PaneBinding } from '../launch/stop-guard.ts';
 import { cliExitedInRecordedShell, launchedIdentity, paneHoldsOnlyShell, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
 import { bareShellEmptyPrompt, screenShowsAgentMarker } from '../launch/bare-shell.ts';
 import { grokSandboxProfileName, grokSandboxUnapplied } from '../launch/grok-sandbox.ts';
@@ -2230,7 +2230,8 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
           ...(stopObs.resumePicker === true ? { allowResumePicker: true as const } : {}),
           ...(stopObs.deadConnection === true ? { allowDeadConnection: true as const } : {}),
           ...(stopObs.liteUnknownIdle === true ? { allowLiteUnknownIdle: true as const } : {}),
-          unasked: `team ${input.command} ${name} --abandon closes it`,
+          ...(stopObs.walledSwap === true ? { allowWalledScreen: true as const } : {}),
+          unasked: `team ${input.command === 'swap' ? 'down' : input.command} ${name} --abandon closes it`,
         });
       }
       if (!stopped) {
@@ -3164,10 +3165,15 @@ type InspectedSeat =
       draftScreen?: string;
       /** An exact canonical own pointer, cleared under the seat lock before the stop. */
       ownPointer?: string;
-      /** The screen reads as the CLI's rate limit or provider error and either the caller observed
-       *  it or the CLI is back at its own empty prompt under it (`endedOnError`): nothing there
-       *  waits for an answer, so the pane is closed without typing and never refused as busy. */
+      /** The screen reads as the CLI's rate limit, provider error, or dead-CLI error screen and
+       *  either the caller observed it (`walledSwap`) or the CLI is back at its own empty prompt
+       *  under it (`endedOnError`): nothing there waits for an answer, so the pane is closed
+       *  without typing and never refused as busy. */
       brokenScreen: boolean;
+      /** A swap observed a quota wall, rate limit, provider error, or dead-CLI error screen with
+       *  no unsent user text: pass `allowWalledScreen` to the stop guard so live signalling decides
+       *  the same way as the dry-run inspection. */
+      walledSwap?: true;
       /** A proven non-working CLI dialog (login, trust, resume picker, vendor notice, feedback survey,
        *  exit question, permission, confirmation) cleared cleanly via SIGTERM without typing any choice. */
       blockingDialog?: string;
@@ -3495,11 +3501,18 @@ export function inspectSeat(
   const clearable = holdsExit;
   const ownPointer = draftCapture && where === 'unsent' && restingStatus(agent.status, declared.cli)
     ? ownPointerInBox(declared.cli, name, sources.screenText(session, agent.pane, declared.cli)) : null;
-  // A broken seat is closed without typing: the screen is at the CLI's rate limit or provider
-  // error and the caller observed it (`broken`), so the pane cannot run a turn and cannot answer
-  // an exit. The screen is read again here, so a seat that recovered between the observation and
-  // this inspection is no longer treated as broken. The other blocked screens keep their refusal.
+  // A broken seat is closed without typing: the screen is at a quota wall, rate limit, provider
+  // error, or profile dead-CLI error screen (`dead connection`) and the caller observed it
+  // (`broken`), with no running turn and no unsent user text in its composer. The screen is read
+  // again here, so a seat that recovered or gained a draft between the observation and this
+  // inspection is decided identically in dry-run and live execution. Real dialogs keep their refusal.
   const errorScreen = screen.kind === 'provider error' || screen.kind === 'rate limit';
+  const walledKind = isWalledScreenKind(screen.kind);
+  const rawWalled = broken && walledKind
+    ? sources.screenText(session, agent.pane, declared.cli)
+    : undefined;
+  const walledUnsent = broken && walledKind && rawWalled !== undefined
+    && walledScreenStop(declared.cli, rawWalled, { cwd: liveCwd ?? undefined, home: sources.home }) === 'unsent';
   // A restart needs no such caller: the same reading `team status` shows says the last turn ended
   // in a model, provider or quota error and the CLI is back at its own empty prompt (its
   // placeholder included), so nothing there waits for an answer. A dialog, a person's text in the
@@ -3508,7 +3521,8 @@ export function inspectSeat(
     ? readSeatCause(declared.cli, sources.screenText(session, agent.pane, declared.cli), undefined, { cwd: liveCwd ?? undefined, home: sources.home })
     : null;
   const ended = cause !== null && agent.status !== 'working' && endedOnError(cause);
-  const brokenScreen = (broken && errorScreen) || ended;
+  const walledSwap = broken && walledKind && agent.status !== 'working' && !walledUnsent;
+  const brokenScreen = walledSwap || ended;
   // A seat blocked at a proven non-working CLI dialog (login, trust, resume picker, vendor notice,
   // feedback survey, exit question, permission, confirmation — with no unsent user draft) is
   // stopped cleanly via SIGTERM without pressing any choice. Owner-reserved dialogs (login/account/
@@ -3597,7 +3611,7 @@ export function inspectSeat(
       ? `sits at its own exit question; left as it is (team restart ${name} --abandon closes it)`
       : where === 'unsent' && holdsExit
         ? `holds this CLI's exit text (${profile?.exit}) unsent in its input box; left as it is (the owner sends it or clears it in its pane)`
-        : where === 'blocked' && cause?.box === 'text'
+        : (where === 'blocked' && cause?.box === 'text') || walledUnsent
           ? LEFT.unsent
           : where === 'unknown' ? `${activity.reason}; left as it is` : LEFT[where];
     return { kind: 'busy', message: `${name} ${held}${way}` };
@@ -3611,6 +3625,7 @@ export function inspectSeat(
     ...(ownPointer === null ? {} : { ownPointer }),
     atExitQuestion: screen.kind === 'exit question',
     brokenScreen,
+    ...(walledSwap ? { walledSwap: true as const } : {}),
     ...(blockingDialog !== undefined ? { blockingDialog } : {}),
     ...(permissionPrompt ? { permissionPrompt: true as const } : {}),
     ...(resumePicker ? { resumePicker: true as const } : {}),

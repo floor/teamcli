@@ -25,7 +25,7 @@ import { stripSgr } from '../ansi.ts';
 import { herdrUnreliable, isNotStartedScreen, profileFor } from '../profiles/profile.ts';
 import { ownPointerInBox } from '../send/own-pointer.ts';
 import { ownBoxText } from '../watch/own-box.ts';
-import { boxUnderDeadConnection, boxUnderError, classifyComposer, readScreen, stopReading, type ScreenOptions } from '../watch/screen.ts';
+import { boxUnderDeadConnection, boxUnderError, classifyComposer, readFoldMark, readScreen, stopReading, type ScreenOptions } from '../watch/screen.ts';
 import { bareShellEmptyPrompt } from './bare-shell.ts';
 import { boxHoldsText } from './deliver.ts';
 import { cliExitedInRecordedShell, paneHoldsOnlyShell } from './identity.ts';
@@ -93,6 +93,11 @@ export type GuardReads = {
    *  screen), allow SIGTERM/SIGKILL while not working and either the composer holds no unsent text
    *  or `savedDraft` matches for SIGTERM. Never admits any other screen with text in the box. */
   allowDeadConnection?: true;
+  /** When true (`team swap` of a seat whose screen reads a quota wall, rate limit, provider error,
+   *  or profile dead-CLI error screen such as Codex `Reconnect failed`), allow SIGTERM/SIGKILL
+   *  without typing keys while not working and no unsent text sits in the composer. Never admits
+   *  real question/permission/login/trust dialogs, unknown screens, or held drafts. */
+  allowWalledScreen?: true;
 };
 
 /** Whether the host's word lets a seat be taken for resting: idle or done, or any word for a
@@ -137,6 +142,38 @@ export function isOwnerReservedDialogKind(kind: string | undefined): boolean {
   return typeof kind === 'string' && OWNER_RESERVED_DIALOG_KINDS.has(kind);
 }
 
+/** Screen kinds that represent a quota wall, rate limit, provider error, or dead-CLI error screen
+ *  that `team swap` may close without typing a key (so long as no unsent text sits in its composer
+ *  and no turn is running). Never includes real question/permission/login/trust dialogs or unknown screens. */
+export function isWalledScreenKind(kind: string | undefined): boolean {
+  return kind === 'rate limit' || kind === 'provider error' || kind === 'dead connection';
+}
+
+/** Whether a raw pane frame is a stoppable walled/dead-CLI error screen for `team swap`:
+ *  returns `'walled'` when the screen classifies as `rate limit`, `provider error`, or
+ *  `dead connection` and holds no unsent user text in its composer; returns `'unsent'` when typed
+ *  or folded text sits in the composer; returns `'no'` for every other screen. */
+export function walledScreenStop(
+  cli: string,
+  text: string | null | undefined,
+  opts: ScreenOptions,
+): 'walled' | 'unsent' | 'no' {
+  if (text === null || text === undefined || text.trim() === '') return 'no';
+  const screen = readScreen(cli, text, opts);
+  const kind = stopReading(screen).kind;
+  if (!isWalledScreenKind(kind)) return 'no';
+  if (kind === 'dead connection') {
+    const deadBox = boxUnderDeadConnection(cli, text, opts);
+    if (deadBox.kind === 'unsent' || deadBox.kind === 'uncapturable') return 'unsent';
+    if (classifyComposer(cli, text.split('\n'), opts).kind === 'unsent') return 'unsent';
+    return 'walled';
+  }
+  const errBox = boxUnderError(cli, text, opts);
+  if (errBox === 'unsent' || readFoldMark(cli, text)) return 'unsent';
+  if (classifyComposer(cli, text.split('\n'), opts).kind === 'unsent') return 'unsent';
+  return 'walled';
+}
+
 /** What a frame proves: the CLI's empty box, exactly TeamCLI's own exit/pointer text, or neither. */
 function frameProof(
   cli: string,
@@ -144,6 +181,7 @@ function frameProof(
   text: string | null | undefined,
   opts: ScreenOptions,
   allowDeadConnection = false,
+  allowWalledScreen = false,
 ): { kind: 'empty' | 'own' } | { kind: 'no'; reads: string } {
   if (text === null || text === undefined || text.trim() === '') return { kind: 'no', reads: 'its screen cannot be read' };
   const screen = readScreen(cli, text, opts);
@@ -152,6 +190,11 @@ function frameProof(
   // A complete home frame proves no composer and no running turn; signalling never opens
   // one of the sessions its list shows (which may belong to another seat).
   if (kind === 'home') return { kind: 'empty' };
+  if (allowWalledScreen && isWalledScreenKind(kind)) {
+    const walled = walledScreenStop(cli, text, opts);
+    if (walled === 'walled') return { kind: 'empty' };
+    if (walled === 'unsent') return { kind: 'no', reads: 'its screen reads unsent' };
+  }
   if (allowDeadConnection && kind === 'dead connection') {
     const deadBox = boxUnderDeadConnection(cli, text, opts);
     if (deadBox.kind === 'idle') return { kind: 'empty' };
@@ -204,6 +247,8 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   const atPermissionPrompt = reads.allowPermissionPrompt === true && screenKind === 'permission';
   const atResumePicker = reads.allowResumePicker === true && screenKind === 'resume picker';
   const atDeadConnection = reads.allowDeadConnection === true && screenKind === 'dead connection';
+  const atWalledScreen = reads.allowWalledScreen === true
+    && walledScreenStop(seat.cli, frame, { cwd, home: reads.home }) === 'walled';
   const atHome = screenKind === 'home';
   const admittedBlocked = atBlockingDialog || atPermissionPrompt || atResumePicker;
   const atLiteUnknownIdle = reads.allowLiteUnknownIdle === true
@@ -214,15 +259,15 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
     && (restingStatus(status, seat.cli) || status === 'unknown' || status == null)
     && (typeof frame !== 'string' || classifyComposer(seat.cli, frame.split('\n'), { cwd, home: reads.home }).kind !== 'unsent');
   if (entry?.status === 'working' || status === 'working') return 'it is no longer free (working)';
-  if (entry?.status === 'blocked' && !admittedBlocked && !atDeadConnection && !atHome) return `it is no longer free (${entry.status})`;
-  if (!restingStatus(status, seat.cli) && activity.decision !== 'free' && !(grok !== undefined && (status == null || status === 'unknown')) && !admittedBlocked && !atDeadConnection && !atLiteUnknownIdle && !atHome) {
+  if (entry?.status === 'blocked' && !admittedBlocked && !atDeadConnection && !atWalledScreen && !atHome) return `it is no longer free (${entry.status})`;
+  if (!restingStatus(status, seat.cli) && activity.decision !== 'free' && !(grok !== undefined && (status == null || status === 'unknown')) && !admittedBlocked && !atDeadConnection && !atWalledScreen && !atLiteUnknownIdle && !atHome) {
     return `it is no longer free (${activity.source === 'terminal-host' ? activity.reason : `the terminal host reports ${status ?? 'no status'}`})`;
   }
   if (grok !== undefined && (typeof frame !== 'string' || !grokLaunchFrame(frame, grok))) return 'its screen does not match the recorded Grok launch';
   if (admittedBlocked || atLiteUnknownIdle) return null;
   if (signal === 'SIGTERM' && typeof frame === 'string' && reads.noComposer?.(frame) === true) return null;
   if (signal === 'SIGTERM' && typeof frame === 'string' && reads.savedDraft?.(frame) === true && (stopReading(readScreen(seat.cli, frame, { cwd, home: reads.home })).kind === 'unsent' || atDeadConnection)) return null;
-  const proof = frameProof(seat.cli, seat.seat, frame, { cwd, home: reads.home }, reads.allowDeadConnection === true);
+  const proof = frameProof(seat.cli, seat.seat, frame, { cwd, home: reads.home }, reads.allowDeadConnection === true, reads.allowWalledScreen === true);
   if (proof.kind === 'no') return `it is no longer free (${proof.reads})`;
   if (signal === 'SIGKILL' && proof.kind !== 'empty') return 'its screen shows no empty box';
   return null;

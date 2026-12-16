@@ -1395,6 +1395,9 @@ export async function stopRunning(input: {
   /** The explicit restart observed the profile's dead-connection screen; allow SIGTERM/SIGKILL
    *  while the live screen still classifies as `dead connection` (after copying any composer draft). */
   allowDeadConnection?: true;
+  /** The swap observed a quota wall, rate limit, provider error, or dead-CLI error screen; allow
+   *  SIGTERM/SIGKILL without typing keys while not working and no unsent text sits in the composer. */
+  allowWalledScreen?: true;
 }): Promise<boolean> {
   const launch = input.sources.launch;
   if (!launch) {
@@ -1442,6 +1445,7 @@ export async function stopRunning(input: {
         ...(input.allowResumePicker === true ? { allowResumePicker: true as const } : {}),
         ...(input.allowLiteUnknownIdle === true ? { allowLiteUnknownIdle: true as const } : {}),
         ...(input.allowDeadConnection === true ? { allowDeadConnection: true as const } : {}),
+        ...(input.allowWalledScreen === true ? { allowWalledScreen: true as const } : {}),
         ...(input.savedDraft === undefined ? {} : { savedDraft: (text: string) => { const held = captureDraft(cli, text); return 'text' in held && held.text === input.savedDraft; } }),
       }, input.binding?.record ?? record, seconds, proven);
     },

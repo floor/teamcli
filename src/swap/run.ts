@@ -19,6 +19,7 @@ import type { Io } from '../io.ts';
 import { logLine } from '../log.ts';
 import { profileFor, supportsSessionResume } from '../profiles/profile.ts';
 import { latestSessionOf } from '../sessions/registry.ts';
+import { isWalledScreenKind, walledScreenStop } from '../launch/stop-guard.ts';
 import { stopReading } from '../watch/screen.ts';
 import { readState, type QueuedSwap } from '../state.ts';
 import { approvalStanding } from '../store/store.ts';
@@ -153,13 +154,16 @@ export function observeSwap(
   // Text in the input box is not the boundary the design names: the stop would refuse it as
   // unsent, and a watch that called it a boundary would log an attempt every pass. It is also
   // never the past-deadline pause `swapDue` reads.
-  const unsent = activity.decision === 'unsent';
+  const raw = isWalledScreenKind(screen.kind) ? sources.screenText(session, agent.pane, seat.cli) : undefined;
+  const walledUnsent = isWalledScreenKind(screen.kind) && raw !== undefined
+    && walledScreenStop(seat.cli, raw, { cwd: cwd ?? undefined, home: sources.home }) === 'unsent';
+  const unsent = activity.decision === 'unsent' || walledUnsent;
   const quiet = activity.decision === 'free' || activity.decision === 'exited';
   const working = activity.decision === 'working';
   const prompt = activity.decision === 'blocked';
-  // A broken seat cannot finish its task: the two states `provider-error` already reads. It
-  // swaps at once rather than waiting for a boundary it may never reach.
-  const broken = screen.kind === 'provider error' || screen.kind === 'rate limit';
+  // A broken seat cannot finish its task: rate limit, provider error, or dead-CLI error screen
+  // with no unsent user text. It swaps at once rather than waiting for a boundary it may never reach.
+  const broken = isWalledScreenKind(screen.kind) && !unsent && !working;
   // A quiet screen is not the whole boundary: work can wait on disk with no turn running — a
   // live lease, an assigned worktree or temporary task, an unacked message drop (all read by the
   // one assigned-work check the status engine already uses) and a work drop the watch wrote

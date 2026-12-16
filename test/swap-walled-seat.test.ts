@@ -75,7 +75,7 @@ const CODEX_RATE_LIMIT_WITH_DRAFT = CODEX_IDLE_FRAME.replace(
   '› Ask Codex to do anything',
   'Quota exceeded. Check your plan and billing details.\n\n› do not lose this draft',
 );
-const CLAUDE_IDLE_FRAME = claudeBox('');
+const CLAUDE_GLM_IDLE_FRAME = claudeBox('').replace('Opus 5.5', 'GLM 5');
 const SHELL_PROMPT = '~/repo @main\n❯\n';
 
 const dirs: string[] = [];
@@ -251,7 +251,7 @@ function makeStubHost(
   const initialStatus = opts.initialStatus ?? 'idle';
 
   const currentFrame = () => {
-    if (relaunched) return CLAUDE_IDLE_FRAME;
+    if (relaunched) return CLAUDE_GLM_IDLE_FRAME;
     if (ended) return SHELL_PROMPT;
     return opts.stopFrameOverride ? opts.stopFrameOverride() : opts.initialFrame;
   };
