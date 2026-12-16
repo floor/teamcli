@@ -1,0 +1,8 @@
+● Checked 1 task (task-0001) (ctrl+o to expand)
+  test run on item one is still running through test/components/sample/*; waiting for completion.
+○ Thought for 6.9s (Initial plan was parallel execution of test suites and static checks. Resource constraints dictate sequential processing, as he...)
+○ Running (cd /home/user/scratch/work-one.wt && time bun test) (ctrl+o to expand)
+  Full test on item one (0000000aa) passed (6558 pass, 97 skip, 0 fail in 326s). Now running the full test suite on item two (0000000bb).
+>
+  ● [08:28:38] cd /home/user/scratch/work-one.wt && time bun test running
+? for shortcuts                                                                                          Gemini 4 Hydrogen · medium · 1 task(s) · /tasks
