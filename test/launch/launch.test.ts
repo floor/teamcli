@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import type { SeatState } from '../../src/state.ts';
 import { executePlan, paneExcerpt, type Host } from '../../src/launch/execute.ts';
 import { plainLine, plainPaneText, plainText, stripControlStrings } from '../../src/launch/plain.ts';
 import { downPlan, formatPlan, herdr, upPlan, type DownSeat, type Step, type UpSeat } from '../../src/launch/plan.ts';
@@ -1034,12 +1035,12 @@ for (const kind of ['sweep', 'close-leftover', 'close-orphan'] as const) {
         paneRun: () => false, typeLine: () => { throw new Error('cleanup must not type'); },
         renameAgent: () => false, closeWorkspace: (_session, id) => { closed.push(id); return true; },
         stopSession: () => false, kill: () => false, agentPanes: () => [pane],
-        classify: () => 'free', sleep: async () => {}, now: () => 0, allow: () => null,
+        classify: () => 'idle', sleep: async () => {}, now: () => 0, allow: () => null,
         record() {}, running() {}, drop() {}, say: text => said.push(text), log() {},
         workspacePanes: () => [pane], processInfo: () => ({ shell: 100, foreground: [100] }),
         agentList: () => [], paneText: () => '/fixture\n❯\n', paneCwd: () => '/fixture',
         workspaces: () => [{ id: workspace, label: 'worker' }],
-        seatStates: () => kind === 'close-leftover' ? { worker: { stage: 'ready', pane: 'fixture-new-pane' } } : {},
+        seatStates: (): Record<string, SeatState> => kind === 'close-leftover' ? { worker: { stage: 'ready', pane: 'fixture-new-pane' } } : {},
       };
       const operation = kind === 'close-orphan'
         ? { do: kind, seat: 'worker', workspace, panes: [pane], label: 'worker', folder: '/fixture' }
