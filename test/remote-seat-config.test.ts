@@ -7,7 +7,8 @@ import type { Caller, Process } from '../src/caller.ts';
 import { approveOwnerAction } from '../src/client/owner-action.ts';
 import { defaultMachineName } from '../src/client/owner-pin.ts';
 import { runConfig } from '../src/commands/config.ts';
-import { runAdd, type AddSources } from '../src/commands/add.ts';
+import { remoteSeatArgv } from '../src/config/remote-seat.ts';
+import { modelDeclarationPreset, runAdd, type AddSources } from '../src/commands/add.ts';
 import { issueOwnerGeneralGrant } from '../src/client/general-grant.ts';
 import { newClientKeyPair, writeClientKeyFiles } from '../src/client/records.ts';
 import { runRemoteMain, type RemoteMainSources } from '../src/commands/remote-main.ts';
@@ -293,4 +294,20 @@ test('new remote declarations verify the loaded entity before recipe resolution'
   expect(await runRemoteMain(words, ssh(s), { ...s.sources, addRunner: async () => { called = true; return 0; } })).not.toBe(0);
   expect(called).toBe(false);
   expect(readFileSync(s.file, 'utf8')).toBe(before);
+});
+
+
+test('implicit model recipes accept wire ids and versioned displays without guessing unknown models', () => {
+  for (const model of ['claude-opus-5-5', 'Claude Opus 5.5']) {
+    expect(modelDeclarationPreset({ vendor: 'anthropic', model, version: '5.5' }), model).toEqual({ preset: 'claude-code' });
+  }
+  expect(modelDeclarationPreset({ vendor: 'openai', model: 'GPT Sol', version: '6.1' })).toEqual({ preset: 'codex' });
+  expect(modelDeclarationPreset({ vendor: 'google', model: 'Gemini Neon', version: '4' })).toEqual({ preset: 'antigravity' });
+  expect(modelDeclarationPreset({ vendor: 'anthropic', model: 'synthetic-unknown' })).toHaveProperty('why');
+  expect(modelDeclarationPreset({ vendor: 'anthropic', model: 'GPT Sol', version: '6.1' })).toHaveProperty('why');
+});
+
+test('single remote versions preserve strings with and without explicit YAML quotes', () => {
+  expect(remoteSeatArgv('chief', { version: '4.10' })).toEqual(['set', 'seats.chief.version', '"4.10"']);
+  expect(remoteSeatArgv('chief', { version: '"4.10"' })).toEqual(['set', 'seats.chief.version', '"4.10"']);
 });
