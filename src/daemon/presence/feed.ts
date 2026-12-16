@@ -124,6 +124,7 @@ export function readPresenceFeed(
   const after = options.after ?? 0;
   const read: CursorReadResult = readEventsFromCursor(project, root, home, after, {
     ...(options.kept === undefined ? {} : { kept: options.kept }),
+    filter: (entry) => entry.kind === PRESENCE_PUBLISH_KIND,
   });
   if (!read.ok) return { kind: 'bad', why: read.reason };
   if (read.kind === 'gap') {

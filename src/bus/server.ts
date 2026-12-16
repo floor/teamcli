@@ -1476,6 +1476,9 @@ async function dispatchBusRequest(
   try {
     fromCursor = await readEventsFromCursorSliced(input.team.project, input.root, home, request.cursor, {
       kept: input.keptLogFiles,
+      // Cold catch-up must not materialize unrelated historical payloads. This repeats only
+      // the kind restriction; matchesSubscriber below remains the recipient/routing proof.
+      ...(selfKinds === null ? {} : { filter: (entry: { kind: string }) => selfKinds.has(entry.kind as EventKind) }),
     });
   } catch {
     dropSub();
@@ -1522,7 +1525,7 @@ async function dispatchBusRequest(
     // the records of other kinds at the end of the window too.
     dropSub();
     const oldest = matching[0]!.payload.seq;
-    const newest = fromCursor.events[fromCursor.events.length - 1]!.payload.seq;
+    const newest = fromCursor.cursor;
     answerOnce(socket, {
       ok: true,
       kind: 'gap',
