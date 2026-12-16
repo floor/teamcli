@@ -1136,6 +1136,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   const flushStateWrites = async (): Promise<void> => {
     while (stateWriteDrain !== null) await stateWriteDrain;
     await rootsWriter.flush();
+    await writeStats.flush();
   };
 
   const writeState = (afterClose = false): Promise<void> => traceBeatWork('state snapshot (sync)', () => {
