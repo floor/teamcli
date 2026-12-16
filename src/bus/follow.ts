@@ -30,22 +30,17 @@ export type FollowHandlers = {
   onDown: (why: string) => void;
 };
 
+// Module-local synchronous flag for the one-shot rolling-upgrade redial against an older bus that
+// rejects the wire `skipBacklog` field, keeping `followBus`'s public signature and effect site intact.
+let suppressWireSkipBacklog = false;
+
 export function followBus(
   root: string,
   request: { seat: string; pane?: string; cursor?: number; kinds?: EventKind[]; skipBacklog?: boolean },
   handlers: FollowHandlers,
   context: { home?: string } = {},
 ): BusFollow {
-  return followBusInternal(root, request, handlers, context, request.skipBacklog === true);
-}
-
-function followBusInternal(
-  root: string,
-  request: { seat: string; pane?: string; cursor?: number; kinds?: EventKind[]; skipBacklog?: boolean },
-  handlers: FollowHandlers,
-  context: { home?: string },
-  sendSkipBacklog: boolean,
-): BusFollow {
+  const sendSkipBacklog = request.skipBacklog === true && !suppressWireSkipBacklog;
   const full: BusSubscribeRequest = {
     op: 'subscribe',
     seat: request.seat,
@@ -60,6 +55,15 @@ function followBusInternal(
   let first = true;
   let buffer = '';
   let next: BusFollow | null = null;
+  const redialLegacy = (req: typeof request): void => {
+    if (closed) return;
+    suppressWireSkipBacklog = true;
+    try {
+      next = followBus(root, req, handlers, context);
+    } finally {
+      suppressWireSkipBacklog = false;
+    }
+  };
   const fail = (why: string): void => {
     if (closed || down) return;
     down = true;
@@ -85,7 +89,7 @@ function followBusInternal(
         if (first && sendSkipBacklog && parsed.at === 'caller' && parsed.message === UNKNOWN_REQUEST) {
           down = true;
           conn.destroy();
-          if (!closed) next = followBusInternal(root, request, handlers, context, false);
+          redialLegacy(request);
           return;
         }
         return fail(parsed.message);
@@ -96,7 +100,7 @@ function followBusInternal(
         if (first && request.skipBacklog === true && (request.cursor ?? 0) < parsed.newest_seq) {
           down = true;
           conn.destroy();
-          if (!closed) next = followBusInternal(root, { ...request, cursor: parsed.newest_seq }, handlers, context, false);
+          redialLegacy({ ...request, cursor: parsed.newest_seq });
           return;
         }
         return fail('the bus no longer holds this cursor');
