@@ -7,8 +7,8 @@ import { saveMachineReadings } from '../src/information/machine-readings.ts';
 import { writePolicySet } from '../src/policy/index.ts';
 import { quotaSeat, recordAccountQuotaHold } from '../src/quota/account-hold.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
-import { emptySession, updateState } from '../src/state.ts';
 import { listModelRuleBreaches } from '../src/swap/rule.ts';
+import { blockingNoticePath } from '../src/watch/blocking-notice.ts';
 
 type SeatSpec = {
   role: string;
@@ -140,14 +140,31 @@ describe('swap rule donor ranking by lab order', () => {
     expect(afterGlmWall.listing.breaches[0]?.proposal?.donor).toMatchObject({ team: 'beta', seat: 'deepseek-seat' });
     expect(afterGlmWall.listing.breaches[0]?.proposal?.recipe.vendor).toBe('deepseek');
 
-    // 3. DeepSeek also walled via team state wakeRefusal -> falls through to Mistral.
-    updateState(join(beta.root, '.agents'), (state) => {
-      const sess = (state.sessions[beta.team.session] ??= emptySession());
-      sess.seats['deepseek-seat'] = {
-        stage: 'ready',
-        wakeRefusal: { key: 'out of tokens', quota: true, reset: { kind: 'in', value: '3h' }, since: NOW.getTime() - 60_000 },
-      };
-    });
+    // 3. DeepSeek also walled via blocking-notices ledger -> falls through to Mistral.
+    writeFileSync(
+      blockingNoticePath(join(beta.root, '.agents')),
+      `${JSON.stringify({
+        v: 1,
+        sessions: {
+          [beta.team.session]: {
+            'deepseek-seat': {
+              category: 'rate limit',
+              key: 'out of tokens',
+              firstSeen: NOW.getTime() - 60_000,
+              lastNotified: NOW.getTime() - 60_000,
+              clearSince: null,
+              refusal: {
+                key: 'out of tokens',
+                quota: true,
+                reset: { kind: 'in', value: '3h' },
+                since: NOW.getTime() - 60_000,
+                launch: '',
+              },
+            },
+          },
+        },
+      })}\n`,
+    );
 
     const afterDeepSeekWall = listModelRuleBreaches({ home, team: alpha.team, root: alpha.root, teamId: alpha.id, now: NOW });
     expect(afterDeepSeekWall.ok).toBe(true);
