@@ -1933,6 +1933,27 @@ describe('a pane that no longer holds the process team launched', () => {
 });
 
 describe('the status line of Claude Code', () => {
+  test('a provider wrapper with only a cut footer reports the visible family and unread version', async () => {
+    const shown = built();
+    const pane = paneOf(shown, 'deepseek-acme');
+    const rule = '─'.repeat(48);
+    live = { ...shown, screens: { ...shown.screens, [pane]: `${rule}\n❯ \n${rule}\n  main · /synthetic/project · deepseek-flas…\n` } };
+    const { code, out } = await status();
+    expect(out).toContain('screen shows deepseek-flas…; version unread');
+    expect(out).not.toContain('difference: deepseek-acme: running');
+    expect(code).toBe(0);
+  });
+
+  test('a complete contradictory wrapper footer is a measured status difference', async () => {
+    const shown = built();
+    const pane = paneOf(shown, 'deepseek-acme');
+    const rule = '─'.repeat(48);
+    live = { ...shown, screens: { ...shown.screens, [pane]: `${rule}\n❯ \n${rule}\n  main · /synthetic/project · deepseek-v4.2-flash\n` } };
+    const { code, out } = await status();
+    expect(out).toContain('difference: deepseek-acme: running deepseek 4.2.flash');
+    expect(code).toBe(1);
+  });
+
   test('is read from a real screen', () => {
     const screen = `❯\n${'─'.repeat(40)}\n  main · …/floor/docs · Opus 5.5 · S: $5.8 ⣿⣄⣀⣀⣀ 24% · L: 20% (2h6m) · W: 12% (+13.3%) (125h26m)\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents\n`;
     expect(runningModel('claude-code', screen)).toEqual({ model: 'Claude Opus', version: '5.5' });
