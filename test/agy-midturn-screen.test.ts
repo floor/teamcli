@@ -4,6 +4,9 @@ import { readFileSync } from 'node:fs';
 import { deliverTypedWake, type TypedWakeHost } from '../src/send/typed-wake.ts';
 import { readSeatState } from '../src/status/state-reading.ts';
 import { readScreen } from '../src/watch/screen.ts';
+import { watchdogPass, watchdogState, type WatchdogSeat } from '../src/seat-health/pass.ts';
+import { WATCHDOG_AFTER_MS } from '../src/seat-health/proof.ts';
+import { reconcileStatusWithScreen } from '../src/watch/status-events.ts';
 
 const frame = (name: string) => readFileSync(new URL(`./fixtures/antigravity/${name}.txt`, import.meta.url), 'utf8');
 const SUMMARY = frame('midturn-action-summary-synthetic');
@@ -70,3 +73,40 @@ for (const kind of ['trust', 'permission', 'question'] as const) {
     expect(prompts).toEqual([]);
   });
 }
+
+const observed = (plain: string): WatchdogSeat => ({
+  seat: 'worker', cli: 'antigravity', hostStatus: 'idle', plain,
+  screenKind: readScreen('antigravity', plain).kind,
+  reconciled: reconcileStatusWithScreen('antigravity', 'idle', plain),
+  presenceAt: null, processes: [{ pid: 1, argv0: 'shell', shell: true, cli: false },
+    { pid: 2, argv0: 'agy', shell: false, cli: true }],
+  session: { kind: 'bound' }, resume: 'agy --conversation=synthetic',
+});
+
+test('an unchanged summary still escalates at the existing watchdog window', () => {
+  const state = watchdogState();
+  const limits = { afterMs: WATCHDOG_AFTER_MS, autoRestart: 0 };
+  expect(watchdogPass(state, [observed(SUMMARY)], NOW.getTime(), limits)).toEqual([]);
+  expect(watchdogPass(state, [observed(SUMMARY)], NOW.getTime() + WATCHDOG_AFTER_MS - 1, limits)).toEqual([]);
+  expect(watchdogPass(state, [observed(SUMMARY)], NOW.getTime() + WATCHDOG_AFTER_MS, limits))
+    .toEqual([{ kind: 'lead', text: 'worker: automatic restart is off' }]);
+  expect(watchdogPass(state, [observed(SUMMARY)], NOW.getTime() + WATCHDOG_AFTER_MS + 1, limits)).toEqual([]);
+});
+
+test('the default watchdog still plans the existing restart for an unchanged summary', () => {
+  const state = watchdogState();
+  expect(watchdogPass(state, [observed(SUMMARY)], NOW.getTime())).toEqual([]);
+  expect(watchdogPass(state, [observed(SUMMARY)], NOW.getTime() + WATCHDOG_AFTER_MS))
+    .toMatchObject([{ kind: 'restart', seat: 'worker' }]);
+});
+
+test('new action output resets the stillness clock and a real idle prompt ends it', () => {
+  const state = watchdogState();
+  const limits = { afterMs: WATCHDOG_AFTER_MS, autoRestart: 0 };
+  const start = NOW.getTime();
+  watchdogPass(state, [observed(SUMMARY)], start, limits);
+  watchdogPass(state, [observed(SUMMARY.replace('5 commands', '6 commands'))], start + 1, limits);
+  expect(watchdogPass(state, [observed(SUMMARY.replace('5 commands', '6 commands'))], start + WATCHDOG_AFTER_MS, limits)).toEqual([]);
+  expect(watchdogPass(state, [observed(READY)], start + WATCHDOG_AFTER_MS + 1, limits)).toEqual([]);
+  expect(watchdogPass(state, [observed(SUMMARY)], start + 2 * WATCHDOG_AFTER_MS, limits)).toEqual([]);
+});
