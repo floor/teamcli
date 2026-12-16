@@ -2399,12 +2399,13 @@ export async function executePlan(
           grokSettingsChecks.set(op.seat, written.check);
           if (!guardStart(op)) break;
         }
-        if (op.cursorCommandDeny !== undefined) {
+        if (op.cursorCommandDeny !== undefined || op.cli === 'cursor' && op.seatTemp !== undefined) {
           if (op.ownStartFolder === undefined) {
             leftOut(op.seat, 'its command-deny policy has no guarded own start folder; nothing was launched');
             break;
           }
-          const written = writeCursorCommandDeny(op.cursorCommandDeny, op.ownStartFolder);
+          const written = writeCursorCommandDeny(op.cursorCommandDeny ?? 'off', op.ownStartFolder, undefined,
+            op.seatTemp === undefined ? {} : { scratch: op.seatTemp.path });
           if (!written.ok) {
             leftOut(op.seat, `its command-deny file was not written and verified: ${written.why}; nothing was launched`);
             break;

@@ -21,7 +21,7 @@
 // is one this run names on the seat's launch line, and the hooks take nothing from the CLI's
 // stdin — no session id, no transcript path, no environment.
 import { guardHookProblem, guardProblemWords } from './guard-check.ts';
-import { claudeOwnPermissions, mergeClaudeSeatSettings, readSeatSettings } from './seat-permissions.ts';
+import { claudeAbsoluteRule, claudeOwnPermissions, mergeClaudeSeatSettings, readSeatSettings } from './seat-permissions.ts';
 import { seatTempOf } from './seat-temp.ts';
 import { claudeDirectorySettings, type LaunchDirectories } from './allowed-dirs.ts';
 import { logLine } from '../log.ts';
@@ -874,9 +874,8 @@ function writeCliHooks(
     const withBriefs = claude && declaration?.briefsDir !== undefined && claudeUsesPermissionRules(declaration)
       ? withAdditionalDirectories(
         withAllow(withLiteAllow, [
-          `Read(${declaration.briefsDir}/**)`,
-          `Edit(${declaration.briefsDir}/**)`,
-          `Write(${declaration.briefsDir}/**)`,
+          claudeAbsoluteRule('Read', declaration.briefsDir),
+          claudeAbsoluteRule('Edit', declaration.briefsDir),
         ]),
         [declaration.briefsDir],
       )
@@ -941,7 +940,8 @@ export function grantCliHookDirectories(path: string, directories: LaunchDirecto
   if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) return false;
   const fresh = lstatOrNull(path);
   if (fresh === null || fresh.dev !== stat.dev || fresh.ino !== stat.ino || fresh.nlink !== 1) return false;
-  return writeSettings(path, `${JSON.stringify(claudeDirectorySettings(settings as Record<string, unknown>, directories), null, 2)}\n`);
+  try { return writeSettings(path, `${JSON.stringify(claudeDirectorySettings(settings as Record<string, unknown>, directories), null, 2)}\n`); }
+  catch { return false; }
 }
 
 /** Whether a Claude Code seat launches in `default` or `dontAsk` permission mode (as opposed to

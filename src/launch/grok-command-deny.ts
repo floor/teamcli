@@ -12,10 +12,11 @@ import { readTeamPolicySource } from '../policy/sources.ts';
 import { resolvePolicyChain } from '../policy/resolve.ts';
 import { parseGrokCommandDeny } from '../settings/grok-command-deny.ts';
 import { appendOnLaunchLine } from './cli-scope.ts';
+import { cursorOwnPermissions, readSeatSettings } from './seat-permissions.ts';
 
 /** Merge in the seat's held directory, never through a mutable path to another folder. */
-export function writeCursorCommandDeny(mode: GrokCommandDeny, place: OwnStartFolderInput, supplied?: RelativeDirOps | null): { ok: true } | { ok: false; why: string } {
-  if (mode === 'off') return { ok: true };
+export function writeCursorCommandDeny(mode: GrokCommandDeny, place: OwnStartFolderInput, supplied?: RelativeDirOps | null, options: { scratch?: string } = {}): { ok: true } | { ok: false; why: string } {
+  if (mode === 'off' && options.scratch === undefined) return { ok: true };
   const problem = ownStartFolderProblem(place);
   if (problem !== null) return { ok: false, why: problem };
   const ops = supplied === undefined ? getRelativeDirOps() : supplied;
@@ -53,10 +54,11 @@ export function writeCursorCommandDeny(mode: GrokCommandDeny, place: OwnStartFol
     const before = cursorAt(ops, folderFd);
     let original: unknown = {};
     if (before !== null) {
-      try { original = JSON.parse(before.text); }
+      try { original = readSeatSettings(before.text); }
       catch { throw new Error('the seat config is not valid JSON; it was left unchanged'); }
     }
-    const config = cursorCommandDenyConfig(mode, original);
+    const denied = cursorCommandDenyConfig(mode, original);
+    const config = options.scratch === undefined ? denied : cursorOwnPermissions(denied, options.scratch);
     const text = `${JSON.stringify(config, null, 2)}\n`;
     if (Buffer.byteLength(text) > CONFIG_LIMIT) throw new Error('the generated seat config exceeds its bounded size');
     temp = `.cli.json.${randomBytes(12).toString('hex')}.tmp`;

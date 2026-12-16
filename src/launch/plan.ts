@@ -1877,6 +1877,7 @@ export function upPlan(input: UpInput): Step[] {
       // A launcher TeamCLI ships is resolved from the package, configured by this seat's role
       // and effort; any other name is looked up in the team's launcher files.
       const shippedOptions = {
+        ...(input.home === undefined ? {} : { scratch: seatTempOf(input.home, input.root, session, seat.name).path }),
         ...(seat.role === undefined ? {} : { role: seat.role }),
         ...(seat.access === undefined ? {} : { access: seat.access }),
         ...(seat.effort === undefined ? {} : { effort: seat.effort }),
@@ -2157,6 +2158,7 @@ export function upPlan(input: UpInput): Step[] {
     const launchLine = (line: string, prompt: string | undefined, warn: (text: string) => void) => launchCommandOrRefusal(profile, line, seat.rules, input.cliHooks?.[seat.name], {
       seat: seat.name,
       session,
+      ...(input.home === undefined ? {} : { scratch: seatTempOf(input.home, input.root, session, seat.name).path }),
       ...seatRunner(input.home),
       ...(input.teamFile === undefined ? {} : { file: input.teamFile }),
       ...(input.briefEpochs?.[seat.name] === undefined ? {} : { epoch: input.briefEpochs[seat.name] }),

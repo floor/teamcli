@@ -1,5 +1,6 @@
 // A launch profile, read from the CLI's YAML file. The screen is loaded separately.
 import { rulesTextFile } from '../launch/rules-text.ts';
+import { antigravityOwnPermissions, claudeAbsoluteRule, grokOwnAllows, readSeatSettings } from '../launch/seat-permissions.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -380,7 +381,7 @@ export type SettingsBlock = { option: string; value: string };
  *  install's runner — the executable and its entry script — which reach the inbox server
  *  whether or not `team` is on the PATH. `file` is the team file the launch read, when it read
  *  one: the server resolves the team from it, whatever folder it starts in. */
-export type InboxPlace = { seat: string; session: string; command: string; entry: string; file?: string; epoch?: string; env?: Record<string, string> };
+export type InboxPlace = { seat: string; session: string; command: string; entry: string; file?: string; epoch?: string; env?: Record<string, string>; scratch?: string };
 
 /**
  * This seat's own entry name in a CLI's user-level MCP store:
@@ -596,6 +597,10 @@ export function launchCommandOrRefusal(
    *  takes 0.5.10's placement even where a launch would be refused: nothing runs it. */
   launching = true,
 ): { command: string; refusal?: string } {
+  if (place?.scratch !== undefined) {
+    try { claudeAbsoluteRule('Read', place.scratch); }
+    catch { return { command: '', refusal: 'its private scratch path cannot be expressed as an exact permission scope' }; }
+  }
   if (profile.cli === 'codex') {
     const current = currentCodexRecipe(launch);
     if (current === null) return { command: '', refusal: 'its obsolete Codex feature override cannot be safely removed from its launch line; update that recipe before restarting' };
@@ -683,6 +688,13 @@ export function launchCommandOrRefusal(
   }
   if (place) {
     for (const word of profile.mcpInbox?.launchArgs ?? []) options.push(fillInboxPlace(word, place));
+    if (profile.cli === 'grok' && place.scratch !== undefined) {
+      try {
+        const held = cliWordList(profile.cli, launch) ?? [];
+        const allows = new Set(held.flatMap((word, at) => word === '--allow' ? [held[at + 1] ?? ''] : word.startsWith('--allow=') ? [word.slice(8)] : []));
+        for (const rule of grokOwnAllows(place.scratch)) if (!allows.has(rule)) options.push('--allow', rule);
+      } catch { return { command: '', refusal: 'its private scratch permissions cannot be safely expressed' }; }
+    }
   }
   // The CLI's session settings, with the seat's own folder filled in. Antigravity's
   // `--settings` is one inline JSON object, taken for this session only and never saved (its
@@ -694,8 +706,23 @@ export function launchCommandOrRefusal(
       profile.settings.option,
       // A function replacement: a folder holding `$&`, `$'`, `` $` `` or `$$` is a path, never a
       // replacement pattern.
-      profile.settings.value.replaceAll('{cwd}', () => JSON.stringify(cwd).slice(1, -1)),
+      (() => {
+        const text = profile.settings.value.replaceAll('{cwd}', () => JSON.stringify(cwd).slice(1, -1));
+        return profile.cli !== 'antigravity' || place?.scratch === undefined ? text
+          : JSON.stringify(antigravityOwnPermissions(readSeatSettings(text), place.scratch, inboxEntryName(place.session, place.seat)));
+      })(),
     );
+  }
+  if (profile.cli === 'antigravity' && place?.scratch !== undefined && /(^|\s)--settings(=|\s|$)/.test(launch)) {
+    try {
+      const words = cliWordList(profile.cli, launch);
+      const values = words?.flatMap((word, at) => word === '--settings' ? [words[at + 1] ?? ''] : word.startsWith('--settings=') ? [word.slice(11)] : []) ?? [];
+      if (values.length !== 1) throw new Error('ambiguous session settings');
+      const wanted = JSON.stringify(antigravityOwnPermissions(readSeatSettings(values[0]!), place.scratch, inboxEntryName(place.session, place.seat)));
+      launch = rewriteOnLaunchLine(profile, launch, { flags: ['--settings'], wanted: () => true, value: wanted, addition: `--settings ${shellQuote(wanted)}` });
+      const verified = cliWordList(profile.cli, launch);
+      if (!verified?.some((word, at) => word === '--settings' ? verified[at + 1] === wanted : word === `--settings=${wanted}`)) throw new Error('session settings placement did not verify');
+    } catch { return { command: '', refusal: 'its existing session settings cannot be merged with private scratch and inbox permissions; nothing was launched' }; }
   }
   if (cliHook !== undefined && cliHook !== null && supportsCliHook(profile.cli)
     && !sets(['--settings'], /(^|\s)--settings(=|\s|$)/)) {

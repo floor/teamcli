@@ -64,3 +64,23 @@ export function claudeOwnPermissions(settings: Record<string, unknown>, scratch:
     additionalDirectories: [scratch],
   } });
 }
+
+/** Native formats differ: neither a server-wide wildcard nor a file-tool-wide grant. */
+export function antigravityOwnPermissions(settings: Record<string, unknown>, scratch: string, server: string): Record<string, unknown> {
+  claudeAbsoluteRule('Read', scratch); // Reject permission metacharacters, not just shell syntax.
+  return mergeSeatPermissionSettings(settings, { permissions: { allow: [
+    ...OWN_INBOX_TOOLS.map(tool => `mcp(${server}/${tool})`), `read_file(${scratch})`, `write_file(${scratch})`,
+  ] } });
+}
+
+export function grokOwnAllows(scratch: string): string[] {
+  claudeAbsoluteRule('Read', scratch);
+  return [...OWN_INBOX_TOOLS.map(tool => `MCPTool(team-inbox__${tool})`), `Read(${scratch}/**)`, `Edit(${scratch}/**)`];
+}
+
+export function cursorOwnPermissions(settings: Record<string, unknown>, scratch: string): Record<string, unknown> {
+  claudeAbsoluteRule('Read', scratch);
+  return mergeSeatPermissionSettings(settings, { permissions: { allow: [
+    ...OWN_INBOX_TOOLS.map(tool => `Mcp(team-inbox:${tool})`), `Read(${scratch}/**)`, `Write(${scratch}/**)`,
+  ] } });
+}

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { launchCommandOrRefusal, cliWordList, profileFor } from '../src/profiles/profile.ts';
+import { launchCommandOrRefusal, cliWordList, profileFor, inboxEntryName } from '../src/profiles/profile.ts';
 import { shippedEnv } from '../src/launchers/shipped.ts';
 import * as adapters from '../src/launch/seat-permissions.ts';
 const scratch = '/synthetic/home/.config/team/seat-tmp/0123456789abcdef0123';
@@ -14,7 +14,7 @@ test('Antigravity launch grants its exact registered server tools and recursive 
   const settings = JSON.parse(words[words.indexOf('--settings') + 1]!);
   expect(settings.trustedWorkspaces).toEqual(['/synthetic/work']);
   expect(settings.permissions.allow).toEqual([
-    ...tools.map(tool => `mcp(team-inbox-synthetic-worker-bf78b720/${tool})`), `read_file(${scratch})`, `write_file(${scratch})`,
+    ...tools.map(tool => `mcp(${inboxEntryName(place.session, place.seat)}/${tool})`), `read_file(${scratch})`, `write_file(${scratch})`,
   ]);
 });
 
