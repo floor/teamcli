@@ -28,15 +28,25 @@ type Identity = { stateDir: string; session: string; seat: string; binding: stri
 type Marker = { v: 1; binding: string; epoch: string | null; owner: string; daemon: string; expires: number };
 type Cursor = { seq: number; last: string | null; pending: { receipt: string; event: EventAppendInput } | null };
 
+// Reads and parsing are synchronous; only the parsed value escapes. A reentrant read gets its
+// own buffer so it cannot overwrite bytes an outer read has not parsed yet.
+const jsonReadBuffer = Buffer.alloc(4097);
+let jsonReadBufferInUse = false;
+
 function boundedJson(path: string): unknown {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const shared = !jsonReadBufferInUse;
+  if (shared) jsonReadBufferInUse = true;
   try {
-    const buffer = Buffer.alloc(4097);
+    const buffer = shared ? jsonReadBuffer : Buffer.alloc(4097);
     if (!fstatSync(fd).isFile()) throw new Error('record_shape');
     const count = readSync(fd, buffer, 0, buffer.length, 0);
     if (count > 4096) throw new Error('record_limit');
     return JSON.parse(buffer.subarray(0, count).toString('utf8')) as unknown;
-  } finally { closeSync(fd); }
+  } finally {
+    if (shared) jsonReadBufferInUse = false;
+    closeSync(fd);
+  }
 }
 
 function atomicJson(path: string, value: unknown, options?: { sync?: boolean }): void {

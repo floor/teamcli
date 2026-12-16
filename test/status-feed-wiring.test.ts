@@ -1,6 +1,7 @@
 // Synthetic files, placement and transport inputs only. No managed endpoint or CLI home.
 // Registered adapter/reducer scenes are a test seam, never production correlation proof.
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -118,6 +119,49 @@ describe('default-off native feed', () => {
     symlinkSync(planted, w.marker());
     expect(nativeHookEnabled(w.identity(), w.io())).toBe(false);
     expect(readFileSync(planted, 'utf8')).toHaveLength(10000);
+  });
+  test('synchronous native record reads reuse one bounded buffer', () => {
+    const w = world(); w.feed.step();
+    const reads = spyOn(fs, 'readSync');
+    try {
+      w.feed.step();
+      w.feed.step();
+      const buffers = reads.mock.calls.map((call) => call[1])
+        .filter((buffer) => buffer.byteLength === 4097);
+      expect(buffers.length).toBeGreaterThanOrEqual(4);
+      expect(new Set(buffers).size).toBe(1);
+    } finally { reads.mockRestore(); w.feed.close(); }
+  });
+  test('the native record cap includes an overflow byte and shorter reads ignore prior bytes', () => {
+    const w = world(); w.feed.step();
+    try {
+      const marker = readFileSync(w.marker(), 'utf8');
+      writeFileSync(w.marker(), marker.padEnd(4096, ' '));
+      expect(nativeHookEnabled(w.identity(), w.io())).toBe(true);
+      writeFileSync(w.marker(), marker.padEnd(4097, ' '));
+      expect(nativeHookEnabled(w.identity(), w.io())).toBe(false);
+      writeFileSync(w.marker(), marker);
+      expect(nativeHookEnabled(w.identity(), w.io())).toBe(true);
+    } finally { w.feed.close(); }
+  });
+  test('a reentrant native record read cannot overwrite the outer record before parsing', () => {
+    const w = world(); w.feed.step();
+    writeFileSync(w.marker('beta'), '{}');
+    const read = fs.readSync;
+    let reentered = false;
+    const reads = spyOn(fs, 'readSync').mockImplementation((...args: unknown[]) => {
+      const count = Reflect.apply(read, fs, args) as number;
+      const buffer = args[1];
+      if (!reentered && ArrayBuffer.isView(buffer) && buffer.byteLength === 4097) {
+        reentered = true;
+        expect(nativeHookEnabled(w.identity('beta'), w.io('beta'))).toBe(false);
+      }
+      return count;
+    });
+    try {
+      expect(nativeHookEnabled(w.identity(), w.io())).toBe(true);
+      expect(reentered).toBe(true);
+    } finally { reads.mockRestore(); w.feed.close(); }
   });
   test('matching identifiers in hook text cannot register or open a gate', () => {
     const w = world(); w.feed.step();
