@@ -288,6 +288,7 @@ describe('team status', () => {
     expect(row.seat_wake).toEqual({
       class: 'typed-wake', wakeable: true, conversation: false, endpoint: false,
       listener: true, unread: 1, oldest_unread_seconds: 300,
+      unread_messages: [{ id: drop, from: 'lead', ts: new Date(NOW.getTime() - 5 * 60_000).toISOString() }],
     });
 
     // An old plain-text drop is never served: it does not ring the unread count, and is said apart.
