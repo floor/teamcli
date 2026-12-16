@@ -6,13 +6,13 @@
 // records are considered, and at most `maxRecordBytes` is read from any one record. A step never
 // scans the whole log: the durable index (ids already applied, the last seq, the newest line) is
 // loaded once per seat, chunked with awaits so other routes keep running, and every later step
-// appends from memory. A load that fails for I/O is retried after a short delay, not on every
+// appends using bounded lookup memory. A load that fails for I/O is retried after a short delay, not on every
 // beat; a log that is structurally corrupt is faulted once and left alone.
 //
 // Durability boundary (stated exactly, no more): a record is consumed from the spool only after
 // its line was appended and fsynced. The log is the source of truth; `current.json` is rebuilt
 // from it whenever the two disagree, including after a crash between append and projection write.
-// At startup every id in the log is in the dedupe set, so a replayed spool file — old or new —
+// At startup every id in the log is in the derived disk lookup, so a replayed spool file — old or new —
 // never appends a second line. An incomplete trailing line (a crash mid-append) is truncated
 // before the next append. This is at-most-once *within one log this daemon owned*; concurrent
 // writers are excluded by the daemon's own single-instance ownership, not by this module.
@@ -25,6 +25,7 @@ import { readFile, readdir, stat } from 'node:fs/promises';
 import { mkdir, open, rename, truncate, unlink } from '../../host/guarded-fs-promises.ts';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { PresenceSeenStore, type PresenceSeen } from './seen.ts';
 import { STATE_FILE } from '../../state.ts';
 import {
   PRESENCE_FORMAT, PRESENCE_SESSION_START_RAW, PRESENCE_STATE_OF, isPresenceBinding, presenceFutureBeyond, presenceNewer,
@@ -91,11 +92,13 @@ export type PresenceIngester = {
 
 type SeatIndex = {
   loaded: boolean;
+  loading: Promise<void> | null;
+  loadNotes: PresenceIngestResult | null;
   faulted: string | null;
   faultReported: boolean;
   retryAt: number;
   seq: number;
-  seen: Set<string>;
+  seen: PresenceSeen;
   /** The newest applied line for `currentBinding`, or null when that binding has none yet. */
   current: PresenceLogLine | null;
   /** Which binding `current` belongs to. A successor launch moves it without a log reload. */
@@ -218,6 +221,7 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
   const stateDir = input.stateDir;
   const session = input.session;
   const indexes = new Map<string, SeatIndex>();
+  const seenStore = new PresenceSeenStore(presenceSessionDir(stateDir, session) ?? stateDir);
   let inFlight: Promise<PresenceIngestResult> | null = null;
   let closing = false;
   let seatCursor = 0;
@@ -238,8 +242,8 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
     const kept = indexes.get(seat);
     if (kept !== undefined) return kept;
     const made: SeatIndex = {
-      loaded: false, faulted: null, faultReported: false, retryAt: 0,
-      seq: 0, seen: new Set(), current: null, currentBinding: null, selected: false,
+      loaded: false, loading: null, loadNotes: null, faulted: null, faultReported: false, retryAt: 0,
+      seq: 0, seen: seenStore.view(), current: null, currentBinding: null, selected: false,
       newest: new Map(), projectionDirty: false,
     };
     indexes.set(seat, made);
@@ -477,7 +481,7 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
   ): Promise<void> {
     // The scan rebuilds the view from the log: a reload after an uncertain append must not
     // inherit a single id, seq or line from the batch that happened before it.
-    index.seen = new Set();
+    await index.seen.reset();
     index.newest = new Map();
     index.seq = 0;
     index.current = null;
@@ -518,8 +522,8 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
           const line = readPresenceLogLine(text);
           if ('why' in line) throw new PresenceLogFault(`log line ${String(expectedSeq)} is not a presence line: ${line.why}`);
           if (line.seq !== expectedSeq) throw new PresenceLogFault(`log line ${String(expectedSeq)} carries seq ${String(line.seq)}`);
-          if (index.seen.has(line.id)) throw new PresenceLogFault(`the log repeats event id ${line.id}`);
-          index.seen.add(line.id);
+          if (await index.seen.has(line.id)) throw new PresenceLogFault(`the log repeats event id ${line.id}`);
+          await index.seen.add(line.id);
           index.seq = line.seq;
           if (line.applied) {
             const known = index.newest.get(line.binding);
@@ -647,6 +651,12 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
       // from the log without waiting for a new event. The load selects the projection for the
       // binding this launch owns, so a predecessor's log lines never seed a successor's state.
       const index = indexFor(seat);
+      if (index.loadNotes !== null) {
+        result.errors.push(...index.loadNotes.errors);
+        result.repaired.push(...index.loadNotes.repaired);
+        index.loadNotes = null;
+      }
+      if (index.loading !== null) { result.pending = true; continue; }
       if (!index.loaded) {
         if (index.retryAt > now().getTime()) {
           result.pending = result.pending || names.length > 0;
@@ -657,18 +667,19 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
           result.errors.push({ seat, id: '', why: beforeLoad.why });
           continue;
         }
-        try {
-          await loadIndex(paths, index, beforeLoad.binding, result);
+        // 2026-12-16 cold-load measurement: an awaited 9 MB replay index held a
+        // sibling seat for 5.3 s despite yielding the event loop. Build independently;
+        // only this seat remains unadmitted until the complete log has validated.
+        const notes = emptyResult();
+        indexBlocked.add(seat);
+        index.loading = loadIndex(paths, index, beforeLoad.binding, notes).then(() => {
           indexBlocked.delete(seat);
-        } catch (error) {
+        }, async (error) => {
           if (error instanceof PresenceLogFault) {
-            // Reported on the step that found it, not only on a later beat: the channel turns
-            // `failed` in the same status write this step performs.
             index.loaded = true;
             index.faulted = error.message;
             index.faultReported = true;
-            fault = fault ?? error.message;
-            result.errors.push({ seat, id: '', why: error.message });
+            notes.errors.push({ seat, id: '', why: error.message });
           } else {
             index.loaded = false;
             index.seq = 0;
@@ -676,11 +687,33 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
             index.currentBinding = null;
             index.selected = false;
             index.newest = new Map();
-            index.seen = new Set();
+            try { await index.seen.reset(); } catch { /* The next load retries the failed derived lookup. */ }
             index.retryAt = now().getTime() + PRESENCE_LOAD_RETRY_MS;
             indexBlocked.add(seat);
-            result.errors.push({ seat, id: '', why: `the presence log could not be loaded: ${messageOf(error)}` });
+            notes.errors.push({ seat, id: '', why: `the presence log could not be loaded: ${messageOf(error)}` });
           }
+        }).finally(() => {
+          index.loadNotes = notes;
+          index.loading = null;
+        });
+        // Preserve the single-step empty/small-log path. One existing scan chunk is
+        // the size bound; larger histories continue without holding a sibling seat.
+        let small = false;
+        try { small = (await stat(paths.log)).size <= PRESENCE_LOG_CHUNK_BYTES; }
+        catch (error) { small = codeOf(error) === 'ENOENT'; }
+        if (small) {
+          await index.loading;
+          // The awaited loader's callback fills this field; do not retain the
+          // pre-await null narrowing across that asynchronous mutation.
+          const completedNotes = index.loadNotes as PresenceIngestResult | null;
+          if (completedNotes !== null) {
+            result.errors.push(...completedNotes.errors);
+            result.repaired.push(...completedNotes.repaired);
+            index.loadNotes = null;
+          }
+          if (!index.loaded) continue;
+        } else {
+          result.pending = true;
           continue;
         }
       }
@@ -719,7 +752,17 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
             break;
           }
           budget--;
-          if (index.seen.has(record.id)) {
+          let alreadySeen: boolean;
+          try { alreadySeen = await index.seen.has(record.id); }
+          catch (error) {
+            // An unreadable derived index proves neither membership nor absence. Leave
+            // the spool file and rebuild from the canonical log before another append.
+            index.loaded = false; index.retryAt = 0; indexBlocked.add(seat);
+            result.errors.push({ seat, id: record.id, why: `the presence lookup failed: ${messageOf(error)}` });
+            result.pending = true;
+            break;
+          }
+          if (alreadySeen) {
             await consume(join(paths.spool, `${record.id}.json`), seat, record.id, result);
             continue;
           }
@@ -761,22 +804,24 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
             state: PRESENCE_STATE_OF[record.event],
             applied,
           };
+          let appended = false;
           try {
             await append(paths.log, line);
+            appended = true;
+            await index.seen.add(record.id);
           } catch (error) {
             // The append outcome is unknown: the bytes may have landed (a write can succeed
             // while fsync or close fails) or a torn line may be trailing. Never append the next
             // line against an unknown tail. The spool file stays, the index is dropped, and the
             // next step rebuilds it from the durable log before appending anything; if the line
             // did land, dedupe by id consumes the replay without a second line.
-            result.errors.push({ seat, id: record.id, why: `the log append failed; its outcome is unknown: ${messageOf(error)}` });
+            result.errors.push({ seat, id: record.id, why: appended ? `the presence lookup update failed; reload the committed log: ${messageOf(error)}` : `the log append failed; its outcome is unknown: ${messageOf(error)}` });
             index.loaded = false;
             index.retryAt = 0;
             indexBlocked.add(seat);
             result.pending = true;
             break;
           }
-          index.seen.add(record.id);
           index.seq = line.seq;
           result.ingested.push(line);
           if (applied) {
@@ -857,6 +902,8 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
       if (pending !== null) {
         try { await pending; } catch { /* step() already turns a throw into a result */ }
       }
+      await Promise.all([...indexes.values()].flatMap(index => index.loading === null ? [] : [index.loading]));
+      await seenStore.close();
       if (everSawSpool) await writeStatus('stopped', null, null, true);
       return { quiesced: true };
     },
