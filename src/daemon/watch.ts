@@ -71,9 +71,23 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
   const slowThresholdMs = Math.max(1, Math.floor(options.slowThresholdMs ?? 5_000));
   const now = options.now ?? (() => new Date());
 
-  type ActiveSlot = { startedAtMs: number; slow: boolean; paused: boolean };
+  type ActiveSlot = { startedAtMs: number; slow: boolean; paused: boolean; pausedAtMs: number | null; pausedTotalMs: number };
   type QueuedRequest = { root: string; priority: 'nudged' | 'normal'; grant: () => void; cancelled: boolean };
   type PausedWaiter = { root: string; resume: () => void; done: boolean };
+
+  const pausedMsOf = (slot: ActiveSlot, nowMs: number): number =>
+    slot.pausedTotalMs + (slot.paused && slot.pausedAtMs !== null ? Math.max(0, nowMs - slot.pausedAtMs) : 0);
+
+  const activeWorkMs = (slot: ActiveSlot, nowMs: number): number =>
+    Math.max(0, nowMs - slot.startedAtMs - pausedMsOf(slot, nowMs));
+
+  const endSlotPause = (slot: ActiveSlot, nowMs: number): void => {
+    if (slot.paused && slot.pausedAtMs !== null) {
+      slot.pausedTotalMs += Math.max(0, nowMs - slot.pausedAtMs);
+    }
+    slot.paused = false;
+    slot.pausedAtMs = null;
+  };
 
   const active = new Map<string, ActiveSlot>();
   const slowRoots = new Set<string>();
@@ -99,7 +113,7 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
   const countActiveSlow = (nowMs: number): number => {
     let count = 0;
     for (const slot of active.values()) {
-      if (slot.slow || nowMs - slot.startedAtMs >= slowThresholdMs) count += 1;
+      if (slot.slow || activeWorkMs(slot, nowMs) >= slowThresholdMs) count += 1;
     }
     return count;
   };
@@ -135,7 +149,7 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
           if (active.size >= maxConcurrent + 1) break;
           const entry = fastQueue.shift()!;
           if (entry.cancelled || active.has(entry.root)) continue;
-          active.set(entry.root, { startedAtMs: now().getTime(), slow: false, paused: false });
+          active.set(entry.root, { startedAtMs: now().getTime(), slow: false, paused: false, pausedAtMs: null, pausedTotalMs: 0 });
           progressed = true;
           try {
             entry.grant();
@@ -149,7 +163,7 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
           const waiter = resumeQueue.shift()!;
           if (waiter.done) continue;
           const slot = active.get(waiter.root);
-          if (slot !== undefined) slot.paused = false;
+          if (slot !== undefined) endSlotPause(slot, now().getTime());
           waiter.done = true;
           progressed = true;
           waiter.resume();
@@ -159,7 +173,7 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
         while (active.size < maxConcurrent && countRunning() < maxConcurrent && slowQueue.length > 0) {
           const entry = slowQueue.shift()!;
           if (entry.cancelled || active.has(entry.root)) continue;
-          active.set(entry.root, { startedAtMs: now().getTime(), slow: true, paused: false });
+          active.set(entry.root, { startedAtMs: now().getTime(), slow: true, paused: false, pausedAtMs: null, pausedTotalMs: 0 });
           progressed = true;
           try {
             entry.grant();
@@ -188,7 +202,11 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
         }
       }
     }
-    const elapsed = durationMs ?? Math.max(0, now().getTime() - held.startedAtMs);
+    const nowMs = now().getTime();
+    const pausedMs = pausedMsOf(held, nowMs);
+    const elapsed = durationMs !== undefined
+      ? Math.max(0, durationMs - pausedMs)
+      : activeWorkMs(held, nowMs);
     if (elapsed >= slowThresholdMs) slowRoots.add(root);
     else slowRoots.delete(root);
     drain();
@@ -228,13 +246,14 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
       const slot = active.get(root);
       if (slot === undefined || slot.paused) return Promise.resolve();
       const nowMs = now().getTime();
-      if (!slot.slow && nowMs - slot.startedAtMs >= slowThresholdMs) {
+      if (!slot.slow && activeWorkMs(slot, nowMs) >= slowThresholdMs) {
         slot.slow = true;
         slowRoots.add(root);
       }
       const shouldYield = hasNudgedFastWaiting() || (slot.slow && hasFastWaiting());
       if (!shouldYield) return Promise.resolve();
       slot.paused = true;
+      slot.pausedAtMs = nowMs;
       return new Promise<void>((resolve) => {
         const waiter: PausedWaiter = { root, resume: resolve, done: false };
         const onAbort = (): void => {
@@ -243,7 +262,7 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
           const idx = resumeQueue.indexOf(waiter);
           if (idx !== -1) resumeQueue.splice(idx, 1);
           const cur = active.get(root);
-          if (cur !== undefined) cur.paused = false;
+          if (cur !== undefined) endSlotPause(cur, now().getTime());
           resolve();
         };
         if (signal !== undefined) {
