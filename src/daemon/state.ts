@@ -250,6 +250,22 @@ export type DaemonStateRead =
   | { kind: 'unreadable'; why: string }
   | { kind: 'ok'; state: DaemonState };
 
+/** Core daemon identity needed for queue floor checks, decoupled from per-root status rows. */
+export type DaemonCoreIdentity = {
+  pid: number;
+  version: string;
+  floorLevel: number | null;
+};
+
+export type DaemonCoreIdentityRead =
+  | { kind: 'missing' }
+  | { kind: 'unreadable'; why: string }
+  | { kind: 'ok'; identity: DaemonCoreIdentity };
+
+/** Hard ceiling for core-identity reads: large enough for hundreds of roots[] rows so floor
+ *  checks never fail closed on status bloat, while still bounding memory against huge files. */
+export const DAEMON_CORE_IDENTITY_BYTES = 1024 * 1024;
+
 /** A test swaps the path after the descriptor is open. Production passes none. */
 export type DaemonStateHooks = { afterOpen?: () => void };
 
@@ -289,6 +305,57 @@ export function readDaemonState(home: string, hooks?: DaemonStateHooks): DaemonS
     const state = stateOf(record);
     if (state === null) return { kind: 'unreadable', why: 'the daemon state record is missing required fields' };
     return { kind: 'ok', state };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Reads and validates only the core daemon identity (`format`, `pid`, `version`, `floorLevel`)
+ * from `daemon.json`, ignoring optional or malformed `roots[]`/`stuck[]` rows and tolerating
+ * state files larger than the 64 KiB full-status cap (up to `DAEMON_CORE_IDENTITY_BYTES`).
+ * Genuinely corrupt, non-regular, symlinked, or missing-core files still fail closed as
+ * `unreadable`, and an absent/invalid `floorLevel` reads as `null` (below floor).
+ */
+export function readDaemonCoreIdentity(home: string, hooks?: DaemonStateHooks): DaemonCoreIdentityRead {
+  const path = daemonStatePath(home);
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return { kind: 'missing' };
+    return { kind: 'unreadable', why: 'the daemon state record is not a regular file' };
+  }
+  try {
+    const held = fstatSync(fd);
+    if (!held.isFile()) return { kind: 'unreadable', why: 'the daemon state record is not a regular file' };
+    if (held.size > DAEMON_CORE_IDENTITY_BYTES) return { kind: 'unreadable', why: 'the daemon state record exceeds 1 MiB' };
+    hooks?.afterOpen?.();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(fd, 'utf8'));
+    } catch {
+      return { kind: 'unreadable', why: 'the daemon state record is not readable JSON' };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { kind: 'unreadable', why: 'the daemon state record is not a JSON object' };
+    }
+    const record = parsed as Record<string, unknown>;
+    if (record.format !== 1 || !positiveInt(record.pid) || typeof record.version !== 'string' || record.version === '') {
+      return { kind: 'unreadable', why: 'the daemon state record is missing core identity fields' };
+    }
+    const floorLevel = typeof record.floorLevel === 'number' && Number.isInteger(record.floorLevel) && record.floorLevel > 0
+      ? record.floorLevel
+      : null;
+    return {
+      kind: 'ok',
+      identity: {
+        pid: record.pid as number,
+        version: record.version,
+        floorLevel,
+      },
+    };
   } finally {
     closeSync(fd);
   }

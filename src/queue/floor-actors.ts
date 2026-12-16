@@ -6,14 +6,14 @@
 // delivery legs, the watches, the wake and retry workers and the send host, one build. The daemon
 // is read from its state record; a record that cannot be read is no proof (null: fail closed).
 import { pidAlive } from '../mcp/inbox.ts';
-import { readDaemonState } from '../daemon/state.ts';
+import { readDaemonCoreIdentity } from '../daemon/state.ts';
 import type { FloorActor } from './floor.ts';
 
-/** The live actors for `root` (the daemon only); null when the daemon record cannot be read. */
+/** The live actors for `root` (the daemon only); null when core daemon identity cannot be read. */
 export function liveFloorActors(root: string, home: string): FloorActor[] | null {
   void root;
-  const daemon = readDaemonState(home);
+  const daemon = readDaemonCoreIdentity(home);
   if (daemon.kind === 'unreadable') return null;
-  if (daemon.kind !== 'ok' || !pidAlive(daemon.state.pid)) return [];
-  return [{ kind: 'daemon', name: 'daemon', pid: daemon.state.pid, build: daemon.state.version, level: daemon.state.floorLevel ?? null }];
+  if (daemon.kind !== 'ok' || !pidAlive(daemon.identity.pid)) return [];
+  return [{ kind: 'daemon', name: 'daemon', pid: daemon.identity.pid, build: daemon.identity.version, level: daemon.identity.floorLevel }];
 }
