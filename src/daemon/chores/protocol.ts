@@ -79,7 +79,9 @@ export type ChoresPresenceProof =
  *  record, resolves every address and sends, all on this child's loop. A child started for it
  *  alone names no routes. */
 export type ChoresMachineConfig = {
+  diskHygiene?: true;
   reminders: {
+    enabled?: boolean;
     /** The canonical checkouts the daemon hosts: a reminder target outside them is refused when
      *  the list is read, exactly as the daemon's own inline reader refuses it. */
     hosted: string[];

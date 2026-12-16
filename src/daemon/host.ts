@@ -418,6 +418,8 @@ export type StartMachineDaemonInput = {
    * may use children at all; a route whose policy says `inline` keeps the inline path either way.
    */
   choresHosting?: boolean;
+  /** Account-scoped housekeeping; enabled by the actual daemon entry. */
+  diskHygiene?: true;
   /** Starts one chores child. The default writes a one-use token and spawns this program's hidden
    *  child verb; a test injects a fixture child to observe the protocol and the supervision. */
   choresFactory?: (input: SpawnChoresInput) => ChoresChild;
@@ -2000,14 +2002,14 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // work this isolation exists to remove. An injected transport is a function seam that cannot
   // cross a pipe, so a daemon given one keeps the inline path and this process still delivers.
   const remindersInFleet = input.choresHosting === true && input.reminders !== undefined && input.reminderSend === undefined;
-  if (input.choresHosting === true && (routes.length > 0 || remindersInFleet)) {
+  if (input.diskHygiene === true || input.choresHosting === true && (routes.length > 0 || remindersInFleet)) {
     choresFleet = createChoresFleet({
       home,
       beatMs: heartbeatMs,
       workSinceBeat: () => beatWork.take(),
       since,
       now,
-      routes: routes.flatMap((route) => {
+      routes: (input.choresHosting === true ? routes : []).flatMap((route) => {
         const team = teams.get(route.root);
         const entry = routeTeams.get(route.root);
         return team === undefined || entry === undefined
@@ -2034,8 +2036,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
                 : {}),
             }];
       }),
-      ...(remindersInFleet
-        ? { machine: { reminders: { hosted: [...(input.reminderHosted ?? routes.map((route) => route.root))] } } }
+      ...(remindersInFleet || input.diskHygiene
+        ? { machine: { ...(input.diskHygiene ? { diskHygiene: true as const } : {}), reminders: { enabled: remindersInFleet, hosted: [...(input.reminderHosted ?? routes.map((route) => route.root))] } } }
         : {}),
       log: (text) => logLine(text),
       ...(input.choresFactory === undefined ? {} : { factory: input.choresFactory }),

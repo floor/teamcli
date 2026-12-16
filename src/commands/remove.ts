@@ -43,7 +43,8 @@ import { captureDraft } from '../send/deliver.ts';
 import { boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
 import { ownPointerInBox } from '../send/own-pointer.ts';
 import { freshAgents, paneStillRunning, realSources as downSources, stateOf, stateOfPane, type DownSources } from './down.ts';
-import { removeSeatTemp, seatTempOf } from '../launch/seat-temp.ts';
+import { retireDeclaredScratch } from '../daemon/seat-cleanup.ts';
+import { seatTempOf } from '../launch/seat-temp.ts';
 import { removeRulesFile } from '../launch/rules-file.ts';
 import { resetCliHookState } from '../launch/cli-hook.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
@@ -59,6 +60,8 @@ import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun }
 import { splitUnqualifiedSeatAddress as splitSeatAddress } from '../remote-main/record.ts';
 
 export type RemoveSources = DownSources & {
+  /** Synthetic daemon seam; production queues and awaits guarded detachment. */
+  retireScratch?: typeof retireDeclaredScratch;
   /** Foreground process names in the pane, or null when the pane can't be read. */
   foreground(session: string, pane: string): string[] | null;
   /** Best effort: rename the pane's agent to a free name, so it no longer answers the seat's.
@@ -1271,13 +1274,14 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     // agent for good (retired, out of the roster), so a seat added in its name is a new agent.
     if (sources.home) {
       const ended = registerEnd(
-        { home: sources.home, team, root, by: whoText, session },
+        { home: sources.home, team, root, by: whoText, session, ...(!args.flags.has('keep') && !human && !leave && recorded !== undefined ? { cleanupState: recorded } : {}) },
         name,
         args.flags.has('keep') ? 'stopped' : 'retired',
       );
       if (ended) logLine(dir, 'remove', whoText, ended.note, sources.now());
     }
     let tempNote: string | null = null;
+    let tempCleanupFailed = false;
     if (!args.flags.has('keep') && !human) {
       const temp = seatTempOf(home, root, session, name);
       try {
@@ -1286,9 +1290,13 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
           const possiblyRunning = leave || (!agent && live && recorded?.pane !== undefined
             && (pane == null || !paneHoldsOnlyShell(pane)));
           if (possiblyRunning) tempNote = `kept its temporary folder at ${temp.path} because the seat's process was not confirmed stopped`;
-          else await removeSeatTemp(temp, (line) => logLine(dir, 'remove', whoText, `${name}: ${line}`, sources.now()));
+          else if (copySeat !== undefined && !swap) {
+            await (sources.retireScratch ?? retireDeclaredScratch)({ home, root, session, seat: name, ...(recorded ? { recorded } : {}) });
+            tempNote = `its temporary folder was detached by the machine daemon for guarded cleanup`;
+          } else tempNote = `kept its temporary folder without explicit removal proof; the machine daemon alone retires temporary folders`;
         }
       } catch (error) {
+        tempCleanupFailed = true;
         tempNote = `its temporary folder could not be removed: ${error instanceof Error ? error.message : String(error)}`;
       }
       if (tempNote !== null) logLine(dir, 'remove', whoText, `${name}: ${tempNote}`, sources.now());
@@ -1334,7 +1342,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     // exit: remove.removed
     // exit: remove.kept
     // exit: remove.temporary
-    return 0;
+    return tempCleanupFailed ? 1 : 0;
   } finally {
     runLock.release();
   }

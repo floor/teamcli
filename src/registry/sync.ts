@@ -1,3 +1,5 @@
+import { queueSeatScratchEnd } from '../daemon/seat-cleanup.ts';
+import type { SeatState } from '../state.ts';
 // The registry's writers for the launch commands. `up`, `add`,
 // `restart` and `reload` register a seat's agent at its first launch and re-point it on every
 // relaunch; `remove` and the stop of a seat end it. The agent's id is assigned once and never
@@ -19,6 +21,8 @@ import { membershipsOfFile } from '../file/memberships.ts';
 
 /** What every writer here is told about the team it writes for. */
 export type RegistryTeam = {
+  /** Stop proof captured by the admitted lifecycle caller, before its state is cleared. */
+  cleanupState?: SeatState;
   home: string;
   team: TeamFile;
   root: string;
@@ -464,6 +468,14 @@ export function registerEnd(
       reach: { ...known.reach, pane: null },
       ...(ending === 'retired' ? { orphaned_at: new Date().toISOString() } : {}),
     });
+    if (input.cleanupState !== undefined) {
+      try {
+        const queued = queueSeatScratchEnd({ home: input.home, root: input.root, session: input.session ?? input.team.session,
+          seat, agent: known, state: input.cleanupState });
+        if (queued) notes.push('temporary-folder retirement queued for the machine daemon');
+        else notes.push('temporary folder retained: its stopped launch identity was not fully recorded');
+      } catch (error) { notes.push(`temporary-folder retirement not queued: ${noteOf(error)}`); }
+    }
     if (ending === 'retired') writeRoster(input, teamId, seat, null);
     return notes.length === 0 ? null : { note: notes.join('; ') };
   } catch (error) {

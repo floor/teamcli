@@ -11,6 +11,8 @@ import { validateTeamFile } from '../../src/file/validate.ts';
 import { approvalStanding, storePath, writeApproval } from '../../src/store/store.ts';
 import { rulesFileHash, rulesFilePathOf, writeRulesFile } from '../../src/launch/rules-file.ts';
 import { prepareSeatTemp, seatTempOf } from '../../src/launch/seat-temp.ts';
+import { queueDeclaredScratchEnd, createSeatCleanup } from '../../src/daemon/seat-cleanup.ts';
+import { createKeptRunsNotice } from '../../src/daemon/kept-runs.ts';
 import { seatLockPath } from '../../src/launch/seat-lock.ts';
 import { writePolicySet } from '../../src/policy/index.ts';
 import type { DownLaunch } from '../../src/commands/down.ts';
@@ -157,14 +159,23 @@ describe('team remove', () => {
       const workerTemp = prepareSeatTemp(seatTempOf(account, dir, 'acme', 'worker'));
       const leadTemp = prepareSeatTemp(seatTempOf(account, dir, 'acme', 'lead'));
       writeFileSync(join(workerTemp, 'scratch'), 'temporary');
-      const sources = { ...made.sources, home: account, sessionRunning: () => false, standing: () => approvalStanding(dir, home) };
+      const sources = { ...made.sources, home: account, sessionRunning: () => false, standing: () => approvalStanding(dir, home),
+        retireScratch: async (input: Parameters<typeof queueDeclaredScratchEnd>[0]) => { queueDeclaredScratchEnd(input); const daemon = createSeatCleanup({ home: account, verify: () => true }); try { await daemon.pass({ detachOnly: true }); } finally { await daemon.close(); } },
+      };
       const preview = testIo(dir, owner);
       expect(await runRemove(['worker', '--dry-run'], preview, sources)).toBe(0);
       expect(existsSync(join(workerTemp, 'scratch'))).toBe(true);
       const io = testIo(dir, owner);
       expect(await runRemove(['worker'], io, sources)).toBe(0);
+      // Explicit declared removal is end proof, even without launch/registry
+      // metadata; the daemon detaches, and the CLI does no recursive deletion.
       expect(existsSync(workerTemp)).toBe(false);
+      expect(io.out).toContain('detached by the machine daemon');
       expect(existsSync(leadTemp)).toBe(true);
+      const notices: string[] = [];
+      const kept = createKeptRunsNotice({ home: account, notify: async n => { notices.push(n.text); return true; } });
+      try { for (let i = 0; i < 10; i++) await kept.pass(); expect(notices.some(text => text.includes(workerTemp))).toBe(false); expect(notices.some(text => text.includes(leadTemp) && text.includes('kept: no end proof'))).toBe(true); }
+      finally { kept.close(); }
     } finally { rmSync(account, { recursive: true, force: true }); }
   });
 
