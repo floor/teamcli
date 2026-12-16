@@ -539,7 +539,7 @@ export function compare(
       const verdict = seatProcessVerdict(recorded?.launched, processes);
       // A pane back at its shell holds no CLI: the seat exited, whatever bound it here.
       if (verdict === 'gone') {
-        const found = notLaunched(seat, agent.pane, now.toISOString());
+        const found = notLaunched(seat, agent.pane);
         rows.push({ ...found.row, ...idField });
         if (!paused) differences.push(found.difference);
         continue;
@@ -824,7 +824,7 @@ export function compare(
     const verdict = seatProcessVerdict(recorded?.launched, paneProc);
     if (held && verdict === 'gone') {
       claimed.add(held);
-      const { row, difference } = notLaunched(seat, held, now.toISOString());
+      const { row, difference } = notLaunched(seat, held);
       rows.push({ ...row, ...idField });
       if (!paused) differences.push(difference);
       continue;
