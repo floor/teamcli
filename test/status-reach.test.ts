@@ -1,10 +1,6 @@
-// How a send would reach each seat, as `team status` shows it: the word is `socket` only while the
-// send's own gate admits the seat's socket — the receiving session's launch-effective settings
-// declare `crossSessionInbound: accept`, the team file authorizes the route, its box holds no
-// unconfirmed frame, and the pane carries a live session socket — and `typed` otherwise: another
-// CLI, a launch that does not admit the frame, a pane that is gone or one the terminal host could
-// not read. The plain table prints it in its own REACH column, with the WAKE cell after it; the
-// JSON row keeps the published shape it always had, and adds the seat's wakeability as `seat_wake`.
+// REACH predicts the first eligible leg of the resolved sender walk; the existing socket
+// evidence still decides whether that leg can be selected. WAKE remains a separate reading.
+// Status never dials or types to make this prediction.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -158,12 +154,21 @@ test('an inherited project drop-only order also excludes an otherwise live socke
   expect(rows(coordinatorLive()).find(row => row.name === 'claude-coordinator-acme')?.reach).toBe('drop');
 });
 
-test('an unreadable delivery chain reads unknown with a reason, never an eligible socket', () => {
+test('an unreadable delivery chain reads unknown with a reason, never an eligible socket', async () => {
   eligibleSocket();
   upsertProject(home, 'fixture', { name: 'Fixture', teams: [teamIdOf(dir)] });
   writeFileSync(join(home, '.config', 'team', 'projects.yaml'), 'projects: [invalid\n');
   const found = rows(coordinatorLive()).find(row => row.name === 'claude-coordinator-acme');
-  expect(found).toMatchObject({ reach: 'unknown', reachReason: expect.stringContaining('project') });
+  const reason = found?.reachReason;
+  if (typeof reason !== 'string') throw new Error('the unknown route needs a string reason');
+  expect(found?.reach).toBe('unknown');
+  expect(reason).toContain('project');
+  const table = await status(coordinatorLive());
+  expect(cellOf(table.out, 'claude-coordinator-acme', 'REACH')).toBe('unknown');
+  expect(table.out).toContain('reach unknown');
+  const json = JSON.parse((await status(coordinatorLive(), '--json')).out);
+  expect(json.rows.find((row: { name: string }) => row.name === 'claude-coordinator-acme'))
+    .toMatchObject({ reach: 'unknown', reach_reason: reason });
 });
 
 test('the active adapter uses channel or drop instead of an eligible socket', () => {
@@ -209,7 +214,7 @@ test('a seat whose settings declare hold reads drop though its pane carries a so
 });
 
 test('a seat whose box held a frame reads drop until its declaration is re-confirmed', () => {
-  // The send would not dial again on the same word, so the row says `typed`; rewriting the
+  // The send would not dial again on the same word, so the row says `drop`; rewriting the
   // declaration (or restarting the host) is what puts the socket back in reach.
   const settings = declareSeat('claude-coordinator-acme');
   const seatRoute = route();
@@ -223,7 +228,7 @@ test('a seat whose box held a frame reads drop until its declaration is re-confi
   expect(found?.reach).toBe('drop');
 });
 
-test('a pane herdr could not read, and a pane it never listed, read drop', () => {
+test('a pane the terminal host could not read, and a pane it never listed, read drop', () => {
   const found = rows(live({ 'w1:p1': null })).filter((row) => row.name === 'claude-coordinator-acme' || row.name === 'deepseek-acme');
   expect(found.map((row) => row.reach)).toEqual(['drop', 'drop']);
 });
