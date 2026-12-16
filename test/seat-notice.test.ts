@@ -996,6 +996,16 @@ describe('stopped-seat race on team down', () => {
 });
 
 describe('unrecognised screen seat-status notice', () => {
+  test('a scrolled viewport is named with its offset instead of an unexplained unknown screen', () => {
+    const reading = seatReadingOf(seat('worker', {
+      quiet: false, screen: { kind: 'unknown' }, screenTail: ['unread live bottom'],
+      agent: { name: 'worker', agent: 'agy', pane: 'synthetic-pane', workspace: 'synthetic-room', status: 'done', cwd: null,
+        viewport: { offsetFromBottom: 80, rows: 40 } },
+    }), new Set());
+    expect(reading).toMatchObject({ kind: 'stuck', cause: 'unknown-screen',
+      text: 'viewport scrolled up 80 rows at the last inventory; live bottom unread; last lines: unread live bottom' });
+  });
+
   test('alerts the lead after one check with unknown, once per episode, with sanitised tail lines', async () => {
     const w = world();
     const unknownObs = () => seat('worker', {

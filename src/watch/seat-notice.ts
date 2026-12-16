@@ -203,10 +203,13 @@ export function seatReadingOf(
   // An unrecognised screen keeps holding wakes (fail-closed: a real dialog may be unrecognised)
   // and alerts the lead after one check with the last few sanitised screen lines.
   if (screen.kind === 'unknown' && seat.screenTail !== undefined && seat.screenTail.length > 0) {
+    const offset = seat.agent?.viewport?.offsetFromBottom;
     return {
       kind: 'stuck',
       cause: 'unknown-screen',
-      text: `screen not recognised; last lines: ${seat.screenTail.join(' | ')}`,
+      text: offset !== undefined && offset > 0
+        ? `viewport scrolled up ${String(offset)} rows at the last inventory; live bottom unread; last lines: ${seat.screenTail.join(' | ')}`
+        : `screen not recognised; last lines: ${seat.screenTail.join(' | ')}`,
     };
   }
   if (!seat.quiet) return { kind: 'other' };

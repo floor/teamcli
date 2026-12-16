@@ -47,7 +47,8 @@ import { entityGrantAdmits, readEntityCreateGrants } from '../grant.ts';
 import { readWithPs } from '../caller.ts';
 import { ownLaunchInFront } from '../launch/reboot-rebind.ts';
 import { processStartOf } from '../watch/pane.ts';
-import { agentList, agentListAsync, foregroundArgv0, PANE_WINDOW, paneProcessesOf, paneProcessInfo, paneProcessInfoAsync, paneRead, paneReadAsync, sessionRunning, sessionRunningAsync, sessionSnapshotAsync, workspaceList, workspaceListAsync, type HerdrAgent, type HerdrReadOptions, type HerdrSessionSnapshot, type HerdrWorkspace, type PaneProcesses } from '../herdr.ts';
+import { agentList, agentListAsync, foregroundArgv0, PANE_WINDOW, paneProcessesOf, paneProcessInfo, paneProcessInfoAsync, paneRead, paneReadAsync, paneViewport, sessionRunning, sessionRunningAsync, sessionSnapshotAsync, workspaceList, workspaceListAsync, type HerdrAgent, type HerdrReadOptions, type HerdrSessionSnapshot, type HerdrWorkspace, type PaneProcesses } from '../herdr.ts';
+import { readScreen } from '../watch/screen.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { wakePauseOf } from '../watch/wake-pause.ts';
 import { isMainOrchestrator } from '../send/main-pane-fallback.ts';
@@ -215,7 +216,15 @@ export const realSources: StatusSources = {
       const declared = team.seats.find((s) => s.name === agent.name);
       if (declared?.human !== true) {
         const screen = paneRead(agent.pane, PANE_WINDOW, session);
-        if (screen !== null) screens[agent.pane] = screen;
+        if (screen !== null) {
+          screens[agent.pane] = screen;
+          // A diagnostic only, never a cue to scroll or to admit a wake. Normal readable
+          // screens need no extra host call; the daemon takes this from its existing snapshot.
+          if (readScreen(declared?.cli ?? agent.agent ?? '', screen).kind === 'unknown') {
+            const viewport = paneViewport(agent.pane, session);
+            if (viewport !== undefined) agent.viewport = viewport;
+          }
+        }
       }
       // One process-info answers both maps: the pane's process identity (for the comparison
       // with the one the state recorded) and its foreground argv0 names (for the quota figure).
@@ -422,6 +431,7 @@ export interface StatusJson {
     effort_mismatch?: true;
     last_active?: string | null;
     pane: string;
+    screen_view?: { source: 'recent'; offset_from_bottom: number; viewport_rows: number };
     launch_line?: string | null;
     /** The seat's own reading (src/labels/state.ts), the table's STATE and SOURCE columns.
      *  `state` above keeps its published meaning — the comparison's phrase about the record. */
@@ -1059,6 +1069,14 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
     }
   }
 
+  const viewports = new Map((live?.agents ?? []).flatMap(agent => agent.name !== null && agent.viewport !== undefined
+    ? [[agent.name, agent.viewport] as const] : []));
+  for (const row of visibleRows) {
+    const viewport = viewports.get(row.name);
+    if (viewport !== undefined && viewport.offsetFromBottom > 0) {
+      comparison.notes.push(`${row.name}: viewport scrolled up ${String(viewport.offsetFromBottom)} rows; status reads the live bottom`);
+    }
+  }
   if (json) {
     writeJson(io, 'team.status', {
       format: 1 as const,
@@ -1082,6 +1100,8 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
           ...(extra ? { effort: extra.effort, last_active: extra.last_active } : {}),
           ...effortByName.get(row.name),
           pane: row.pane,
+          ...(viewports.has(row.name) ? { screen_view: { source: 'recent' as const,
+            offset_from_bottom: viewports.get(row.name)!.offsetFromBottom, viewport_rows: viewports.get(row.name)!.rows } } : {}),
           ...(extra ? { launch_line: extra.launch_line } : {}),
           ...(found ? { seat_state: found.state, seat_state_source: found.state_source } : {}),
           ...(found?.presence !== undefined ? { seat_presence: { ...found.presence, seat_condition: conditionOfPresence(found.presence) } } : {}),

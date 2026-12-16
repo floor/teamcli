@@ -128,6 +128,16 @@ async function status(...argv: string[]) {
   return { code, out: io.out, err: io.err };
 }
 
+test('status exposes a sampled viewport offset separately from the live-bottom reading', async () => {
+  live!.agents[1]!.viewport = { offsetFromBottom: 80, rows: 67 };
+  const result = await status('--json');
+  expect(result.code, result.err).toBe(0);
+  const value = JSON.parse(result.out);
+  expect(value.rows.find((row: { name: string }) => row.name === 'codex-acme').screen_view)
+    .toEqual({ source: 'recent', offset_from_bottom: 80, viewport_rows: 67 });
+  expect(value.notes).toContain('codex-acme: viewport scrolled up 80 rows; status reads the live bottom');
+});
+
 /** A daemon health whose one route may host this checkout's watch. The root is the canonical
  *  folder status compares, so a phase of `running` for the session is the hosted watch. */
 function watchHealth(session: string, phase: 'running' | 'stopped'): DaemonHealth {
