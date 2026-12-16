@@ -35,7 +35,8 @@ describe('Antigravity launch and captured screens', () => {
     expect(versionVerdict('1.4.2', antigravity.tested)).toBe('tested');
     expect(versionVerdict('1.4.3', antigravity.tested)).toBe('tested');
     expect(versionVerdict('1.5.30', antigravity.tested)).toBe('tested');
-    expect(versionVerdict('1.5.31', antigravity.tested)).toBe('newer');
+    expect(versionVerdict('1.5.31', antigravity.tested)).toBe('tested');
+    expect(versionVerdict('1.5.32', antigravity.tested)).toBe('newer');
     expect(versionVerdict('1.2.10', antigravity.tested)).toBe('older');
   });
 
