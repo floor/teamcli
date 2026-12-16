@@ -392,7 +392,9 @@ function makeRestartHarness(home: string, oldScreen: string, newScreen: string) 
     paneText: (_session, pane) => (pane === 'fixture-pane-worker-old' ? oldScreen : newPanes.get(pane)?.text ?? newScreen),
     shellBack: () => false,
     foreground: () => ['claude'],
-    processInfo: () => ({ shell: 200, foreground: [201] }),
+    processInfo: (_session, pane) => (pane === 'fixture-pane-worker-old'
+      ? (oldShelled ? { shell: 100, foreground: [100] } : { shell: 100, foreground: [101] })
+      : { shell: 200, foreground: [201] }),
     paneCwd: () => null,
     workspacePanes: (_session, workspace) => [...newPanes.entries()].filter(([, info]) => info.workspace === workspace).map(([p]) => p),
     sleep: async (ms) => { now += ms; },
@@ -464,7 +466,7 @@ describe('part 1: recipe and swap preserve provider environment', () => {
 
   test('swap queue --to copies a shipped-launcher entity donor without dropping launcher or provider env', async () => {
     const { home, root } = makeWorld({ donorWithLauncher: true, includeWorker: 'anthropic' });
-    expect(writePolicySet(home, { level: 'entity', target: 'demo', name: 'models', value: '*=*' }, { now: NOW }).ok).toBe(true);
+    expect(writePolicySet(home, { level: 'entity', target: 'demo', name: 'models', value: '*=!anthropic' }, { now: NOW }).ok).toBe(true);
     const harness = makeRestartHarness(home, STOCK_OPUS_SCREEN, DEEPSEEK_BANNER_SCREEN);
     const opts: SwapCommandOptions = { home, now: NOW, sources: harness.sources, secretStore: syntheticSecretStore };
 
