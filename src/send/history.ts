@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { floorState } from '../queue/floor.ts';
 import { mailTreeOf, nativePendingDir, seatMailDirs, stampedHereId } from '../queue/mail-tree.ts';
 import { folderOfDrop } from './drop-folder.ts';
-import { closeSync, constants, existsSync, readSync, statSync  } from 'node:fs';
+import { closeSync, constants, existsSync, readSync } from 'node:fs';
 import { chmodSync, fchmodSync, openSync, renameSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
 import { dirname, join, sep } from 'node:path';
 import { heldAt } from '../launch/rules-file.ts';
