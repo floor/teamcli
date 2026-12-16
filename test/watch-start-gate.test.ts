@@ -200,7 +200,7 @@ function makePipeChild(
 
   const served = serveChoresChild({
     config: {
-      version: '0.5.26-test',
+      version: 1,
       beatMs: config.beatMs,
       sliceMs: 50,
       since: now().toISOString(),
@@ -254,10 +254,6 @@ function makePipeChild(
     },
     kill() {
       endChild();
-    },
-    stop() {
-      endChild();
-      return exited;
     },
     exited,
   };
