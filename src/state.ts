@@ -80,6 +80,9 @@ export type BriefRecord = {
 };
 
 export type SeatState = {
+  /** Non-authoritative last inbox start attempt, including pre-bind refusal or crash evidence.
+   * Never a listener, placement, launch, health or delivery proof. */
+  inbox_startup?: import('./mcp/startup.ts').InboxStartup;
   /** One CLI incarnation's durable end evidence and delivery ledger. */
   exit?: import('./launch/exit-record.ts').SeatExit;
   exit_watch?: { episode: string; before_cli?: string; cli_install?: import('./launch/cli-version.ts').CliInstall | null };
