@@ -137,7 +137,7 @@ test('throws and generator cancellation preserve failures and cleanup', async ()
   expect(closed).toBe(true); expect(stats.reading().outcome).toBe('failed');
   expect(stats.reading().phases.length).toBeLessThanOrEqual(FALLBACK_PHASES.length);
 });
-test('child frames and persisted status preserve last/slowest per root and reject nonnumeric or arbitrary phase labels', async () => {
+test('child frames preserve last/slowest per root, core state excludes stats, and malformed frames refuse', async () => {
   const w = fixture(), stats = createFallbackStats(AT, 2000);
   await stats.run(async () => { fallbackSync('marker-scan', () => { fallbackRead(17, 1); fallbackCheck('slice', true, 50); }); });
   const sample = stats.reading(), frame = { type: 'pass' as const, passes: [{ root: w.root, at: AT, notes: [], chore: 'fallback', ms: 1, fallback: sample }] };
@@ -163,7 +163,7 @@ test('child frames and persisted status preserve last/slowest per root and rejec
       heartbeatAt: AT, socket: daemonSocketPath(w.home), features: { broker: 'absent' }, stuck: [],
       roots: [{ root: w.root, team: 'synthetic', send: 'serving', bus: 'serving', why: null, chores }] });
     const read = readDaemonState(w.home); expect(read.kind).toBe('ok');
-    if (read.kind === 'ok') expect(read.state.roots[0]!.chores?.fallback).toEqual(chores.fallback);
+    if (read.kind === 'ok') expect(read.state.roots[0]!.chores?.fallback).toBeUndefined();
     expect(fleet.restartRoot(w.root, 'synthetic replacement')).toBe(true);
     expect(fleet.stateFor(w.root)?.fallback?.slowest.wallMs).toBe(80);
   } finally { await fleet.stop('synthetic completion'); }
