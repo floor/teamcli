@@ -924,6 +924,23 @@ function* readEventOffsetsSteps(
   }
 }
 
+/** An optional exact in-process snapshot for a live segment about to close.
+ * Never open/scan a source to invent a cache hit; a foreign descriptor change
+ * leaves the caller on its ordinary raw fallback. */
+export function cachedLiveEventOffsets(path: string): { stamp: Stamp; entries(): Generator<EventOffset> } | null {
+  const expected = stamp(path); if (expected === null) return null;
+  let found: OffsetIndex | undefined;
+  for (const value of indexes.values()) {
+    const index = value.active ?? value;
+    if (index.complete && index.files.at(-1) === path && same(index.stamps.at(-1), expected)) found = index;
+  }
+  if (found === undefined || !(found.entries instanceof OffsetEntries)) return null;
+  const segment = found.segments?.at(-1), entries = found.entries;
+  if (segment === undefined || !same(segment.stamp, expected)) return null;
+  const start = segment.startRow - entries.rawStart, end = segment.endRow - entries.rawStart;
+  return { stamp: expected, *entries() { for (let at = start; at < end; at++) { const row = entries.get(at); if (row === undefined) throw new Error('the cached active index ended early'); yield row; } } };
+}
+
 /** Advance only an append this process made while holding the event lock.
  * The descriptor before writing must be the exact verified live snapshot; the
  * descriptor and path after writing must name exactly those appended bytes.

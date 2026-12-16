@@ -40,8 +40,8 @@ import {
   type EventKind,
 } from './kinds.ts';
 import { eventLogSettingsFor } from './log-settings.ts';
-import { PLAIN_INDEX_SUFFIX, PLAIN_MANIFEST_SUFFIX, movePlainIndexes, plainIndexWriter, readPlainIndex, rememberPlainIndex } from './plain-index.ts';
-import { advanceOwnedEventAppend, eventOffsetsSteps, eventAt, offsetKey, scanEventRange, EventOffset, type OffsetIndex, type SealedOffsetSource, type SourceReadObserver } from './offsets.ts';
+import { PLAIN_INDEX_SUFFIX, PLAIN_MANIFEST_SUFFIX, copyVerifiedPlainIndex, movePlainIndexes, plainIndexMoveProof, plainIndexWriter, readPlainIndex, rememberPlainIndex } from './plain-index.ts';
+import { advanceOwnedEventAppend, cachedLiveEventOffsets, eventOffsetsSteps, eventAt, offsetKey, scanEventRange, EventOffset, type OffsetIndex, type SealedOffsetSource, type SourceReadObserver } from './offsets.ts';
 import {
   INDEX_SUFFIX,
   SEAL_DOMAIN,
@@ -366,6 +366,7 @@ function rotateEventLog(
   path: string,
   kept: number = EVENT_LOG_KEPT,
   signer?: SealSigner,
+  plain = false,
 ): string | null {
   for (let n = 1; n < kept; n++) {
     const slot = `${path}.${String(n)}`;
@@ -380,7 +381,7 @@ function rotateEventLog(
     removed = true;
   }
   try {
-    return rotateSlots(path, kept, signer);
+    return rotateSlots(path, kept, signer, plain);
   } catch (error) {
     if (removed) throw new RotationRemovedError();
     throw error;
@@ -388,7 +389,7 @@ function rotateEventLog(
 }
 
 /** Shifts every younger slot up once the oldest has been removed. */
-function rotateSlots(path: string, kept: number, signer: SealSigner | undefined): string | null {
+function rotateSlots(path: string, kept: number, signer: SealSigner | undefined, plain = false): string | null {
   // A moved seal names its predecessor at the new slot: the seal re-signed in the previous
   // iteration. The oldest retained slot's predecessor was just dropped, so its seal keeps the
   // predecessor it already names — a break a retained drop record declares.
@@ -400,6 +401,7 @@ function rotateSlots(path: string, kept: number, signer: SealSigner | undefined)
       predecessor = undefined;
       continue;
     }
+    const plainProof = plain ? plainIndexMoveProof(from, observeAppendRead) : null;
     renameSync(from, to);
     chmodSync(to, 0o600);
     // The index holds no name of its own; it travels with the segment untouched.
@@ -413,12 +415,14 @@ function rotateSlots(path: string, kept: number, signer: SealSigner | undefined)
     }
     // Plain indexes bind the source inode/size/mtime and fingerprints, rather
     // than a signed slot name. They travel with the closed file under this lock.
-    movePlainIndexes(from, to);
+    movePlainIndexes(from, to, plainProof, plain ? observeAppendRead : undefined);
     predecessor = moveSeal(from, to, n, n + 1, signer, predecessor);
   }
   if (existsSync(path)) {
+    const plainProof = plain ? plainIndexMoveProof(path, observeAppendRead) : null;
     renameSync(path, `${path}.1`);
     chmodSync(`${path}.1`, 0o600);
+    movePlainIndexes(path, `${path}.1`, plainProof, plain ? observeAppendRead : undefined);
   }
   return null;
 }
@@ -494,8 +498,12 @@ function rotateLive(
   signedHistory = true,
 ): { dropped: DroppedSegment | null; problem: string | null } {
   if (!signedHistory) {
+    // The 2026-12-16 OFF gate re-parsed 423 MB after rename invalidated old
+    // signed slot names. Preserve their verified metadata BEFORE that rename,
+    // and use an exact checked active catalog when one already exists.
+    try { preservePlainRotation(path, kept, storeDir, home); } catch { /* Optional metadata; raw fallback remains. */ }
     const dropped = captureOldestSlot(path, kept, home, cause, false);
-    try { return { dropped, problem: rotateEventLog(path, kept) }; }
+    try { return { dropped, problem: rotateEventLog(path, kept, undefined, true) }; }
     catch (error) {
       if (error instanceof RotationRemovedError) return { dropped, problem: error.message };
       throw error;
@@ -522,6 +530,41 @@ function rotateLive(
     // The segment stays unsealed and is read and verified in full, as before seals existed.
   }
   return { dropped, problem: null };
+}
+
+/** Called under the existing event lock only. The signed verifier and format
+ * remain unchanged; OFF copies their already checked index bytes, never signs
+ * a replacement or infers proof from an unverified source. */
+function preservePlainRotation(path: string, kept: number, store: string, home: string): void {
+  if (!heldEventLocks.has(join(store, 'locks', 'events'))) return;
+  const keyState = messageKeyState(home);
+  if (keyState.kind === 'key') {
+    let oldest = 0;
+    for (let n = kept - 1; n >= 1; n--) if (heldAt(`${path}.${n}`).kind === 'file') { oldest = n; break; }
+    let previous: string | null = null;
+    for (let n = oldest; n >= 1; n--) {
+      const segment = `${path}.${n}`;
+      if (fileProblem(segment) !== null || heldAt(segment).kind !== 'file') break;
+      const before = fileStamp(segment), indexBefore = fileStamp(indexPathOf(segment));
+      const seal = readSeal(segment, `${EVENT_LOG_FILE}.${n}`, store, keyPrintOfKey(keyState.key), keyState.key);
+      if (before === null || indexBefore === null || seal === null || before.size !== seal.bytes
+        || (previous !== null && seal.previous !== previous)) break;
+      const valid = drainSteps(verifiedIndexEntriesSteps(segment, seal, false));
+      if (valid === null || !sameStamp(before, fileStamp(segment)) || !sameStamp(indexBefore, fileStamp(indexPathOf(segment)))) break;
+      previous = seal.sealDigest;
+      if (n < kept - 1 && readPlainIndex(segment, observeAppendRead)?.validated !== true) {
+        copyVerifiedPlainIndex(segment, before, indexPathOf(segment), indexBefore, seal.index, observeAppendRead);
+      }
+    }
+  }
+  const live = cachedLiveEventOffsets(path);
+  if (live === null) return;
+  const writer = plainIndexWriter(path, live.stamp, observeAppendRead);
+  try {
+    for (const entry of live.entries()) writer.add({ ...entry.brief, offset: entry.offset,
+      ...(entry.attempt === undefined ? {} : { attempt: entry.attempt }) }, entry.length);
+    writer.finish();
+  } finally { writer.abort(); }
 }
 
 /** The retention window a pass applies: the age a segment is kept after its last write, and the
