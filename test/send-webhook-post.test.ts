@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 // The send posts the receiving seat's webhook adapter itself: right after the record is signed,
 // once, with the adapter's own request shape and secret file, and the post holds a claim beside
 // the record so the bus adapter and any reconcile pass skip it while it is in flight or once it
@@ -82,6 +83,7 @@ function hookFiles(url: string): { urlFile: string; secretFile: string } {
 
 function withHookSeat(webhook: { urlFile: string; secretFile: string }): World {
   made = world(['drop'], [{ name: 'iris', role: 'remote', webhook }]);
+  enableSignedHistory(made.root, made.home);
   return made;
 }
 

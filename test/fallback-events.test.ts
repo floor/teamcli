@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 // The fallback episode's focused fixtures: one all-failed event per episode (its actual fanout:
 // the sender, the receiver's lead and the addressed recipient — the bus matches `to`); persistent
 // dedup in the marker, not the rotating event log; every attempt kept in the durable ledger while
@@ -133,6 +134,8 @@ function makeWorld(options: { entity?: boolean } = {}): World {
     });
   }
 
+  enableSignedHistory(root, home, TEAM_YAML);
+  enableSignedHistory(entityRoot, home);
   const team = parseTeam();
   return {
     root,
@@ -1153,6 +1156,7 @@ seats:
     const foreignHome = realpathSync(mkdtempSync(join(tmpdir(), 'team-fallback-foreign-home-')));
     dirs.push(foreignHome);
     mkdirSync(join(foreignHome, '.config', 'team'), { recursive: true });
+    enableSignedHistory(world.cross.root, foreignHome);
     const foreignAppended = appendEvent('foreign', world.cross.root, foreignHome, {
       ts: new Date(due).toISOString(),
       kind: 'message.held',
@@ -1247,6 +1251,7 @@ seats:
     const foreignHome = realpathSync(mkdtempSync(join(tmpdir(), 'team-fallback-foreign-order-')));
     dirs.push(foreignHome);
     mkdirSync(join(foreignHome, '.config', 'team'), { recursive: true });
+    enableSignedHistory(world.cross.root, foreignHome);
     const foreignAppended = appendEvent('foreign', world.cross.root, foreignHome, {
       ts: new Date(due).toISOString(),
       kind: 'message.held',

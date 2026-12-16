@@ -7,7 +7,7 @@ import { eventLogSettingsFor } from '../src/bus/log-settings.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
 
-export function enableSignedHistory(root: string, home: string): void {
+export function enableSignedHistory(root: string, home: string, teamText?: string): void {
   const file = join(root, '.agents', 'team.yaml');
   if (!existsSync(file)) {
     // Low-level log fixtures previously had no team at all. Give the policy resolver a neutral
@@ -15,7 +15,7 @@ export function enableSignedHistory(root: string, home: string): void {
     mkdirSync(join(root, '.agents'), { recursive: true });
     mkdirSync(home, { recursive: true });
     execFileSync('git', ['init', '-q'], { cwd: root, env: { PATH: process.env.PATH, HOME: home, LANG: 'C' } });
-    writeFileSync(file, `format: 1
+    writeFileSync(file, teamText ?? `format: 1
 project: synthetic
 session: synthetic
 coordinator: lead

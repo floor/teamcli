@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -46,6 +47,8 @@ function makeScratch(): { base: string; root: string; entityRoot: string; home: 
   mkdirSync(join(root, '.agents'), { recursive: true });
   mkdirSync(join(entityRoot, '.agents'), { recursive: true });
   mkdirSync(join(home, '.config', 'team'), { recursive: true });
+  enableSignedHistory(root, home, TEAM_YAML);
+  enableSignedHistory(entityRoot, home);
   return { base, root, entityRoot, home };
 }
 

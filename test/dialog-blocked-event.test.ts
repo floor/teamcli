@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 import { afterEach, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -102,7 +103,7 @@ test('unavailable bus retains signed replayable event; explicit refusal is not b
 });
 
 test('attempt identity survives sealed log rotation and duplicate retry', async () => {
-  const w = world(); await w.run(); const input = w.records()[0]!.payload;
+  const w = world(); enableSignedHistory(w.root, w.home); await w.run(); const input = w.records()[0]!.payload;
   for (let attempt = 2; attempt <= 4; attempt++) {
     const result = appendEvent(w.team.project, w.root, w.home, { ...input, attempt } as EventAppendInput, { maxBytes: 700, kept: 5 });
     expect(result.ok).toBe(true); if (result.ok) expect(result.duplicate).toBe(false);
