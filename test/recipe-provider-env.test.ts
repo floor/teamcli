@@ -345,6 +345,7 @@ function makeRestartHarness(root: string, home: string, oldScreen: string, newSc
     pressKey: () => true,
     shellBack: () => oldShelled,
     closeWorkspace,
+    agentPanes: () => agents().map((a) => a.pane),
     stopSession: () => true,
     sessionUp: () => true,
     kill: () => true,
