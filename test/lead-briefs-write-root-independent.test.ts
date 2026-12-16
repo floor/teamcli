@@ -423,13 +423,14 @@ function assertScoped(view: View, folder: string, f: Fixture): void {
     `Edit(${folder}/**)`,
     `Write(${folder}/**)`,
   ]);
-  expect(view.hookAdditional).toEqual([folder, view.scratch]);
-  expect(pathRules(view.hookAllow)).toEqual([
+  expect([...view.hookAdditional].sort()).toEqual([folder, view.scratch].sort());
+  // Refresh preserves existing permission order (031cdf1be); membership must be exact.
+  expect(pathRules(view.hookAllow).sort()).toEqual([
     `Read(${folder}/**)`,
     `Edit(${folder}/**)`,
     `Write(${folder}/**)`,
     ...scratchRules(view.scratch),
-  ]);
+  ].sort());
   assertInboxAllows(view.hookAllow);
   expect(view.claudeAllow).not.toContain('Edit(**)');
   expect(view.hookAllow).not.toContain('Edit(**)');
@@ -715,13 +716,13 @@ describe('lead briefs write root stays inside the entity folder', () => {
         permissions?: { allow?: string[]; additionalDirectories?: string[] };
       };
       const scratch = seatTempOf(f.home, f.projRoot, 'proj', name).path;
-      expect(parsed.permissions?.additionalDirectories).toEqual([folder, scratch]);
-      expect(pathRules(parsed.permissions?.allow ?? [])).toEqual([
+      expect([...(parsed.permissions?.additionalDirectories ?? [])].sort()).toEqual([folder, scratch].sort());
+      expect(pathRules(parsed.permissions?.allow ?? []).sort()).toEqual([
         `Read(${folder}/**)`,
         `Edit(${folder}/**)`,
         `Write(${folder}/**)`,
         ...scratchRules(scratch),
-      ]);
+      ].sort());
       assertInboxAllows(parsed.permissions?.allow ?? []);
       expect(parsed.permissions?.allow ?? []).not.toContain('Edit(**)');
       expect(parsed.permissions?.allow ?? []).not.toContain(`Edit(${dirname(folder)}/**)`);
