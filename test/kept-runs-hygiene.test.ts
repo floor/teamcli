@@ -94,3 +94,40 @@ test('a replaced scan root refuses without following the new link', async () => 
     await expect(scan.step()).rejects.toThrow('boundary is unsafe'); expect(existsSync(join(root + '-old', 'payload', 'data'))).toBe(true);
   } finally { scan.close(); }
 });
+
+test('a finished walk names hard-linked entries and keeps removal proof separate from size coverage', async () => {
+  const { home } = fixture(), scratch = join(home, '.config', 'team', 'seat-tmp');
+  mkdirSync(scratch, { recursive: true, mode: 0o700 });
+  const shared = join(home, 'shared-data'); writeFileSync(shared, Buffer.alloc(4096, 1));
+  for (let i = 0; i < 20; i++) {
+    const folder = join(scratch, i.toString(16).padStart(20, '0')); mkdirSync(folder);
+    writeFileSync(join(folder, 'owned-data'), Buffer.alloc(4096, 2));
+    for (let j = 0; j < 2; j++) linkSync(shared, join(folder, 'shared-' + j));
+  }
+  const scan = createKeptSize({ home, root: scratch, select: () => true });
+  try {
+    let size = scan.snapshot();
+    for (let turn = 0; turn < 100 && !size.complete; turn++) size = await scan.step({ limit: 16 });
+    expect(size.complete).toBe(true); expect(size.completedFolders).toBe(20);
+    expect(size.pendingDirectories).toBe(0); expect(size.skippedSubtrees).toBe(0); expect(size.skippedEntries).toBe(40);
+    const text = keptSizeText(size, 20);
+    console.log('kept-size scene:', JSON.stringify(size), text);
+    expect(text).toContain('0 unfinished folders, 0 open directory cursors, 0 skipped subtrees, 40 unmeasured entries');
+    expect(text).toContain('40 multiply-linked files (allocation not attributed)');
+    expect(text).toContain('traversal finished');
+  } finally { scan.close(); }
+  // An old completed ledger has no reason counters. Upgrade must remeasure it
+  // that day instead of repeating an ambiguous completed notice until tomorrow.
+  const dir = join(home, '.config', 'team'), messages: string[] = [];
+  writeFileSync(join(dir, 'kept-scratch.json'), JSON.stringify({ v: 2, day: '2026-12-17', id: 'old-kept-notice', text: 'ambiguous old measurement', sent: true, stage: 'complete' }), { mode: 0o600 });
+  const service = createKeptRunsNotice({ home, now: () => new Date('2026-12-17T00:00:00Z'), liveScratch: () => new Set(), notify: async n => { messages.push(n.text); return true; } });
+  try {
+    for (let turn = 0; turn < 100; turn++) await service.pass({ limit: 16 });
+    const final = messages.at(-1) ?? '';
+    expect(final).toContain('kept: no end proof for removal: 20 seat temporary folders');
+    expect(final).toContain('40 multiply-linked files (allocation not attributed)');
+    expect(final).toContain('traversal finished');
+    expect(existsSync(shared)).toBe(true);
+    const before = messages.length; await service.pass(); expect(messages.length).toBe(before);
+  } finally { service.close(); }
+});
