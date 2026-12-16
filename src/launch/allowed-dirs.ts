@@ -1,5 +1,5 @@
 import { realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { TeamFile } from '../file/types.ts';
 import { homeProjectIdOf } from '../registry/projects.ts';
 import { readPolicyChain } from '../policy/sources.ts';
@@ -11,9 +11,22 @@ import { parseToml } from './toml.ts';
 import { filledPath } from '../file/root-word.ts';
 import { resolveBriefsDir } from '../file/briefs.ts';
 import { git } from '../worktree/git.ts';
+import { ensureStateDirectory } from '../file-write.ts';
+import { cliHookStatePath } from './cli-hook.ts';
 
 export type LaunchDirectories = { readOnly: string[]; readWrite: string[] };
-export type LaunchDirectoryRequest = LaunchDirectories & { home: string; settingsPath?: string; notes?: string[] };
+export type LaunchDirectoryRequest = LaunchDirectories & { home: string; settingsPath?: string; notes?: string[]; seatStateDir?: string };
+
+/** The existing confined-caller proof and mail relay use this one writable leaf. Never grant
+ * its session folder or team-state parent: their sandbox refusal is part of that proof. */
+export function prepareSeatMailDirectory(dir: string, session: string, seat: string): string {
+  const state = cliHookStatePath(dir, session, seat);
+  if (state === null) throw new Error('the seat-state path cannot be proved');
+  const own = dirname(state);
+  ensureStateDirectory(dir, dirname(dir));
+  ensureStateDirectory(own, dir);
+  return own;
+}
 
 function within(path: string, root: string): boolean {
   const tail = relative(root, path);

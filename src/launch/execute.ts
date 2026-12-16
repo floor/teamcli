@@ -2,7 +2,7 @@ import { installVibeBlockHooks } from './vibe-block-hooks.ts';
 import { expectSeatExit, prepareExitWatch, seatExitOf } from './exit-record.ts';
 import { withExitReturn } from './exit-command-adapter.ts';
 import { readStateShared } from '../state.ts';
-import { codexDirectoryCommand, existingLaunchDirectories, type LaunchDirectories } from './allowed-dirs.ts';
+import { codexDirectoryCommand, existingLaunchDirectories, prepareSeatMailDirectory, type LaunchDirectories } from './allowed-dirs.ts';
 import { grantCliHookDirectories } from './cli-hook.ts';
 import { namedLaunchDialog, signInStop, type NamedDialog } from './named-dialog.ts';
 import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
@@ -2429,7 +2429,17 @@ export async function executePlan(
             hold(op.seat, `${op.seat}: ${note}\n`);
             host.log(op.seat, note);
           }
-          const grants = existingLaunchDirectories(op.directoryAccess.home, op.directoryAccess, tempDir);
+          let access = op.directoryAccess;
+          if (op.cli === 'codex' && access.seatStateDir !== undefined) {
+            try {
+              const own = prepareSeatMailDirectory(access.seatStateDir, session, op.seat);
+              access = { ...access, readWrite: [...access.readWrite, own] };
+            } catch {
+              leftOut(op.seat, 'its private seat-state mail folder could not be proved; nothing was launched');
+              break;
+            }
+          }
+          const grants = existingLaunchDirectories(access.home, access, tempDir);
           if (!grants.ok) { leftOut(op.seat, `${grants.why}; nothing was launched`); break; }
           directoryGrants = grants.directories;
           if (op.cli === 'codex') {
