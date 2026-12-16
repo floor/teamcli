@@ -16,6 +16,10 @@ import { queuedRowProblem, runSwap, type SwapCommandOptions } from '../src/comma
 import type { Launch } from '../src/commands/up.ts';
 import { performRestart as runPerform, runRestart, type RestartSources } from '../src/commands/restart.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
+import { readTeamConfig } from '../src/file/team-config.ts';
+import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { presetFolder } from '../src/swap/folder.ts';
+import { channelStart } from '../src/mcp/launch-config.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
 import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
 import { launchedCliBinary } from '../src/launch/line.ts';
@@ -177,6 +181,49 @@ async function swap(
 }
 
 const queue = () => readState(join(root, '.agents')).swaps ?? {};
+
+/** A non-git team whose shipped provider seat omitted cwd, as on an entity root. */
+function channelSwapWorld() {
+  place();
+  const path = join(root, '.agents/team.yaml');
+  const text = readFileSync(path, 'utf8').replace('launch: claude --model deepseek-flash',
+    'launch: claude --model deepseek-flash\n    launcher: claude-code');
+  writeFileSync(path, text);
+  const lobby = join(home, '.config/team/lobbies/lab');
+  mkdirSync(join(lobby, 'worker'), { recursive: true, mode: 0o700 });
+  const accounts = join(home, '.config/team/entities/lab');
+  mkdirSync(accounts, { recursive: true, mode: 0o700 });
+  writeFileSync(join(accounts, 'accounts.yaml'), 'format: 1\naccounts:\n  deepseek:\n    provider: deepseek\n    endpoint: https://api.deepseek.com/anthropic\n    keychain: synthetic-provider-key\n    default_model: deepseek-flash\n');
+  upsertTeam(home, teamIdOf(root), { root, project: 'acme', session: 'acme', entity: 'lab', lobby, lifecycle: 'running' });
+  const loaded = readTeamConfig(root, { home });
+  if (!loaded.ok) throw new Error(JSON.stringify(loaded.errors));
+  return { team: loaded.team, seat: loaded.team.seats.find(s => s.name === 'worker')!, lobby };
+}
+
+test('a synthetic shipped channel swap preserves the private lobby folder on a non-git root', () => {
+  const s = channelSwapWorld();
+  expect(s.seat.cwdDefaulted).toBe(true);
+  expect(existsSync(join(root, '.git'))).toBe(false);
+  const folder = presetFolder({ team: s.team, seat: s.seat, cli: 'claude-code', root, dir: join(root, '.agents'), home });
+  expect('why' in folder).toBe(false);
+  if ('why' in folder) return;
+  expect(join(root, folder.cwd)).toBe(join(s.lobby, 'worker'));
+  const explicit = { ...s.seat, cwd: folder.cwd };
+  delete explicit.cwdDefaulted;
+  expect(channelStart(explicit, root, s.lobby)).toEqual({ cwd: join(s.lobby, 'worker'), lobby: true });
+});
+
+test('an installed synthetic Pro swap launches its own channel in the per-seat lobby', async () => {
+  const s = channelSwapWorld();
+  const world = fakeHerdr({ seat: 'worker', oldScreen: CLAUDE_IDLE.replaceAll('Opus 5.5', 'DeepSeek Flash'),
+    newScreen: CLAUDE_IDLE.replaceAll('Opus 5.5', 'DeepSeek V4 Pro') });
+  const ran = await swap(['worker', 'claude-code', '--vendor', 'deepseek', '--model', 'DeepSeek Pro', '--version', 'V4'], OWNER, { sources: world.sources });
+  expect(ran.code, ran.out + ran.err).toBe(0);
+  expect(world.did.runs.join('\n')).toContain('ANTHROPIC_MODEL=deepseek-v4-pro');
+  const pair = JSON.parse(readFileSync(join(s.lobby, 'worker/.mcp.json'), 'utf8'));
+  const args = pair.mcpServers['team-inbox'].args;
+  expect(args[args.indexOf('--seat') + 1]).toBe('worker');
+});
 
 type FakeHerdr = {
   sources: RestartSources;
