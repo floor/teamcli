@@ -5,6 +5,7 @@ import { constants, closeSync, fstatSync, readSync, lstatSync, type Stats } from
 import { openSync, writeSync, unlinkSync, ftruncateSync } from '../host/guarded-fs.ts';
 import type { EventBrief, SignedEventRecord } from './log.ts';
 import { createHash, type Hash } from 'node:crypto';
+import { EventSourceChangedError } from './read-error.ts';
 
 export class EventOffset implements EventBrief {
   readonly brief: EventBrief;
@@ -765,7 +766,8 @@ function* readEventOffsetsSteps(
   if (prefix !== null && prefix.entries instanceof OffsetEntries) {
     const active = yield* readEventOffsetsSteps([livePath], parse,
       { scope: options.scope, verifyPrefix: true, cache: options.cache, onRead: options.onRead }, 'active');
-    if (active.entries instanceof JoinedOffsetEntries || !files.every((path, at) => same(stamps[at], stamp(path)))) throw new Error('the event log changed during its read');
+    if (active.entries instanceof JoinedOffsetEntries) throw new Error('the active offset catalog is not a single source');
+    if (!files.every((path, at) => same(stamps[at], stamp(path)))) throw new EventSourceChangedError();
     const entries = new JoinedOffsetEntries(prefix.entries, active.entries, files.length - 1);
     const tailFirst = active.entries.at(0)?.seq, prefixLast = prefix.entries.at(-1)?.seq;
     const index: OffsetIndex = { files, stamps, entries, prefix, active, full: false,
@@ -872,7 +874,8 @@ function* readEventOffsetsSteps(
         options.onRead?.('file', 0);
         try {
           const actual = fstatSync(fd);
-          if (!actual.isFile() || !same(expected, actual)) throw new Error('the event log changed while opening it');
+          if (!actual.isFile()) throw new Error('the event log is not a regular file');
+          if (!same(expected, actual)) throw new EventSourceChangedError();
           let offset = extendingTail ? seg.stamp.size : 0;
           let lineOffset = offset;
           let buffered = 0;
@@ -884,7 +887,10 @@ function* readEventOffsetsSteps(
             }
             const toRead = Math.min(CHUNK, expected.size - offset);
             const n = readSync(fd, readBuf, buffered, toRead, offset);
-            if (n === 0) throw new Error('the event log ended while reading it');
+            if (n === 0) {
+              if (!same(expected, fstatSync(fd))) throw new EventSourceChangedError();
+              throw new Error('the event log ended while reading it');
+            }
             options.onRead?.('bytes', n);
             segHash?.update(readBuf.subarray(buffered, buffered + n));
             offset += n;
@@ -935,7 +941,7 @@ function* readEventOffsetsSteps(
       releaseReadBuf(readBuf);
     }
 
-    if (!files.every((path, at) => same(stamps[at], stamp(path)))) throw new Error('the event log changed during its read');
+    if (!files.every((path, at) => same(stamps[at], stamp(path)))) throw new EventSourceChangedError();
     const slotToFile = new Map<number, number>();
     let segIdx = 0;
     for (let fileIdx = 0; fileIdx < files.length; fileIdx++) {
@@ -1133,19 +1139,23 @@ export function eventAt(index: OffsetIndex, entry: EventOffset, parse: (line: st
     const expected = index.stamps[entry.file], opened = fstatSync(fd);
     // An append after the index read cannot invalidate an earlier complete
     // record. Replacement or truncation can; never follow either by accident.
-    if (!expected || !opened.isFile() || opened.ino !== expected.ino || opened.size < expected.size
-      || (opened.size === expected.size && !same(expected, opened))) return null;
+    if (!expected || !opened.isFile()) return null;
+    if (opened.ino !== expected.ino || opened.size < expected.size
+      || (opened.size === expected.size && !same(expected, opened))) throw new EventSourceChangedError();
     onRead?.('line', 0);
     const bytes = Buffer.allocUnsafe(entry.length);
     let read = 0;
     while (read < bytes.length) {
       const n = readSync(fd, bytes, read, bytes.length - read, entry.offset + read);
-      if (n === 0) return null;
+      if (n === 0) {
+        if (!same(opened, fstatSync(fd))) throw new EventSourceChangedError();
+        return null;
+      }
       onRead?.('bytes', n);
       read += n;
     }
     const record = parse(bytes.toString('utf8'));
-    if (!same(opened, fstatSync(fd))) return null;
+    if (!same(opened, fstatSync(fd))) throw new EventSourceChangedError();
     return record && record.payload.seq === entry.seq && offsetKey(record.payload) === offsetKey(entry) ? record : null;
   } finally { closeSync(fd); }
 }

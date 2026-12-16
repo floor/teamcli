@@ -221,7 +221,9 @@ export function firstPassPhrases(roots: DaemonRootState[]): string[] {
     }
     if (pass.errors) {
       return [
-        `first pass ended with errors at ${pass.doneAt} for ${root.root} (${groupedCount(pass.scanned)} files scanned)`,
+        `first pass ended with errors at ${pass.doneAt} for ${root.root} (${groupedCount(pass.scanned)} files scanned)${pass.failure ? `: ${pass.failure.reason}` : ''}`,
+        ...(root.lastSuccessfulReconcile === undefined ? []
+          : [`last successful reconciliation at ${root.lastSuccessfulReconcile.at} for ${root.root} (${groupedCount(root.lastSuccessfulReconcile.raised)} events raised)`]),
       ];
     }
     return [`first pass done at ${pass.doneAt} for ${root.root}`];

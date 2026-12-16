@@ -1,3 +1,4 @@
+import type { EventReadFailure } from './read-error.ts';
 import { traceBeatWork } from '../diagnostics/beat-work.ts';
 // Reconciliation pass for the event bus (RFC 002 Amendment 01 §4.2).
 //
@@ -124,7 +125,7 @@ export type ReconcileResult =
       /** Whether this pass had to verify the whole retained log. */
       full: boolean;
     }
-  | { ok: false; reason: string; cancelled?: true };
+  | (EventReadFailure & { cancelled?: true });
 
 /** A pass stopped by its caller's abort signal. It is not a failure: every append it made
  *  landed, and every record it did not reach is still in the log's future because no cursor
@@ -730,10 +731,10 @@ export function* reconcileSteps(options: ReconcileOptions): Generator<void, Reco
 
   const lastSeatEventTs = cachedLog.lastSeatEventTs;
   const added = new Set<string>(); // This pass's appends only, never retained history.
-  let catalogFailure: string | null = null;
+  let catalogFailure: EventReadFailure | null = null;
   const find = (kind: string, record_id: string) => {
     const result = catalog.find({ kind, record_id, session });
-    if (!result.ok) { catalogFailure = result.reason; return null; }
+    if (!result.ok) { catalogFailure = result; return null; }
     return result.entry;
   };
   const seen = { has(key: string): boolean {
@@ -1503,7 +1504,7 @@ export function* reconcileSteps(options: ReconcileOptions): Generator<void, Reco
   }
   state.refusedNow.clear();
 
-  if (catalogFailure !== null) return { ok: false, reason: catalogFailure };
+  if (catalogFailure !== null) return catalogFailure;
   return { ok: true, raised, checked: catalog.checked, full: catalog.full };
 }
 

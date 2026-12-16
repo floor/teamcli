@@ -1950,7 +1950,12 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       // endpoint that is gone never keeps the last bus's pass on its row.
       passRefreshers.set(status, () => {
         const current = watch.busHandle;
-        if (current !== null) status.firstPass = current.firstPass();
+        if (current !== null) {
+          status.firstPass = current.firstPass();
+          const success = current.lastSuccessfulReconcile?.();
+          if (success) status.lastSuccessfulReconcile = success;
+          else delete status.lastSuccessfulReconcile;
+        }
       });
     } else {
       status.bus = 'failed';
@@ -2800,6 +2805,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       // Another process serves the bus here: this daemon owns no handle and has no pass to report.
       watch.busHandle = null;
       delete watch.status.firstPass;
+      delete watch.status.lastSuccessfulReconcile;
       watch.status.bus = 'serving';
       watch.status.busFailedAt = null;
       watch.busSocket = busSocket(loaded.root);
@@ -2975,6 +2981,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
           // and until then the row must not keep reading a pass nobody is running.
           watch.busHandle = null;
           delete status.firstPass;
+          delete status.lastSuccessfulReconcile;
           logLine(`root ${status.root}: bus endpoint stopped answering`);
         }
         await reviveHostedBus(watch);

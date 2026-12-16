@@ -1,3 +1,4 @@
+import { eventReadFailure, EventSourceChangedError, type EventReadFailure } from './read-error.ts';
 import { dialogPayloadAllowed } from './dialog-payload.ts';
 // Durable, sequence-numbered, Ed25519-signed event log (`events.jsonl`, `.1`, `.2`) inside
 // `<home>/.config/team/<project>-<hash>/` (RFC 002 Amendment 01 §4.1, §4.2, §7).
@@ -184,7 +185,7 @@ export type EventReadResult =
       newestSeq: number | null;
       path: string;
     }
-  | { ok: false; reason: string };
+  | EventReadFailure;
 
 export type CursorReadResult =
   | {
@@ -211,7 +212,7 @@ export type CursorReadResult =
       dropped_oldest_seq?: number;
       dropped_newest_seq?: number;
     }
-  | { ok: false; reason: string };
+  | EventReadFailure;
 
 export function eventLogPath(project: string, root: string, home: string): string {
   return join(storePath(project, root, home), EVENT_LOG_FILE);
@@ -1056,7 +1057,7 @@ export function parsePlainEventLine(raw: string): SignedEventRecord | null {
 }
 
 function* streamOffsetsOf(project: string, root: string, home: string, kept: number, signedHistory = false, useSeals = true, onRead?: SourceReadObserver): Generator<void,
-  { ok: true; index: OffsetIndex; path: string; parse: (line: string) => SignedEventRecord | null; checked: () => number } | { ok: false; reason: string }, void> {
+  { ok: true; index: OffsetIndex; path: string; parse: (line: string) => SignedEventRecord | null; checked: () => number } | EventReadFailure, void> {
   const store = storePath(project, root, home);
   for (const level of [dirname(storesFolder(home)), storesFolder(home), store]) {
     const problem = ladderProblem(level);
@@ -1112,14 +1113,14 @@ function* streamOffsetsOf(project: string, root: string, home: string, kept: num
       { scope: `${signedHistory ? 'signed' : 'plain'}:${keyPrintOf(home)}:${useSeals ? createHash('sha256').update(sealStamp).digest('hex') : 'raw'}`,
         verifyPrefix: signedHistory, ...(onRead === undefined ? {} : { onRead }), ...(sealed.size === 0 ? {} : { sealed }) });
     if (useSeals && sealStamp !== closedSealStamp(project, root, home, kept, !signedHistory)) {
-      return { ok: false, reason: 'the event log changed while checking its seals' };
+      return eventReadFailure(new EventSourceChangedError(), 'the event log changed while checking its seals');
     }
     if (!signedHistory && useSeals && index.complete && index.unverified === 0) {
       yield* backfillPlainIndexesSteps(store, index, sealed, onRead);
     }
     return { ok: true, index, path, parse, checked: () => checked };
   }
-  catch { return { ok: false, reason: 'the event log changed or could not be read' }; }
+  catch (error) { return eventReadFailure(error, 'the event log changed or could not be read'); }
 }
 
 /** OFF backfill uses the already parsed disk catalog, not a second payload
@@ -1190,7 +1191,8 @@ function* streamEventsSteps(project: string, root: string, home: string, kept: n
       }
       if (++count % READ_EVENTS_SLICE_LINES === 0) yield;
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof EventSourceChangedError) return eventReadFailure(error, 'the event log changed during read');
     // A selected original that disagrees with trusted metadata invalidates the
     // shortcut, never its signature check. Retry by verifying the retained bytes.
     if (useSeals) return yield* streamEventsSteps(project, root, home, kept, wanted, signedHistory, after, false);
@@ -1202,7 +1204,7 @@ function* streamEventsSteps(project: string, root: string, home: string, kept: n
 
 type StreamAppendResult = { ok: true; index: {
   duplicates: Map<string, SignedEventRecord>; newestSeq: number | null; path: string; files: (LogFileStamp | null)[]; source: OffsetIndex;
-} } | { ok: false; reason: string };
+} } | EventReadFailure;
 function streamAppendIndexOf(project: string, root: string, home: string, kept: number, wanted: WantedKey | 'all' | null, signedHistory = false, useSeals = true): StreamAppendResult {
   const opened = drainSteps(streamOffsetsOf(project, root, home, kept, signedHistory, useSeals, observeAppendRead));
   if (!opened.ok) return opened;
@@ -1235,7 +1237,7 @@ function streamAppendIndexOf(project: string, root: string, home: string, kept: 
 }
 
 type BriefLookup = { kind: string; record_id: string; session: string; attempt?: number };
-type BriefFound = { ok: true; entry: EventBrief | null } | { ok: false; reason: string };
+type BriefFound = { ok: true; entry: EventBrief | null } | EventReadFailure;
 export type EventBriefCatalog = {
   readonly path: string;
   readonly full: boolean;
@@ -1254,7 +1256,7 @@ export type EventBriefCatalog = {
  * file or retaining every id on each query. A changed record still fails closed. */
 export function* openEventBriefCatalogSteps(project: string, root: string, home: string,
   options: { kept?: number } = {},
-): Generator<void, { ok: true; catalog: EventBriefCatalog } | { ok: false; reason: string }, void> {
+): Generator<void, { ok: true; catalog: EventBriefCatalog } | EventReadFailure, void> {
   const settings = eventLogSettingsFor(root, home);
   const opened = yield* streamOffsetsOf(project, root, home, options.kept ?? settings.kept, settings.signedHistory);
   if (!opened.ok) return opened;
@@ -1275,7 +1277,7 @@ export function* openEventBriefCatalogSteps(project: string, root: string, home:
           return { ok: true, entry: entry.brief };
         }
         return { ok: true, entry: null };
-      } catch { return { ok: false, reason: 'the event log changed or could not be read' }; }
+      } catch (error) { return eventReadFailure(error, 'the event log changed or could not be read'); }
     },
   } };
 }
@@ -1283,7 +1285,7 @@ export function* openEventBriefCatalogSteps(project: string, root: string, home:
 /** Synchronous callers drain the same checked catalog opening. */
 export function openEventBriefCatalog(project: string, root: string, home: string,
   options: { kept?: number } = {},
-): { ok: true; catalog: EventBriefCatalog } | { ok: false; reason: string } {
+): { ok: true; catalog: EventBriefCatalog } | EventReadFailure {
   return drainSteps(openEventBriefCatalogSteps(project, root, home, options));
 }
 
@@ -1359,7 +1361,7 @@ export type SealCheckResult =
       /** One line per untrusted segment, for the `.agents/team.log` report. */
       problems: string[];
     }
-  | { ok: false; reason: string };
+  | EventReadFailure;
 
 /** The companion index, read and checked against the seal's signed triple before any offset in
  *  it is trusted. Null when the file is missing, changed, or holds a line this build cannot
@@ -1653,7 +1655,7 @@ function closedSealStamp(project: string, root: string, home: string, kept: numb
  * disk catalog. Stream sidecars, retain only two scalars, and yield on a cold set.
  * Appending to the open tail does not invalidate unchanged closed seals. */
 function* sealSummarySteps(project: string, root: string, home: string, kept: number, signedHistory: boolean, readExistingSeals = false):
-  Generator<void, { ok: true; value: SealSummary; segments: SealCheck[] } | { ok: false; reason: string }, void> {
+  Generator<void, { ok: true; value: SealSummary; segments: SealCheck[] } | EventReadFailure, void> {
   if (!signedHistory && !readExistingSeals) return { ok: true, value: { unsealed: 0, sealedNewestSeq: null }, segments: [] };
   const keyPrint = keyPrintOf(home);
   const cacheKey = `${storePath(project, root, home)}\u0000${String(kept)}\u0000${keyPrint}`;
@@ -1662,8 +1664,11 @@ function* sealSummarySteps(project: string, root: string, home: string, kept: nu
   if (cached?.stamp === stamp) return { ok: true, value: cached.value, segments: cached.segments };
   const checked = yield* verifyEventLogSealsSteps(project, root, home, { kept }, false, readExistingSeals);
   if (!checked.ok) return checked;
-  if (stamp !== closedSealStamp(project, root, home, kept) || keyPrint !== keyPrintOf(home)) {
+  if (keyPrint !== keyPrintOf(home)) {
     return { ok: false, reason: 'the event log changed while checking its seals' };
+  }
+  if (stamp !== closedSealStamp(project, root, home, kept)) {
+    return eventReadFailure(new EventSourceChangedError(), 'the event log changed while checking its seals');
   }
   const unsealed = checked.segments.filter(segment => segment.state === 'unsealed').length;
   let sealedNewestSeq: number | null = null;
@@ -2202,7 +2207,7 @@ export type EventIndexReadResult =
        *  sealed. A cursor at or above it can be answered from the open segment alone. */
       sealedNewestSeq: number | null;
     }
-  | { ok: false; reason: string };
+  | EventReadFailure;
 
 function briefOfEntry(entry: SegmentIndexEntry): EventBrief {
   const brief: EventBrief = {

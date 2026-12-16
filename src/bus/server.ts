@@ -1,3 +1,4 @@
+import type { EventReadFailure } from './read-error.ts';
 import { readStateFile, writeStateFile } from '../file-write.ts';
 // The event bus service over `.agents/bus.sock` (RFC 002 Amendment 01 §4.2, §4.4).
 //
@@ -282,7 +283,9 @@ export type StartBusInput = {
  */
 export type BusFirstPass =
   | { running: true; scanned: number; doneAt: null }
-  | { running: false; scanned: number; doneAt: string; errors: boolean };
+  | { running: false; scanned: number; doneAt: string; errors: boolean; failure?: EventReadFailure };
+
+export type BusReconcileSuccess = { at: string; checked: number; raised: number };
 
 export type BusHandle = {
   close(): Promise<void>;
@@ -292,6 +295,8 @@ export type BusHandle = {
   /** The first pass's progress. A second pass never rewrites it: the first pass's total and its
    *  settle instant stay, so a reader is not sent back to "running" by a later scan. */
   firstPass(): BusFirstPass;
+  /** Most recent successful pass, separate from the immutable first-attempt evidence. */
+  lastSuccessfulReconcile?(): BusReconcileSuccess | null;
 };
 
 export type StartBusResult =
@@ -1111,7 +1116,10 @@ async function startBusWalk(input: StartBusInput, path: string): Promise<StartBu
     // The pass answers its own failures and resolves empty, so this is the only local trace that
     // the walk stopped on one instead of finishing it. Only the first pass's settle reads it.
     let firstPassError = false;
+    let firstPassFailure: EventReadFailure | undefined;
+    let lastSuccessfulReconcile: BusReconcileSuccess | null = null;
     const settleFirstPass = (): void => {
+      if (firstPass.doneAt !== null || closing.signal.aborted) return;
       firstPass.scanned = reconcileState.stats.filesRead + reconcileState.stats.filesReused;
       firstPass.errors = firstPassError;
       firstPass.doneAt = now().toISOString();
@@ -1122,10 +1130,11 @@ async function startBusWalk(input: StartBusInput, path: string): Promise<StartBu
     // and the next bus process's first pass finds them again.
     const closing = new AbortController();
     let reconcileRun: Promise<SignedEventRecord[]> | null = null;
-    const runReconcile = (): Promise<SignedEventRecord[]> => {
+    const runReconcile = (followup = false): Promise<SignedEventRecord[]> => {
       if (closing.signal.aborted) return Promise.resolve([]);
       reloadWebhookRoutes();
       if (reconcileRun !== null) return reconcileRun;
+      let retrySourceChange = false;
       const run = withReconcileSlot(closing.signal, () =>
         reconcilePassAsync({
           project: input.team.project,
@@ -1151,7 +1160,14 @@ async function startBusWalk(input: StartBusInput, path: string): Promise<StartBu
             // A cancelled pass is the closing bus's own abort, not a failure: the walk stopped
             // between slices and left every unread record for the next pass. Only a result that
             // failed for its own reason marks the walk as stopped on an error.
-            if (!res.ok && res.cancelled !== true) firstPassError = true;
+            if (!res.ok && res.cancelled !== true) {
+              firstPassError = true;
+              if (firstPass.doneAt === null) firstPassFailure = res;
+              retrySourceChange = !followup && res.cause === 'source-changed' && res.retryable === true;
+              input.stderr(`team bus: reconcile stopped: ${res.reason}${retrySourceChange ? '; one follow-up queued' : ''}\n`);
+            } else if (res.ok) {
+              lastSuccessfulReconcile = { at: now().toISOString(), checked: res.checked, raised: res.raised.length };
+            }
             // Policy writers append directly to the signed log. Recover those hub events, and
             // durable known-unsent deliveries, on this existing pass rather than another timer.
             if (!closing.signal.aborted) await builtIn?.replay();
@@ -1165,9 +1181,18 @@ async function startBusWalk(input: StartBusInput, path: string): Promise<StartBu
         ),
       ).then((raised) => raised ?? []);
       reconcileRun = run;
-      void run.finally(() => {
+      const settled = (): void => {
+        // Capture attempt one before another pass resets its live counters. Later success
+        // is separate evidence, never a rewrite of the first failure.
+        settleFirstPass();
         if (reconcileRun === run) reconcileRun = null;
-      });
+        if (retrySourceChange && !closing.signal.aborted) {
+          // Re-enter the existing fair scheduler once. A second changed snapshot waits for
+          // an ordinary trigger; this is neither a loop nor a new polling timer.
+          queueMicrotask(() => { if (!closing.signal.aborted) void runReconcile(true); });
+        }
+      };
+      void run.then(settled, settled);
       return run;
     };
 
@@ -1242,7 +1267,8 @@ async function startBusWalk(input: StartBusInput, path: string): Promise<StartBu
 
     let closingPromise: Promise<void> | null = null;
     const handle: BusHandle = {
-      reconcileNow: runReconcile,
+      reconcileNow: () => runReconcile(),
+      lastSuccessfulReconcile: () => lastSuccessfulReconcile === null ? null : { ...lastSuccessfulReconcile },
       firstPass: () => {
         const doneAt = firstPass.doneAt;
         if (doneAt === null) {
@@ -1254,7 +1280,8 @@ async function startBusWalk(input: StartBusInput, path: string): Promise<StartBu
             doneAt: null,
           };
         }
-        return { running: false, scanned: firstPass.scanned, doneAt, errors: firstPass.errors };
+        return { running: false, scanned: firstPass.scanned, doneAt, errors: firstPass.errors,
+          ...(firstPassFailure === undefined ? {} : { failure: { ...firstPassFailure } }) };
       },
       close: () => {
         if (closingPromise !== null) return closingPromise;
