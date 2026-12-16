@@ -609,8 +609,9 @@ describe('fix/presence-cold-scan independent verification', () => {
     expect(openBytes).toBeLessThan(sealedBytes);
     // log.ts streamOffsetsOf trusts the sealed segment's signed sidecar;
     // offsets.ts advanceOwnedEventAppend carries all new keys under the lock.
-    // No original payload, source scan or prefix hash is needed in this phase.
-    expect(stats).toEqual({ files: 0, lines: 0, bytes: 0 });
+    // log.ts leaves an empty live file after rotation: index opening accounts
+    // for that one empty source open. The 24 later owned appends read nothing.
+    expect(stats).toEqual({ files: 1, lines: 0, bytes: 0 });
     expect(stats.bytes).toBeLessThan(openBytes * 1.15);
   }, 30_000);
 
