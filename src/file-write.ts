@@ -5,7 +5,7 @@ import { fallbackRead } from './diagnostics/fallback-stats.ts';
 // temporary, flush its descriptor, then publish one complete file.
 import { randomBytes } from 'node:crypto';
 import { closeSync, constants, fsyncSync, readSync, realpathSync, type Stats  } from 'node:fs';
-import { mkdirSync, openSync, renameSync, unlinkSync, writeSync } from './host/guarded-fs.ts';
+import { fchmodSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from './host/guarded-fs.ts';
 import { basename, dirname, join, parse, relative, resolve, sep } from 'node:path';
 
 export class FileWriteRefusal extends Error {}
@@ -97,6 +97,7 @@ export function writeStateFile(path: string, text: string, options: { root?: str
   let fd: number | undefined; let owned: Stats | undefined; let published = false;
   try {
     fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    fchmodSync(fd, 0o600);
     owned = fstatSync(fd);
     check(); if (!regular(owned)) refuse();
     write(fd, text); fsyncSync(fd);
@@ -129,6 +130,7 @@ export function appendStateFile(path: string, text: string, root?: string): void
   const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK
     | (before === null ? constants.O_CREAT | constants.O_EXCL : 0), 0o600);
   try {
+    if (before === null) fchmodSync(fd, 0o600);
     const opened = fstatSync(fd);
     if (!regular(opened) || (before !== null && !same(before, opened))) refuse();
     check(); const current = leaf(path);
@@ -175,6 +177,7 @@ export function createStateFile(path: string, text: string, root?: string): void
   if (leaf(path) !== null) refuse();
   const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
+    fchmodSync(fd, 0o600);
     const opened = fstatSync(fd); guard.check(); const current = leaf(path);
     if (!regular(opened) || current === null || !same(opened, current)) refuse();
     write(fd, text); fsyncSync(fd); guard.check(); const after = leaf(path);
