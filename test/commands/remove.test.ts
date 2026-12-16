@@ -150,7 +150,7 @@ afterEach(() => {
 });
 
 describe('team remove', () => {
-  test('removing a stopped seat cleans its scratch and leaves other seats alone', async () => {
+  test('removing an unrecorded stopped seat keeps its scratch without end proof and leaves other seats alone', async () => {
     const account = realpathSync(mkdtempSync(join(tmpdir(), 'remove-seat-temp-home-')));
     try {
       const made = world();
@@ -163,7 +163,10 @@ describe('team remove', () => {
       expect(existsSync(join(workerTemp, 'scratch'))).toBe(true);
       const io = testIo(dir, owner);
       expect(await runRemove(['worker'], io, sources)).toBe(0);
-      expect(existsSync(workerTemp)).toBe(false);
+      // Owner disk-hygiene decision, 2026-12-16: unknown ownership/end
+      // proof is retained; the CLI never recursively removes scratch itself.
+      expect(existsSync(workerTemp)).toBe(true);
+      expect(io.out).toContain('pending proof of its stopped launch');
       expect(existsSync(leadTemp)).toBe(true);
     } finally { rmSync(account, { recursive: true, force: true }); }
   });
