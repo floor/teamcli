@@ -1936,8 +1936,10 @@ function markerAtCached(root: string, path: string): ScanRead {
   forgetMarker(cache, path);
   if (stamp) {
     const bytes = Buffer.byteLength(JSON.stringify(read)) * 2 + path.length * 2 + 256;
-    if (bytes <= MARKER_CACHE_BYTES_PER_ROOT) {
-      while (cache.entries.size >= MARKER_CACHE_ENTRIES_PER_ROOT || cache.bytes + bytes > MARKER_CACHE_BYTES_PER_ROOT) forgetMarker(cache, cache.entries.keys().next().value!);
+    // A sequential scan larger than the cache must not evict every earlier
+    // unchanged marker just to admit the next miss. Keep the bounded working
+    // set; changed/vanished entries release their space through forgetMarker.
+    if (cache.entries.size < MARKER_CACHE_ENTRIES_PER_ROOT && cache.bytes + bytes <= MARKER_CACHE_BYTES_PER_ROOT) {
       cache.entries.set(path, { ...stamp, read, bytes }); cache.bytes += bytes;
     }
   }
