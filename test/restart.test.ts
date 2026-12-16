@@ -13,7 +13,7 @@ import { standingOf } from '../src/caller.ts';
 import { runTeamCheck } from '../src/check/team.ts';
 import type { DoctorSources } from '../src/commands/doctor.ts';
 import type { DownLaunch } from '../src/commands/down.ts';
-import { realSources as restartRealSources, runRestart, USAGE, type RestartSources } from '../src/commands/restart.ts';
+import { inspectSeat, realSources as restartRealSources, runRestart, USAGE, type RestartSources } from '../src/commands/restart.ts';
 import type { Launch } from '../src/commands/up.ts';
 import { noteLaunchedPane } from '../src/file/launched-file.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
@@ -4576,7 +4576,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(readScreen('codex', question).kind).toBe('question');
   });
 
-  test('a resumed endpoint binds before an unread prompt can time out', async () => {
+  test.each(['proven', 'unreadable birth', 'foreign foreground', 'replaced shell'])('an unread resume keeps its endpoint binding and only proven process identity (%s)', async (evidence) => {
     const THREAD = '019a0000-aaaa-7bbb-8ccc-ddddeeeeffff';
     const { fixture, run, agentId } = seeded({
       registry: THREAD, state: THREAD, declaredCli: 'codex', workerSession: THREAD, launched: true,
@@ -4586,7 +4586,21 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.codexEndpoint = managedEndpoint(fixture, BINDING);
     const asked: string[] = [];
     run.sources.codexThreads = async (endpoint) => { asked.push(endpoint); return { kind: 'read', ids: [THREAD] }; };
-    run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
+    let submitted = false;
+    const paneRun = run.sources.upLaunch.paneRun;
+    run.sources.upLaunch.paneRun = (session, pane, command) => {
+      const sent = paneRun(session, pane, command);
+      if (sent) submitted = true;
+      return sent;
+    };
+    run.sources.upLaunch.processInfo = () => ({ shell: submitted && evidence === 'replaced shell' ? 102 : 101, foreground: [201] });
+    run.sources.upLaunch.processStartOf = pid => evidence === 'unreadable birth' && pid === 201 ? null : pid === 101 ? 1000 : 2000;
+    run.sources.upLaunch.readProcess = pid => pid === 201 ? { name: 'codex', ppid: 101 } : null;
+    const foreground = run.sources.upLaunch.foreground;
+    run.sources.upLaunch.foreground = (session, pane) => submitted && evidence === 'foreign foreground' ? ['editor'] : foreground(session, pane);
+    const agents = run.sources.upLaunch.agents;
+    run.sources.agents = run.sources.upLaunch.agents = session => (agents(session) ?? []).map(agent =>
+      agent.pane.startsWith('pane-new') ? { ...agent, agent: 'codex' } : agent);
     run.sources.upLaunch.paneText = (_session, pane) => pane === 'pane-old' ? CODEX_OLD_IDLE : 'synthetic unread startup frame';
     run.sources.screenText = (_session, pane) => pane === 'pane-old' ? CODEX_OLD_IDLE : 'synthetic unread startup frame';
     const io = testIo(fixture.root, { kind: 'owner' });
@@ -4602,6 +4616,21 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(asked).toEqual([ownedEndpointUrl(fixture, BINDING)]);
     const state = readState(fixture.dir).sessions.acme?.seats.worker;
     expect(state?.stage).toBe('launched');
+    if (evidence === 'proven') {
+      expect(state?.launched).toEqual({ shell: 101, cli: [201], cli_start: [2000], cli_anchor: 201 });
+      expect(state?.pane_shell_start).toBe(1000);
+      // The next restart reads the recovered idle pane using those exact recorded births.
+      run.sources.screenText = () => CODEX_NEW_IDLE;
+      run.sources.upLaunch.paneText = () => CODEX_NEW_IDLE;
+      run.sources.upLaunch.workspacePanes = () => ['pane-new'];
+      run.sources.upLaunch.paneCwd = () => state?.start_cwd ?? fixture.root;
+      const loaded = loadTeamFile(fixture.root, { home: fixture.home });
+      if (!loaded.ok) throw new Error('synthetic team does not load');
+      const target = loaded.team.seats.find(seat => seat.name === 'worker')!;
+      const inspected = inspectSeat(fixture.root, 'acme', 'worker', target, state, run.sources.agents('acme'),
+        false, false, run.sources, false, true, undefined, readState(fixture.dir).sessions.acme?.seats);
+      expect(inspected).toMatchObject({ kind: 'ok' });
+    } else expect(state?.launched).toBeUndefined();
     expect(state?.agent_session).toBe(THREAD);
     expect(findAgent(fixture.home, { team: teamIdOf(fixture.root), seat: 'worker' })?.reach.agent_session).toBe(THREAD);
     expect(recordedSeatSession({ home: fixture.home, root: fixture.root, herdrSession: 'acme',
