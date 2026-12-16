@@ -341,7 +341,6 @@ function makeRestartHarness(root: string, home: string, oldScreen: string, newSc
   const downLaunch: DownLaunch = {
     typeText: () => true,
     pressEnter: () => true,
-    pressKey: () => true,
     shellBack: () => oldShelled,
     closeWorkspace,
     agentPanes: () => agents().map((a) => a.pane),
