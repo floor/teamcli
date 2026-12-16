@@ -293,8 +293,9 @@ describe('undeclared quota holds follow vendor and CLI across swaps', () => {
       },
     });
     const beforeSendIo = testIo(w.root, { kind: 'owner' });
-    await runSend(['worker', 'while exhausted'], beforeSendIo, sendHostFor('codex'));
-    expect(beforeSendIo.err).toContain('out of quota since');
+    const beforeSendCode = await runSend(['worker', 'while exhausted'], beforeSendIo, sendHostFor('codex'));
+    expect(beforeSendCode).toBe(1);
+    expect(beforeSendIo.err).toContain('not delivered: seat blocked (out of quota');
 
     // 2. Swap onto the same exhausted vendor is still held (dry-run and live).
     const sameDry = await w.swap('codex-alt', true);
