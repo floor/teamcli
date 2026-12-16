@@ -668,7 +668,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
       const directRemote = (ancestors !== null && sshAncestry(ancestors).ok)
         || Boolean(io.env.SSH_CONNECTION || io.env.SSH_CLIENT || io.env.SSH_TTY);
       if (directRemote) {
-        const msg = 'this team is not yours to read directly over SSH; only the owner on this machine, a declared seat of this team, or the placed entity main orchestrator via `team status --machine <node> --team <team>` may read it';
+        const msg = 'this team is not yours to read directly over SSH; a verified owner identity bound to this request is missing, and a terminal alone is insufficient; ask the entity main orchestrator to run `team status --machine <node> --team <team>`, or use an authorized one-team observer client grant';
         if (json) writeJsonError(io, 'status.not-yours', msg, 'team status --machine <node> --team <team>', 2);
         else out.stderr(`team status: ${msg}\n`);
       } else {

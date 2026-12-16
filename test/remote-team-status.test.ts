@@ -257,7 +257,7 @@ describe('remote read-only team status via remote-main', () => {
     expect(message).toContain('a terminal alone is insufficient');
     expect(message).toContain('ask the entity main orchestrator to run `team status --machine <node> --team <team>`');
     expect(message).toContain('authorized one-team observer client grant');
-    if (json) expect(JSON.parse(io.out).error.code).toBe('status.not-yours');
+    if (json) expect(JSON.parse(io.out).error.id).toBe('status.not-yours');
   });
 
   test('reworded remote-main refusal for owner-reserved seat names the seat, field, owner, and --request', async () => {
