@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { profileFallbackRecipe, runAdd, type AddSources } from '../src/commands/add.ts';
 import { profileFor } from '../src/profiles/profile.ts';
-import { realSources as doctorDefaults } from '../src/commands/doctor.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { envelopeApprovalOf } from '../src/approve/approval.ts';
 import { storePath, writeApproval } from '../src/store/store.ts';
@@ -119,51 +118,44 @@ function makeAddSources(home: string): AddSources {
     now: () => NOW,
     sessionState: () => 'running',
     workspaces: () => [{ id: 'w1', title: 'lead' }],
-    sessionRunning: () => true,
     agents: () => [{ name: 'lead', agent: 'claude-code', pane: 'pane-1', workspace: 'w1', status: 'idle', cwd: '.' }],
     machine: () => ({ load: 0.1, cores: 4, loadPerCore: 0.025, memoryFree: 8e9, diskFree: 50e9, swapTotal: 0, swapFree: 0, swapUsed: 0 }),
-    upLaunch: {
+    launch: {
+      sessionState: () => 'running',
       startServer: () => true,
       sessionUp: () => true,
       createWorkspace: () => ({ workspace: 'w2', pane: 'pane-2' }),
       paneRun: () => true,
-      typeLine: () => true,
       renameAgent: () => true,
       closeWorkspace: () => true,
       stopSession: () => true,
       kill: () => true,
       agentPanes: () => ['pane-1'],
-      classify: () => 'idle',
-      sendKeys: () => true,
+      agents: () => [],
       pressEnter: () => true,
       paneText: () => '',
-      paneShellBack: () => false,
-      paneForeground: () => [],
-      paneProcesses: () => null,
+      shellBack: () => false,
+      foreground: () => [],
+      processInfo: () => null,
       paneCwd: () => null,
       workspacePanes: () => [],
-      workspaceClose: () => true,
       sleep: async () => {},
       now: () => NOW,
       secretStore: {
         read: async () => ({ ok: true, value: 'synthetic-key' }),
-        lookupCommand: (name: string | { keychain: string }) => ({ ok: true, command: `printf synthetic-${typeof name === 'string' ? name : name.keychain}` }),
+        lookupCommand: name => ({ ok: true, command: `printf synthetic-${typeof name === 'string' ? name : name.keychain}` }),
       },
     },
     doctor: {
-      ...doctorDefaults,
       home,
       herdrVersion: () => '0.5.0',
       sessionRunning: () => true,
-      agents: () => [],
-      which: () => '/usr/bin/fake',
       version: () => '3.1.4',
-      cliVersion: () => '3.1.4',
-      readable: () => true,
-      exists: () => true,
-      inPath: () => true,
+      onPath: () => true,
+      loggedIn: () => true,
+      now: () => NOW,
     },
-  } as unknown as AddSources;
+  };
 }
 
 const leadCaller = { kind: 'seat' as const, name: 'lead', pane: 'pane-1', session: SESSION };
