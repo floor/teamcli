@@ -83,9 +83,9 @@ export function createSeatCleanup(input: { home: string; verify?: (ticket: SeatC
   return {
     request(slot: string) {
       if (/^[a-f0-9]{20}$/.test(slot) && priority.size < 256) priority.add(slot);
-      return this.pass();
+      return this.pass({ detachOnly: true });
     },
-    async pass(options: { deadline?: number; limit?: number } = {}) {
+    async pass(options: { deadline?: number; limit?: number; detachOnly?: boolean } = {}) {
       const report = { detached: 0, removed: 0, visited: 0, held: 0, refused: [] as string[] };
       if (running || stopping) return report; running = true;
       const deadline = options.deadline ?? Date.now() + HYGIENE_TURN_MS, limit = options.limit ?? HYGIENE_ENTRY_LIMIT;
@@ -96,8 +96,8 @@ export function createSeatCleanup(input: { home: string; verify?: (ticket: SeatC
           if (first !== undefined) priority.delete(first);
           const entry = first === undefined ? pendingList.readSync() : { name: first + '.json' };
           if (entry === null) { pendingList.closeSync(); pendingList = null; break; }
-          if (!/^[a-f0-9]{20}\.json$/.test(entry.name)) continue;
           report.visited++;
+          if (!/^[a-f0-9]{20}\.json$/.test(entry.name)) continue;
           try { withLock(p.queue, () => {
             const ticket = readTicket(join(p.queue, entry.name), p.queue); if (!ticket) return;
             if (ticket.slot + '.json' !== entry.name || basename(seatTempOf(input.home, ticket.root, ticket.session, ticket.seat).path) !== ticket.slot) throw new Error('scratch scope differs');
@@ -123,12 +123,12 @@ export function createSeatCleanup(input: { home: string; verify?: (ticket: SeatC
             removeRecord(input.home, p.queue, entry.name); report.detached++;
           }, { waitMs: 0 }); } catch (error) { report.held++; if (report.refused.length < 64) report.refused.push(error instanceof Error ? error.message : String(error)); }
         }
-        while (!stopping && report.visited < limit && Date.now() < deadline) {
+        while (!options.detachOnly && !stopping && report.visited < limit && Date.now() < deadline) {
           if (current === null) {
             listing ??= opendirSync(p.work); const entry = listing.readSync();
             if (entry === null) { listing.closeSync(); listing = null; break; }
-            if (!/^[a-f0-9]{32}\.json$/.test(entry.name)) continue;
             report.visited++;
+            if (!/^[a-f0-9]{32}\.json$/.test(entry.name)) continue;
             try {
               const ticket = readTicket(join(p.work, entry.name), p.work); if (!ticket || ticket.id + '.json' !== entry.name) continue;
               const stat = lstatSync(join(p.retired, ticket.id));

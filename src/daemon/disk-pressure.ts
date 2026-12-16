@@ -12,9 +12,9 @@ export const DISK_USED_ALARM = 85;
 export const DISK_SIZE_ENTRY_LIMIT = 2_048;
 export const DISK_SIZE_DEPTH = 4;
 export type FolderSize = { path: string; bytes: number; partial: boolean };
-export type SizeScan = { folders: FolderSize[]; visited: number; partial: boolean };
+export type SizeScan = { folders: FolderSize[]; visited: number; partial: boolean; bytes: number };
 type Frame = { path: string; dir: Dir; depth: number; row?: FolderSize; dev: number; ino: number };
-function ownRoot(home: string, root: string): boolean {
+export function ownSizeRoot(home: string, root: string): boolean {
   const physical = realpathSync(home), part = relative(physical, resolve(root));
   if (!part || part === '..' || part.startsWith('..' + sep) || resolve(root) !== join(physical, part)) return false;
   let path = physical;
@@ -29,7 +29,7 @@ function ownRoot(home: string, root: string): boolean {
  * gives the trash, temporary folders and run trees a share of the scan budget.
  * File bodies and link targets are never read. Allocated blocks match disk use. */
 export async function scanOwnedFolderSizes(input: { home: string; roots: string[]; limit?: number; depth?: number; deadline?: number }): Promise<SizeScan> {
-  const result: SizeScan = { folders: [], visited: 0, partial: false };
+  const result: SizeScan = { folders: [], visited: 0, partial: false, bytes: 0 };
   const deadline = input.deadline ?? Date.now() + HYGIENE_TURN_MS, limit = input.limit ?? DISK_SIZE_ENTRY_LIMIT;
   const maxDepth = input.depth ?? DISK_SIZE_DEPTH;
   const stacks: Frame[][] = [];
@@ -42,7 +42,7 @@ export async function scanOwnedFolderSizes(input: { home: string; roots: string[
     for (const root of input.roots) {
       if (Date.now() >= deadline) { result.partial = true; break; }
       try {
-        if (!ownRoot(input.home, root)) { result.partial = true; continue; }
+        if (!ownSizeRoot(input.home, root)) { result.partial = true; continue; }
         const st = lstatSync(root); stacks.push([{ path: root, dir: opendirSync(root), depth: 0, dev: st.dev, ino: st.ino }]);
       } catch { result.partial = true; }
     }
@@ -61,6 +61,7 @@ export async function scanOwnedFolderSizes(input: { home: string; roots: string[
         const path = join(frame.path, entry.name), stat = lstatSync(path);
         if (stat.isSymbolicLink() || stat.uid !== process.getuid?.()) continue;
         const row = frame.depth === 0 && stat.isDirectory() ? { path, bytes: 0, partial: false } : frame.row;
+        result.bytes += stat.blocks * 512;
         if (row) row.bytes += stat.blocks * 512;
         if (stat.isDirectory()) {
           if (frame.depth + 1 > maxDepth || stat.dev !== frame.dev) { if (row) row.partial = true; result.partial = true; if (frame.depth === 0 && row) keep(row); continue; }
@@ -82,11 +83,11 @@ export async function scanOwnedFolderSizes(input: { home: string; roots: string[
 
 export type DiskVolume = { id: string; used: number; roots: string[] };
 type Episode = { id: string; text: string; sent: boolean };
-export function createDiskPressure(input: { home: string; volumes: () => Promise<DiskVolume[]>; notify: (notice: { id: string; text: string }) => Promise<boolean> }) {
+export function createDiskPressure(input: { home: string; volumes: () => Promise<DiskVolume[]>; notify: (notice: { id: string; text: string }) => Promise<boolean>; keptRuns?: () => string }) {
   const dir = join(input.home, '.config', 'team'), path = join(dir, 'disk-pressure.json');
   let running = false;
-  return { async pass() {
-    const report = { sent: 0, failed: 0 };
+  return { async pass(options: { deadline?: number; limit?: number } = {}) {
+    const report = { sent: 0, failed: 0, visited: 0 };
     if (running) return report;
     running = true;
     try {
@@ -99,15 +100,17 @@ export function createDiskPressure(input: { home: string; volumes: () => Promise
       }
       const save = (): void => writeStateFile(path, JSON.stringify(ledger), { root: dir });
       for (const volume of await input.volumes()) {
+        if (options.deadline !== undefined && Date.now() >= options.deadline) break;
         if (!Number.isFinite(volume.used) || volume.used < 0 || volume.used > 100) continue;
         const key = createHash('sha256').update(volume.id).digest('hex').slice(0, 32);
         if (volume.used < DISK_USED_ALARM) { if (ledger[key]) { delete ledger[key]; save(); } continue; }
         let episode = ledger[key];
         if (episode === undefined) {
-          const sizes = await scanOwnedFolderSizes({ home: input.home, roots: volume.roots });
+          const sizes = await scanOwnedFolderSizes({ home: input.home, roots: volume.roots, deadline: options.deadline, limit: Math.max(0, (options.limit ?? DISK_SIZE_ENTRY_LIMIT) - report.visited) });
+          report.visited += sizes.visited;
           const lines = sizes.folders.map(row => `${row.path}: ${(row.bytes / 1024 / 1024).toFixed(1)} MiB${row.partial ? ' (partial)' : ''}`);
           episode = { id: `disk-pressure-${randomUUID()}`, sent: false,
-            text: `Disk is ${volume.used.toFixed(1)}% used (alarm threshold 85%). Largest sampled owned folders (bounded estimates${sizes.partial ? '; scan incomplete' : ''}):\n${lines.join('\n') || 'No folder estimate could be read within the scan budget.'}` };
+            text: `Disk is ${volume.used.toFixed(1)}% used (alarm threshold 85%). Largest sampled owned folders (bounded estimates${sizes.partial ? '; scan incomplete' : ''}):\n${lines.join('\n') || 'No folder estimate could be read within the scan budget.'}${input.keptRuns ? '\n' + input.keptRuns() : ''}` };
           ledger[key] = episode; save(); // Freeze the id before any delivery attempt.
         }
         if (episode.sent) continue;

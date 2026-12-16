@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { createKeptRunsNotice } from '../src/daemon/kept-runs.ts';
 const made: string[] = [];
 afterEach(() => { for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true }); });
-function fixture() { const home = mkdtempSync(join(tmpdir(), 'kept-runs-')); made.push(home); const root = join(home, 'worktrees', 'teamcli-runs'); mkdirSync(root, { recursive: true, mode: 0o700 }); return { home, root }; }
+function fixture() { const home = mkdtempSync(join(tmpdir(), 'kept-runs-')); made.push(home); const root = join(home, 'worktrees', 'teamcli-runs'); mkdirSync(join(home, 'worktrees'), { mode: 0o700 }); mkdirSync(root, { mode: 0o700 }); return { home, root }; }
 test('unknown run trees stay and one daily main notice gives count, bounded size and oldest folder age', async () => {
   const { home, root } = fixture(); for (const run of ['first', 'second']) { mkdirSync(join(root, run)); writeFileSync(join(root, run, 'data'), 'x'.repeat(8192)); }
   mkdirSync(join(root, 'bundles')); const notices: { id: string; text: string }[] = [];

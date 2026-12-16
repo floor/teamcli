@@ -4,10 +4,11 @@ import { statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createSeatCleanup } from '../seat-cleanup.ts';
+import { createKeptRunsNotice } from '../kept-runs.ts';
 import { createTrashPurge, HYGIENE_PERIOD_MS, HYGIENE_TURN_MS, HYGIENE_ENTRY_LIMIT } from '../disk-hygiene.ts';
 import { createDiskPressure, type DiskVolume } from '../disk-pressure.ts';
 import { userTrashRoot } from '../disk-platform.ts';
-import { readTeams, teamIdOf } from '../../registry/teams.ts';
+import { readTeams } from '../../registry/teams.ts';
 import { entityOrchestratorOf } from '../../bus/seats.ts';
 import { writeRuntimeMailboxRecord } from '../../bus/owner.ts';
 import { queueAlarm } from '../../alarms/outbox.ts';
@@ -22,7 +23,7 @@ export function createMachineDiskHygiene(input: DiskHygieneInput) {
   const queuePath = join(home, '.config', 'team', 'cleanup-seats');
   const queueWatch = watch(queuePath, (_event, file) => {
     const match = file?.toString().match(/^([a-f0-9]{20})\.json$/);
-    if (match) void cleanup.request(match[1]!);
+    if (match) void cleanup.request(match[1]!).catch(() => input.note?.('disk hygiene: cleanup notification failed; the machine beat retries'));
   });
   queueWatch.on('error', () => input.note?.('disk hygiene: cleanup change notifications are unavailable; the machine beat remains the backstop'));
   const volumes = async (): Promise<DiskVolume[]> => {
@@ -59,7 +60,9 @@ export function createMachineDiskHygiene(input: DiskHygieneInput) {
     }
     return seen.size > 0 && ok;
   });
-  const pressure = createDiskPressure({ home, volumes, notify });
+  const kept = createKeptRunsNotice({ home, now, notify });
+  const pressure = createDiskPressure({ home, volumes, notify, keptRuns: kept.summary });
+  let alternate = false;
   let last = Number.NEGATIVE_INFINITY, work: Promise<void> | null = null, stopping = false;
   const said = new Set<string>();
   const note = (text: string): void => { if (!said.has(text)) { if (said.size >= 64) said.clear(); said.add(text); input.note?.(text); } };
@@ -69,18 +72,30 @@ export function createMachineDiskHygiene(input: DiskHygieneInput) {
       last = now().getTime();
       work = (async () => {
         const deadline = Date.now() + HYGIENE_TURN_MS;
-        const ended = await cleanup.pass({ deadline });
-        if (ended.detached > 0) input.note?.(`disk hygiene: detached ${ended.detached} stopped temporary folders before path reuse`);
-        const result = await purge.pass();
-        if (result.removed > 0) input.note?.(`disk hygiene: removed ${result.removed} expired trash nodes; ${result.entries} top-level entries complete${result.pending ? '; current tree continues next beat' : ''}`);
-        for (const why of result.refused) note(`disk hygiene: ${why}`);
-        if (!stopping) {
-          const alerts = await pressure.pass();
-          if (alerts.failed > 0) note('disk hygiene: disk alarm remains pending; the next beat retries its recorded episode');
-        }
+        let remaining = HYGIENE_ENTRY_LIMIT;
+        // One machine turn shares the 2s/2048-node budget. Rotate the two
+        // destructive queues so a large retired tree cannot starve the trash.
+        const runs = await kept.pass({ deadline, limit: Math.min(256, remaining) }); remaining -= runs.visited;
+        const alerts = await pressure.pass({ deadline, limit: remaining }); remaining -= alerts.visited;
+        if (runs.failed > 0) note('disk hygiene: kept-run notice or inventory remains pending');
+        if (alerts.failed > 0) note('disk hygiene: disk alarm remains pending; the next beat retries its recorded episode');
+        const retire = async (): Promise<void> => {
+          if (stopping || Date.now() >= deadline || remaining <= 0) return;
+          const ended = await cleanup.pass({ deadline, limit: remaining }); remaining -= ended.visited;
+          if (ended.detached > 0) input.note?.(`disk hygiene: detached ${ended.detached} stopped temporary folders before path reuse`);
+          for (const why of ended.refused) note(`disk hygiene: ${why}`);
+        };
+        const expire = async (): Promise<void> => {
+          if (stopping || Date.now() >= deadline || remaining <= 0) return;
+          const result = await purge.pass({ deadline, limit: remaining }); remaining -= result.visited;
+          if (result.removed > 0) input.note?.(`disk hygiene: removed ${result.removed} expired trash nodes; ${result.entries} top-level entries complete${result.pending ? '; current tree continues next beat' : ''}`);
+          for (const why of result.refused) note(`disk hygiene: ${why}`);
+        };
+        if (alternate) { await expire(); await retire(); } else { await retire(); await expire(); }
+        alternate = !alternate;
       })().catch(error => note(`disk hygiene: ${error instanceof Error ? error.message : String(error)}`)).finally(() => { work = null; });
       return work;
     },
-    async close(): Promise<void> { stopping = true; queueWatch.close(); if (work !== null) await work; await cleanup.close(); purge.close(); },
+    async close(): Promise<void> { stopping = true; queueWatch.close(); if (work !== null) await work; await cleanup.close(); purge.close(); kept.close(); },
   };
 }
