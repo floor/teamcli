@@ -43,6 +43,9 @@ type SegmentSpan = {
   digest: string | null;
   drops: SegmentDrop[];
 };
+/** A seal-verified sidecar supplies only metadata; payload reads still open and
+ * verify the selected original line. The generator is never retained as history. */
+export type SealedOffsetSource = { digest: string; entries(slot: number): Generator<EventOffset, void, void> };
 export type OffsetIndex = {
   files: string[];
   stamps: (Stamp | null)[];
@@ -594,7 +597,7 @@ function matchReusablePrefix(
  *  One record at a time is parsed into a reusable buffer, then discarded. */
 export function* eventOffsetsSteps(
   files: string[], parse: (line: string) => SignedEventRecord | null,
-  options: { scope?: string; verifyPrefix?: boolean; cache?: boolean } = {},
+  options: { scope?: string; verifyPrefix?: boolean; cache?: boolean; sealed?: ReadonlyMap<string, SealedOffsetSource> } = {},
 ): Generator<void, OffsetIndex, void> {
   // Different retained-slot limits often name the same live log padded with
   // absent segments. They must share one index, not duplicate its whole metadata.
@@ -640,6 +643,9 @@ export function* eventOffsetsSteps(
     try {
       for (let k = 0; k < match.matchedCount; k++) {
         const prevSeg = previous.segments[match.dropCount + k]!;
+        // A trusted closed sidecar authenticates its metadata without opening the
+        // segment. Its seal/index stamps are part of the caller's cache scope.
+        if (options.sealed?.has(files[k]!)) continue;
         const size = prevSeg.stamp.size;
         const segHash = createHash('sha256');
         if (size > 0) {
@@ -723,6 +729,24 @@ export function* eventOffsetsSteps(
             };
         if (!extendingTail) reusedSegments.push(seg);
 
+        const sealed = options.sealed?.get(files[file]!);
+        if (sealed !== undefined && !extendingTail) {
+          let rows = 0;
+          for (const entry of sealed.entries(seg.slotId)) {
+            if (seg.firstSeq === null) seg.firstSeq = entry.seq;
+            if (seg.lastSeq !== null && entry.seq <= seg.lastSeq) seg.ordered = false;
+            seg.lastSeq = entry.seq;
+            if (entry.seq <= previousSeq) ordered = false;
+            previousSeq = entry.seq;
+            catalog.add(entry);
+            if (entry.kind === 'team.event-log-dropped') seg.drops.push({ brief: entry.brief,
+              slotId: seg.slotId, offset: entry.offset, length: entry.length, attempt: entry.attempt });
+            if (++rows % 64 === 0) yield;
+          }
+          seg.endRow = catalog.rawLength;
+          seg.digest = sealed.digest;
+          continue;
+        }
         const segHash: Hash | null = verifyPrefix ? (extendingTail && tailHash ? tailHash : createHash('sha256')) : null;
         const fd = openSync(files[file]!, constants.O_RDONLY | NOFOLLOW);
         try {
@@ -808,7 +832,8 @@ export function* eventOffsetsSteps(
       entries,
       drops,
       unverified,
-      full: !reusing,
+      full: !reusing && !(options.sealed !== undefined && options.sealed.size > 0
+        && files.slice(0, -1).every((file, at) => stamps[at] === null || options.sealed!.has(file))),
       digest: overallDigest,
       complete,
       ordered,

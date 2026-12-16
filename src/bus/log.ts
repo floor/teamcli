@@ -40,7 +40,7 @@ import {
   type EventKind,
 } from './kinds.ts';
 import { eventLogSettingsFor } from './log-settings.ts';
-import { eventOffsetsSteps, eventAt, offsetKey, scanEventRange, type OffsetIndex } from './offsets.ts';
+import { eventOffsetsSteps, eventAt, offsetKey, scanEventRange, EventOffset, type OffsetIndex, type SealedOffsetSource } from './offsets.ts';
 import {
   INDEX_SUFFIX,
   SEAL_DOMAIN,
@@ -1008,7 +1008,7 @@ export function parsePlainEventLine(raw: string): SignedEventRecord | null {
   } catch { return null; }
 }
 
-function* streamOffsetsOf(project: string, root: string, home: string, kept: number, signedHistory = false): Generator<void,
+function* streamOffsetsOf(project: string, root: string, home: string, kept: number, signedHistory = false, useSeals = true): Generator<void,
   { ok: true; index: OffsetIndex; path: string; parse: (line: string) => SignedEventRecord | null; checked: () => number } | { ok: false; reason: string }, void> {
   const store = storePath(project, root, home);
   for (const level of [dirname(storesFolder(home)), storesFolder(home), store]) {
@@ -1029,15 +1029,35 @@ function* streamOffsetsOf(project: string, root: string, home: string, kept: num
     checked++;
     return keyState?.kind === 'key' && verifyDomain(EVENT_DOMAIN, record.payload as unknown as Json, record.signature, keyState.key) ? record : null;
   } : parsePlainEventLine;
-  try { return { ok: true, index: yield* eventOffsetsSteps(files, parse,
-    { scope: signedHistory ? `signed:${keyPrintOf(home)}` : 'plain', verifyPrefix: signedHistory }),
-    path, parse, checked: () => checked }; }
+  const sealed = new Map<string, SealedOffsetSource>();
+  const sealStamp = signedHistory && useSeals ? closedSealStamp(project, root, home, kept) : '';
+  if (signedHistory && useSeals) {
+    const summary = yield* sealSummarySteps(project, root, home, kept, true);
+    if (!summary.ok) return summary;
+    for (const segment of summary.segments) {
+      if (segment.state !== 'sealed' || segment.seal === undefined) continue;
+      const seal = segment.seal;
+      const indexStamp = fileStamp(indexPathOf(segment.path));
+      if (indexStamp === null) return { ok: false, reason: 'the sealed index changed before its read' };
+      sealed.set(segment.path, { digest: seal.digest,
+        entries: slot => sealedOffsetEntries(segment.path, seal, indexStamp, slot) });
+    }
+  }
+  try {
+    const index = yield* eventOffsetsSteps(files, parse,
+      { scope: signedHistory ? `signed:${keyPrintOf(home)}:${useSeals ? createHash('sha256').update(sealStamp).digest('hex') : 'raw'}` : 'plain',
+        verifyPrefix: signedHistory, ...(sealed.size === 0 ? {} : { sealed }) });
+    if (signedHistory && useSeals && sealStamp !== closedSealStamp(project, root, home, kept)) {
+      return { ok: false, reason: 'the event log changed while checking its seals' };
+    }
+    return { ok: true, index, path, parse, checked: () => checked };
+  }
   catch { return { ok: false, reason: 'the event log changed or could not be read' }; }
 }
 
 function* streamEventsSteps(project: string, root: string, home: string, kept: number,
-  wanted: (entry: EventBrief) => boolean = () => true, signedHistory = false, after?: number): Generator<void, EventReadResult, void> {
-  const opened = yield* streamOffsetsOf(project, root, home, kept, signedHistory);
+  wanted: (entry: EventBrief) => boolean = () => true, signedHistory = false, after?: number, useSeals = true): Generator<void, EventReadResult, void> {
+  const opened = yield* streamOffsetsOf(project, root, home, kept, signedHistory, useSeals);
   if (!opened.ok) return opened;
   const events: SignedEventRecord[] = [];
   let unverified = opened.index.unverified;
@@ -1063,28 +1083,38 @@ function* streamEventsSteps(project: string, root: string, home: string, kept: n
       }
       if (++count % READ_EVENTS_SLICE_LINES === 0) yield;
     }
-  } catch { return { ok: false, reason: 'the event log changed or could not be read' }; }
+  } catch {
+    // A selected original that disagrees with trusted metadata invalidates the
+    // shortcut, never its signature check. Retry by verifying the retained bytes.
+    if (signedHistory && useSeals) return yield* streamEventsSteps(project, root, home, kept, wanted, true, after, false);
+    return { ok: false, reason: 'the event log changed or could not be read' };
+  }
   return { ok: true, events, unverified, checked: opened.checked(), full: opened.index.full, path: opened.path,
     oldestSeq, newestSeq };
 }
 
-function streamAppendIndexOf(project: string, root: string, home: string, kept: number, wanted: WantedKey | 'all' | null, signedHistory = false) {
-  const opened = drainSteps(streamOffsetsOf(project, root, home, kept, signedHistory));
+function streamAppendIndexOf(project: string, root: string, home: string, kept: number, wanted: WantedKey | 'all' | null, signedHistory = false, useSeals = true) {
+  const opened = drainSteps(streamOffsetsOf(project, root, home, kept, signedHistory, useSeals));
   if (!opened.ok) return opened;
   const duplicates = new Map<string, SignedEventRecord>();
   const entries = wanted === 'all' ? opened.index.drops
     : wanted === null ? [] : opened.index.entries.matching(wanted.key);
-  for (const entry of entries) {
-    const record = eventAt(opened.index, entry, opened.parse);
-    if (record === null) return { ok: false as const, reason: 'the event log changed while reading a duplicate' };
-    if ((!signedHistory || verifySignedEvent(record, home)) && !duplicates.has(offsetKey(record.payload))) duplicates.set(offsetKey(record.payload), record);
+  try {
+    for (const entry of entries) {
+      const record = eventAt(opened.index, entry, opened.parse);
+      if (record === null) throw new Error('the event log changed while reading a duplicate');
+      if ((!signedHistory || verifySignedEvent(record, home)) && !duplicates.has(offsetKey(record.payload))) duplicates.set(offsetKey(record.payload), record);
+    }
+  } catch {
+    if (signedHistory && useSeals) return streamAppendIndexOf(project, root, home, kept, wanted, true, false);
+    return { ok: false as const, reason: 'the event log changed while reading a duplicate' };
   }
   let newestSeq = opened.index.entries.at(-1)?.seq ?? null;
   // Enabling signatures after a plain period must not reset the sequence. A
   // legacy plain tail sets a counter floor only; it authenticates no event.
   const last = opened.index.entries.at(-1);
   const end = last === undefined ? 0 : last.offset + last.length + 1;
-  if (signedHistory && (last?.file !== opened.index.files.length - 1 || end < (opened.index.stamps.at(-1)?.size ?? 0))) {
+  if (signedHistory && (opened.index.stamps.at(-1)?.size ?? 0) > (last?.file === opened.index.files.length - 1 ? end : 0)) {
     const plain = drainSteps(streamOffsetsOf(project, root, home, kept));
     if (!plain.ok) return plain;
     const tail = plain.index.entries.at(-1);
@@ -1283,6 +1313,47 @@ function* verifiedIndexEntriesSteps(segmentPath: string, seal: StoredSeal, colle
   finally { if (fd !== null) closeSync(fd); }
 }
 
+/** Replay a previously verified sidecar into the anonymous disk catalog, one
+ * row at a time. Recheck its signed digest and descriptor/path stamps before the
+ * catalog can be published. Never retain a sealed index array or payload buffer.
+ * Compatibility contract: the sealed-source controls in bus-log-hydrate and
+ * bus-log-cursor-seal require unrelated sealed source bytes to stay unread. */
+function* sealedOffsetEntries(segmentPath: string, seal: StoredSeal, expected: LogFileStamp, slot: number): Generator<EventOffset, void, void> {
+  const path = indexPathOf(segmentPath);
+  if (fileProblem(path) !== null) throw new Error('the sealed index is unsafe');
+  const fd = openSync(path, constants.O_RDONLY | NOFOLLOW | (constants.O_NONBLOCK ?? 0));
+  try {
+    const before = fstatSync(fd);
+    if (!sameStamp(before, expected) || !before.isFile() || before.size !== seal.index.bytes
+      || (process.getuid !== undefined && before.uid !== process.getuid())) throw new Error('the sealed index changed');
+    const chunk = Buffer.allocUnsafe(64 * 1024), decoder = new StringDecoder('utf8'), digest = createHash('sha256');
+    let pending = '', previous: SegmentIndexEntry | undefined, bytes = 0, lines = 0;
+    const entry = (row: SegmentIndexEntry, end: number): EventOffset => {
+      if (!Number.isSafeInteger(row.offset) || row.offset < 0 || end <= row.offset || end > seal.bytes) throw new Error('the sealed index has an invalid offset');
+      return new EventOffset(briefOfEntry(row), slot, row.offset, end - row.offset - 1, row.attempt);
+    };
+    for (;;) {
+      const count = readSync(fd, chunk, 0, chunk.length, null);
+      const text = count === 0 ? decoder.end() : decoder.write(chunk.subarray(0, count));
+      bytes += Buffer.byteLength(text); digest.update(text, 'utf8'); pending += text;
+      if (bytes > seal.index.bytes) throw new Error('the sealed index grew');
+      let newline: number;
+      while ((newline = pending.indexOf('\n')) >= 0) {
+        const raw = pending.slice(0, newline); pending = pending.slice(newline + 1);
+        if (raw === '') continue;
+        const row = JSON.parse(raw) as SegmentIndexEntry;
+        if (previous !== undefined) yield entry(previous, row.offset);
+        previous = row; lines++;
+      }
+      if (count === 0) break;
+    }
+    if (pending !== '' || previous === undefined || lines !== seal.index.lines || bytes !== seal.index.bytes
+      || digest.digest('hex') !== seal.index.digest || !sameStamp(before, fstatSync(fd))
+      || !sameStamp(before, fileStamp(path))) throw new Error('the sealed index changed during its read');
+    yield entry(previous, seal.bytes);
+  } finally { closeSync(fd); }
+}
+
 /**
  * Verifies the retained sealed set at start without reading one byte of a sealed segment: every
  * seal is read, checked for format, key print, store, segment name and signature, then chained
@@ -1440,7 +1511,7 @@ export function verifyEventLogSealsCached(
 type SealSummary = { unsealed: number; sealedNewestSeq: number | null };
 // Match the offset reader's 64-root bound. Never cache SealCheckResult here: its
 // explicit verifier API owns a full per-record entries array for each segment.
-const sealSummaries = new Map<string, { stamp: string; value: SealSummary }>();
+const sealSummaries = new Map<string, { stamp: string; value: SealSummary; segments: SealCheck[] }>();
 function closedSealStamp(project: string, root: string, home: string, kept: number): string {
   const path = eventLogPath(project, root, home);
   const stamps: string[] = [];
@@ -1455,13 +1526,13 @@ function closedSealStamp(project: string, root: string, home: string, kept: numb
  * disk catalog. Stream sidecars, retain only two scalars, and yield on a cold set.
  * Appending to the open tail does not invalidate unchanged closed seals. */
 function* sealSummarySteps(project: string, root: string, home: string, kept: number, signedHistory: boolean):
-  Generator<void, { ok: true; value: SealSummary } | { ok: false; reason: string }, void> {
-  if (!signedHistory) return { ok: true, value: { unsealed: 0, sealedNewestSeq: null } };
+  Generator<void, { ok: true; value: SealSummary; segments: SealCheck[] } | { ok: false; reason: string }, void> {
+  if (!signedHistory) return { ok: true, value: { unsealed: 0, sealedNewestSeq: null }, segments: [] };
   const keyPrint = keyPrintOf(home);
   const cacheKey = `${storePath(project, root, home)}\u0000${String(kept)}\u0000${keyPrint}`;
   const stamp = closedSealStamp(project, root, home, kept);
   const cached = sealSummaries.get(cacheKey);
-  if (cached?.stamp === stamp) return { ok: true, value: cached.value };
+  if (cached?.stamp === stamp) return { ok: true, value: cached.value, segments: cached.segments };
   const checked = yield* verifyEventLogSealsSteps(project, root, home, { kept }, false);
   if (!checked.ok) return checked;
   if (stamp !== closedSealStamp(project, root, home, kept) || keyPrint !== keyPrintOf(home)) {
@@ -1474,8 +1545,8 @@ function* sealSummarySteps(project: string, root: string, home: string, kept: nu
   }
   const value = { unsealed, sealedNewestSeq };
   if (sealSummaries.size >= 64) sealSummaries.delete(sealSummaries.keys().next().value!);
-  sealSummaries.set(cacheKey, { stamp, value });
-  return { ok: true, value };
+  sealSummaries.set(cacheKey, { stamp, value, segments: checked.segments });
+  return { ok: true, value, segments: checked.segments };
 }
 
 /** Whether every line of one closed segment parses as a signed event and verifies under the
