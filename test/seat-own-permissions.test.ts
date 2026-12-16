@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { cliHookSettingsPath, grantCliHookDirectories, holdSeatSettings, installCliHooks } from '../src/launch/cli-hook.ts';
 import { seatTempOf } from '../src/launch/seat-temp.ts';
 import { parseToml } from '../src/launch/toml.ts';
-import { resolveBriefsDir } from '../src/file/briefs.ts';
+import { leadBriefsHookFields, resolveBriefsDir } from '../src/file/briefs.ts';
 import { writeCursorCommandDeny } from '../src/launch/grok-command-deny.ts';
 let base:string,home:string,root:string,dir:string;
 let prior:string|undefined;
@@ -248,4 +248,31 @@ test('a hook-only refresh preserves another writer’s current vault and operato
   expect(after.permissions.additionalDirectories).toContain(scene.briefs);
   expect(after.sandbox.filesystem.allowWrite).toContain(scene.briefs);
   expect(after.permissions.deny).toContain(`Edit(/${scene.outside}/**)`);
+});
+
+test('legacy operator refusal metadata never grants an operator folder on the hook path', () => {
+  const scene = briefsScene();
+  const team = { project: 'synthetic', entity: 'synthetic', orchestrator: 'lead', briefs: scene.briefs,
+    seats: [{ name: 'worker', cli: 'claude-code', role: 'operator', cwd: '.' }] } as unknown as Parameters<typeof leadBriefsHookFields>[0];
+  expect(leadBriefsHookFields(team, home, root, 'worker')).toEqual({});
+  scene.boundary(root);
+  expect(leadBriefsHookFields(team, home, root, 'worker')).toEqual({ refusedBriefsDir: scene.briefs });
+});
+
+test('the post-launch writer retires an exact refused legacy directory without removing other legacy entries', () => {
+  const scene = briefsScene(); expect(setup().worker).toBe(path());
+  const settings = read(), user = join(base, 'legacy-post-user'); mkdirSync(user);
+  settings.permissions.additionalDirectories.push(scene.briefs, user);
+  settings.permissions.allow.push(`Edit(/${scene.briefs}/**)`, `Edit(/${user}/**)`);
+  settings.sandbox = { filesystem: { allowWrite: [scene.briefs, user] } };
+  writeFileSync(path(), JSON.stringify(settings));
+  scene.boundary(root); expect(scene.resolution().kind).toBe('refused');
+  expect(grantCliHookDirectories(path(), { readOnly: [], readWrite: [] },
+    { root, session: 'synthetic', seat: 'worker', refusedLocations: [scene.briefs] })).toBe(true);
+  expect(read().permissions.additionalDirectories).not.toContain(scene.briefs);
+  expect(read().permissions.allow).not.toContain(`Edit(/${scene.briefs}/**)`);
+  expect(read().sandbox.filesystem.allowWrite).not.toContain(scene.briefs);
+  expect(read().permissions.additionalDirectories).toContain(user);
+  expect(read().permissions.allow).toContain(`Edit(/${user}/**)`);
+  expect(read().sandbox.filesystem.allowWrite).toContain(user);
 });

@@ -2455,7 +2455,8 @@ export async function executePlan(
             // Its current resolver refused this set: retire only this writer's old entries.
             const path = op.directoryAccess.settingsPath;
             const retired = op.cli !== 'claude-code' || path === undefined
-              || grantCliHookDirectories(path, { readOnly: [], readWrite: [] }, op.directoryAccess.settingsBinding);
+              || grantCliHookDirectories(path, { readOnly: [], readWrite: [] }, op.directoryAccess.settingsBinding === undefined ? undefined
+                : { ...op.directoryAccess.settingsBinding, refusedLocations: [...access.readOnly, ...access.readWrite] });
             leftOut(op.seat, `${grants.why}${retired ? '' : '; its previous directory grants could not be retired'}; nothing was launched`);
             break;
           }

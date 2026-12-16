@@ -966,7 +966,7 @@ function withAdditionalDirectories(settings: Record<string, unknown> | undefined
 
 /** Extend only the launcher's private generated file. A custom/linked/shared settings file
  * is never rewritten to make a directory reachable. Called after actual folder preparation. */
-export function grantCliHookDirectories(path: string, directories: LaunchDirectories, context?: { root: string; session: string; seat: string }): boolean {
+export function grantCliHookDirectories(path: string, directories: LaunchDirectories, context?: { root: string; session: string; seat: string; refusedLocations?: string[] }): boolean {
   const stat = lstatOrNull(path);
   if (stat === null || !stat.isFile() || !mine(stat) || stat.nlink !== 1 || (stat.mode & 0o077) !== 0) return false;
   const lock = acquireLockAt(`${path}.permissions-lock`, dirname(path));
@@ -980,7 +980,7 @@ export function grantCliHookDirectories(path: string, directories: LaunchDirecto
       || source.session !== inherited.session || source.seat !== inherited.seat))) return false;
     const binding: PermissionBinding = { settings: path, root: source.root, session: source.session, seat: source.seat, writer: 'launch-directories' };
     const previous = readManagedPermissions(binding, before.text);
-    const base = withoutManagedPermissions(readSeatSettings(before.text), previous, []);
+    const base = withoutManagedPermissions(readSeatSettings(before.text), previous, context?.refusedLocations ?? []);
     const generated = claudeDirectorySettings(base, directories);
     const next = addedManagedPermissions(base, generated);
     const text = `${JSON.stringify(generated, null, 2)}\n`;
