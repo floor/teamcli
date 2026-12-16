@@ -65,7 +65,7 @@ function childScene(count: number, over: Partial<ServeChoresChildInput> = {}) {
   };
   const fleet = createChoresFleet({
     home, beatMs: 5000, since: AT, now: over.now ?? (() => new Date(NOW)), log: () => {},
-    cpuTimeOf: () => ({ kind: 'ok', cpuMs: 0 }),
+    cpuTimeOf: () => 0,
     routes: routes.map(route => ({
       route: routeOf(route.root, route.team, route.session, []), team: {} as TeamFile,
       policy: { mode: 'shared', sliceMs: 20, missedBeats: 2, backoffCapMs: 30_000 },

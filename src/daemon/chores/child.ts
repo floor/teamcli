@@ -105,8 +105,10 @@ export type ServeChoresChildInput = {
    *  is the cache the fallback sweep fills; a test injects a quiet reading so its scene never
    *  depends on another test's files. */
   markerCacheStats?: () => ChoresMarkerCache;
-  /** Maximum roots allowed to run passes or presence concurrently in this child (default 2). */
+  /** Maximum heavy passes or bus publications in flight (default 2). */
   maxConcurrent?: number;
+  /** Test seam for proof admission; production permits one sliced proof pass per hosted root. */
+  maxPresenceConcurrent?: number;
   /** Cap on per-root exponential backoff after slow or failing passes (default 60_000 ms). */
   maxBackoffMs?: number;
   /** Ends the child on a terminate signal through the same stop path as a host frame, so the
@@ -504,6 +506,10 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
   };
 
   const maxConcurrent = Math.max(1, input.maxConcurrent ?? 2);
+  // Source: the 2026-12-16 eleven-root caught-up run had millisecond proof bodies but ten-second
+  // caller timeouts after silent rejection at the heavy-work cap. Proofs already yield and are
+  // exclusive per root; admit all configured roots independently. Heavy publishers stay capped.
+  const maxPresenceConcurrent = Math.max(1, input.maxPresenceConcurrent ?? config.routes.length);
   const maxBackoffMs = Math.max(config.beatMs, input.maxBackoffMs ?? 60_000);
   const passSlowStreak = new Map<string, number>();
   const passNextAllowedAt = new Map<string, number>();
@@ -602,13 +608,10 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
     }
   };
 
-  /** One presence nudge: runs that root's presence pass and reports it under the nudge's id. A
-   *  root with a presence pass already in flight drops the new one, exactly as the daemon skips a
-   *  route whose previous presence pass is still running. */
+  /** One presence nudge always answers admission. A duplicate cannot run the root twice, and
+   *  a backed-off root names the exact retry instant instead of leaving a ten-second silence. */
   const runPresence = (message: { id: string; root: string; at: string; readings: ChoresPresenceReading[] }): void => {
-    if (stopping || presenceRuns.has(message.root)) return;
-    if (presenceRuns.size >= maxConcurrent) return;
-    if (now().getTime() < (presenceNextAllowedAt.get(message.root) ?? 0)) return;
+    if (stopping) return;
     const at = new Date(message.at);
     if (Number.isNaN(at.getTime())) {
       write({
@@ -633,6 +636,19 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
         notes: ['a presence nudge named a root this child does not serve'],
         ms: null,
       });
+      return;
+    }
+    const nowMs = now().getTime();
+    const nextAllowedAt = presenceNextAllowedAt.get(message.root) ?? 0;
+    if (nowMs < nextAllowedAt) {
+      write({ type: 'presence-deferred', id: message.id, root: message.root, reason: 'backoff',
+        retryAt: new Date(nextAllowedAt).toISOString() });
+      return;
+    }
+    if (presenceRuns.has(message.root) || presenceRuns.size >= maxPresenceConcurrent) {
+      // One configured work slice is the earliest useful retry; the caller retains this wait.
+      write({ type: 'presence-deferred', id: message.id, root: message.root, reason: 'busy',
+        retryAt: new Date(nowMs + Math.max(1, config.sliceMs)).toISOString() });
       return;
     }
     const work = (async (): Promise<void> => {

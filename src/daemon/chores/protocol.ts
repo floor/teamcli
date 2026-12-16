@@ -187,6 +187,9 @@ export type ChoresChildMessage =
       /** How long the presence pass took; null when the frame carried no duration. */
       ms: number | null;
     }
+  /** Admission was refused, not a proof failure. Every refused nudge gets its own answer;
+   *  retryAt keeps the supervisor from flooding a busy or backed-off root with retries. */
+  | { type: 'presence-deferred'; id: string; root: string; reason: 'busy' | 'backoff'; retryAt: string }
   | { type: 'watch-state'; root: string; state: HostedWatchState }
   | { type: 'watch-pulse'; root: string; at: string }
   | { type: 'watch-cycle'; root: string; at: string }
@@ -430,6 +433,13 @@ export function readChildMessage(raw: Record<string, unknown>): ChoresChildMessa
           ...(fallback === undefined ? {} : { fallback }) });
       }
       return { type: 'pass', passes };
+    }
+    case 'presence-deferred': {
+      if (typeof raw.id !== 'string' || raw.id === '') return null;
+      if (typeof raw.root !== 'string' || raw.root === '') return null;
+      if (raw.reason !== 'busy' && raw.reason !== 'backoff') return null;
+      if (typeof raw.retryAt !== 'string' || !Number.isFinite(Date.parse(raw.retryAt))) return null;
+      return { type: 'presence-deferred', id: raw.id, root: raw.root, reason: raw.reason, retryAt: raw.retryAt };
     }
     case 'presence-result': {
       if (typeof raw.id !== 'string' || raw.id === '') return null;
