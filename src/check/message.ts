@@ -1,4 +1,5 @@
-import type { ForbiddenPattern, SeatIdentity, SignatureRule } from './config.ts';
+import { isBlanketCoAuthorPattern, type ForbiddenPattern, type SeatIdentity, type SignatureRule } from './config.ts';
+import { VENDOR_CO_AUTHOR_SET } from '../file/signature.ts';
 import { renderings, shape } from './signature.ts';
 
 export type FindingKind =
@@ -55,9 +56,18 @@ export function findForbidden(lines: readonly string[], patterns: readonly Forbi
   const findings: Finding[] = [];
   lines.forEach((text, index) => {
     for (const pattern of patterns) {
+      const allowVendor = pattern.exemptVendorCoAuthor ?? isBlanketCoAuthorPattern(pattern.regex);
+      // Exact listed vendor co-author lines (raw, no leading/trailing whitespace, exact case
+      // and address) pass under a blanket Co-authored-by prohibition; every variant stays refused.
+      if (allowVendor && VENDOR_CO_AUTHOR_SET.has(text)) continue;
       // Exact exceptions must see suffix whitespace. Keep the prior normalised match too,
       // so passing raw message lines cannot let an existing forbidden pattern stop matching.
-      if (pattern.regex.test(text) || pattern.regex.test(text.trimEnd())) {
+      // Under a blanket co-author prohibition, also reject leading whitespace before a trailer
+      // so indentation cannot bypass a `^Co-authored-by:` rule.
+      const matched = pattern.regex.test(text)
+        || pattern.regex.test(text.trimEnd())
+        || (allowVendor && pattern.regex.test(text.trim()));
+      if (matched) {
         findings.push({
           kind: 'forbidden',
           message: `forbidden pattern ${pattern.source}`,

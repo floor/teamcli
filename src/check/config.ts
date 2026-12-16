@@ -64,6 +64,21 @@ export function fromTeamFile(team: TeamFile, ledger: readonly SeatIdentity[] = [
 export interface ForbiddenPattern {
   source: string;
   regex: RegExp;
+  /** True when the declared pattern is a blanket `Co-authored-by:` prohibition (not a targeted
+   *  ban on a specific vendor or address): exact lines in `VENDOR_CO_AUTHOR_SET` are exempt. */
+  exemptVendorCoAuthor?: boolean;
+}
+
+const GENERIC_COAUTHOR_SAMPLE = 'Co-authored-by: Someone <someone@example.com>';
+const PLAIN_LINE_SAMPLE = 'Agent: Claude Opus 5.5 · builder';
+const PROSE_COAUTHOR_SAMPLE = 'co-authored-by mentions in prose stay prose.';
+
+/** Whether `regex` is a blanket `Co-authored-by:` trailer prohibition rather than a targeted ban
+ *  on a specific vendor/address or a catch-all pattern. */
+export function isBlanketCoAuthorPattern(regex: RegExp): boolean {
+  return regex.test(GENERIC_COAUTHOR_SAMPLE)
+    && !regex.test(PLAIN_LINE_SAMPLE)
+    && !regex.test(PROSE_COAUTHOR_SAMPLE);
 }
 
 /**
@@ -84,7 +99,7 @@ export function forbiddenPatterns(config: CheckConfig): ForbiddenPattern[] {
         `forbidden pattern ${JSON.stringify(source)} is not a regular expression: ${(error as Error).message}`,
       );
     }
-    patterns.push({ source, regex });
+    patterns.push({ source, regex, exemptVendorCoAuthor: isBlanketCoAuthorPattern(regex) });
   }
   return patterns;
 }
