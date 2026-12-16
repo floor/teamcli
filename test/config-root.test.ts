@@ -96,6 +96,7 @@ function sourcesOf(p: { home: string; store: FakeStore }): ConfigSources {
     env: { ...process.env, TEAM_CONFIG_SOURCE: 'registry' },
     now: () => NOW,
     ownerSeatStore: p.store,
+    present: false, // This scene files a pending request, then answers it explicitly.
   };
 }
 
@@ -221,6 +222,7 @@ function addSourcesOf(p: { home: string; store: FakeStore }): AddSources {
     now: () => NOW,
     launch: {} as Launch,
     ownerSeatStore: p.store,
+    present: false,
   };
 }
 

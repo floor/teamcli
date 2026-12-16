@@ -4,7 +4,7 @@
 // and cross-team seat isolation.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { approvalOf } from '../src/approve/approval.ts';
@@ -60,10 +60,10 @@ function makeTeamRepo(base: string, home: string, name: string, lobbyPath: strin
   const seatYaml = seats.map((seat) => `  - name: ${seat}
     role: ${seat === 'lead' ? 'coordinator' : 'implementer'}
     cli: claude-code
-    vendor: synthetic
-    model: Test
-    version: "1"
-    launch: claude ${FLAG}`).join('\n');
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    launch: claude --model claude-opus-5-5 ${FLAG}`).join('\n');
 
   const text = `format: 1
 project: ${name}
@@ -366,7 +366,7 @@ describe('independent: duplicate and previous-name root records', () => {
 });
 
 describe('independent: missing/unsafe lobby and cwd gates', () => {
-  test('missing lobby directory is refused by prepareChannelConfig', () => {
+  test('a missing trusted lobby is created privately with its own channel pair', () => {
     const { base, home } = baseWorld();
     const missingLobby = join(home, '.config', 'team', 'absent-lobby');
     const { project, session } = makeTeamRepo(base, home, 'no-lobby', missingLobby, { seats: ['lead', 'worker'] });
@@ -374,8 +374,33 @@ describe('independent: missing/unsafe lobby and cwd gates', () => {
     upsertTeam(home, teamIdOf(project), { root: project, project: 'no-lobby', session, lobby: missingLobby, roster: [] });
 
     const res = prepareChannelConfig({ root: project, home, seat: 'worker', session, cwd: join(missingLobby, 'worker'), epoch: EPOCH });
-    expect(res.ok).toBe(false);
-    expect(existsSync(join(missingLobby, 'worker', '.mcp.json'))).toBe(false);
+    expect(res.ok, res.ok ? '' : res.reason).toBe(true);
+    if (!res.ok) throw new Error(res.reason);
+    try {
+      for (const folder of [missingLobby, join(missingLobby, 'worker')]) {
+        const stat = lstatSync(folder);
+        expect(stat.isDirectory()).toBe(true);
+        expect(stat.isSymbolicLink()).toBe(false);
+        expect(stat.mode & 0o777).toBe(0o700);
+        expect(stat.uid).toBe(process.getuid!());
+      }
+      const channelPath = join(missingLobby, 'worker', '.mcp.json');
+      const settingsPath = join(missingLobby, 'worker', '.claude', 'settings.local.json');
+      for (const path of [channelPath, settingsPath]) {
+        const stat = lstatSync(path);
+        expect(stat.isFile()).toBe(true);
+        expect(stat.isSymbolicLink()).toBe(false);
+        expect(stat.mode & 0o777).toBe(0o600);
+        expect(stat.uid).toBe(process.getuid!());
+        expect(stat.nlink).toBe(1);
+      }
+      const channel = JSON.parse(readFileSync(channelPath, 'utf8'));
+      const args: string[] = channel.mcpServers['team-inbox'].args;
+      expect(args.slice(args.indexOf('--seat'), args.indexOf('--seat') + 2)).toEqual(['--seat', 'worker']);
+      expect(JSON.parse(readFileSync(settingsPath, 'utf8')).enabledMcpjsonServers).toContain('team-inbox');
+    } finally {
+      res.lease.release();
+    }
   });
 
   test('unsafe (group/world-writable or symlinked) lobby is refused by prepareChannelConfig', () => {

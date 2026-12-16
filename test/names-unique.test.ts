@@ -118,7 +118,7 @@ function place(teams: Record<string, string>, unique?: string): World {
 }
 
 function sourcesOf(world: World): ConfigSources {
-  return { home: world.home, env: { ...process.env, TEAM_CONFIG_SOURCE: 'registry' }, now: () => NOW, ownerSeatStore: world.store };
+  return { home: world.home, env: { ...process.env, TEAM_CONFIG_SOURCE: 'registry' }, now: () => NOW, ownerSeatStore: world.store, present: false };
 }
 
 function stored(root: string, home: string): string {

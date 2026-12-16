@@ -13,7 +13,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { approveOwnerAction } from '../src/client/owner-action.ts';
+import { heldOwnerActionAnswer, readOwnerActionRecord } from '../src/client/owner-action.ts';
 import { runConfig } from '../src/commands/config.ts';
 import { editedRecordText, getAt, parsePath, withValue } from '../src/config/team-record.ts';
 import { parseYaml, toValue } from '../src/yaml.ts';
@@ -92,7 +92,7 @@ function place(): Place {
   return { base, home, root, store: seatOwner(home) };
 }
 
-/** `--request` records and writes nothing. The signed `--approval` is what writes. */
+/** Presentation signs the exact pending request once; only `--approval` writes the config. */
 async function requestedConfig(at: Place, argv: string[], sources: Parameters<typeof runConfig>[2]): Promise<void> {
   const before = storedTeam(at.root, at.home)!.text;
   const ask = testIo(at.root, { kind: 'owner' });
@@ -101,7 +101,12 @@ async function requestedConfig(at: Place, argv: string[], sources: Parameters<ty
   expect(storedTeam(at.root, at.home)!.text).toBe(before);
   const id = /owner-seat request (oa_[0-9a-f]{24})/.exec(ask.out)?.[1];
   expect(id).toBeTruthy();
-  expect(approveOwnerAction(at.home, id!, 'oui', at.store, NOW).ok).toBe(true);
+  const record = readOwnerActionRecord(at.home, id!);
+  expect(typeof record).not.toBe('string');
+  if (typeof record === 'string') throw new Error(record);
+  // The fake presentation already answered. Check its signature and parameter binding,
+  // rather than attempting a second answer (owner-action-step.ts:322-330).
+  expect(heldOwnerActionAnswer(at.home, record, at.store, NOW)).not.toBeNull();
   const ran = testIo(at.root, { kind: 'owner' });
   expect(await runConfig([...argv, '--approval', id!], ran, sources), ran.err + ran.out).toBe(0);
 }
