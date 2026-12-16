@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process';
+import { dirname } from 'node:path';
+import { historyPath } from '../src/send/history.ts';
 import { PassThrough } from 'node:stream';
 import { serveChoresChild } from '../src/daemon/chores/child.ts';
 import { afterEach, expect, test } from 'bun:test';
@@ -184,4 +187,24 @@ test('oversized notes do not hide the separate bounded diagnostics frame', async
     expect(Buffer.byteLength(JSON.stringify(stats))).toBeLessThan(CHORES_FRAME_LIMIT);
     expect(frames.some(frame => frame.type === 'note' && String(frame.text).includes('oversized child pass'))).toBe(true);
   } finally { clearTimeout(deadline); stdin.end(); }
+});
+
+test('validated bare-route housekeeping measures the new first drain and separates both loose folders', async () => {
+  const w = fixture();
+  execFileSync('git', ['init', '-q'], { cwd: w.root, env: { PATH: process.env.PATH, HOME: w.home, LANG: 'C' } });
+  const store = dirname(historyPath('synthetic', w.root, w.home));
+  for (const name of ['markers','attempts','packs']) mkdirSync(join(store, 'fallback-archive', name), { recursive: true, mode: 0o700 });
+  writeFileSync(join(store, 'fallback-archive/markers/0123456789abcdef.json'), 'synthetic marker proof', { mode: 0o600 });
+  writeFileSync(join(store, 'fallback-archive/attempts/fallback-attempts-0123456789abcdef.jsonl'), 'synthetic attempt proof', { mode: 0o600 });
+  const config: ChoresChildConfig = { version: 1, home: w.home, beatMs: 1000, sliceMs: 50, since: AT,
+    routes: [{ root: w.root, team: 'synthetic', session: 'synthetic' }] };
+  const pass = createFallbackPass(config), slices = { sliceMs: 50, stopping: () => false, yield: async () => true };
+  await pass({ route: config.routes[0]!, at: new Date(AT), slices });
+  const stats = createFallbackStats(AT, FALLBACK_HOUSEKEEPING_TURN_MS);
+  await stats.run(() => pass({ route: config.routes[0]!, at: new Date(Date.parse(AT) + 31_000), slices }));
+  expect(stats.reading().phases.find(p => p.phase === 'preflight')?.calls).toBe(1);
+  const compact = stats.reading().phases.find(p => p.phase === 'compaction')!;
+  expect(compact).toBeDefined(); expect(compact.markerEntries).toBe(1); expect(compact.attemptEntries).toBe(1);
+  expect(compact.markerFilesRead).toBe(1); expect(compact.attemptFilesRead).toBe(1);
+  expect(stats.reading().checks.find(c => c.check === 'compaction-deadline')!.checks).toBeGreaterThan(0);
 });

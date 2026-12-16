@@ -3,7 +3,7 @@
 import { lstatSync, fstatSync, statSync, readdirSync, opendirSync, type PathLike } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-export const FALLBACK_PHASES = ['other', 'sweep', 'deferred-notes', 'marker-scan', 'retirement-plan',
+export const FALLBACK_PHASES = ['other', 'preflight', 'sweep', 'deferred-notes', 'marker-scan', 'retirement-plan',
   'retirement', 'lock-reclaim', 'drop-retirement', 'receipts', 'log-sealing', 'inbox-archive',
   'proof-listing', 'archive-lookups', 'compaction', 'notes'] as const;
 export type FallbackPhase = typeof FALLBACK_PHASES[number];

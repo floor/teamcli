@@ -178,7 +178,7 @@ export function createFallbackPass(
     // Validate a bare route through the same reader as the sweep before touching its store.
     // Hosted routes already carry the daemon's validated declaration.
     if (housekeeping && typeof given === 'string') {
-      const loaded = readTeamConfig(given, { home: config.home });
+      const loaded = fallbackSync('preflight', () => readTeamConfig(given as string, { home: config.home }));
       if (loaded.ok) given = { root: loaded.root, team: loaded.team };
     }
     // Drain both archive folders before other housekeeping can consume the whole deadline.
