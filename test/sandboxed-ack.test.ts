@@ -121,3 +121,34 @@ test('a linked state leaf refuses before launching and grants no alias', async (
   expect(result.runs).toEqual([]);
   expect(result.notes.join(' ')).toContain('seat-state');
 });
+
+
+test('keeping a ready native-queue seat provisions the private mail leaf an older launch omitted', async () => {
+  const w = fixture();
+  const team = { entity: 'acme', project: 'acme', workspace: { mode: 'shared' },
+    seats: [{ name: 'helper', role: 'implementer', cli: 'codex' }] } as unknown as TeamFile;
+  const steps = upPlan({ root: w.root, home: w.home, team, session: 'acme', stateDir: w.dir,
+    sessionRunning: true, watchAlive: true, watchLabel: 'Watch', confinement: false, talkyCarrier: false,
+    seats: [{ name: 'helper', cli: 'codex', channelOff: true, launch: 'codex -s workspace-write -a never', cwd: w.cwd,
+      label: 'helper', stopped: false, stage: 'ready', pane: 'pane-self', workspace: 'workspace-self',
+      rules: 'Rules.', repairLine: 'repair' }],
+  });
+  expect(existsSync(w.own)).toBe(false);
+  expect(steps.some(step => step.do?.do === 'launch')).toBe(false);
+  const runs: string[] = [], notes: string[] = [];
+  const host: Host = {
+    startServer: () => true, sessionUp: () => true, createWorkspace: () => { throw new Error('must not launch a kept seat'); },
+    paneRun: (_s, _p, line) => { runs.push(line); return true; }, typeLine: () => false, renameAgent: () => true,
+    closeWorkspace: () => true, stopSession: () => true, kill: () => true, agentPanes: () => ['pane-self'],
+    classify: () => 'working', sleep: async () => {}, now: () => 0, allow: () => null, record: () => {}, running: () => {},
+    drop: () => {}, say: line => { notes.push(line); }, log: () => {},
+  };
+  await executePlan(steps, 'acme', host);
+  expect(existsSync(w.own)).toBe(true);
+  expect(runs).toEqual([]);
+  // Provisioning no folder grant must never confer placement on the old sandbox.
+  const io = testIo(w.root); io.callerSources = sources(w, []);
+  plantRecord(w.home, w.root, 'acme', 'helper', MINE, 'synthetic own mail', { from: 'lead', at: NOW.toISOString() });
+  expect(await runAck([MINE], io, { home: w.home, now: () => NOW })).toBe(1);
+  expect(io.err).toContain('private mail folder was not writable');
+});
