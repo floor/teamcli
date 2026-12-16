@@ -1536,13 +1536,15 @@ describe('a pane that no longer holds the process team launched', () => {
   });
 
   test('two status reads keep the recorded exit time, or null when no exit time was recorded', async () => {
+    const shown = built();
+    const pane = paneOf(shown, 'codex-acme');
     for (const since of [null, '2026-10-03T14:08:00.000Z']) {
       recordCodex(since === null ? {} : { exit: {
         episode: `exit_${'a'.repeat(24)}`, at: since, observed_at: since, source: 'launch',
-        pane: 'w2:p1', code: 0, signal: null, last_screen: [], intentional: false,
+        pane, code: 0, signal: null, last_screen: [], intentional: false,
         cli_at_launch: null, cli_at_exit: null,
       } });
-      live = { ...built(), processes: { 'w2:p1': { shell: 400, foreground: [400] } } };
+      live = { ...shown, processes: { [pane]: { shell: 400, foreground: [400] } } };
       const readings = [];
       for (const elapsed of [0, 1_000]) {
         const io = testIo(dir, { kind: 'owner' });
