@@ -19,7 +19,23 @@ import { presencePaths, presenceStatusPath } from './spool.ts';
 export const PRESENCE_TRANSITION_MAX_RECORDS = 64;
 export const PRESENCE_TRANSITION_MAX_BYTES = 64 * 1024;
 const READ_CHUNK_BYTES = 64 * 1024;
+const READ_POOL_BUF_BYTES = READ_CHUNK_BYTES + 4096;
+// Bounded LIFO pool of reusable scratch buffers (at most 8 x 68 KiB = 544 KiB retained).
+// Eliminates per-call Buffer.allocUnsafe churn across ~720 presence activity/publish reads per 25s.
+const READ_POOL_CAP = 8;
 const MAX_LINE_BYTES = 64 * 1024;
+
+const readBufPool: Buffer[] = [];
+
+function acquireReadBuf(): Buffer {
+  return readBufPool.pop() ?? Buffer.allocUnsafe(READ_POOL_BUF_BYTES);
+}
+
+function releaseReadBuf(buf: Buffer | null): void {
+  if (buf !== null && buf.length === READ_POOL_BUF_BYTES && readBufPool.length < READ_POOL_CAP) {
+    readBufPool.push(buf);
+  }
+}
 
 function codeOf(error: unknown): string | undefined {
   return (error as NodeJS.ErrnoException | undefined)?.code;
@@ -108,32 +124,39 @@ export async function readPresenceTransitions(input: PresenceTransitionInput): P
     }
     return { kind: 'bad', why: `the presence log could not be read: ${(error as Error).message}` };
   }
+  let readBuf: Buffer | null = null;
   try {
     const size = (await handle.stat()).size;
     const transitions: PresenceLogLine[] = [];
-    let pending = Buffer.alloc(0);
     let lineStart = afterOffset;
     let position = afterOffset;
     let nextSeq = afterSeq;
     let nextOffset = afterOffset;
     let more = false;
     let stopped = false;
-    const remaining = size - position;
-    const chunk = remaining > 0 ? Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, remaining)) : Buffer.alloc(0);
+    if (position >= size) {
+      return { kind: 'ok', transitions, nextSeq, nextOffset, more: false };
+    }
+    readBuf = acquireReadBuf();
+    let buffered = 0;
     while (!stopped && position < size) {
-      const toRead = Math.min(chunk.length, size - position);
-      const { bytesRead } = await handle.read(chunk, 0, toRead, position);
+      const toRead = Math.min(READ_CHUNK_BYTES, size - position);
+      if (readBuf.length - buffered < toRead) {
+        const grown = Buffer.allocUnsafe(Math.max(readBuf.length * 2, buffered + toRead));
+        if (buffered > 0) readBuf.copy(grown, 0, 0, buffered);
+        releaseReadBuf(readBuf);
+        readBuf = grown;
+      }
+      const { bytesRead } = await handle.read(readBuf, buffered, toRead, position);
       if (bytesRead === 0) break;
       position += bytesRead;
-      const data = pending.length === 0
-        ? chunk.subarray(0, bytesRead)
-        : Buffer.concat([pending, chunk.subarray(0, bytesRead)]);
+      const total = buffered + bytesRead;
       let from = 0;
       for (;;) {
-        const newline = data.indexOf(0x0a, from);
-        if (newline === -1) break;
+        const newline = readBuf.indexOf(0x0a, from);
+        if (newline === -1 || newline >= total) break;
         const lineEnd = lineStart + newline + 1;
-        const text = data.subarray(from, newline).toString('utf8');
+        const text = readBuf.toString('utf8', from, newline);
         const line = readPresenceLogLine(text);
         if ('why' in line) return { kind: 'bad', why: `the presence log holds an unreadable line: ${line.why}` };
         if (line.seq <= afterSeq) {
@@ -163,13 +186,14 @@ export async function readPresenceTransitions(input: PresenceTransitionInput): P
         from = newline + 1;
       }
       if (stopped) break;
-      pending = Buffer.from(data.subarray(from));
+      buffered = total - from;
+      if (buffered > 0 && from > 0) readBuf.copy(readBuf, 0, from, total);
       lineStart += from;
-      if (pending.length > MAX_LINE_BYTES) {
+      if (buffered > MAX_LINE_BYTES) {
         return { kind: 'bad', why: 'the presence log holds a line longer than the record limit' };
       }
     }
-    if (!more && pending.length > 0 && position >= size) {
+    if (!more && buffered > 0 && position >= size) {
       // A partial trailing line: leave it unconsumed, at its own start.
       nextOffset = lineStart;
     }
@@ -177,6 +201,7 @@ export async function readPresenceTransitions(input: PresenceTransitionInput): P
   } catch (error) {
     return { kind: 'bad', why: `the presence log could not be read: ${(error as Error).message}` };
   } finally {
+    releaseReadBuf(readBuf);
     await handle.close();
   }
 }
