@@ -27,7 +27,9 @@
 // while the read is in flight turns the older binding's applied lines into old lines, which are
 // skipped rather than published as the successor's. Publication failure is reported in the step
 // result and logged by the host; it is never folded into the native channel's health.
-import { readdir } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { readdir, readFile, stat } from 'node:fs/promises';
+import { open, rename, unlink } from '../../host/guarded-fs-promises.ts';
 import { appendEvent, type EventAppendInput } from '../../bus/log.ts';
 import { readStateShared, type SeatState } from '../../state.ts';
 import {
@@ -37,7 +39,7 @@ import {
 } from './activity.ts';
 import { isPresenceBinding, type PresenceLogLine } from './contract.ts';
 import { readPresenceTransitions } from './read.ts';
-import { isPresenceSeatName, presenceSessionDir } from './spool.ts';
+import { isPresenceSeatName, presencePaths, presenceSessionDir } from './spool.ts';
 
 /** The closed-table kind one published transition carries. */
 export const PRESENCE_PUBLISH_KIND = 'presence.changed' as const;
@@ -94,6 +96,73 @@ export type PresencePublisherStep = (
 ) => Promise<PresencePublishResult>;
 
 type Cursor = { seq: number; offset: number; retryAt: number };
+
+const PUBLISH_CURSOR_VERSION = 1;
+
+async function readPersistedCursor(stateDir: string, session: string, seat: string): Promise<Cursor> {
+  const fresh: Cursor = { seq: 0, offset: 0, retryAt: 0 };
+  const paths = presencePaths(stateDir, session, seat);
+  if (paths === null) return fresh;
+  let text: string;
+  try {
+    text = await readFile(paths.publishCursor, 'utf8');
+  } catch {
+    return fresh;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return fresh;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return fresh;
+  const row = parsed as Record<string, unknown>;
+  if (
+    row.v !== PUBLISH_CURSOR_VERSION
+    || typeof row.ino !== 'number' || !Number.isFinite(row.ino)
+    || typeof row.seq !== 'number' || !Number.isInteger(row.seq) || row.seq < 0
+    || typeof row.offset !== 'number' || !Number.isInteger(row.offset) || row.offset < 0
+  ) {
+    return fresh;
+  }
+  try {
+    const logStat = await stat(paths.log);
+    if (logStat.ino !== row.ino || row.offset > logStat.size) return fresh;
+    return { seq: row.seq, offset: row.offset, retryAt: 0 };
+  } catch {
+    return fresh;
+  }
+}
+
+async function writePersistedCursor(
+  stateDir: string,
+  session: string,
+  seat: string,
+  seq: number,
+  offset: number,
+): Promise<void> {
+  const paths = presencePaths(stateDir, session, seat);
+  if (paths === null) return;
+  let logStat;
+  try {
+    logStat = await stat(paths.log);
+  } catch {
+    return;
+  }
+  const temporary = `${paths.publishCursor}.${String(process.pid)}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    const handle = await open(temporary, 'w', 0o600);
+    try {
+      await handle.chmod(0o600);
+      await handle.write(`${JSON.stringify({ v: PUBLISH_CURSOR_VERSION, ino: logStat.ino, seq, offset })}\n`);
+    } finally {
+      await handle.close();
+    }
+    await rename(temporary, paths.publishCursor);
+  } catch {
+    try { await unlink(temporary); } catch { /* best effort cleanup */ }
+  }
+}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -220,7 +289,11 @@ export function createPresencePublisher(input: PresencePublisherInput): Presence
     const reported: PresencePublishSeat[] = [];
     for (let seatIndex = 0; seatIndex < seats.length; seatIndex += 1) {
       const seat = seats[seatIndex]!;
-      const cursor = cursors.get(seat) ?? { seq: 0, offset: 0, retryAt: 0 };
+      let cursor = cursors.get(seat);
+      if (cursor === undefined) {
+        cursor = await readPersistedCursor(stateDir, session, seat);
+        cursors.set(seat, cursor);
+      }
       if (at.getTime() < cursor.retryAt) {
         reported.push(noPublish(seat, cursor));
         continue;
@@ -306,6 +379,7 @@ export function createPresencePublisher(input: PresencePublisherInput): Presence
         if (forwardOf({ seq: read.nextSeq, offset: read.nextOffset }, cursor)) {
           cursor.seq = read.nextSeq;
           cursor.offset = read.nextOffset;
+          await writePersistedCursor(stateDir, session, seat, cursor.seq, cursor.offset);
         }
         cursor.retryAt = 0;
         cursors.set(seat, cursor);
