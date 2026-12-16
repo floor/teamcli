@@ -72,7 +72,9 @@ function normalizeModelAndVersion(
       const v = rawVersion ?? resolved.version;
       const suffix = new RegExp(`\\s+${v.replaceAll('.', '\\.')}$`);
       const m = resolved.model.replace(suffix, '').trim() || resolved.model;
-      return { model: m, version: v, display: `${m} ${v}`, id: resolved.id };
+      const declared = profile.vendors.flatMap(entry => entry.models).find(entry => entry.id === resolved.id
+        && entry.model === m && entry.version === v);
+      return { model: m, version: v, display: declared?.display ?? `${m} ${v}`, id: resolved.id };
     }
   }
   if (rawVersion === undefined) {
@@ -224,7 +226,15 @@ export function preserveCodexSandboxAndApprovalFlags(declaredLaunch: string, nex
 }
 
 export function shippedRecipe(name: string, choice: ShippedChoice, seat: Seat, ctx?: { root: string; home?: string }): Recipe | { why: string } {
-  if (choice.version !== undefined && !DOTTED.test(choice.version)) return { why: `--version must be a plain dotted number, not "${choice.version}"` };
+  if (choice.version !== undefined && !DOTTED.test(choice.version)) {
+    // Provider catalogue versions can be literal tokens (V4). Only a matching catalogue
+    // identity admits one; arbitrary versions and every native CLI keep the numeric rule.
+    const vendor = choice.vendor ?? seat.vendor;
+    const profile = name === 'claude-code' ? profileFor(name) : null;
+    const catalogued = profile?.vendors.some(entry => entry.name === vendor)
+      ? resolveModelOverride(profile, choice.model ?? seat.model, choice.version, vendor) : null;
+    if (catalogued?.version !== choice.version) return { why: `--version must be a plain dotted number or a matching provider catalogue version, not "${choice.version}"` };
+  }
   if (choice.effort !== undefined && !/^[a-z]+$/.test(choice.effort)) return { why: `--effort must be one word, not "${choice.effort}"` };
   const pick = (cli: string, model: string, version: string, vendor?: string) => {
     const norm = normalizeModelAndVersion(cli, choice.model, choice.version, model, version, vendor);
