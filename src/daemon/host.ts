@@ -470,9 +470,10 @@ const PRESENCE_EVERY_MS = 500;
  *  `PRESENCE_HEALTH_GRACE_MS` (2_000 ms, `src/daemon/presence/health.ts:303`). Hook-only routes
  *  get no timer. */
 const PRESENCE_SOURCE_OBSERVE_MS = PRESENCE_HEALTH_GRACE_MS / 2;
-/** Narrow wall-clock marker TTL refresh tick (`MARKER_REFRESH_MS = 1_500 ms`, `native-feed.ts`),
- *  armed ONLY while at least one route has a bound seat with an active `status-feed.json` marker. */
-const PRESENCE_MARKER_REFRESH_MS = 1_500;
+/** Narrow wall-clock marker TTL refresh tick (`MARKER_REFRESH_MS = 2_000 ms`, `MARKER_VALID_MS = 3_000 ms`,
+ *  `src/daemon/presence/native-feed.ts:161-162`), armed ONLY while at least one route has a bound seat
+ *  with an active `status-feed.json` marker. Preserves the exact 3 s protocol TTL with 1 s margin. */
+const PRESENCE_MARKER_REFRESH_MS = 2_000;
 /** One-shot retry delay when a presence pass reports an unhealthy/failed step or chores timeout. */
 const PRESENCE_FAULT_RETRY_MS = 2_000;
 /** How long a Codex seat whose attachment is not serving (unproven, stopped, or no managed session

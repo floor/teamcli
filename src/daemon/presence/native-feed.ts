@@ -166,10 +166,9 @@ export type NativeFeed = {
 export const STATUS_REJECTED_CAP = 64;
 const STATUS_SPOOL_SWEEP_CAP = 1_024;
 const STATUS_STAGING_KEEP_MS = 5 * 60_000;
-/** How long a written marker vouches (`<= 5_000 ms` accepted by `nativeHookEnabled` at :83),
- *  and the remaining margin at which a refresh rewrites it (1 rewrite per 3 s per bound seat). */
-const MARKER_VALID_MS = 4_500;
-const MARKER_REFRESH_MS = 1_500;
+/** How long a written marker vouches, and the time left at which a pass writes it again. */
+const MARKER_VALID_MS = 3_000;
+const MARKER_REFRESH_MS = 2_000;
 const spoolSweepResume = new Map<string, string>();
 
 function rejectedDroppedPath(root: string): string {
