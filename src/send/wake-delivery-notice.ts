@@ -19,6 +19,7 @@ import { teamIdOf } from '../registry/teams.ts';
 import { plainLine } from '../launch/plain.ts';
 import type { NoticeTarget } from '../watch/seat-notice.ts';
 import { skipsAllTypedWakes } from './idle-by-design.ts';
+import { readWakeHold, readWakeTry } from './wake-marker.ts';
 
 /** Existing watch seat-notice allowance (commands/watch.ts): five channel-push grace windows
  * per route. There are exactly two destinations, the team lead and the entity main. */
@@ -38,6 +39,8 @@ export type WakeDeliveryNoticeInput = {
   /** True when this failed wake already performed its own submit retry (e.g. text stayed in the
    *  composer through retry Enter), satisfying the initial + retry threshold in one episode. */
   retried?: boolean;
+  /** True when wakes for this seat are actively held or failing, bypassing the 60-min stale-backlog cutoff. */
+  activeHold?: boolean;
 };
 export type WakeDeliveryNoticeDeps = {
   /** Wake children keep their existing host-call ceiling; queue arrival owns recipient wakes. */
@@ -57,12 +60,13 @@ export async function noteWakeDelivery(input: WakeDeliveryNoticeInput, deps: Wak
   }
   const dir = join(input.root, '.agents');
   const folder = seatMailDirIn(dir, input.session, input.seat);
+  const heldNow = input.activeHold === true || readWakeHold(folder) !== null || readWakeTry(folder, input.id) !== null;
   if (!input.delivered) {
     // A message whose channel already pushed it is not an undelivered-wake failure.
     if (existsSync(channelPushPath(folder, input.id)) || liveChannelCopy(folder, input.id) !== null) return;
-    // Messages older than the live episode window are stale backlog, not active failures.
+    // Messages older than the live episode window are stale backlog unless wakes for this seat are actively held.
     const sinceMs = Date.parse(input.since ?? '');
-    if (Number.isFinite(sinceMs) && input.at.getTime() - sinceMs > WAKE_DELIVERY_EPISODE_WINDOW_MS) return;
+    if (!heldNow && Number.isFinite(sinceMs) && input.at.getTime() - sinceMs > WAKE_DELIVERY_EPISODE_WINDOW_MS) return;
   }
   const path = join(folder, '.wake-delivery-notice.json');
   const lock = join(folder, '.wake-delivery-notice-lock');
@@ -113,7 +117,7 @@ export async function noteWakeDelivery(input: WakeDeliveryNoticeInput, deps: Wak
       if (JSON.stringify(one) !== before) save(one);
       return one;
     }, { waitMs: 0 });
-    if (episode === null || (episode.phase === 'failed' && (episode.failures < 2 || input.at.getTime() - episode.since > WAKE_DELIVERY_EPISODE_WINDOW_MS))) return;
+    if (episode === null || (episode.phase === 'failed' && (episode.failures < 2 || (!heldNow && input.at.getTime() - episode.since > WAKE_DELIVERY_EPISODE_WINDOW_MS)))) return;
     // Do not publish a queued failure after delivery or after a replacement launch.
     const current = (): boolean => {
       if (episode.phase === 'failed' && verifiedWakeRead({ ...input, id: episode.message })) {

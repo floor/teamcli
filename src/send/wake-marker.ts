@@ -206,3 +206,117 @@ export function clearWakeResult(path: string): void {
     // Already absent: nothing to clear.
   }
 }
+
+export const WAKE_HOLD_FILE = '.wake-hold.json';
+const WAKE_HOLD_MAX_BYTES = 4_096;
+const WAKE_HOLD_REASON_MAX = 512;
+
+export type WakeHoldKind = 'working' | 'status' | 'deferred' | 'screen';
+
+export type WakeHoldRecord = {
+  v: 1;
+  since: string;
+  at: string;
+  kind: WakeHoldKind;
+  reason: string;
+};
+
+/** Per-seat sidecar recording why wakes are currently held and when the uninterrupted hold began. */
+export function wakeHoldPath(dropDir: string): string {
+  return join(dropDir, WAKE_HOLD_FILE);
+}
+
+/** Reads a verified per-seat wake hold sidecar (`O_NOFOLLOW`, regular single-link file owned by
+ *  this user, bounded to 4 KiB). Returns null on absence, symlink, foreign owner, or mismatch. */
+export function readWakeHold(dropDir: string): WakeHoldRecord | null {
+  try {
+    const path = wakeHoldPath(dropDir);
+    const stat = stateFileStat(path);
+    if (stat === null) return null;
+    if (process.getuid !== undefined && stat.uid !== process.getuid()) return null;
+    const raw = readStateFile(path, WAKE_HOLD_MAX_BYTES);
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    if (
+      parsed.v !== 1
+      || typeof parsed.since !== 'string'
+      || !Number.isFinite(Date.parse(parsed.since))
+      || typeof parsed.at !== 'string'
+      || !Number.isFinite(Date.parse(parsed.at))
+      || (parsed.kind !== 'working' && parsed.kind !== 'status' && parsed.kind !== 'deferred' && parsed.kind !== 'screen')
+      || typeof parsed.reason !== 'string'
+    ) {
+      return null;
+    }
+    const reason = plainLine(parsed.reason).replace(/\s+/g, ' ').trim();
+    if (reason === '' || reason.length > WAKE_HOLD_REASON_MAX) return null;
+    return { v: 1, since: parsed.since, at: parsed.at, kind: parsed.kind, reason };
+  } catch {
+    return null;
+  }
+}
+
+/** Records a per-seat wake hold without consuming any retry budget, preserving `since` across
+ *  consecutive held passes (including working/ready flips) until cleared on delivery or receipt. */
+export function recordWakeHold(
+  dropDir: string,
+  input: { kind: WakeHoldKind; reason: string; at: string },
+): WakeHoldRecord | null {
+  const cleanReason = plainLine(input.reason).replace(/\s+/g, ' ').trim().slice(0, WAKE_HOLD_REASON_MAX);
+  if (cleanReason === '') return null;
+  const existing = readWakeHold(dropDir);
+  const since = existing !== null && Date.parse(existing.since) <= Date.parse(input.at)
+    ? existing.since
+    : input.at;
+  const payload: WakeHoldRecord = {
+    v: 1,
+    since,
+    at: input.at,
+    kind: input.kind,
+    reason: cleanReason,
+  };
+  try {
+    writeStateFile(wakeHoldPath(dropDir), `${JSON.stringify(payload)}\n`);
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+/** Clears the per-seat wake hold sidecar once a wake delivers or unread drops are read. */
+export function clearWakeHold(dropDir: string): void {
+  try {
+    unlinkSync(wakeHoldPath(dropDir));
+  } catch {
+    // Already absent.
+  }
+}
+
+export type WakeTryRecord = {
+  tries: number;
+  typed: boolean;
+  next_at: string;
+  reason?: string;
+};
+
+/** Reads a per-drop `.wake-try` retry ledger written by watch/unread.ts. */
+export function readWakeTry(dropDir: string, id: string): WakeTryRecord | null {
+  try {
+    const raw = readStateFile(join(dropDir, `${id}.wake-try`), WAKE_RESULT_MAX_BYTES);
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw) as { tries?: unknown; typed?: unknown; next_at?: unknown; reason?: unknown };
+    if (typeof parsed.tries !== 'number' || !Number.isInteger(parsed.tries) || parsed.tries < 0) return null;
+    const reason = typeof parsed.reason === 'string'
+      ? plainLine(parsed.reason).replace(/\s+/g, ' ').trim().slice(0, WAKE_RESULT_REASON_MAX)
+      : '';
+    return {
+      tries: parsed.tries,
+      typed: parsed.typed === true,
+      next_at: typeof parsed.next_at === 'string' ? parsed.next_at : '',
+      ...(reason === '' ? {} : { reason }),
+    };
+  } catch {
+    return null;
+  }
+}

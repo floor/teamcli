@@ -106,6 +106,43 @@ import { blindDifferences, renderSeatsTable, seatRegistryRows, type SeatRegistry
 import { readBacklogDepth, readQueueDepths, type QueueDepths } from '../queues.ts';
 import { expiryPhrase } from '../client/duration-policy.ts';
 import { waitOrStop } from '../wait.ts';
+import { readWakeHold, readWakeResult, readWakeTry, wakeMarkAt, wakePath, wakeResultPath } from '../send/wake-marker.ts';
+
+function typedWakeStatusReason(dropDir: string, oldestId: string | undefined): string {
+  if (oldestId !== undefined) {
+    const mark = wakeMarkAt(wakePath(dropDir, oldestId));
+    if (mark !== null) {
+      if (mark.state === 'sent') {
+        return mark.evidence === 'typed-wake' || mark.evidence === 'typed' || mark.evidence === undefined
+          ? `a typed wake was delivered at ${mark.at}, not yet read`
+          : `a wake (${mark.evidence}) was recorded at ${mark.at}, not yet read`;
+      }
+      if (mark.state === 'blocked') {
+        return `blocked at ${mark.at}${mark.screen ? ` (screen ${mark.screen})` : ''}`;
+      }
+      if (mark.state === 'reserved') {
+        return `a wake attempt is reserved since ${mark.at}`;
+      }
+    }
+  }
+  const hold = readWakeHold(dropDir);
+  if (hold !== null) {
+    return `held: ${hold.reason} since ${hold.since}`;
+  }
+  if (oldestId !== undefined) {
+    const retry = readWakeTry(dropDir, oldestId);
+    if (retry !== null) {
+      return retry.reason ?? 'last wake retry did not deliver';
+    }
+    const result = readWakeResult(wakeResultPath(dropDir, oldestId), oldestId);
+    if (result !== null) {
+      return result.outcome === 'queued'
+        ? `held: ${result.reason} since ${result.at}`
+        : result.reason;
+    }
+  }
+  return 'no wake attempt recorded';
+}
 
 /** The machine-wide live reading `--project` takes: the sessions `team list --seats` lists, and
  *  the roster it reads for a running one. It is a slice of that command's own `ListSources`, so
@@ -1038,8 +1075,9 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
       const age = reading.wake.oldest_unread_seconds;
       if (age === null || age < windowSeconds) continue;
       const typed = reading.wake.class === 'typed-wake';
+      const oldestId = reading.wake.unread_messages?.[0]?.id;
       const waits = typed
-        ? 'no typed wake has delivered it yet; a busy or drafted composer keeps it in the bus inbox'
+        ? typedWakeStatusReason(seatMailDirIn(dir, session, name), oldestId)
         : reading.words.replace(/^queued; /, '');
       const retry = reading.watchWake && !typed ? " the watch's typed retry has not delivered for it;" : '';
       const count = reading.wake.unread === null ? '' : `${String(reading.wake.unread)} unread; `;
