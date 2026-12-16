@@ -1,3 +1,4 @@
+import { fallbackAsync, fallbackSync, fallbackSteps } from '../../diagnostics/fallback-stats.ts';
 import { compactFallbackArchiveSliced } from '../../send/fallback-archive.ts';
 import { historyPath } from '../../send/history.ts';
 import { dirname } from 'node:path';
@@ -184,15 +185,15 @@ export function createFallbackPass(
     // This bounded turn still finishes an in-flight durable pack before yielding. Escalation,
     // inbox and retirement retain their admission and their own cooperative slice boundaries.
     const archived = housekeeping && typeof given !== 'string' && !slices.stopping()
-      ? await compactFallbackArchiveSliced(
+      ? await fallbackAsync('compaction', () => compactFallbackArchiveSliced(
         dirname(historyPath(route.team, route.root, config.home)), slices,
         {deadline: passStarted + FALLBACK_HOUSEKEEPING_TURN_MS},
-      ) : null;
+      )) : null;
     // The pass runs under the child's own slice budget: the sweep's work items are taken a slice
     // at a time and the child's yield is awaited at each boundary, so a store walk answers the
     // heartbeat and a presence nudge instead of holding the loop until it finishes. A stop ends
     // the walk at its next boundary; the next child's pass starts from the durable markers.
-    const swept = await sweepFallbackEscalationsSliced({
+    const swept = await fallbackAsync('sweep', () => sweepFallbackEscalationsSliced({
       home: config.home,
       roots: [given],
       now: () => at,
@@ -209,23 +210,23 @@ export function createFallbackPass(
           }
         : {}),
       slices,
-    });
+    }));
     const entry = swept.roots[0];
     if (entry === undefined) return [];
     let drops: DropRetirementReport | null = null;
     if (housekeeping && entry.why === null && !slices.stopping()) {
-      drops = await retireDropsSliced({
+      drops = await fallbackAsync('drop-retirement', () => retireDropsSliced({
         root: entry.root,
         home: config.home,
         ...(route.teamFile !== undefined ? { team: route.teamFile } : {}),
         at,
         limit: FALLBACK_STORE_PASS_LIMIT,
         slices,
-      });
+      }));
       if (!slices.stopping()) {
-        const sealSteps = sealUnsealedSegmentsSteps(route.team, entry.root, config.home, {
+        const sealSteps = fallbackSteps('log-sealing', sealUnsealedSegmentsSteps(route.team, entry.root, config.home, {
           session: route.session,
-        });
+        }));
         let sliceStart = Date.now();
         try {
           for (;;) {
@@ -250,14 +251,14 @@ export function createFallbackPass(
         }
       }
     }
-    const notes = passNotes(entry, drops);
+    const notes = fallbackSync('notes', () => passNotes(entry, drops));
     if (archived !== null) {
       if (archived.compacted > 0) notes.push(`fallback archive: compacted ${String(archived.compacted)} files; replay proofs retained`);
       if (archived.reason !== null) notes.push(`fallback archive: ${archived.reason}`);
     }
     if (housekeeping && entry.why === null && route.teamFile !== undefined && !slices.stopping()) {
       try {
-        const pass = await inboxArchivePass({
+        const pass = await fallbackAsync('inbox-archive', () => inboxArchivePass({
           root: entry.root,
           home: config.home,
           team: route.teamFile,
@@ -267,7 +268,7 @@ export function createFallbackPass(
             yieldTurn: inboxDeps.yieldTurn ?? yieldWhenDue(slices),
             ...(inboxDeps.loadPerCore !== undefined ? { loadPerCore: inboxDeps.loadPerCore } : {}),
           },
-        });
+        }));
         notes.push(...inboxArchiveNotes(pass));
       } catch (error) {
         notes.push(`drops archive: the daily run stopped (${error instanceof Error ? error.message : String(error)})`);

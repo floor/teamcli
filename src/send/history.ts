@@ -1,3 +1,4 @@
+import { fallbackRead, fallbackEntries } from '../diagnostics/fallback-stats.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { createHash } from 'node:crypto';
 import { floorState } from '../queue/floor.ts';
@@ -414,11 +415,13 @@ export function readNoFollow(path: string): string | null {
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile()) return null;
+    fallbackRead(0, 1);
     const chunks: Buffer[] = [];
     const buf = Buffer.alloc(8192);
     for (;;) {
       const n = readSync(fd, buf, 0, buf.length, null);
       if (n === 0) break;
+      fallbackRead(n);
       chunks.push(Buffer.from(buf.subarray(0, n)));
     }
     return Buffer.concat(chunks).toString('utf8');
@@ -658,6 +661,7 @@ export function listStoreDirs(home: string): { ok: true; dirs: string[] } | { ok
   let names: string[];
   try {
     names = readdirSync(stateRoot).sort();
+    fallbackEntries(names.length);
   } catch {
     return { ok: false, reason: 'the state folder could not be read' };
   }
@@ -691,6 +695,7 @@ export function readAllHistories(home: string): { ok: true; entries: HistoryEntr
   let names: string[];
   try {
     names = readdirSync(stateRoot).sort();
+    fallbackEntries(names.length);
   } catch {
     return { ok: false, reason: 'the state folder could not be read' };
   }

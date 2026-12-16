@@ -1,3 +1,4 @@
+import { fallbackRead } from './diagnostics/fallback-stats.ts';
 // Plain-runtime state-file publication: check parents and leaves, use a private exclusive
 // temporary, flush its descriptor, then publish one complete file.
 import { randomBytes } from 'node:crypto';
@@ -73,10 +74,11 @@ export function readStateFile(path: string, limit = 4 * 1024 * 1024, root?: stri
     // The descriptor's proven size, not the admission ceiling, determines allocation. The
     // daemon memory incident (2026-12-15) reproduced 4 MiB allocations for each ~1 KiB ledger
     // read. Keep one overflow byte and the unchanged-file checks below: growth still refuses.
-    check(); const bytes = Buffer.alloc(opened.size + 1); let length = 0;
+    check(); fallbackRead(0, 1); const bytes = Buffer.alloc(opened.size + 1); let length = 0;
     while (length < bytes.length) {
       const count = readSync(fd, bytes, length, bytes.length - length, length);
       if (count === 0) break;
+      fallbackRead(count);
       length += count;
     }
     check();

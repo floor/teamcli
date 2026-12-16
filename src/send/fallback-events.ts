@@ -1,3 +1,4 @@
+import { fallbackSteps, fallbackSync, fallbackEntries, fallbackCheck } from '../diagnostics/fallback-stats.ts';
 import { readPackedFallback } from './fallback-archive.ts';
 import { directoryEntriesSteps } from '../file/directory-snapshot.ts';
 // The fallback episode: what TeamCLI records when the delivery order is exhausted.
@@ -1278,7 +1279,7 @@ export function* retirementSteps(
   const at = options.at ?? ctx.now();
   const lockWaitMs = options.lockWaitMs ?? 10_000;
   const limit = options.limit ?? Number.POSITIVE_INFINITY;
-  const plan = yield* planRetirementSteps(ctx, { at });
+  const plan = yield* fallbackSteps('retirement-plan', planRetirementSteps(ctx, { at }));
   const backlog = plan.candidates.reduce((count, candidate) => count + (candidate.eligible ? 1 : 0), 0);
   const passLimit =
     options.backlogAbove !== undefined && options.backlogLimit !== undefined && backlog > options.backlogAbove
@@ -1296,6 +1297,7 @@ export function* retirementSteps(
   };
   for (const candidate of plan.candidates) {
     yield;
+    fallbackCheck('retirement-limit', report.retired.length >= passLimit, Number.isFinite(passLimit) ? passLimit : null);
     if (report.retired.length >= passLimit) break;
     if (!candidate.eligible) {
       report.waiting.push({
@@ -1728,7 +1730,7 @@ function publicationOf(
   // record must not shadow the store that holds the real publication, or the replay would
   // publish the escalation a second time. A sibling that does not verify is passed over,
   // never a refusal — the bridge keeps its word either way.
-  for (const legacy of legacyPublicationCandidates(recipient, messageId, path)) {
+  for (const legacy of fallbackSync('proof-listing', () => legacyPublicationCandidates(recipient, messageId, path))) {
     const bridged = publicationAt(legacy, recordId, ctx.home);
     if (bridged.kind === 'ok') return bridged;
   }
@@ -1930,7 +1932,7 @@ function markerAtCached(root: string, path: string): ScanRead {
   } catch { /* The ordinary no-follow reader reports why. */ }
   const held = cache.entries.get(path);
   if (stamp && held && held.dev === stamp.dev && held.ino === stamp.ino && held.mtimeMs === stamp.mtimeMs && held.ctimeMs === stamp.ctimeMs && held.size === stamp.size) {
-    markerReads.reused++; cache.entries.delete(path); cache.entries.set(path, held); return held.read;
+    markerReads.reused++; fallbackEntries(0, 1); cache.entries.delete(path); cache.entries.set(path, held); return held.read;
   }
   const read = scanMarker(markerAt(path)); markerReads.read++;
   forgetMarker(cache, path);
@@ -1970,6 +1972,7 @@ function* markersUnderSteps(root: string): Generator<FoundMarker | void, void, v
         for (;;) {
           const entry = reader.readSync();
           if (entry === null) break;
+          fallbackEntries();
           if (++scanned % DIR_SCAN_CHUNK === 0) yield;
           if (!entry.isFile() || !entry.name.endsWith('.fallback.json')) continue;
           const path = join(folder, entry.name), read = markerAtCached(root, path);
@@ -2003,7 +2006,9 @@ function* fileNamesSteps(dir: string, predicate?: (name: string) => boolean): Ge
 
 function folderNames(dir: string): string[] {
   try {
-    return readdirSync(dir, { withFileTypes: true })
+    const entries = readdirSync(dir, { withFileTypes: true });
+    fallbackEntries(entries.length);
+    return entries
       .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
       .map((entry) => entry.name)
       .sort();

@@ -1,3 +1,4 @@
+import { fallbackRead } from '../../diagnostics/fallback-stats.ts';
 // The daemon's daily inbox archive: `team drops archive`'s moves, run by the chores child that
 // hosts the root, once a day, off-peak, bounded per pass and never under load.
 //
@@ -266,12 +267,14 @@ export function noticeBeforeMove(input: {
 
 /** The whole file behind `fd`, read from its start (never from the descriptor's position). */
 function readAt(fd: number): Buffer {
+  fallbackRead(0, 1);
   const chunks: Buffer[] = [];
   let position = 0;
   for (;;) {
     const chunk = Buffer.alloc(65536);
     const got = readSync(fd, chunk, 0, chunk.length, position);
     if (got <= 0) break;
+    fallbackRead(got);
     chunks.push(chunk.subarray(0, got));
     position += got;
   }

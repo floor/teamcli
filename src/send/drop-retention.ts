@@ -1,3 +1,4 @@
+import { fallbackRead, fallbackEntries, fallbackCheck, fallbackSync } from '../diagnostics/fallback-stats.ts';
 // Automatic transport-drop archive and reclamation pass for the chores child.
 //
 // Slice 1 moves retired drops and their companion sidecars from `<root>/.agents/send-drops/<session>/<seat>/`
@@ -770,6 +771,7 @@ function restoreUnlinkedInHeldDir(
       const stat = fstatSync(existing.fd);
       if (stat.isFile()) {
         const current = readFileSync(existing.fd);
+        fallbackRead(current.length, 1);
         matches = current.byteLength === bytes.byteLength && current.equals(bytes);
       }
     } catch {}
@@ -1011,7 +1013,9 @@ function readRegularNoFollowInDir(atFfi: RelativeDirOps, dirHeld: HeldDir, name:
     if (process.getuid !== undefined && stat.uid !== process.getuid()) {
       throw new Error(`${path}: another user's file`);
     }
-    return readFileSync(fd);
+    const bytes = readFileSync(fd);
+    fallbackRead(bytes.length, 1);
+    return bytes;
   } finally {
     closeSync(fd);
   }
@@ -1077,7 +1081,7 @@ function verifiedReceiptAtMs(
 ): number | null {
   let data: Buffer;
   try {
-    data = readRegularNoFollowInDir(atFfi, seatHeld, `${id}.${status}.json`);
+    data = fallbackSync('receipts', () => readRegularNoFollowInDir(atFfi, seatHeld, `${id}.${status}.json`));
   } catch {
     return null;
   }
@@ -1110,7 +1114,7 @@ function verifiedCloseAtMs(
 ): number | null {
   let data: Buffer;
   try {
-    data = readRegularNoFollowInDir(atFfi, seatHeld, `${id}.closed.json`);
+    data = fallbackSync('receipts', () => readRegularNoFollowInDir(atFfi, seatHeld, `${id}.closed.json`));
   } catch {
     return null;
   }
@@ -1194,6 +1198,7 @@ function* sortedDirEntriesSteps(dirPath: string): Generator<void, string[]> {
     for (;;) {
       const entry = opened.readSync();
       if (entry === null) break;
+      fallbackEntries();
       names.push(entry.name);
       scanned += 1;
       if (scanned % DIR_SCAN_CHUNK === 0) yield;
@@ -1668,6 +1673,7 @@ export function* dropRetirementSteps(
       );
 
       const passLimit = candidates.length > backlogAbove ? Math.max(steadyLimit, backlogLimit) : steadyLimit;
+      fallbackCheck('drop-retirement-limit', candidates.length > passLimit, passLimit);
       const selected = candidates.slice(0, passLimit);
 
       // Phase 2: Open and hold destination archive directories (`O_RDONLY | O_DIRECTORY | O_NOFOLLOW`)

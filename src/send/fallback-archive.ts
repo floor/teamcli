@@ -1,3 +1,4 @@
+import { fallbackSync, fallbackEntries, fallbackRead, fallbackCheck } from '../diagnostics/fallback-stats.ts';
 // Compact retired episode files without dropping their replay-lifetime proofs.
 // Publication ledgers stay separate and unchanged. Each pack is bounded; no
 // process retains its contents between lookups or housekeeping turns.
@@ -67,11 +68,13 @@ function textAt(path: string, maximum: number): string {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     if (!same(before, fstatSync(fd))) throw new Error('the archived file changed while opening it');
+    fallbackRead(0, 1);
     const bytes = Buffer.alloc(before.size);
     let at = 0;
     while (at < bytes.length) {
       const n = readSync(fd, bytes, at, bytes.length - at, at);
       if (n === 0) throw new Error('the archived file ended during its read');
+      fallbackRead(n);
       at += n;
     }
     if (!same(before, fstatSync(fd)) || !same(before, lstatSync(path))) throw new Error('the archived file changed during its read');
@@ -96,6 +99,9 @@ function readPack(path: string): Pack {
 /** A missing individual marker can have been compacted. An unreadable pack is
  * never reported as an absent proof, so replay fails closed as it did before. */
 export function readPackedFallback(store: string, name: string): string | null {
+  return fallbackSync('archive-lookups', () => readPackedFallbackInner(store, name));
+}
+function readPackedFallbackInner(store: string, name: string): string | null {
   const hash = hashOf(name);
   if (hash === null) return null;
   const archive = join(store, 'fallback-archive'), folder = join(archive, 'packs');
@@ -181,7 +187,12 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
     }
     scan.expected = before;
     const candidates = scan.pending;
-    const expired = () => options.deadline !== undefined && performance.now() >= options.deadline;
+    const expired = () => {
+      if (options.deadline === undefined) return false;
+      const hit = performance.now() >= options.deadline;
+      fallbackCheck('compaction-deadline', hit);
+      return hit;
+    };
     const defer = () => {
       scan!.expected = snapshot(archive);
       saveProgress(statePath, store, scan!);
@@ -190,6 +201,7 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
     };
     // No whole-folder readdir result. Each root retains only its directory
     // cursor; this turn's filename map is bounded independently of store size.
+    let scannedThisTurn = 0;
     for (let count = 0, collecting = candidates.size === 0; collecting && count < SCAN_PER_PASS && !scan.ended.every(Boolean); count++) {
       if (expired()) return defer();
       const phase = scan.ended[scan.next] ? 1 - scan.next : scan.next;
@@ -198,7 +210,7 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
       scan.readers[phase] ??= opendirSync(folder);
       const entry = scan.readers[phase]!.readSync();
       if (entry === null) { closeReader(scan, phase); scan.ended[phase] = true; count--; continue; }
-      totals.scanned++;
+      totals.scanned++; scannedThisTurn++; fallbackEntries();
       const hash = phase === 0 ? markerHash(entry.name) : attemptsHash(entry.name);
       if (hash !== null && entry.isFile()) {
         const prefix = hash.slice(0, 2), group = candidates.get(prefix) ?? new Map<string, string[]>();
@@ -206,6 +218,7 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
       }
       if (count % 64 === 63) yield;
     }
+    fallbackCheck('compaction-scan-limit', scannedThisTurn >= SCAN_PER_PASS, SCAN_PER_PASS);
     while (candidates.size > 0) {
       if (expired()) return defer();
       const prefix = candidates.keys().next().value!;
@@ -235,7 +248,9 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
                       // UTF-8 input bytes are a lower bound for its JSON-string
                       // encoding. Refuse an impossible fit before reading it.
                       const room = MAX_PACK_BYTES - bytes + removedBytes;
-                      if (before.size + quotedBytes(name) + 3 > room) {
+                      const noRoom = before.size + quotedBytes(name) + 3 > room;
+                      fallbackCheck('compaction-pack-size', noRoom, MAX_PACK_BYTES);
+                      if (noRoom) {
                         if (prefix.length < 16) overflow.push({hash, path: source});
                         else report.reason ??= 'the fallback archive pack is full; the individual proofs stay';
                         continue;
@@ -244,6 +259,7 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
                       if (!same(before, lstatSync(source))) throw new Error('the archived episode changed');
                       const entryBytes = quotedBytes(name) + 1 + quotedBytes(text);
                       const next = bytes - removedBytes + entryBytes + (old === undefined && fileCount > 0 ? 1 : 0);
+                      fallbackCheck('compaction-pack-size', next > MAX_PACK_BYTES, MAX_PACK_BYTES);
                       if (next > MAX_PACK_BYTES) {
                         if (entryBytes + 24 <= MAX_PACK_BYTES && prefix.length < 16) overflow.push({hash, path: source});
                         else report.reason ??= 'the encoded archive entry exceeds its pack limit; the individual proof stays';

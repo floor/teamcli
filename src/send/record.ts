@@ -1,3 +1,4 @@
+import { fallbackSync } from '../diagnostics/fallback-stats.ts';
 // The signed message record: the one file a send writes for a message, and the receipts beside
 // it that give the message its status.
 //
@@ -1472,6 +1473,16 @@ export function leadAckActorOf(readBy: string | undefined): string | null {
  * receipt is not excluded here: this is how its payload is read back.
  */
 export function readVerifiedReceipt(
+  path: string,
+  id: string,
+  status: ReceiptStatus,
+  context: StatusContext,
+  key: KeyObject,
+  brief?: BriefBinding,
+): SignedReceipt | null {
+  return fallbackSync('receipts', () => readVerifiedReceiptInner(path, id, status, context, key, brief));
+}
+function readVerifiedReceiptInner(
   path: string,
   id: string,
   status: ReceiptStatus,

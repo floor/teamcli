@@ -1,3 +1,4 @@
+import type { FallbackPassStats } from '../../diagnostics/fallback-stats.ts';
 import { CHILD_STEPS_PREFIX, childStepsAt } from '../../diagnostics/child-steps.ts';
 import { traceBeatWork } from '../../diagnostics/beat-work.ts';
 // The daemon's half of the chores isolation: one supervised child per group of roots, on the
@@ -262,6 +263,7 @@ type Group = {
   /** The last chore each root's child finished, by the name that root's own frame carried. A
    *  replacement child starts with none: a cold process has run nothing for the root yet. */
   lastChore: Map<string, { name: string; at: string; ms: number | null }>;
+  fallbackStats: Map<string, { last: FallbackPassStats; slowest: FallbackPassStats }>;
   /** The last presence pass each root's child answered, and what it proved. Presence work is a
    *  chore too: the row says when the child last answered one and whether every seat proved. */
   presence: Map<string, { at: string; ms: number | null; proved: number; missed: number }>;
@@ -336,6 +338,7 @@ function createGroup(
     watchState: new Map(),
     watchStartupProgress: new Map(),
     lastChore: new Map(),
+    fallbackStats: new Map(),
     presence: new Map(),
     markerCache: null,
     watchFaults: new Map(),
@@ -717,6 +720,7 @@ function startGroup(input: ChoresFleetInput, group: Group, at: Date): void {
   // reason: this process has run nothing for the root and holds no marker stamps yet.
   resetWatchMirror(input, group, 'starting', null);
   group.lastChore.clear();
+  group.fallbackStats.clear();
   group.presence.clear();
   group.markerCache = null;
   group.unsubscribe = child.subscribe((event) => onChildEvent(input, group, child, event));
@@ -826,6 +830,11 @@ function handleChildEvent(input: ChoresFleetInput, group: Group, child: ChoresCh
     case 'pass':
       for (const pass of message.passes) {
         group.lastPass.set(pass.root, { at: pass.at, notes: pass.notes });
+        if (pass.fallback !== undefined && group.routes.some(route => route.route.root === pass.root)) {
+          const previous = group.fallbackStats.get(pass.root);
+          group.fallbackStats.set(pass.root, { last: pass.fallback,
+            slowest: previous && previous.slowest.wallMs >= pass.fallback.wallMs ? previous.slowest : pass.fallback });
+        }
         // A frame that names no chore leaves the row's own name alone rather than inventing one.
         if (pass.chore !== null) {
           group.lastChore.set(pass.root, { name: pass.chore, at: pass.at, ms: pass.ms });
@@ -937,6 +946,7 @@ function onChildExit(input: ChoresFleetInput, group: Group, child: ChoresChild):
   // The dead child's chore row leaves with it: its cache was that process's memory, and the
   // next row is about a replacement, not about work the replacement has not done.
   group.lastChore.clear();
+  group.fallbackStats.clear();
   group.presence.clear();
   group.markerCache = null;
   // A presence pass the child had not answered dies with it: the daemon holds that seat's proof
@@ -1033,6 +1043,7 @@ function groupRow(
     lastChore: group.lastChore.get(root) ?? null,
     presence: group.presence.get(root) ?? null,
     markerCache: group.markerCache,
+    fallback: group.fallbackStats.get(root) ?? null,
     nextStartAt: group.child === null && !group.stopping && group.startedOnce
       ? new Date(group.nextStartAtMs).toISOString()
       : null,

@@ -1,3 +1,4 @@
+import { fallbackEntries } from '../diagnostics/fallback-stats.ts';
 // Cache names and dirent types, never record/receipt/marker contents. A file changed in place
 // must still reach its normal reader. Directory mtime alone is insufficient: ctime and inode
 // identity also invalidate a listing, including replacement and a restored mtime.
@@ -34,6 +35,7 @@ export function* directoryEntriesSteps(dir: string): Generator<void, readonly Di
   if (stamp !== null && held?.stamp === stamp) {
     snapshots.delete(dir);
     snapshots.set(dir, held);
+    fallbackEntries(held.entries.length, 1);
     return held.entries;
   }
   forget(dir);
@@ -43,6 +45,7 @@ export function* directoryEntriesSteps(dir: string): Generator<void, readonly Di
     for (;;) {
       const entry = reader.readSync();
       if (entry === null) break;
+      fallbackEntries();
       entries.push(entry);
       if (entries.length % CHUNK_ENTRIES === 0) yield;
     }

@@ -1,3 +1,4 @@
+import { readFallbackStats, type FallbackPassStats } from '../../diagnostics/fallback-stats.ts';
 // The contract between the machine daemon and one chores child.
 //
 // The daemon owns the heartbeat, the machine socket and the health answer; a chores child owns
@@ -120,6 +121,7 @@ export type ChoresHostMessage =
  *  their own messages. `chore` and `ms` are display evidence for the status row; absent on a
  *  frame that carries neither, which is not a reason to drop it. */
 export type ChoresRootPass = {
+  fallback?: FallbackPassStats;
   root: string;
   at: string;
   notes: string[];
@@ -400,7 +402,10 @@ export function readChildMessage(raw: Record<string, unknown>): ChoresChildMessa
           if (typeof entry.ms !== 'number' || !Number.isFinite(entry.ms) || entry.ms < 0) return null;
           ms = entry.ms;
         }
-        passes.push({ root: entry.root, at: entry.at, notes: entry.notes as string[], chore, ms });
+        const fallback = entry.fallback === undefined ? undefined : readFallbackStats(entry.fallback);
+        if (fallback === null) return null;
+        passes.push({ root: entry.root, at: entry.at, notes: entry.notes as string[], chore, ms,
+          ...(fallback === undefined ? {} : { fallback }) });
       }
       return { type: 'pass', passes };
     }
