@@ -1,6 +1,7 @@
 // Compact retired episode files without dropping their replay-lifetime proofs.
 // Publication ledgers stay separate and unchanged. Each pack is bounded; no
 // process retains its contents between lookups or housekeeping turns.
+import type { Stats } from 'node:fs';
 import { closeSync, constants, fstatSync, lstatSync, readSync, readdirSync } from 'node:fs';
 import { openSync, rmdirSync, unlinkSync } from '../host/guarded-fs.ts';
 import { join, dirname, basename } from 'node:path';
@@ -17,7 +18,7 @@ type Pack = { format: 1; files: Record<string, string> };
 const markerHash = (name: string): string | null => /^([0-9a-f]{16})\.json$/.exec(name)?.[1] ?? null;
 const attemptsHash = (name: string): string | null => /^fallback-attempts-([0-9a-f]{16})\.jsonl$/.exec(name)?.[1] ?? null;
 const hashOf = (name: string) => markerHash(name) ?? attemptsHash(name);
-function same(a: ReturnType<typeof lstatSync>, b: ReturnType<typeof lstatSync>): boolean {
+function same(a: Stats, b: Stats): boolean {
   return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 }
 function textAt(path: string, maximum: number): string {
@@ -101,7 +102,7 @@ export function compactFallbackArchive(store: string): { compacted: number; reas
       }
       if (candidates.size === 0) return { compacted, reason: null };
       const path = packPath(store, prefix), pack = readPack(path);
-      const held: { path: string; stat: ReturnType<typeof lstatSync> }[] = [];
+      const held: { path: string; stat: Stats }[] = [];
       const entries = [...candidates];
       const collect = (at: number): void => {
         if (at < entries.length) {

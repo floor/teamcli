@@ -1106,6 +1106,14 @@ function streamAppendIndexOf(project: string, root: string, home: string, kept: 
 type BriefLookup = { kind: string; record_id: string; session: string; attempt?: number };
 type BriefFound = { ok: true; entry: EventBrief | null } | { ok: false; reason: string };
 export type EventBriefCatalog = {
+  readonly path: string;
+  readonly full: boolean;
+  readonly checked: number;
+  readonly oldestSeq: number | null;
+  readonly newestSeq: number | null;
+  readonly unverified: number;
+  readonly unsealed: number;
+  readonly sealedNewestSeq: number | null;
   entries(): Generator<EventBrief, void, void>;
   find(wanted: BriefLookup): BriefFound;
 };
@@ -1120,6 +1128,11 @@ export function openEventBriefCatalog(project: string, root: string, home: strin
   const opened = drainSteps(streamOffsetsOf(project, root, home, options.kept ?? settings.kept, settings.signedHistory));
   if (!opened.ok) return opened;
   return { ok: true, catalog: {
+    path: opened.path, full: opened.index.full,
+    get checked() { return opened.checked(); },
+    oldestSeq: opened.index.entries.at(0)?.seq ?? null,
+    newestSeq: opened.index.entries.at(-1)?.seq ?? null,
+    unverified: opened.index.unverified, unsealed: 0, sealedNewestSeq: null,
     *entries() { for (const entry of opened.index.entries) yield entry.brief; },
     find(wanted) {
       try {
