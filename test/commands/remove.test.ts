@@ -11,6 +11,7 @@ import { validateTeamFile } from '../../src/file/validate.ts';
 import { approvalStanding, storePath, writeApproval } from '../../src/store/store.ts';
 import { rulesFileHash, rulesFilePathOf, writeRulesFile } from '../../src/launch/rules-file.ts';
 import { prepareSeatTemp, seatTempOf } from '../../src/launch/seat-temp.ts';
+import { createKeptRunsNotice } from '../../src/daemon/kept-runs.ts';
 import { seatLockPath } from '../../src/launch/seat-lock.ts';
 import { writePolicySet } from '../../src/policy/index.ts';
 import type { DownLaunch } from '../../src/commands/down.ts';
@@ -168,6 +169,10 @@ describe('team remove', () => {
       expect(existsSync(workerTemp)).toBe(true);
       expect(io.out).toContain('pending proof of its stopped launch');
       expect(existsSync(leadTemp)).toBe(true);
+      const notices: string[] = [];
+      const kept = createKeptRunsNotice({ home: account, notify: async n => { notices.push(n.text); return true; } });
+      try { for (let i = 0; i < 10; i++) await kept.pass(); expect(notices.some(text => text.includes(workerTemp) && text.includes('kept: no end proof'))).toBe(true); }
+      finally { kept.close(); }
     } finally { rmSync(account, { recursive: true, force: true }); }
   });
 
