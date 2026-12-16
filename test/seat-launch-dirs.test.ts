@@ -192,11 +192,12 @@ test('the launch plan carries operator roots and the executor forwards them to t
   expect(op.directoryAccess?.readWrite).toEqual([own, w.worktrees, join(w.root, '.git'), w.briefs]);
   op.codexEndpoint = { dir: join(w.root, '.agents') };
   let config: string[] | undefined;
-  const runs: string[] = [];
+  const runs: string[] = [], notes: string[] = [];
   await executePlan(steps, 'scratch', host({
+    say: line => { notes.push(line); }, log: (_seat,line) => { notes.push(line); },
     managedCodexEndpoint: async (input) => { config = input.config; return { kind: 'unmanaged', why: 'synthetic endpoint boundary' }; },
     paneRun: (_s, _p, line) => { runs.push(line); return true; },
   }));
-  expect(config).toContain(`sandbox_workspace_write.writable_roots=${JSON.stringify([own, w.worktrees, join(w.root, '.git'), w.briefs, join(w.root, '.agents', 'seat-state', 'scratch', 'operator')])}`);
+  expect(config, notes.join('\n')).toContain(`sandbox_workspace_write.writable_roots=${JSON.stringify([own, w.worktrees, join(w.root, '.git'), w.briefs, join(w.root, '.agents', 'seat-state', 'scratch', 'operator')])}`);
   expect(runs).toEqual([]);
 });
