@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { readEvents } from '../src/bus/log.ts';
 import { runMcp } from '../src/commands/mcp.ts';
 import { listenerPath, receiptPath } from '../src/mcp/inbox.ts';
-import { runMcpServe } from '../src/mcp/serve.ts';
+import { runMcpServe, placementOf, placementReading } from '../src/mcp/serve.ts';
+import type { CallerSources } from '../src/caller.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { signRecord, verifyReceipt, type SignedReceipt } from '../src/send/record.ts';
 import { messageKeyState } from '../src/store/keys.ts';
@@ -1132,5 +1133,71 @@ describe('inbox startup diagnostics are observations, never placement', () => {
       expect(startup(at).bound_at).toBeString();
       expect(existsSync(listenerPath(at.dropDir('lead')))).toBe(false);
     } finally { at.cleanup(); }
+  });
+});
+
+
+describe('an owned endpoint waits for the terminal host without closing discovery', () => {
+  function detached(at: Place) {
+    const io = testIo(at.root);
+    io.env = {};
+    let available = false;
+    let owner: { session: string; seat: string; pane?: string } | null = { session: SESSION, seat: 'worker', pane: paneOf('worker') };
+    let listedName = 'worker';
+    io.callerSources = (): CallerSources => ({
+      ancestors: () => [{ pid: 800, name: 'bun' }, { pid: 900, name: 'codex' }, { pid: 1, name: 'init' }],
+      agents: () => available ? [{ name: listedName, agent: 'codex', pane: paneOf('worker'), workspace: 'fixture-space', status: 'idle', cwd: at.root }] : null,
+      managedEndpointSeat: pid => pid === 900 ? owner : null,
+      paneRootPid: () => available ? 700 : null,
+      env: {}, stdinIsTTY: false,
+    });
+    return { io, ready: () => { available = true; }, other: () => { available = true; listedName = 'other-seat'; },
+      owner: (value: typeof owner) => { owner = value; } };
+  }
+
+  test('unavailable host is a wait only for the exact current managed owner, never admission', () => {
+    const at = place();
+    try {
+      const client = detached(at);
+      expect(placementOf(client.io, join(at.root, '.agents'), SESSION, 'worker').ok).toBe(false);
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker')).toMatchObject({ ok: false, wait: true });
+      client.owner({ session: SESSION, seat: 'lead', pane: paneOf('worker') });
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker')).toMatchObject({ ok: false, wait: false });
+      client.owner({ session: SESSION, seat: 'worker', pane: 'foreign-pane' });
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker')).toMatchObject({ ok: false, wait: false });
+      client.owner(null);
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker')).toMatchObject({ ok: false, wait: false });
+      client.owner({ session: SESSION, seat: 'worker', pane: paneOf('worker') });
+      client.other();
+      expect(placementReading(client.io, join(at.root, '.agents'), SESSION, 'worker')).toMatchObject({ ok: false, wait: false });
+    } finally { at.cleanup(); }
+  });
+
+  test('initialize and tools list answer while unbound; mail resumes only after ordinary placement returns', async () => {
+    const at = place();
+    const feed = queue();
+    const client = detached(at);
+    signed(at, 'worker', WORKER_ID, 'synthetic held body');
+    feed.push(JSON.stringify({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: {} }));
+    feed.push(JSON.stringify({ jsonrpc: '2.0', id: 'tools', method: 'tools/list' }));
+    feed.push(call('held', 'inbox_read', { id: WORKER_ID }));
+    const running = runMcpServe({ seat: 'worker', session: SESSION }, client.io, feed, { home: at.home });
+    try {
+      for (let n = 0; n < 100 && feed.replies.length < 3; n++) await new Promise(resolve => setTimeout(resolve, 5));
+      const replies = feed.replies.map(line => JSON.parse(line));
+      expect(replies[0]?.result.serverInfo.name).toBe('team-inbox');
+      expect(replies[1]?.result.tools.some((tool: { name: string }) => tool.name === 'inbox_read')).toBe(true);
+      expect(replies[2]?.result.isError).toBe(true);
+      expect(JSON.stringify(replies[2])).toContain('not bound yet');
+      expect(existsSync(receiptPath(at.dropDir('worker'), WORKER_ID))).toBe(false);
+      expect(existsSync(listenerPath(at.dropDir('worker')))).toBe(false);
+      client.ready();
+      for (let n = 0; n < 200 && !existsSync(listenerPath(at.dropDir('worker'))); n++) await new Promise(resolve => setTimeout(resolve, 5));
+      expect(existsSync(listenerPath(at.dropDir('worker')))).toBe(true);
+      feed.push(call('read', 'inbox_read', { id: WORKER_ID }));
+      for (let n = 0; n < 100 && feed.replies.length < 4; n++) await new Promise(resolve => setTimeout(resolve, 5));
+      expect(feed.replies[3]).toContain('synthetic held body');
+      expect(existsSync(receiptPath(at.dropDir('worker'), WORKER_ID))).toBe(true);
+    } finally { feed.end(); await running; at.cleanup(); }
   });
 });
