@@ -426,7 +426,7 @@ export type SocketLeg = {
 
 /**
  * One seat's socket leg, read by the send's own gate and address choice — the one reading
- * `team status`'s reach column and `team check`'s skipped-socket finding both make. The identity
+ * used by the status sender-plan prediction and the check command's skipped-socket finding. The identity
  * is the one a plain-name send resolves: the seat's agent record when the team has a registry
  * record, else the file's own line; a temporary seat has no line, so its record is its whole
  * identity and its declaration is read with no launch, exactly as the send reads it. The store
