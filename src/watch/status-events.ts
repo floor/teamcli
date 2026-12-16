@@ -145,9 +145,10 @@ export function classifyPromptKind(
   cli: string,
   rawScreen: string | undefined | null,
   options?: ScreenOptions,
+  reading?: Screen,
 ): PromptKind {
   if (rawScreen === undefined || rawScreen === null || rawScreen === '') return 'unknown';
-  const screen = readScreen(cli, rawScreen, options);
+  const screen = reading ?? readScreen(cli, rawScreen, options);
   if (screen.kind === 'permission') return 'permission';
   if (screen.kind === 'trust') return 'trust';
   if (screen.kind === 'question' || screen.kind === 'exit question') return 'question';
@@ -184,10 +185,12 @@ export function reconcileStatusWithScreen(
   status: HerdrAgentStatus,
   rawScreen: string | undefined | null,
   options?: ScreenOptions,
+  /** Reuse the caller's classification of this exact text/options. */
+  reading?: Screen,
 ): HerdrAgentStatus {
   if (!isScreenVerifiedStatusCli(cli)) return status;
   if (rawScreen === undefined || rawScreen === null || rawScreen === '') return status;
-  const screen = readScreen(cli, rawScreen, options);
+  const screen = reading ?? readScreen(cli, rawScreen, options);
   if (
     screen.kind === 'permission'
     || screen.kind === 'trust'
@@ -201,7 +204,7 @@ export function reconcileStatusWithScreen(
   ) {
     return 'blocked';
   }
-  if (classifyPromptKind(cli, rawScreen, options) !== 'unknown') {
+  if (classifyPromptKind(cli, rawScreen, options, screen) !== 'unknown') {
     return 'blocked';
   }
   if (cli === 'cursor' && status === 'blocked' && (screen.kind === 'idle' || screen.kind === 'unsent')) {

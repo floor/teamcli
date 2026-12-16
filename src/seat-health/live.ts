@@ -18,11 +18,12 @@ import {
 } from '../herdr.ts';
 import { profileFor } from '../profiles/profile.ts';
 import { withResume } from '../profiles/profile.ts';
+import { readAgents, type Agent } from '../registry/agents.ts';
 import { recordedSeatSession } from '../registry/resume.ts';
 import { readStateShared } from '../state.ts';
 import { reconcileStatusWithScreen } from '../watch/status-events.ts';
 import { readScreen } from '../watch/screen.ts';
-import { readPolicyChain } from '../policy/sources.ts';
+import { createPolicyChainReader } from '../policy/chain-cache.ts';
 import { resolvePolicy } from '../policy/resolve.ts';
 import type { Policy } from '../policy/types.ts';
 import type { PolicyChainSources } from '../policy/resolve.ts';
@@ -70,7 +71,10 @@ export function processRows(raw: unknown, cliNames: readonly string[]): ProcessR
   });
 }
 
-export async function observeRoute(route: HealthRoute, host: SeatHealthHost): Promise<WatchdogSeat[]> {
+export async function observeRoute(route: HealthRoute, host: SeatHealthHost, registry?: readonly Agent[]): Promise<WatchdogSeat[]> {
+  // Capture before the first await: roots in the same tick share this immutable
+  // caller-owned registry snapshot, never a new whole-registry clone per seat.
+  const snapshot = registry ?? readAgents(route.home);
   const agents = await host.agents(route.session);
   const seats: WatchdogSeat[] = [];
   for (const seat of route.seats) {
@@ -80,12 +84,13 @@ export async function observeRoute(route: HealthRoute, host: SeatHealthHost): Pr
     const rawProcesses = agent === null ? null : await host.processes(route.session, agent.pane);
     const names = profileFor(seat.cli)?.processNames ?? [];
     const hostStatus = agent !== null && isHerdrAgentStatus(agent.status) ? agent.status : 'unknown';
+    const screen = text === null ? null : readScreen(seat.cli, text);
     const reconciled = text === null
       ? hostStatus
-      : reconcileStatusWithScreen(seat.cli, hostStatus, text);
-    const screenKind = text === null ? null : readScreen(seat.cli, text).kind;
+      : reconcileStatusWithScreen(seat.cli, hostStatus, text, undefined, screen ?? undefined);
+    const screenKind = screen?.kind ?? null;
     const presenceAt = presenceOf(route, seat.name);
-    const session = sessionOf(route, seat);
+    const session = sessionOf(route, seat, snapshot);
     const resume = session.kind === 'bound' ? withResume(seat.cli, seat.launch, session.id) : null;
     seats.push({
       seat: seat.name,
@@ -113,7 +118,7 @@ function presenceOf(route: HealthRoute, seat: string): string | null {
   }
 }
 
-function sessionOf(route: HealthRoute, seat: HealthSeat): { kind: 'bound'; id: string } | { kind: 'none' | 'refused'; why: string } {
+function sessionOf(route: HealthRoute, seat: HealthSeat, registry: readonly Agent[]): { kind: 'bound'; id: string } | { kind: 'none' | 'refused'; why: string } {
   try {
     const state = readStateShared(route.stateDir ?? route.root);
     const row = state.sessions[route.session]?.seats[seat.name];
@@ -123,6 +128,7 @@ function sessionOf(route: HealthRoute, seat: HealthSeat): { kind: 'bound'; id: s
       herdrSession: route.session,
       seat: { name: seat.name, cli: seat.cli },
       state: row === undefined ? undefined : { id: row.id, agent_session: row.agent_session },
+      agents: registry,
     });
     if (read.kind === 'bound') return { kind: 'bound', id: read.recorded.sessionId };
     return read;
@@ -181,8 +187,14 @@ export function liveSeatHealth(config: ChoresChildConfig): SeatHealthPorts {
     text: (session, pane) => paneReadAsync(pane, 40, session, READ),
     processes: (session, pane) => paneProcessInfoAsync(pane, session, READ),
   };
+  const readPolicyChain = createPolicyChainReader();
+  let tickRegistry: readonly Agent[] | undefined;
   return {
-    seats: (route) => observeRoute(healthRoute(route, config.home), host),
+    beginTick() {
+      tickRegistry = undefined;
+      tickRegistry = readAgents(config.home);
+    },
+    seats: (route) => observeRoute(healthRoute(route, config.home), host, tickRegistry),
     limits(route) {
       try {
         const chain = readPolicyChain({ home: config.home, teamRoot: route.root, team: route.teamFile });

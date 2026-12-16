@@ -3,15 +3,20 @@ import {afterEach,expect,spyOn,test} from 'bun:test';
 import {mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {PassThrough} from 'node:stream';
+import {serveChoresChild} from '../src/daemon/chores/child.ts';
 import * as host from '../src/herdr.ts';
 import * as screens from '../src/watch/screen.ts';
 import * as keys from '../src/store/keys.ts';
-import {registerAgent,readAgents} from '../src/registry/agents.ts';
+import {registerAgent,readAgents,updateAgent} from '../src/registry/agents.ts';
 import {teamIdOf} from '../src/registry/teams.ts';
 import {emptySession,updateState} from '../src/state.ts';
 import {validateTeamFile} from '../src/file/validate.ts';
 import {liveSeatHealth} from '../src/seat-health/live.ts';
-import {writePolicySet} from '../src/policy/sources.ts';
+import {writePolicySet,readPolicyChain} from '../src/policy/sources.ts';
+import {createPolicyChainReader} from '../src/policy/chain-cache.ts';
+import {entitiesPath} from '../src/entities.ts';
+import {keyFolder} from '../src/store/keys.ts';
 import {POLICY_DOMAIN} from '../src/policy/types.ts';
 import type {ChoresChildConfig} from '../src/daemon/chores/protocol.ts';
 const dirs:string[]=[];
@@ -45,7 +50,7 @@ test('one multi-root health tick clones one registry, verifies each unchanged po
  const w=await world(),restoreHost=syntheticHost(),ports=liveSeatHealth(w.config);
  const counts={clones:0,policyChecks:0,screens:0};
  const map=Array.prototype.map;
- const clone=spyOn(Array.prototype,'map').mockImplementation(function(this:unknown[],fn:(...args:any[])=>unknown,that?:unknown){if(fn.name==='cloneAgent')counts.clones++;return map.call(this,fn,that);});
+ const clone=spyOn(Array.prototype,'map').mockImplementation(function<U>(this:any[],fn:(value:any,index:number,array:any[])=>U,that?:any):U[]{if(fn.name==='cloneAgent')counts.clones++;return map.call(this,fn,that) as U[];});
  const verify=keys.verifyDomain;
  const verified=spyOn(keys,'verifyDomain').mockImplementation((domain,...args)=>{if(domain===POLICY_DOMAIN)counts.policyChecks++;return verify(domain,...args);});
  const classify=screens.readScreen;
@@ -56,5 +61,62 @@ test('one multi-root health tick clones one registry, verifies each unchanged po
   console.log('HEALTH_TICK_COUNTS',JSON.stringify(counts));
   expect(seats.every(seat=>seat.reconciled==='idle'&&seat.screenKind==='idle'&&seat.session.kind==='bound')).toBe(true);
   expect(counts.clones).toBe(1);expect(counts.policyChecks).toBe(1);expect(counts.screens).toBe(9);
+  counts.clones=0;counts.policyChecks=0;counts.screens=0;
+  (ports as typeof ports & {beginTick?():void}).beginTick?.();
+  for(const route of w.routes){expect(await ports.seats(route)).toEqual(seats.slice(0,3));expect(ports.limits?.(route)).toEqual({afterMs:900000,autoRestart:1});}
+  console.log('HEALTH_WARM_TICK_COUNTS',JSON.stringify(counts));
+  expect(counts).toEqual({clones:1,policyChecks:0,screens:9});
  }finally{clone.mockRestore();verified.mockRestore();screen.mockRestore();restoreHost();}
+});
+
+
+test('changed or tampered policy and signing-key files invalidate verified health sources',async()=>{
+ const w=await world(),route=w.routes[0]!,read=createPolicyChainReader();
+ const input={home:w.home,teamRoot:route.root,team:route.teamFile};
+ const value=()=>{const result=read(input);expect(result).toEqual(readPolicyChain(input));const entity=result.entity;return entity?.ok?entity.policies.find(policy=>policy.name==='seat-health.watchdog.after')?.value:null;};
+ expect(value()).toBe(900);
+ const write=()=>{const r=writePolicySet(w.home,{level:'entity',target:'synthetic',name:'seat-health.watchdog.after',value:600});if(!r.ok)throw new Error(r.why);};
+ write();await new Promise(resolve=>setTimeout(resolve,150));
+ expect(value()).toBe(600);
+ const file=entitiesPath(w.home),original=readFileSync(file,'utf8');
+ writeFileSync(file,original.replace('value: 600','value: 601'));
+ await new Promise(resolve=>setTimeout(resolve,150));
+ // The cache returns the original reader's refusal, never stale declarations.
+ expect(value()).toBeNull();
+ writeFileSync(file,original);await new Promise(resolve=>setTimeout(resolve,150));
+ expect(value()).toBe(600);
+ const key=join(keyFolder(w.home),'key.json'),saved=readFileSync(key,'utf8');
+ writeFileSync(key,'{"torn":');await new Promise(resolve=>setTimeout(resolve,150));
+ expect(value()).toBeNull();
+ writeFileSync(key,saved);await new Promise(resolve=>setTimeout(resolve,150));
+ expect(value()).toBe(600);
+});
+
+
+test('the next tick sees changed registry bindings and still refuses a disagreement with seat state',async()=>{
+ const w=await world(),restore=syntheticHost(),ports=liveSeatHealth(w.config),route=w.routes[0]!;
+ try{
+  ports.beginTick?.();expect((await ports.seats(route))[0]?.session.kind).toBe('bound');
+  const agent=readAgents(w.home).find(agent=>agent.reach.team===teamIdOf(route.root)&&agent.reach.seat==='lead')!;
+  updateAgent(w.home,agent.id,{reach:{agent_session:'new-conversation'}});
+  ports.beginTick?.();expect((await ports.seats(route))[0]?.session).toEqual({kind:'refused',why:'the seat state and the agent record name different sessions'});
+  updateState(route.root,state=>{state.sessions[route.session]!.seats.lead!.agent_session='new-conversation';});
+  ports.beginTick?.();expect((await ports.seats(route))[0]?.session.kind).toBe('bound');
+ }finally{restore();}
+});
+
+test('the actual chores tick creates one snapshot before scheduling all roots',async()=>{
+ const w=await world(),stdin=new PassThrough(),stdout=new PassThrough();let ticks=0,reads=0,ready=false;
+ stdout.on('data',()=>{ready=true;});
+ const done=serveChoresChild({config:w.config,stdin,stdout,pass:async()=>[],watchdog:{
+  beginTick(){ticks++;},seats:async()=>{expect(ticks).toBeGreaterThan(0);reads++;return[];},restart:async()=>({kind:'failed'}),lead(){},
+ }});
+ const wait=async(check:()=>boolean)=>{const end=Date.now()+2000;while(!check()){if(Date.now()>end)throw new Error('synthetic tick timed out');await new Promise(resolve=>setTimeout(resolve,5));}};
+ try{
+  await wait(()=>ready);stdin.write(JSON.stringify({type:'tick',id:'tick-one',at:new Date().toISOString()})+'\n');
+  await wait(()=>reads===3);expect(ticks).toBe(1);
+  await new Promise(resolve=>setTimeout(resolve,5));
+  stdin.write(JSON.stringify({type:'tick',id:'tick-two',at:new Date().toISOString()})+'\n');
+  await wait(()=>reads===6);expect(ticks).toBe(2);
+ }finally{stdin.write(JSON.stringify({type:'stop',why:'synthetic scene complete'})+'\n');await done;}
 });
