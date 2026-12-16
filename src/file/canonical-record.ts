@@ -167,5 +167,16 @@ export function teamEnvelopeOf(team: { seats?: readonly object[] } & Record<stri
  * a Format 3 signature: that frozen contract is teamEnvelopeOf, including policies. */
 export function teamEnvelopeForDriftOf(team: { seats?: readonly object[] } & Record<string, unknown>): Record<string, unknown> {
   const { policies: _policies, ...record } = teamEnvelopeOf(team);
-  return record;
+  // OD-20261215-01: ordinary team-scope names do not require an owner card.
+  // Only the drift comparison changes; the frozen signature projection still verifies
+  // existing approvals. A written label mirrors the nickname before ·: preserve its
+  // suffix and every model, effort, role and privilege field.
+  return { ...record, seats: (record.seats as Record<string, unknown>[]).map(seat => {
+    const { nickname: _nickname, ...stable } = seat;
+    if (stable.labelWritten === true && typeof stable.label === 'string') {
+      const separator = stable.label.indexOf('·');
+      stable.label = separator < 0 ? '' : stable.label.slice(separator + 1).trim();
+    }
+    return stable;
+  }) };
 }

@@ -1023,6 +1023,9 @@ export function isOwnerReservedConfigPath(
   if (top === 'operator') return path.length !== 1;
   if (top === 'seats') {
     if (path.length < 2 || typeof path[1] !== 'string') return true;
+    // Team-scope names are cosmetic even for a protected seat (OD-20261215-01).
+    // Admit only the exact nickname field; whole-seat and privileged edits stay reserved.
+    if (path.length === 3 && path[2] === 'nickname') return false;
     const idx = resolveNamedListIndex(team.seats, path[1]);
     if (idx >= 0) {
       const targetSeat = team.seats[idx]!;

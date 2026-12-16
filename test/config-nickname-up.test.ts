@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { envelopeApprovalOf } from '../src/approve/approval.ts';
+import { envelopeApprovalOf, envelopeMatchesStanding } from '../src/approve/approval.ts';
 import { approveOwnerAction } from '../src/client/owner-action.ts';
 import { defaultMachineName } from '../src/client/owner-pin.ts';
 import { runConfig } from '../src/commands/config.ts';
@@ -14,7 +14,7 @@ import { writeDevelopmentMode } from '../src/development_mode.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import { getTeam, teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { emptySession, readState, updateState } from '../src/state.ts';
-import { storePath, writeApproval } from '../src/store/store.ts';
+import { approvalStanding, storePath, writeApproval } from '../src/store/store.ts';
 import { CLAUDE_IDLE, gitEnv, testIo } from './helpers.ts';
 import { seatOwner } from './helpers/owner-seat.ts';
 
@@ -24,7 +24,7 @@ const BEFORE = 'SyntheticA · builder'; const AFTER = 'SyntheticB · builder';
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-function world(project = 'synthetic-target') {
+function world(project = 'synthetic-target', protectedName?: string) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'config-nickname-up-'))); dirs.push(base);
   const home = join(base, 'home'); const root = join(base, project); const dir = join(root, '.agents');
   const lobby = join(home, '.config/team/lobby'); const file = join(dir, 'team.yaml');
@@ -42,7 +42,7 @@ workspace:
   mode: shared
 seats:
   - name: chief
-    role: coordinator
+${protectedName ? `    nickname: ${protectedName}\n    label: ${protectedName} · coordinator\n` : ''}    role: coordinator
     cli: claude-code
     vendor: anthropic
     model: Claude Opus
@@ -120,6 +120,27 @@ function storeB(w: ReturnType<typeof world>) {
   const record = getTeam(w.home, teamIdOf(w.root))!;
   upsertTeam(w.home, teamIdOf(w.root), { roster: record.roster.map(line => line.seat === 'worker' ? { ...line, nickname: 'SyntheticB' } : line) });
 }
+
+for (const pairedLabel of [false, true]) test(`a lead may rename its protected seat on a signed team, paired label=${pairedLabel}`, async () => {
+  const w = world(undefined, pairedLabel ? 'FixtureChiefA' : undefined);
+  const approvalPath = join(storePath(w.project, w.root, w.home), 'approval.json');
+  const signedBytes = readFileSync(approvalPath, 'utf8');
+  const caller = { kind: 'seat' as const, name: 'chief', pane: 'synthetic-chief-pane', session: w.project };
+  const io = testIo(w.root, caller);
+  expect(await runConfig(['set', 'seats.chief.nickname', 'FixtureChiefB'], io, w.configSources), io.out + io.err).toBe(0);
+  expect(io.out + io.err).not.toContain('--request');
+  expect(readFileSync(approvalPath, 'utf8')).toBe(signedBytes);
+  const standing = approvalStanding(w.root, w.home), loaded = readTeamConfig(w.root, { home: w.home });
+  expect(standing.kind).toBe('verified'); expect(loaded.ok).toBe(true);
+  if (standing.kind !== 'verified' || !loaded.ok) return;
+  expect(envelopeMatchesStanding(standing, loaded.team, w.home)).toBe(true);
+  for (const [field, value] of [['model', 'Claude Sonnet'], ['effort', 'high'], ['role', 'reviewer']]) {
+    const changed = { ...loaded.team, seats: loaded.team.seats.map(seat => seat.name === 'chief' ? { ...seat, [field!]: value } : seat) };
+    expect(envelopeMatchesStanding(standing, changed, w.home), field).toBe(false);
+  }
+  const role = testIo(w.root, caller);
+  expect(await runConfig(['set', 'seats.chief.role', 'reviewer'], role, w.configSources)).not.toBe(0);
+});
 
 for (const field of ['nickname', 'label']) test(`setting the stored ${field} B repairs the proved live title A without rewriting config`, async () => {
   const w = world(); storeB(w); const text = readFileSync(w.file, 'utf8'); const before = statSync(w.file);
@@ -226,12 +247,12 @@ test('a title changed after the same-value snapshot is not overwritten', async (
   expect(w.renamed).toEqual([]); expect(io.err).toContain('workspace label was not changed');
 });
 
-test('dev mode does not turn a same-value protected-seat set into a live relabel permission', async () => {
+test('dev mode does not turn a same-value protected-seat label set into a live relabel permission', async () => {
   const w = world(); storeB(w);
   writeFileSync(w.file, readFileSync(w.file, 'utf8').replace('operator: chief', 'operator: worker'));
   expect(writeDevelopmentMode({ home: w.home, mode: 'local-fast', now: NOW, caller: 'synthetic-owner' }).ok).toBe(true);
   const io = testIo(w.root, { kind: 'seat', name: 'chief', pane: 'synthetic-chief-pane', session: w.project });
-  expect(await runConfig(['set', 'seats.worker.nickname', 'SyntheticB'], io, w.configSources), io.out + io.err).toBe(0);
+  expect(await runConfig(['set', 'seats.worker.label', AFTER], io, w.configSources), io.out + io.err).toBe(0);
   expect(w.label()).toBe(BEFORE); expect(w.renamed).toEqual([]);
   expect(io.err).toContain('protected seat needs the owner or its signed approval');
 });
