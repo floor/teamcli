@@ -246,15 +246,18 @@ describe('remote read-only team status via remote-main', () => {
     expect(io.out).toBe('');
   });
 
-  test('direct remote (SSH) team status refusal names who may read it and the --machine route', async () => {
+  test.each([false, true])('direct remote status refusal names the missing proof and supported readers (json=%s)', async (json) => {
     const w = makeWorld({ entity: 'acme', project: 'web' });
     const io = sshIo(w, true);
-    const code = await runStatus([], io, w.statusSources());
+    const code = await runStatus(json ? ['--json'] : [], io, w.statusSources());
     expect(code).toBe(2);
-    expect(io.err).toContain('not yours to read');
-    expect(io.err).toContain('--machine');
-    expect(io.err).toContain('--team');
-    expect(io.err).toContain('main orchestrator');
+    const message = json ? JSON.parse(io.out).error.message : io.err;
+    expect(message).toContain('not yours to read');
+    expect(message).toContain('verified owner identity bound to this request');
+    expect(message).toContain('a terminal alone is insufficient');
+    expect(message).toContain('ask the entity main orchestrator to run `team status --machine <node> --team <team>`');
+    expect(message).toContain('authorized one-team observer client grant');
+    if (json) expect(JSON.parse(io.out).error.code).toBe('status.not-yours');
   });
 
   test('reworded remote-main refusal for owner-reserved seat names the seat, field, owner, and --request', async () => {
