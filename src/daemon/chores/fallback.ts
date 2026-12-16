@@ -164,6 +164,8 @@ export function createFallbackPass(
 ): ChoresPass {
   /** The instant of each root's last pass, so retirement keeps its slower cadence per root. */
   const lastStorePass = new Map<string, number>();
+  // Opaque cursors belong to this child's configured roots and retain no message payload history.
+  const dropCursors = new Map(config.routes.map(route => [route.root, {}]));
   return async ({ route, at, slices }) => {
     if (slices.stopping()) return [];
     // The first pass in this child only escalates: a restart's early ticks never rewrite history
@@ -189,7 +191,10 @@ export function createFallbackPass(
     const archived = housekeeping && typeof given !== 'string' && !slices.stopping()
       ? await fallbackAsync('compaction', () => compactFallbackArchiveSliced(
         dirname(historyPath(route.team, route.root, config.home)), slices,
-        {deadline: passStarted + FALLBACK_HOUSEKEEPING_TURN_MS},
+        // Source: the owner's 2026-12-16 04:12Z drop-retirement budget request.
+        // Reserve half the shared turn for its resumable reader; compaction must not consume
+        // the entire allowance before that reader can advance.
+        {deadline: passStarted + FALLBACK_HOUSEKEEPING_TURN_MS / 2},
       )) : null;
     // The pass runs under the child's own slice budget: the sweep's work items are taken a slice
     // at a time and the child's yield is awaited at each boundary, so a store walk answers the
@@ -223,9 +228,11 @@ export function createFallbackPass(
         ...(route.teamFile !== undefined ? { team: route.teamFile } : {}),
         at,
         limit: FALLBACK_STORE_PASS_LIMIT,
+        cursor: dropCursors.get(route.root) ?? (() => { const cursor = {}; dropCursors.set(route.root, cursor); return cursor; })(),
+        turnBudgetMs: Math.max(0, passStarted + FALLBACK_HOUSEKEEPING_TURN_MS - performance.now()),
         slices,
       }));
-      if (!slices.stopping()) {
+      if (!slices.stopping() && performance.now() < passStarted + FALLBACK_HOUSEKEEPING_TURN_MS) {
         const sealSteps = fallbackSteps('log-sealing', sealUnsealedSegmentsSteps(route.team, entry.root, config.home, {
           session: route.session,
         }));
@@ -260,7 +267,8 @@ export function createFallbackPass(
     }
 
     const teamFile = route.teamFile;
-    if (housekeeping && entry.why === null && teamFile !== undefined && !slices.stopping()) {
+    if (housekeeping && entry.why === null && teamFile !== undefined && !slices.stopping()
+      && performance.now() < passStarted + FALLBACK_HOUSEKEEPING_TURN_MS) {
       try {
         const pass = await fallbackAsync('inbox-archive', () => inboxArchivePass({
           root: entry.root,
