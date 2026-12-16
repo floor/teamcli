@@ -11,6 +11,8 @@ import { runMcp } from '../src/commands/mcp.ts';
 import { listenerPath, receiptPath } from '../src/mcp/inbox.ts';
 import { runMcpServe, placementOf, placementReading } from '../src/mcp/serve.ts';
 import type { CallerSources } from '../src/caller.ts';
+import { inboxStartup } from '../src/mcp/startup.ts';
+import { acquireLock } from '../src/state.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { signRecord, verifyReceipt, type SignedReceipt } from '../src/send/record.ts';
 import { messageKeyState } from '../src/store/keys.ts';
@@ -1275,3 +1277,21 @@ describe('a recorded native CLI waits for host observation without serving mail'
     } finally { feed.end(); await running; at.cleanup(); }
   });
 });
+
+
+test('startup diagnostics never wait on the state lock and recover on the next observation', () => {
+  const at = place();
+  let release: (() => void) | undefined;
+  try {
+    release = acquireLock(join(at.root, '.agents'));
+    const began = performance.now();
+    const observed = inboxStartup(join(at.root, '.agents'), SESSION, 'lead',
+      { version: 'fixture', build: null, head: null, builtAt: 0 });
+    const elapsed = performance.now() - began;
+    release(); release = undefined;
+    expect(elapsed).toBeLessThan(1000);
+    observed.note('waiting', 'synthetic host unavailable');
+    const row = JSON.parse(readFileSync(join(at.root, '.agents/team.state.json'), 'utf8')).sessions[SESSION].seats.lead;
+    expect(row.inbox_startup).toMatchObject({ authority: 'none', phase: 'waiting', reason: 'synthetic host unavailable' });
+  } finally { release?.(); at.cleanup(); }
+}, 15_000);
