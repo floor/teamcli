@@ -21,7 +21,7 @@ import { serveWakeChild } from '../src/daemon/wake/child.ts';
 import { reserveWake, wakePath } from '../src/send/wake-marker.ts';
 import { publishRecordRead } from '../src/send/read-receipt.ts';
 import { messageKeyOf } from '../src/store/keys.ts';
-import { deliverTypedWake, type TypedWakeHost } from '../src/send/typed-wake.ts';
+import { deliverLeadTypedWake, deliverTypedWake, type TypedWakeHost } from '../src/send/typed-wake.ts';
 import { noteWakeDelivery } from '../src/send/wake-delivery-notice.ts';
 import { emptySession, updateState } from '../src/state.ts';
 import type { RetryScene } from '../src/watch/retry.ts';
@@ -298,15 +298,16 @@ test('a replied receipt closes only its own message, not another unread message 
   }
 });
 
+for (const [wakeName, wake] of [['ordinary', deliverTypedWake], ['lead', deliverLeadTypedWake]] as const)
 for (const route of ['claude-code', 'codex', 'antigravity']) for (const when of ['before', 'idle-read', 'proof']) {
-  test(`${route}: a verified read ${when} suppresses every typed/prompt leg`, async () => {
+  test(`${wakeName} ${route}: a verified read ${when} suppresses every typed/prompt leg`, async () => {
     let read = when === 'before', keys = 0, looks = 0;
     const frame = route === 'claude-code' ? claudeBox('') : readFileSync(new URL(route === 'codex'
       ? './fixtures/codex/0.160.0/idle.txt' : './fixtures/antigravity/1.5.30/idle-medium.txt', import.meta.url), 'utf8');
     const host: TypedWakeHost = { read: () => { if (++looks === 2 && when === 'idle-read') read = true; return frame; },
       type: () => { keys++; return false; }, enter: () => { keys++; return false; }, prompt: () => { keys++; return false; },
       key: () => { keys++; return false; }, wait: async () => {} };
-    const result = await deliverTypedWake(host, 'fixture-pane', 'Synthetic wake', route, {
+    const result = await wake(host, 'fixture-pane', 'Synthetic wake', route, {
       receipt: () => read, beforeEachKey: async () => { if (when === 'proof') read = true; return true; },
       settleMs: 1, pollMs: 1, verifyMs: 1 });
     expect(keys).toBe(0);
@@ -332,4 +333,19 @@ test('an accepted native wake child skips its walk when the channel has already 
   });
   expect(walked).toBe(0);
   expect(result.outcome).toBe('delivered');
+});
+
+
+test('an unconfirmed copy never closes a failed episode or cancels an unread alarm', async () => {
+  const w = setupWorld(), id = '11111111-2222-4333-8444-555555555565';
+  const dropDir = writeDrop(w, id, NOW), notices: string[] = [];
+  const deps = { deliver: async (_target: unknown, text: string) => { notices.push(text); return true; }, keepRemote: () => false };
+  const input = { home: w.home, root: w.root, session: 'alpha', seat: 'lead', id,
+    delivered: false, reason: 'no live route', since: NOW.toISOString() };
+  await noteWakeDelivery({ ...input, at: new Date(NOW.getTime() + 1000) }, deps);
+  publishRecordRead({ dropDir, id, to: 'lead', root: w.root, session: 'alpha', home: w.home,
+    key: messageKeyOf(w.home), at: NOW.toISOString(), readBy: 'copy' });
+  expect(JSON.parse(readFileSync(join(dropDir, '.wake-delivery-notice.json'), 'utf8')).phase).toBe('failed');
+  await noteWakeDelivery({ ...input, at: new Date(NOW.getTime() + 2000) }, deps);
+  expect(notices).toHaveLength(2);
 });

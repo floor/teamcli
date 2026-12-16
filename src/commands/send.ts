@@ -1,3 +1,4 @@
+import { verifiedWakeRead } from '../send/wake-read.ts';
 import { noteWakeDelivery } from '../send/wake-delivery-notice.ts';
 import { routeAdmittedSendViaTalky } from '../send/talky-route.ts';
 import { talkySeatAddress } from '../send/talky-carrier.ts';
@@ -650,13 +651,7 @@ export const realHost: SendHost = {
   projects: realProjectSources,
   build: () => buildIdentity(),
   tokens: (_session, _seat, dir) => tokenMark(dir, _seat),
-  wakeReceipt: (input) => {
-    try {
-      return isRead(input.dropDir, input.id, { to: input.seat, root: input.root, session: input.session }, messageKeyOf(input.home));
-    } catch {
-      return false;
-    }
-  },
+  wakeReceipt: (input) => verifiedWakeRead(input, input.dropDir),
 };
 
 const send: Command = (argv, io) => runSend(argv, io, realHost);

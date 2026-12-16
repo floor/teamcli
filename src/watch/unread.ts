@@ -1,3 +1,4 @@
+import { verifiedWakeRead } from '../send/wake-read.ts';
 import { noteWakeDelivery, wakeDeliveryMessage } from '../send/wake-delivery-notice.ts';
 import { bindCodexSeatThread, codexEmptyEndpointCurrent, type CodexEmptyEndpoint } from '../launch/codex-thread-binding.ts';
 import { readLoadedCodexThreads } from '../daemon/presence/codex-source.ts';
@@ -1439,6 +1440,7 @@ async function probeHeldSeat(
     if (line === null) return;
     let spent = false;
     const result = await wake(pane, line, seat.cli, scene.session, {
+      receipt: () => waiting.every(message => verifiedWakeRead({ home, root: scene.root, session: scene.session, seat: seat.name, id: message.id })),
       ...(past === undefined ? {} : { past }),
       emptyBoxOnly: true,
       beforeEachKey: async () => accountQuotaHold(home, scope, now)?.since === ('account' in hold ? hold.account.since : undefined)
@@ -2126,8 +2128,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // A receipt for the seat's current brief counts only under that claim: the reading that
       // found this message unread applied the same binding, so a stale receipt of an earlier
       // delivery cannot become the wake's read here.
-      const binding = claimBindingIn(scene.root, scene.session, seat.name, message.id);
-      const receipt = (): boolean => receiptHeld(dropDir, message.id, context, home, binding);
+      const receipt = (): boolean => verifiedWakeRead({ home, root: scene.root, session: scene.session, seat: seat.name, id: message.id });
       // The `wake-limit` policy, for every retry that would type: new mail is never held, and a
       // line held back is recorded with the value in force for the reports and `team status`.
       const heldByLimit = (): boolean => {
@@ -2174,6 +2175,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         const typed = pushed || leadBlocked
           ? null
           : await deliverLeadTypedWake(leadWakeHost(scene, pane), pane, leadLine, seat.cli, {
+              receipt,
               now: () => scene.now.getTime(),
               dropPath: liveRecordPath(dropDir, message.id),
               seatDir: join(scene.dir, 'seats', seat.name),
@@ -2297,6 +2299,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         let ownership: string | undefined;
         let proofDeferred = false;
         let typed = await scene.sources.typedWake?.(pane, typedLine, seat.cli, scene.session, {
+          receipt,
           ...(leadSeam ? { emptyBoxOnly: true as const } : {}),
           beforeEachKey: async () => {
             // The newest proof decides: a refusal the wake asked again and that passed now is not
