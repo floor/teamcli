@@ -13,11 +13,12 @@ import { basename, isAbsolute, join } from 'node:path';
 import { makeOwnFolder } from '../own-folder.ts';
 import { readStateFile, writeStateFile } from '../file-write.ts';
 import { seatTempOf, type SeatTemp } from '../launch/seat-temp.ts';
+import { agentListAsync, sessionRunningAsync } from '../herdr.ts';
 import { CleanupRoot, CleanupTree } from './cleanup-tree.ts';
 import { HYGIENE_ENTRY_LIMIT, HYGIENE_PERIOD_MS, HYGIENE_TURN_MS, HYGIENE_YIELD_CHUNK } from './disk-hygiene.ts';
 
 export type SeatCleanupInput = { home: string; root: string; session: string; seat: string; agent: Agent; state: SeatState };
-export type SeatCleanupTicket = { id: string; slot: string; root: string; session: string; seat: string; agent: string; handle: string; pane: string; conversation?: string; cli: number[]; births: number[]; dev: number; ino: number };
+export type SeatCleanupTicket = { proof?: 'explicit-remove'; id: string; slot: string; root: string; session: string; seat: string; agent: string; handle: string; pane: string; conversation?: string; cli: number[]; births: number[]; dev: number; ino: number };
 function places(home: string) {
   const queue = join(home, '.config', 'team', 'cleanup-seats');
   return { queue, work: join(queue, 'work'), acks: join(queue, 'acks'), temp: join(home, '.config', 'team', 'seat-tmp'), retired: join(home, '.config', 'team', 'seat-tmp', '.retired') };
@@ -26,13 +27,16 @@ function prepare(home: string) { const p = places(home); for (const dir of [p.qu
 function valid(raw: unknown): raw is SeatCleanupTicket {
   if (!raw || typeof raw !== 'object') return false;
   const t = raw as SeatCleanupTicket;
-  return /^[a-f0-9]{32}$/.test(t.id) && /^[a-f0-9]{20}$/.test(t.slot) && typeof t.root === 'string' && isAbsolute(t.root)
+  const scope = /^[a-f0-9]{32}$/.test(t.id) && /^[a-f0-9]{20}$/.test(t.slot) && typeof t.root === 'string' && isAbsolute(t.root)
     && typeof t.session === 'string' && t.session !== '' && typeof t.seat === 'string' && t.seat !== ''
-    && /^agt_[a-f0-9]{12}$/.test(t.agent) && /^seat_[a-f0-9]{12}$/.test(t.handle) && typeof t.pane === 'string' && t.pane !== ''
-    && (t.conversation === undefined || typeof t.conversation === 'string')
-    && Array.isArray(t.cli) && t.cli.length > 0 && t.cli.length <= HYGIENE_YIELD_CHUNK && t.cli.every(pid => Number.isSafeInteger(pid) && pid > 0)
-    && Array.isArray(t.births) && t.births.length === t.cli.length && t.births.every(born => Number.isFinite(born) && born > 0)
-    && Number.isSafeInteger(t.dev) && Number.isSafeInteger(t.ino);
+    && Number.isSafeInteger(t.dev) && Number.isSafeInteger(t.ino) && typeof t.pane === 'string'
+    && Array.isArray(t.cli) && t.cli.length <= HYGIENE_YIELD_CHUNK && t.cli.every(pid => Number.isSafeInteger(pid) && pid > 0)
+    && Array.isArray(t.births) && t.births.every(born => Number.isFinite(born) && born > 0)
+    && (t.conversation === undefined || typeof t.conversation === 'string');
+  if (!scope) return false;
+  if (t.proof === 'explicit-remove') return t.agent === '' && t.handle === '' && (t.births.length === 0 || t.births.length === t.cli.length);
+  return t.proof === undefined && /^agt_[a-f0-9]{12}$/.test(t.agent) && /^seat_[a-f0-9]{12}$/.test(t.handle)
+    && t.pane !== '' && t.cli.length > 0 && t.births.length === t.cli.length;
 }
 function readTicket(path: string, root: string): SeatCleanupTicket | null {
   const raw = readStateFile(path, 32 * 1024, root); if (raw === null) return null;
@@ -58,6 +62,47 @@ export function queueSeatScratchEnd(input: SeatCleanupInput): SeatCleanupTicket 
     }
     writeStateFile(path, JSON.stringify(ticket), { root: p.queue }); return ticket;
   }, { waitMs: 0 });
+}
+
+export type DeclaredScratchEnd = { home: string; root: string; session: string; seat: string; recorded?: SeatState };
+/** Source: orchestrator's 2026-12-16 correction: an authorized explicit removal
+ * of a declared seat IS end proof. This producer runs only after remove's stop
+ * and admission gates, under the session mutator lock; it is not an inferred end. */
+export function queueDeclaredScratchEnd(input: DeclaredScratchEnd): SeatCleanupTicket | null {
+  const temp = seatTempOf(input.home, input.root, input.session, input.seat);
+  let stat; try { stat = lstatSync(temp.path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) throw new Error('the removed seat temporary folder is not a private owned directory');
+  const p = prepare(input.home), slot = basename(temp.path), path = join(p.queue, slot + '.json');
+  const ticket: SeatCleanupTicket = { proof: 'explicit-remove', id: randomBytes(16).toString('hex'), slot, root: input.root, session: input.session, seat: input.seat,
+    agent: '', handle: '', pane: input.recorded?.pane ?? '', cli: [...(input.recorded?.launched?.cli ?? [])], births: [], dev: stat.dev, ino: stat.ino };
+  if (!valid(ticket)) throw new Error('the declared seat cleanup record is unreadable');
+  return withLock(p.queue, () => {
+    const prior = readTicket(path, p.queue);
+    if (prior && (prior.dev !== ticket.dev || prior.ino !== ticket.ino || prior.root !== ticket.root || prior.session !== ticket.session || prior.seat !== ticket.seat)) throw new Error('another scratch end is pending for a different identity');
+    if (prior?.proof === 'explicit-remove') return prior;
+    writeStateFile(path, JSON.stringify(ticket), { root: p.queue }); return ticket;
+  }, { waitMs: 0 });
+}
+export async function retireDeclaredScratch(input: DeclaredScratchEnd): Promise<void> {
+  if (queueDeclaredScratchEnd(input)) await awaitScratchRetirement(seatTempOf(input.home, input.root, input.session, input.seat));
+}
+function explicitBindingAbsent(home: string, t: SeatCleanupTicket): boolean {
+  try {
+    if (readState(join(t.root, '.agents')).sessions[t.session]?.seats[t.seat]) return false;
+    const team = getTeam(home, teamIdOf(t.root));
+    const row = team?.roster.find(row => row.seat === t.seat);
+    const agent = row ? getAgent(home, row.agent) : null;
+    if (agent && (agent.lifecycle === 'running' || agent.lifecycle === 'registered')) return false;
+    return t.cli.every(pid => processHasExited(pid));
+  } catch { return false; }
+}
+async function explicitEndIsVerified(home: string, t: SeatCleanupTicket, deadline: number): Promise<boolean> {
+  if (!explicitBindingAbsent(home, t) || Date.now() >= deadline) return false;
+  const running = await sessionRunningAsync(t.session, { timeoutMs: Math.max(1, deadline - Date.now()) });
+  if (running === false) return explicitBindingAbsent(home, t);
+  if (running !== true || Date.now() >= deadline) return false;
+  const agents = await agentListAsync(t.session, { timeoutMs: Math.max(1, deadline - Date.now()) });
+  return agents !== null && !agents.some(agent => agent.name === t.seat || t.pane !== '' && agent.pane === t.pane) && explicitBindingAbsent(home, t);
 }
 
 /** No process arguments or environments: a matching current running binding is
@@ -98,13 +143,18 @@ export function createSeatCleanup(input: { home: string; verify?: (ticket: SeatC
           if (entry === null) { pendingList.closeSync(); pendingList = null; break; }
           report.visited++;
           if (!/^[a-f0-9]{20}\.json$/.test(entry.name)) continue;
-          try { withLock(p.queue, () => {
+          try {
+            const candidate = readTicket(join(p.queue, entry.name), p.queue);
+            if (!candidate) continue;
+            const permitted = input.verify ? input.verify(candidate) : candidate.proof === 'explicit-remove' ? await explicitEndIsVerified(input.home, candidate, deadline) : verified(candidate);
+            const stillVerified = (ticket: SeatCleanupTicket): boolean => permitted && ticket.id === candidate.id && (input.verify ? input.verify(ticket) : ticket.proof === 'explicit-remove' ? explicitBindingAbsent(input.home, ticket) : verified(ticket));
+            withLock(p.queue, () => {
             const ticket = readTicket(join(p.queue, entry.name), p.queue); if (!ticket) return;
             if (ticket.slot + '.json' !== entry.name || basename(seatTempOf(input.home, ticket.root, ticket.session, ticket.seat).path) !== ticket.slot) throw new Error('scratch scope differs');
             const destination = join(p.retired, ticket.id), original = join(p.temp, ticket.slot);
             let moved = false;
             try { const stat = lstatSync(destination); moved = stat.isDirectory() && stat.dev === ticket.dev && stat.ino === ticket.ino; } catch {}
-            if (!moved && !verified(ticket)) { report.held++; return; }
+            if (!moved && !stillVerified(ticket)) { report.held++; return; }
             // Durable intent precedes the rename: a crash can recover the exact
             // destination inode and publish the acknowledgement without moving
             // a new folder that has since appeared at the stable path.
@@ -114,7 +164,7 @@ export function createSeatCleanup(input: { home: string; verify?: (ticket: SeatC
               try {
                 source.check(); target.check();
                 const stat = lstatSync(original);
-                if (!stat.isDirectory() || stat.dev !== ticket.dev || stat.ino !== ticket.ino || !verified(ticket)) { report.held++; return; }
+                if (!stat.isDirectory() || stat.dev !== ticket.dev || stat.ino !== ticket.ino || !stillVerified(ticket)) { report.held++; return; }
                 if (!source.ops.renameatExcl(source.fd, ticket.slot, target.fd, ticket.id).ok) throw new Error('scratch detachment refused');
                 source.check(); target.check();
               } finally { source.close(); target.close(); }

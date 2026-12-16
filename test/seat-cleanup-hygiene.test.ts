@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { queueSeatScratchEnd, createSeatCleanup, awaitScratchRetirement } from '../src/daemon/seat-cleanup.ts';
+import { queueSeatScratchEnd, createSeatCleanup, awaitScratchRetirement, queueDeclaredScratchEnd } from '../src/daemon/seat-cleanup.ts';
 import { prepareSeatTemp, seatTempOf } from '../src/launch/seat-temp.ts';
 import type { Agent } from '../src/registry/agents.ts';
 import type { SeatState } from '../src/state.ts';
@@ -35,4 +35,20 @@ test('live or unknown end proof leaves the seat folder untouched', async () => {
 test('an old record without births cannot create cleanup authority', () => {
   const w = fixture(); delete w.state.launched!.cli_start;
   expect(queueSeatScratchEnd(w)).toBeNull(); expect(existsSync(join(w.temp.path, 'old'))).toBe(true);
+});
+
+
+test('an authorized declared removal detaches without a legacy launch identity', async () => {
+  const w = fixture(); const ticket = queueDeclaredScratchEnd({ home: w.home, root: w.root, session: w.session, seat: w.seat });
+  expect(ticket?.proof).toBe('explicit-remove'); expect(ticket?.cli).toEqual([]);
+  const service = createSeatCleanup({ home: w.home, verify: () => true }); closes.push(() => service.close());
+  await service.pass({ detachOnly: true }); expect(existsSync(w.temp.path)).toBe(false);
+});
+test('explicit removal still keeps a live binding and never detaches a replacement inode', async () => {
+  const w = fixture(); queueDeclaredScratchEnd({ home: w.home, root: w.root, session: w.session, seat: w.seat });
+  let absent = false;
+  const service = createSeatCleanup({ home: w.home, verify: () => absent }); closes.push(() => service.close());
+  await service.pass({ detachOnly: true }); expect(existsSync(join(w.temp.path, 'old'))).toBe(true);
+  renameSync(w.temp.path, w.temp.path + '-prior'); prepareSeatTemp(w.temp); writeFileSync(join(w.temp.path, 'successor'), 'live'); absent = true;
+  await service.pass({ detachOnly: true }); expect(existsSync(join(w.temp.path, 'successor'))).toBe(true); expect(existsSync(w.temp.path + '-prior')).toBe(true);
 });
