@@ -1482,7 +1482,7 @@ describe.skipIf(managedClaudeSettings() !== null)('a swap decides the Claude sig
     place();
     storeAuth();
     const path = settingsOf('lead');
-    mkdirSync(dirname(path), { recursive: true });
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     writeFileSync(path, `${JSON.stringify({ env: claudeRouteEnv(), hooks: {} })}\n`, { mode: 0o600 });
     expect(routedSettingsFile(path)).toBe(true);
     const world = withStore(fakeHerdr({ newScreen: CODEX_IDLE, doctorVersion: '0.161.0' }));
@@ -1819,7 +1819,7 @@ describe.skipIf(managedClaudeSettings() !== null)('a swap whose launch does not 
     place();
     storeAuth();
     const path = settingsOf('lead');
-    mkdirSync(dirname(path), { recursive: true });
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     const held = `${JSON.stringify({ env: claudeRouteEnv(), hooks: { kept: true } })}\n`;
     writeFileSync(path, held, { mode: 0o600 });
     const before = teamText();
