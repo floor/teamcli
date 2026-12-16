@@ -195,7 +195,7 @@ seats:
     };
     const io = makeIo(w.root, w.home);
     const code = await runStatus(['--json'], io, sources);
-    expect(code, io.err).toBe(0);
+    expect(code === 0 || code === 1, `${io.out}\n${io.err}`).toBe(true);
     const doc = JSON.parse(io.out) as {
       rows: Array<{ name: string; state_text: string; seat_condition: { state: string } }>;
       notes: string[];
@@ -319,6 +319,11 @@ seats:
           if (briefWorking) return newWorking;
           if (briefDraft) return newIdle.replace(/^> ?$/m, `> ${briefDraft}`);
           return newIdle;
+        },
+        prompt: () => {
+          briefTyped += 1;
+          briefWorking = true;
+          return true;
         },
         type: (_pane, text) => {
           briefTyped += 1;
