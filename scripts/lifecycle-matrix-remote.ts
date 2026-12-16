@@ -127,21 +127,6 @@ function liveStreamIo(cwd: string): Io {
 const RUN_MARKER = '.lifecycle-matrix-run';
 
 function realOsAccountHome(): string | null {
-  const uid = process.getuid?.();
-  if (uid !== undefined) {
-    try {
-      const passwd = readFileSync('/etc/passwd', 'utf8');
-      for (const line of passwd.split('\n')) {
-        if (!line || line.startsWith('#')) continue;
-        const parts = line.split(':');
-        if (parts.length >= 6 && Number(parts[2]) === uid && parts[5]) {
-          return parts[5];
-        }
-      }
-    } catch {
-      // Fall through to POSIX getpwuid on platforms without user rows in /etc/passwd (macOS).
-    }
-  }
   try {
     const out = execFileSync('python3', ['-c', 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)'], {
       encoding: 'utf8',
