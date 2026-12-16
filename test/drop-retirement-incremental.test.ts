@@ -15,6 +15,8 @@ const gc = () => (globalThis as {Bun?: {gc(sync: boolean): void}}).Bun?.gc(true)
 const digest = (ids: Iterable<string>) => createHash('sha256').update([...ids].sort().join('\n')).digest('hex');
 
 test('a 17000-drop root starts moving within two turns and retains only bounded cursor state', async () => {
+  // Run the same final-set assertions against the exact base without the new progress bounds.
+  const reference = process.env.TEAM_DROP_REFERENCE === '1';
   const base = mkdtempSync(join(tmpdir(), 'drop-incremental-'));owned.push(base);
   const home = join(base,'home'), root = join(base,'root');messageKeyOf(home);
   const folders = Array.from({length:8},(_,n)=>join(root,'.agents/send-drops/synthetic',`worker-${n}`));
@@ -36,15 +38,15 @@ test('a 17000-drop root starts moving within two turns and retains only bounded 
     turns++;expect(result.refused).toBeNull();
     for(const family of result.archived) {expect(actual.has(family.id)).toBe(false);actual.add(family.id);}
     if(actual.size && !firstMove)firstMove=turns;
-    if(turns===2)expect(firstMove).toBeGreaterThan(0);
-    if(firstMove)expect(firstMove).toBeLessThanOrEqual(2);
+    if(!reference && turns===2)expect(firstMove).toBeGreaterThan(0);
+    if(!reference && firstMove)expect(firstMove).toBeLessThanOrEqual(2);
     pending=result.pending===true;
     gc();maxRetained=Math.max(maxRetained,process.memoryUsage().heapUsed-before);
-    expect(maxRetained).toBeLessThan(8*1024*1024);
+    if(!reference)expect(maxRetained).toBeLessThan(8*1024*1024);
   }
-  expect(pending).toBe(false);expect(firstMove).toBeLessThanOrEqual(2);
+  expect(pending).toBe(false);if(!reference)expect(firstMove).toBeLessThanOrEqual(2);
   const kept=folders.flatMap(folder=>readdirSync(folder).filter(name=>!name.includes('.')));
   expect([...actual].sort()).toEqual(expectedRetired.sort());expect(kept.sort()).toEqual(expectedKept.sort());
-  console.log(JSON.stringify({drops:17000,seats:8,firstMove,turns,maxRetainedHeapBytes:maxRetained,
+  console.log(JSON.stringify({reference,drops:17000,seats:8,firstMove,turns,maxRetainedHeapBytes:maxRetained,
     retired:actual.size,kept:kept.length,retiredDigest:digest(actual),keptDigest:digest(kept)}));
 },240000);
