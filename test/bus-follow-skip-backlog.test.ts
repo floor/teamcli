@@ -9,8 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { followBus, type BusFollow } from '../src/bus/follow.ts';
 import { appendEvent, eventLogPath } from '../src/bus/log.ts';
-import { busSocket, publishToBus, startBus, subscribeBusOnce, type BusHandle } from '../src/bus/server.ts';
+import { busSocket, nudgeBus, startBus, subscribeBusOnce, type BusHandle } from '../src/bus/server.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
+import { signRecord, type RecordPayload } from '../src/send/record.ts';
 import { messageKeyOf } from '../src/store/keys.ts';
 import { shortSocketBase } from './helpers.ts';
 
@@ -131,6 +132,27 @@ function seedPlainEvents(root: string, home: string, count: number, workerCount 
     }));
   }
   appendFileSync(logPath, `${lines.join('\n')}\n`, { mode: 0o600 });
+}
+
+function writeDrop(world: ReturnType<typeof realWorld>, seat: string, id: string, at: string) {
+  const payload: RecordPayload = {
+    kind: 'message',
+    id,
+    to: seat,
+    to_id: null,
+    root: world.root,
+    session: 'synthetic',
+    at,
+    body: 'synthetic message',
+    from: 'lead',
+    from_id: null,
+    thread: id,
+    rule: 'the owner',
+  };
+  const dir = join(world.root, '.agents', 'send-drops', 'synthetic', seat);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, id), JSON.stringify(signRecord(payload, world.home)), { mode: 0o600 });
+  return { session: 'synthetic', seat, record_id: id };
 }
 
 function rawSubscribe(root: string, request: object): Promise<{ first: Record<string, unknown>; nextLine: () => Promise<Record<string, unknown>>; close: () => void }> {
@@ -282,21 +304,15 @@ test('startBus attaches a skipBacklog follower at newestSeq with no cursor-0 sca
   try {
     expect(raw.first).toEqual({ ok: true, kind: 'events', events: [], cursor: 25 });
 
-    const pub26 = await publishToBus(world.root, {
-      kind: 'message.arrived',
-      record_id: 'live-26',
-      session: 'synthetic',
-      ts: '2026-12-16T00:01:00.000Z',
-      from: 'lead',
-      to: 'worker',
-    }, { home: world.home });
-    expect(pub26.kind).toBe('published');
+    const id26 = 'a0000000-0000-4000-8000-000000000026';
+    const nudged26 = await nudgeBus(world.root, writeDrop(world, 'worker', id26, '2026-12-16T00:01:00.000Z'), { home: world.home });
+    expect(nudged26.kind).toBe('nudged');
 
     const pushed = await raw.nextLine();
     expect(pushed.ok).toBe(true);
     expect(pushed.kind).toBe('event');
     expect((pushed.event as { payload: { seq: number; record_id: string } }).payload.seq).toBe(26);
-    expect((pushed.event as { payload: { record_id: string } }).payload.record_id).toBe('live-26');
+    expect((pushed.event as { payload: { record_id: string } }).payload.record_id).toBe(id26);
   } finally {
     raw.close();
   }
@@ -311,17 +327,11 @@ test('startBus attaches a skipBacklog follower at newestSeq with no cursor-0 sca
     }, { home: world.home }));
   });
   await up;
-  const pub27 = await publishToBus(world.root, {
-    kind: 'message.arrived',
-    record_id: 'live-27',
-    session: 'synthetic',
-    ts: '2026-12-16T00:02:00.000Z',
-    from: 'lead',
-    to: 'worker',
-  }, { home: world.home });
-  expect(pub27.kind).toBe('published');
+  const id27 = 'a0000000-0000-4000-8000-000000000027';
+  const nudged27 = await nudgeBus(world.root, writeDrop(world, 'worker', id27, '2026-12-16T00:02:00.000Z'), { home: world.home });
+  expect(nudged27.kind).toBe('nudged');
   await new Promise((r) => setTimeout(r, 50));
-  expect(received).toEqual(['live-27']);
+  expect(received).toEqual([id27]);
 
   // Existing cursor-0 caller without skipBacklog still hits gap when history exceeds bufferLimit.
   const gapRes = await subscribeBusOnce(world.root, { seat: 'worker', cursor: 0, kinds: ['message.arrived'] }, { home: world.home });
@@ -383,9 +393,9 @@ test('skipBacklog attaches at newestSeq across an empty rotated live file and re
 
 test('8 followers reconnecting concurrently with skipBacklog while appends arrive all come up', async () => {
   const world = realWorld(8);
-  seedPlainEvents(world.root, world.home, 2000, 8);
+  seedPlainEvents(world.root, world.home, 10_000, 8);
 
-  const started = await startBus({ ...world, stderr: () => {}, reconcileIntervalMs: 0, bufferLimit: 512 });
+  const started = await startBus({ ...world, stderr: () => {}, reconcileIntervalMs: 0, bufferLimit: 256 });
   if (started.kind !== 'serving') throw new Error(`bus ${started.kind}`);
   buses.push(started.handle);
 
@@ -403,7 +413,7 @@ test('8 followers reconnecting concurrently with skipBacklog while appends arriv
       from: 'lead',
       to: `worker-${String(((seqTick - 1) % 8) + 1)}`,
     });
-  }, 5);
+  }, 2);
 
   const downs: string[] = [];
   const received = new Map<string, string[]>();
@@ -433,22 +443,18 @@ test('8 followers reconnecting concurrently with skipBacklog while appends arriv
 
   expect(downs).toEqual([]);
 
-  // Every connected follower receives live events published after attach.
+  // Every connected follower receives live events nudged after attach.
+  const ids: string[] = [];
   for (let i = 1; i <= 8; i++) {
     const seat = `worker-${String(i)}`;
-    const pub = await publishToBus(world.root, {
-      kind: 'message.arrived',
-      record_id: `post-${seat}`,
-      session: 'synthetic',
-      ts: '2026-12-16T00:06:00.000Z',
-      from: 'lead',
-      to: seat,
-    }, { home: world.home });
-    expect(pub.kind).toBe('published');
+    const id = `b0000000-0000-4000-8000-00000000000${String(i)}`;
+    ids.push(id);
+    const nudged = await nudgeBus(world.root, writeDrop(world, seat, id, '2026-12-16T00:06:00.000Z'), { home: world.home });
+    expect(nudged.kind).toBe('nudged');
   }
   await new Promise((r) => setTimeout(r, 100));
   for (let i = 1; i <= 8; i++) {
     const seat = `worker-${String(i)}`;
-    expect(received.get(seat)).toContain(`post-${seat}`);
+    expect(received.get(seat)).toContain(ids[i - 1]!);
   }
 });
