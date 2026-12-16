@@ -36,12 +36,12 @@ describe('the calls answered over the socket', () => {
 
   test("the styled screen read maps to pane.read; its plain retry and any other shape keep the CLI", () => {
     for (const source of ['visible', 'recent']) {
-      expect(directRequestOf(['pane', 'read', 'w1:p1', '--source', source, '--lines', '40', '--format', 'ansi']))
-        .toEqual({ method: 'pane.read', params: { pane_id: 'w1:p1', source, lines: 40, format: 'ansi' } });
+      expect(directRequestOf(['pane', 'read', 'synthetic-pane', '--source', source, '--lines', '40', '--format', 'ansi']))
+        .toEqual({ method: 'pane.read', params: { pane_id: 'synthetic-pane', source, lines: 40, format: 'ansi' } });
     }
     for (const args of [
       ['pane', 'read', 'w1:p1', '--source', 'visible', '--lines', '40'],
-      ['pane', 'read', 'w1:p1', '--source', 'detection', '--lines', '40', '--format', 'ansi'],
+      ['pane', 'read', 'synthetic-pane', '--source', 'detection', '--lines', '40', '--format', 'ansi'],
       ['pane', 'read', 'w1:p1', '--source', 'visible', '--lines', 'many', '--format', 'ansi'],
       ['pane', 'read', 'w1:p1', '--source', 'visible', '--lines', '40', '--format', 'text'],
       ['pane', 'read', '--x', '--source', 'visible', '--lines', '40', '--format', 'ansi'],
