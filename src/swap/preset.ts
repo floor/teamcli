@@ -39,6 +39,7 @@ import { proveGrokProviderWrapper, proveOuterPassthroughWrapper } from '../mcp/l
 import { rosterOf } from '../permissions/who.ts';
 import { emptySession, readState } from '../state.ts';
 import { approvalStanding } from '../store/store.ts';
+import { isWalledScreenKind } from '../launch/stop-guard.ts';
 import { createPresetFolder, presetFolder, rollbackPresetFolder, type PresetAllocation } from './folder.ts';
 import { performSwapLaunch, swapAccountNotice, type SwapLaunch } from './launch.ts';
 
@@ -503,7 +504,7 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
       const old = agents.find(agent => agent.name === name);
       const screen = old === undefined ? undefined : sources.screen(team.session, old.pane, declared.cli,
         sources.foregroundCwd?.(team.session, old.pane) ?? null);
-      const broken = screen?.kind === 'rate limit' || screen?.kind === 'provider error';
+      const broken = isWalledScreenKind(screen?.kind);
       const dryNotes: string[] = [];
       const dryOut: Io = { ...io, stdout: () => {}, stderr: () => {} };
       const preflight = await performRestart({
@@ -552,7 +553,7 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   const old = agents.find(agent => agent.name === name);
   const screen = old === undefined ? undefined : sources.screen(team.session, old.pane, declared.cli,
     sources.foregroundCwd?.(team.session, old.pane) ?? null);
-  const broken = screen?.kind === 'rate limit' || screen?.kind === 'provider error';
+  const broken = isWalledScreenKind(screen?.kind);
   let allocation: PresetAllocation | undefined;
   try { allocation = createPresetFolder(folderInput, folder); }
   catch (error) { return fail('swap.io', String(error)); }
