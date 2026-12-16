@@ -10,7 +10,7 @@ import { closeSync, constants, readSync, type Dir  } from 'node:fs';
 import { openSync, rmdirSync, unlinkSync } from '../host/guarded-fs.ts';
 import { join, dirname, basename } from 'node:path';
 import { ensureFoldersBelow } from './history.ts';
-import { writeStateFile, readStateFile } from '../file-write.ts';
+import { writeStateFile, readStateFile, FileWriteRefusal } from '../file-write.ts';
 import { fsyncFolder } from '../queue/durable.ts';
 import { withLock, LockBusyError } from '../state.ts';
 
@@ -30,7 +30,8 @@ function closeScan(scan: Scan): void { closeReader(scan, 0); closeReader(scan, 1
 function resetScan(scan: Scan): void { closeScan(scan); scan.ended = [false, false]; scan.wrote = false; scan.retry = false; scan.done = null; }
 function directoryStamp(folder: string): string {
   const s = lstatSync(folder, { bigint: true });
-  if (!s.isDirectory() || (process.getuid && s.uid !== BigInt(process.getuid()))) throw new Error('the fallback archive folder changed');
+  if (!s.isDirectory()) throw new ArchiveRefusal('not-directory');
+  if (process.getuid && s.uid !== BigInt(process.getuid())) throw new ArchiveRefusal('foreign-directory-owner');
   return `${s.dev}:${s.ino}:${s.mtimeNs}:${s.ctimeNs}`;
 }
 function snapshot(archive: string): string { return `${directoryStamp(join(archive, 'markers'))}|${directoryStamp(join(archive, 'attempts'))}|${directoryStamp(join(archive, 'packs'))}`; }
@@ -62,25 +63,37 @@ type Pack = { format: 1; files: Record<string, string> };
 const markerHash = (name: string): string | null => /^([0-9a-f]{16})\.json$/.exec(name)?.[1] ?? null;
 const attemptsHash = (name: string): string | null => /^fallback-attempts-([0-9a-f]{16})\.jsonl$/.exec(name)?.[1] ?? null;
 const hashOf = (name: string) => markerHash(name) ?? attemptsHash(name);
+class ArchiveRefusal extends Error {}
+// Diagnostic reasons never copy a parser's input fragment, a payload or an arbitrary path.
+function refusalCode(error: unknown): string {
+  if (error instanceof ArchiveRefusal) return error.message;
+  if (error instanceof FileWriteRefusal) return 'unsafe-state-file';
+  if (error instanceof SyntaxError) return 'invalid-json';
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return typeof code === 'string' && /^[A-Z0-9_]{1,24}$/.test(code) ? code : 'guard-or-io';
+}
 function same(a: Stats, b: Stats): boolean {
   return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 }
 function textAt(path: string, maximum: number): string {
   const before = lstatSync(path);
-  if (!before.isFile() || before.nlink !== 1 || (process.getuid && before.uid !== process.getuid()) || before.size > maximum) throw new Error('the archived file is not a bounded owned single-link file');
+  if (!before.isFile()) throw new ArchiveRefusal('not-regular');
+  if (before.nlink !== 1) throw new ArchiveRefusal('hard-linked');
+  if (process.getuid && before.uid !== process.getuid()) throw new ArchiveRefusal('foreign-owner');
+  if (before.size > maximum) throw new ArchiveRefusal('oversized');
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    if (!same(before, fstatSync(fd))) throw new Error('the archived file changed while opening it');
+    if (!same(before, fstatSync(fd))) throw new ArchiveRefusal('changed-on-open');
     const fileKind = fallbackFileKind(path); fallbackRead(0, 1, fileKind);
     const bytes = Buffer.alloc(before.size);
     let at = 0;
     while (at < bytes.length) {
       const n = readSync(fd, bytes, at, bytes.length - at, at);
-      if (n === 0) throw new Error('the archived file ended during its read');
+      if (n === 0) throw new ArchiveRefusal('short-read');
       fallbackRead(n, 0, fileKind);
       at += n;
     }
-    if (!same(before, fstatSync(fd)) || !same(before, lstatSync(path))) throw new Error('the archived file changed during its read');
+    if (!same(before, fstatSync(fd)) || !same(before, lstatSync(path))) throw new ArchiveRefusal('changed-on-read');
     return bytes.toString('utf8');
   } finally { closeSync(fd); }
 }
@@ -94,8 +107,8 @@ function readPack(path: string): Pack {
   try { text = textAt(path, MAX_PACK_BYTES); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { format: 1, files: Object.create(null) as Record<string, string> }; throw error; }
   const value = fallbackParse(text) as Partial<Pack>;
-  if (value?.format !== 1 || value.files === null || typeof value.files !== 'object' || Array.isArray(value.files)) throw new Error('the fallback archive pack has an unknown shape');
-  for (const [name, text] of Object.entries(value.files)) if (hashOf(name) === null || typeof text !== 'string') throw new Error('the fallback archive pack has an unknown entry');
+  if (value?.format !== 1 || value.files === null || typeof value.files !== 'object' || Array.isArray(value.files)) throw new ArchiveRefusal('pack-shape');
+  for (const [name, text] of Object.entries(value.files)) if (hashOf(name) === null || typeof text !== 'string') throw new ArchiveRefusal('pack-entry');
   return value as Pack;
 }
 
@@ -125,11 +138,12 @@ function readPackedFallbackInner(store: string, name: string): string | null {
 type CompactReport = { compacted: number; reason: string | null };
 // Only bounded relative names are checkpointed, never file contents. A restart
 // reopens its directory walk from the beginning, so this hint cannot skip proofs.
-function progressAt(path: string, store: string, archive: string): {done: string | null; pending: Candidates} {
+function progressAt(path: string, store: string, archive: string, refused: (error: unknown) => void): {done: string | null; pending: Candidates} {
   const pending: Candidates = new Map();
   try {
     const text = readStateFile(path, MAX_PROGRESS_BYTES, store), state = text === null ? null : fallbackParse(text);
-    if (state?.format !== 1) return {done: null, pending};
+    if (state === null) return {done: null, pending};
+    if (state.format !== 1) throw new ArchiveRefusal('progress-shape');
     if (state.pending !== undefined) {
       if (!Array.isArray(state.pending) || state.pending.length > SCAN_PER_PASS) throw new Error('invalid progress');
       for (const row of state.pending) {
@@ -145,7 +159,7 @@ function progressAt(path: string, store: string, archive: string): {done: string
       }
     }
     return {done: pending.size === 0 && typeof state.done === 'string' ? state.done : null, pending};
-  } catch { return {done: null, pending: new Map()}; }
+  } catch (error) { refused(error); return {done: null, pending: new Map()}; }
 }
 function saveProgress(path: string, store: string, scan: Scan): void {
   const pending: string[][] = [];
@@ -160,25 +174,35 @@ function saveProgress(path: string, store: string, scan: Scan): void {
 export function* compactFallbackArchiveSteps(store: string, options: {deadline?: number} = {}): Generator<void, CompactReport, void> {
   const archive = join(store, 'fallback-archive');
   const report: CompactReport = { compacted: 0, reason: null };
-  if (active.has(store)) return report;
+  fallbackCheck('compaction-called', true);
+  const busy = active.has(store); fallbackCheck('compaction-active', busy);
+  if (busy) return report;
   active.add(store);
   let completed = false;
+  let preflight = false;
+  const progressRefused = (error: unknown) => {
+    fallbackCheck('compaction-progress-refused', true);
+    report.reason ??= `the archive progress checkpoint was refused (${refusalCode(error)}); proofs stay protected and this process keeps its cursor`;
+  };
   try {
     try { lstatSync(archive); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') { completed = true; return report; }
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') { fallbackCheck('compaction-missing', true); completed = true; return report; }
       throw error;
     }
+    fallbackCheck('compaction-missing', false);
     const problem = ensureFoldersBelow(store, ['locks', 'fallback-archive', 'fallback-archive/markers', 'fallback-archive/attempts', 'fallback-archive/packs']);
-    if (problem !== null) throw new Error(problem);
+    if (problem !== null) throw new ArchiveRefusal(problem.slice(problem.lastIndexOf(': ') + 2).replace(/[\x00-\x1f\x7f-\x9f]/g, '').slice(0, 160));
     const before = snapshot(archive), statePath = join(archive, 'compaction-state.json');
+    preflight = true;
     let scan = scans.get(store);
     if (!scan) {
-      const progress = progressAt(statePath, store, archive);
+      const progress = progressAt(statePath, store, archive, progressRefused);
       scan = { readers: [null, null], ended: [false, false], next: 0, identity: directoryIdentity(archive), expected: before, wrote: false, retry: false, ...progress };
       scans.set(store, scan);
       while (scans.size > 64) { const key = scans.keys().next().value!; closeScan(scans.get(key)!); scans.delete(key); }
     }
-    if (scan.done === before) { totals.skipped++; completed = true; return report; }
+    const unchanged = scan.done === before; fallbackCheck('compaction-unchanged', unchanged);
+    if (unchanged) { totals.skipped++; completed = true; return report; }
     const identity = directoryIdentity(archive);
     if (scan.identity !== identity) {
       resetScan(scan); scan.pending.clear(); scan.identity = identity;
@@ -190,6 +214,10 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
     }
     scan.expected = before;
     const candidates = scan.pending;
+    const checkpoint = () => {
+      try { saveProgress(statePath, store, scan!); }
+      catch (error) { progressRefused(error); }
+    };
     const expired = () => {
       if (options.deadline === undefined) return false;
       const hit = performance.now() >= options.deadline;
@@ -198,7 +226,7 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
     };
     const defer = () => {
       scan!.expected = snapshot(archive);
-      saveProgress(statePath, store, scan!);
+      checkpoint();
       totals.budgetYields++; completed = true;
       return report;
     };
@@ -215,6 +243,7 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
       if (entry === null) { closeReader(scan, phase); scan.ended[phase] = true; count--; continue; }
       totals.scanned++; scannedThisTurn++; fallbackEntries(1, 0, phase === 0 ? 'markers' : 'attempts');
       const hash = phase === 0 ? markerHash(entry.name) : attemptsHash(entry.name);
+      fallbackCheck('compaction-entry-skipped', hash === null || !entry.isFile());
       if (hash !== null && entry.isFile()) {
         const prefix = hash.slice(0, 2), group = candidates.get(prefix) ?? new Map<string, string[]>();
         const files = group.get(hash) ?? []; files.push(join(folder, entry.name)); group.set(hash, files); candidates.set(prefix, group);
@@ -233,6 +262,7 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
         const overflow: {hash: string; path: string}[] = [];
         try {
           withLock(lock, () => {
+            fallbackCheck('compaction-pack-lock', false);
             const path = packPath(store, prefix), pack = readPack(path);
             let bytes = packBytes(pack), fileCount = Object.keys(pack.files).length;
             const held: { path: string; stat: Stats }[] = [];
@@ -242,54 +272,78 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
                 const [hash, files] = batch[at]!;
                 try {
                   withLock(join(store, 'locks', `fallback-${hash}`), () => {
+                    fallbackCheck('compaction-episode-lock', false);
                     for (const source of files) {
-                      let before: Stats;
-                      try { before = lstatSync(source); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
-                      if (before.size > MAX_INPUT_BYTES) { report.reason ??= 'the archived input exceeds its byte limit; the individual proof stays'; continue; }
-                      const name = basename(source), old = pack.files[name];
-                      const removedBytes = old === undefined ? 0 : quotedBytes(name) + 1 + quotedBytes(old);
-                      // UTF-8 input bytes are a lower bound for its JSON-string
-                      // encoding. Refuse an impossible fit before reading it.
-                      const room = MAX_PACK_BYTES - bytes + removedBytes;
-                      const noRoom = before.size + quotedBytes(name) + 3 > room;
-                      fallbackCheck('compaction-pack-size', noRoom, MAX_PACK_BYTES);
-                      if (noRoom) {
-                        if (prefix.length < 16) overflow.push({hash, path: source});
-                        else report.reason ??= 'the fallback archive pack is full; the individual proofs stay';
-                        continue;
+                      try {
+                        let before: Stats;
+                        try { before = lstatSync(source); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') { fallbackCheck('compaction-source-missing', true); continue; } throw error; }
+                        fallbackCheck('compaction-input-size', before.size > MAX_INPUT_BYTES, MAX_INPUT_BYTES);
+                        if (before.size > MAX_INPUT_BYTES) { report.reason ??= 'the archived input exceeds its byte limit; the individual proof stays'; continue; }
+                        const name = basename(source), old = pack.files[name];
+                        const removedBytes = old === undefined ? 0 : quotedBytes(name) + 1 + quotedBytes(old);
+                        // UTF-8 input bytes are a lower bound for its JSON-string
+                        // encoding. Refuse an impossible fit before reading it.
+                        const room = MAX_PACK_BYTES - bytes + removedBytes;
+                        const noRoom = before.size + quotedBytes(name) + 3 > room;
+                        fallbackCheck('compaction-pack-size', noRoom, MAX_PACK_BYTES);
+                        if (noRoom) {
+                          if (prefix.length < 16) overflow.push({hash, path: source});
+                          else report.reason ??= 'the fallback archive pack is full; the individual proofs stay';
+                          continue;
+                        }
+                        const text = textAt(source, MAX_INPUT_BYTES);
+                        if (!same(before, lstatSync(source))) throw new ArchiveRefusal('changed-before-stage');
+                        const entryBytes = quotedBytes(name) + 1 + quotedBytes(text);
+                        const next = bytes - removedBytes + entryBytes + (old === undefined && fileCount > 0 ? 1 : 0);
+                        fallbackCheck('compaction-pack-size', next > MAX_PACK_BYTES, MAX_PACK_BYTES);
+                        if (next > MAX_PACK_BYTES) {
+                          if (entryBytes + 24 <= MAX_PACK_BYTES && prefix.length < 16) overflow.push({hash, path: source});
+                          else report.reason ??= 'the encoded archive entry exceeds its pack limit; the individual proof stays';
+                          continue;
+                        }
+                        pack.files[name] = text; bytes = next; if (old === undefined) fileCount++;
+                        totals.maxStagedBytes = Math.max(totals.maxStagedBytes, bytes);
+                        held.push({ path: source, stat: before });
+                        fallbackCheck('compaction-file-refused', false);
+                      } catch (error) {
+                        fallbackCheck('compaction-file-refused', true); scan!.retry = true;
+                        report.reason ??= `archive proof ${basename(source)} was refused (${refusalCode(error)}); it stays and other proofs continue`;
                       }
-                      const text = textAt(source, MAX_INPUT_BYTES);
-                      if (!same(before, lstatSync(source))) throw new Error('the archived episode changed');
-                      const entryBytes = quotedBytes(name) + 1 + quotedBytes(text);
-                      const next = bytes - removedBytes + entryBytes + (old === undefined && fileCount > 0 ? 1 : 0);
-                      fallbackCheck('compaction-pack-size', next > MAX_PACK_BYTES, MAX_PACK_BYTES);
-                      if (next > MAX_PACK_BYTES) {
-                        if (entryBytes + 24 <= MAX_PACK_BYTES && prefix.length < 16) overflow.push({hash, path: source});
-                        else report.reason ??= 'the encoded archive entry exceeds its pack limit; the individual proof stays';
-                        continue;
-                      }
-                      pack.files[name] = text; bytes = next; if (old === undefined) fileCount++;
-                      totals.maxStagedBytes = Math.max(totals.maxStagedBytes, bytes);
-                      held.push({ path: source, stat: before });
                     }
                     collect(at + 1);
                   }, { waitMs: 0 });
-                } catch (error) { if (!(error instanceof LockBusyError)) throw error; scan!.retry = true; collect(at + 1); }
+                } catch (error) { if (!(error instanceof LockBusyError)) throw error;
+                  fallbackCheck('compaction-episode-lock', true); scan!.retry = true;
+                  report.reason ??= 'an archive episode lock is busy; its proofs stay and other episodes continue';
+                  collect(at + 1);
+                }
                 return;
               }
               if (held.length === 0) return;
               const text = `${JSON.stringify(pack)}\n`;
               if (Buffer.byteLength(text) !== bytes || bytes > MAX_PACK_BYTES) throw new Error('the fallback archive size accounting disagrees');
               writeStateFile(path, text, { root: store }); fsyncFolder(dirname(path)); totals.writtenPacks++;
+              fallbackCheck('compaction-pack-written', true);
               for (const file of held) {
-                if (!same(file.stat, lstatSync(file.path))) throw new Error('the archived episode changed before compaction');
-                unlinkSync(file.path); report.compacted++; scan!.wrote = true;
+                try {
+                  if (!same(file.stat, lstatSync(file.path))) throw new ArchiveRefusal('changed-before-unlink');
+                  unlinkSync(file.path); report.compacted++; scan!.wrote = true;
+                  fallbackCheck('compaction-proof-removed', true);
+                } catch (error) {
+                  fallbackCheck('compaction-file-refused', true); scan!.retry = true;
+                  report.reason ??= `archive proof ${basename(file.path)} was not removed (${refusalCode(error)}); its durable pack stays and other proofs continue`;
+                }
               }
               for (const folder of ['markers', 'attempts']) fsyncFolder(join(archive, folder));
             };
             collect(0);
           }, { waitMs: 0 });
-        } catch (error) { scan.retry = true; if (!(error instanceof LockBusyError)) report.reason ??= error instanceof Error ? error.message : 'the fallback archive was left unchanged'; }
+        } catch (error) { scan.retry = true;
+          fallbackCheck(error instanceof LockBusyError ? 'compaction-pack-lock' : 'compaction-pack-refused', true);
+          report.reason ??= error instanceof LockBusyError
+            ? `archive bucket ${prefix} is locked; its loose proofs stay and other buckets continue`
+            : `archive bucket ${prefix} was refused (${refusalCode(error)}); its loose proofs stay and other buckets continue`;
+        }
         finally { try { rmdirSync(lock); } catch { /* A concurrent holder keeps its lock. */ } }
         // Full packs split by more bits of the same episode hash. Lookup
         // checks the legacy pack first, then its bounded-depth descendants.
@@ -307,18 +361,19 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
     if (scan.ended.every(Boolean)) {
       if (!scan.wrote && !scan.retry && before === after) {
         scan.done = after;
-        saveProgress(statePath, store, scan);
+        checkpoint();
       } else {
         // A final no-write verification pass notices additions that appeared
         // while a directory cursor was open, including after a crash.
         resetScan(scan);
       }
     }
-    if (scan.done === null) saveProgress(statePath, store, scan);
+    if (scan.done === null) checkpoint();
     completed = true;
     return report;
   } catch (error) {
-    report.reason ??= error instanceof Error ? error.message : 'the fallback archive was left unchanged';
+    fallbackCheck(preflight ? 'compaction-pass-refused' : 'compaction-preflight-refused', true);
+    report.reason ??= `the archive pass was refused (${refusalCode(error)}); no unsafe proof was removed`;
     const scan = scans.get(store); if (scan) { closeScan(scan); scans.delete(store); }
     completed = true;
     return report;
@@ -337,9 +392,12 @@ export async function compactFallbackArchiveSliced(store: string, slices: {slice
   const steps = compactFallbackArchiveSteps(store, options); let since = performance.now();
   try {
     for (;;) {
-      if (slices.stopping()) return {compacted: 0, reason: null};
+      if (slices.stopping()) { fallbackCheck('compaction-stop', true); return {compacted: 0, reason: null}; }
       const next = steps.next(); if (next.done) return next.value;
-      if (performance.now() - since >= Math.min(50, slices.sliceMs)) { if (!await slices.yield()) return {compacted: 0, reason: null}; since = performance.now(); }
+      if (performance.now() - since >= Math.min(50, slices.sliceMs)) {
+        if (!await slices.yield()) { fallbackCheck('compaction-stop', true); return {compacted: 0, reason: null}; }
+        since = performance.now();
+      }
     }
   } finally { steps.return({compacted: 0, reason: null}); }
 }
