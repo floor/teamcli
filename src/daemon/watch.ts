@@ -23,6 +23,164 @@ import type { WatchSubstep } from './heap-census.ts';
 import type { HostedLoop, HostedWatchHandle, HostedWatchState } from '../watch/hosted.ts';
 import { defaultWatch } from '../file/sections/watch.ts';
 
+export type WatchPassGateOptions = {
+  /** Maximum hosted watch passes running concurrently across routes (mirrors `maxConcurrent = 2`
+   *  in `src/daemon/chores/child.ts`). */
+  maxConcurrent?: number;
+  /** Pass duration threshold above which a root is classified as slow (mirrors `beatMs = 5_000`
+   *  in `src/daemon/chores/child.ts`). */
+  slowThresholdMs?: number;
+  now?: () => Date;
+};
+
+export type WatchPassGate = {
+  /** Requests one active-pass slot for `root`. Invokes `grant()` once a slot is held (possibly
+   *  synchronously). Returns a cancel function that removes a still-queued request without firing `grant()`. */
+  request(root: string, priority: 'nudged' | 'normal', grant: () => void): () => void;
+  /** Promotes a still-queued normal request for `root` ahead of non-nudged peers in its class. */
+  promote(root: string): void;
+  /** Releases `root`'s active-pass slot (idempotent) and records the finished pass duration for slow classification. */
+  release(root: string, durationMs?: number): void;
+  /** Live counts for diagnostics and tests. */
+  snapshot(): { active: number; activeSlow: number; queuedFast: number; queuedSlow: number };
+};
+
+/**
+ * Two-class non-starving fair FIFO concurrency gate for hosted watch passes in a shared chores child.
+ * Caps total concurrent passes to `maxConcurrent` (default 2) and caps slow roots (previous pass
+ * `>= slowThresholdMs`, default 5 s) to `max(1, maxConcurrent - 1)` (1 when `maxConcurrent === 2`),
+ * keeping the remaining slot continuously available for fast/quiet and nudged roots so slow passes
+ * never starve quiet-root wake delivery.
+ */
+export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPassGate {
+  const maxConcurrent = Math.max(1, Math.floor(options.maxConcurrent ?? 2));
+  const slowThresholdMs = Math.max(1, Math.floor(options.slowThresholdMs ?? 5_000));
+  const maxSlow = maxConcurrent >= 2 ? maxConcurrent - 1 : 1;
+  const now = options.now ?? (() => new Date());
+
+  type ActiveSlot = { startedAtMs: number; slow: boolean };
+  type QueuedRequest = { root: string; priority: 'nudged' | 'normal'; grant: () => void; cancelled: boolean };
+
+  const active = new Map<string, ActiveSlot>();
+  const slowRoots = new Set<string>();
+  const fastQueue: QueuedRequest[] = [];
+  const slowQueue: QueuedRequest[] = [];
+  let draining = false;
+
+  const countActiveSlow = (nowMs: number): number => {
+    let count = 0;
+    for (const slot of active.values()) {
+      if (slot.slow || nowMs - slot.startedAtMs >= slowThresholdMs) count += 1;
+    }
+    return count;
+  };
+
+  const insertQueue = (queue: QueuedRequest[], entry: QueuedRequest): void => {
+    // Drop any stale queued entry for the same root before inserting.
+    for (let i = queue.length - 1; i >= 0; i -= 1) {
+      if (queue[i]!.root === entry.root) {
+        queue[i]!.cancelled = true;
+        queue.splice(i, 1);
+      }
+    }
+    if (entry.priority === 'nudged') {
+      let at = 0;
+      while (at < queue.length && queue[at]!.priority === 'nudged') at += 1;
+      queue.splice(at, 0, entry);
+      return;
+    }
+    queue.push(entry);
+  };
+
+  const drain = (): void => {
+    if (draining) return;
+    draining = true;
+    try {
+      for (;;) {
+        let progressed = false;
+        while (active.size < maxConcurrent && fastQueue.length > 0) {
+          const entry = fastQueue.shift()!;
+          if (entry.cancelled || active.has(entry.root)) continue;
+          active.set(entry.root, { startedAtMs: now().getTime(), slow: false });
+          progressed = true;
+          try {
+            entry.grant();
+          } catch {
+            active.delete(entry.root);
+          }
+        }
+        while (active.size < maxConcurrent && slowQueue.length > 0) {
+          const nowMs = now().getTime();
+          if (countActiveSlow(nowMs) >= maxSlow) break;
+          const entry = slowQueue.shift()!;
+          if (entry.cancelled || active.has(entry.root)) continue;
+          active.set(entry.root, { startedAtMs: nowMs, slow: true });
+          progressed = true;
+          try {
+            entry.grant();
+          } catch {
+            active.delete(entry.root);
+          }
+        }
+        if (!progressed) break;
+      }
+    } finally {
+      draining = false;
+    }
+  };
+
+  const release = (root: string, durationMs?: number): void => {
+    const held = active.get(root);
+    if (held === undefined) return;
+    active.delete(root);
+    const elapsed = durationMs ?? Math.max(0, now().getTime() - held.startedAtMs);
+    if (elapsed >= slowThresholdMs) slowRoots.add(root);
+    else slowRoots.delete(root);
+    drain();
+  };
+
+  return {
+    request(root: string, priority: 'nudged' | 'normal', grant: () => void): () => void {
+      if (active.has(root)) {
+        grant();
+        return () => {};
+      }
+      const queue = slowRoots.has(root) ? slowQueue : fastQueue;
+      const entry: QueuedRequest = { root, priority, grant, cancelled: false };
+      insertQueue(queue, entry);
+      drain();
+      return () => {
+        entry.cancelled = true;
+        const idx = queue.indexOf(entry);
+        if (idx !== -1) queue.splice(idx, 1);
+      };
+    },
+    promote(root: string): void {
+      for (const queue of [fastQueue, slowQueue]) {
+        const idx = queue.findIndex((item) => !item.cancelled && item.root === root);
+        if (idx === -1) continue;
+        const entry = queue[idx]!;
+        if (entry.priority === 'nudged') return;
+        queue.splice(idx, 1);
+        entry.priority = 'nudged';
+        insertQueue(queue, entry);
+        drain();
+        return;
+      }
+    },
+    release,
+    snapshot() {
+      const nowMs = now().getTime();
+      return {
+        active: active.size,
+        activeSlow: countActiveSlow(nowMs),
+        queuedFast: fastQueue.filter((e) => !e.cancelled).length,
+        queuedSlow: slowQueue.filter((e) => !e.cancelled).length,
+      };
+    },
+  };
+}
+
 export type HostedWatchInput = {
   route: HostedRoute;
   /** Runs the shared watch loop under this host; resolves with the loop's own exit code. A
@@ -54,6 +212,8 @@ export type HostedWatchInput = {
   onPassEnd?: (at: Date) => void;
   /** Runs when a hosted pass enters or leaves an allowlisted substep. */
   onSubstep?: (substep: WatchSubstep | null) => void;
+  /** Optional shared concurrency gate bounding active passes across routes in a shared child. */
+  passGate?: WatchPassGate;
   now?: () => Date;
 };
 
@@ -129,8 +289,15 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
   };
   const controller = new AbortController();
   const waiters = new Set<Waiter>();
+  let cancelPendingGate: (() => void) | null = null;
+  const cancelGate = (): void => {
+    const cancel = cancelPendingGate;
+    cancelPendingGate = null;
+    cancel?.();
+  };
 
   const settleWaiters = (ok: boolean): void => {
+    if (!ok) cancelGate();
     for (const waiter of [...waiters]) {
       waiters.delete(waiter);
       waiter.resolve(ok);
@@ -140,16 +307,61 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
   // A nudge that landed while the run was mid-pass: its next wait ends at once.
   let nudged = false;
   let passActive = false;
+  let passStartedAtMs: number | null = null;
   const startPass = (at: Date): void => {
     if (passActive) return;
     passActive = true;
+    passStartedAtMs = at.getTime();
     input.onPassStart?.(at);
   };
   const endPass = (at: Date): void => {
     if (!passActive) return;
     passActive = false;
+    const durationMs = passStartedAtMs === null ? undefined : Math.max(0, at.getTime() - passStartedAtMs);
+    passStartedAtMs = null;
     input.onSubstep?.(null);
     input.onPassEnd?.(at);
+    input.passGate?.release(input.route.root, durationMs);
+  };
+
+  const grantOrQueue = (
+    priority: 'nudged' | 'normal',
+    onGranted: () => void,
+    onAborted: () => void,
+  ): void => {
+    if (input.passGate === undefined) {
+      onGranted();
+      return;
+    }
+    cancelGate();
+    let settled = false;
+    const finishAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      onAborted();
+    };
+    const cancelFromGate = input.passGate.request(input.route.root, priority, () => {
+      if (settled) {
+        input.passGate?.release(input.route.root, 0);
+        return;
+      }
+      cancelPendingGate = null;
+      if (stopped || phase === 'standby' || terminalFailure || pulseClosed || faultArmed) {
+        settled = true;
+        input.passGate?.release(input.route.root, 0);
+        if (faultArmed) faultArmed = false;
+        onAborted();
+        return;
+      }
+      settled = true;
+      onGranted();
+    });
+    if (!settled) {
+      cancelPendingGate = () => {
+        cancelFromGate();
+        finishAbort();
+      };
+    }
   };
   const loop: HostedLoop = {
     signal: controller.signal,
@@ -177,8 +389,16 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
       // A nudge is answered only at the between-pass wait; a pass's own sleeps keep it pending.
       if (between && nudged) {
         nudged = false;
-        startPass(now());
-        return Promise.resolve(true);
+        if (input.passGate === undefined) {
+          startPass(now());
+          return Promise.resolve(true);
+        }
+        return new Promise<boolean>((resolve) => {
+          grantOrQueue('nudged', () => {
+            startPass(now());
+            resolve(true);
+          }, () => resolve(false));
+        });
       }
       return new Promise<boolean>((resolve) => {
         waiters.add({ due: now().getTime() + Math.max(0, ms), between, resolve });
@@ -206,14 +426,20 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
       // wake's, a paste read back) runs its full time; the nudge waits for the pass's end.
       const between = [...waiters].filter((waiter) => waiter.between);
       if (between.length === 0) {
+        if (cancelPendingGate !== null) {
+          input.passGate?.promote(input.route.root);
+          return;
+        }
         nudged = true;
         return;
       }
-      startPass(now());
-      for (const waiter of between) {
-        waiters.delete(waiter);
-        waiter.resolve(true);
-      }
+      for (const waiter of between) waiters.delete(waiter);
+      grantOrQueue('nudged', () => {
+        startPass(now());
+        for (const waiter of between) waiter.resolve(true);
+      }, () => {
+        for (const waiter of between) waiter.resolve(false);
+      });
     },
     standby(reason) {
       if (stopped) return;
@@ -311,20 +537,25 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
     startupProgressAt = at.getTime();
     resetPace = true;
     input.onStartupState?.(state());
-    startPass(at);
-    let result: Promise<number>;
-    try {
-      result = Promise.resolve(input.run(loop));
-    } catch (error) {
-      result = Promise.reject(error);
-    }
-    current = (async () => {
+    const launchRun = (): void => {
+      startPass(now());
+      let result: Promise<number>;
       try {
-        recordExit(await result);
+        result = Promise.resolve(input.run(loop));
       } catch (error) {
-        recordExit(undefined, error);
+        result = Promise.reject(error);
       }
-    })();
+      current = (async () => {
+        try {
+          recordExit(await result);
+        } catch (error) {
+          recordExit(undefined, error);
+        }
+      })();
+    };
+    grantOrQueue('normal', launchRun, () => {
+      recordExit(0);
+    });
   };
 
   if (input.standby === undefined) begin(born);
@@ -374,12 +605,21 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
     if (restartPending && !inFlight) {
       begin(now());
     }
+    if (phase === 'starting' && cancelPendingGate !== null) {
+      startupProgressAt = Math.max(startupProgressAt, at.getTime());
+    }
     const ms = at.getTime();
     for (const waiter of [...waiters]) {
       if (ms < waiter.due) continue;
       waiters.delete(waiter);
-      if (waiter.between) startPass(at);
-      waiter.resolve(true);
+      if (!waiter.between) {
+        waiter.resolve(true);
+        continue;
+      }
+      grantOrQueue('normal', () => {
+        startPass(now());
+        waiter.resolve(true);
+      }, () => waiter.resolve(false));
     }
   };
 
@@ -413,7 +653,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
     if (stopped || phase === 'standby' || terminalFailure || !inFlight || faultDiagnostic !== undefined) return false;
     const reason = why.trim() === '' ? 'a hosted watch fault was requested' : why;
     faultDiagnostic = left === undefined ? { why: reason } : { why: reason, left };
-    if (waiters.size > 0) settleWaiters(false);
+    if (waiters.size > 0 || cancelPendingGate !== null) settleWaiters(false);
     else faultArmed = true;
     return true;
   };
