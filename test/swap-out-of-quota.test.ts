@@ -165,9 +165,9 @@ ${budgetsBlock}seats:
 name: claude-preset
 kind: preset
 harness: claude-code
-args: [--model, claude-sonnet-4-6]
+args: [--model, claude-opus-5-5]
 writable_folders: [{path: '{root}'}]
-seat: {vendor: anthropic, model: Claude Sonnet, version: "4.6", display: Claude Sonnet 4.6}
+seat: {vendor: anthropic, model: Claude Opus, version: "5.5", display: Claude Opus 5.5}
 `);
   writeFileSync(join(launchers, 'codex-preset.yaml'), `format: 1
 name: codex-preset
@@ -234,7 +234,7 @@ seat: {vendor: openai, model: GPT Sol, version: "6.2", display: GPT Sol 6.2}
 
   const swap = async (preset: string, dry = false) => {
     const io = testIo(root, { kind: 'owner' });
-    const code = await runSwap(['worker', preset, ...(dry ? ['--dry-run'] : []), '--json'], io, options);
+    const code = await runSwap(['worker', preset, '--plain-launch', ...(dry ? ['--dry-run'] : []), '--json'], io, options);
     return { code, out: io.out, err: io.err, json: io.out ? JSON.parse(io.out) : null };
   };
 
