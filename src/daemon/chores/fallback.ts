@@ -1,4 +1,4 @@
-import { compactFallbackArchive } from '../../send/fallback-archive.ts';
+import { compactFallbackArchiveSliced } from '../../send/fallback-archive.ts';
 import { historyPath } from '../../send/history.ts';
 import { dirname } from 'node:path';
 // The fallback sweep as one of the child's chores.
@@ -161,10 +161,11 @@ export function createFallbackPass(
     if (slices.stopping()) return [];
     // The first pass in this child only escalates: a restart's early ticks never rewrite history
     // a caller may still be reading, the same wait the daemon's beat keeps.
+    const passStarted = performance.now();
     const previous = lastStorePass.get(route.root);
     const startedAt = at.getTime();
     const housekeeping = previous !== undefined && startedAt - previous >= FALLBACK_STORE_PASS_MS;
-    if (previous === undefined || housekeeping) lastStorePass.set(route.root, startedAt);
+    if (previous === undefined) lastStorePass.set(route.root, startedAt);
     const given: SweepRoot | string =
       route.teamFile === undefined ? route.root : { root: route.root, team: route.teamFile };
     // The pass runs under the child's own slice budget: the sweep's work items are taken a slice
@@ -231,7 +232,7 @@ export function createFallbackPass(
     }
     const notes = passNotes(entry, drops);
     if (housekeeping && entry.why === null && !slices.stopping()) {
-      const archived = compactFallbackArchive(dirname(historyPath(route.team, route.root, config.home)));
+      const archived = await compactFallbackArchiveSliced(dirname(historyPath(route.team, route.root, config.home)), slices);
       if (archived.compacted > 0) notes.push(`fallback archive: compacted ${String(archived.compacted)} files; replay proofs retained`);
       if (archived.reason !== null) notes.push(`fallback archive: ${archived.reason}`);
     }
@@ -252,6 +253,11 @@ export function createFallbackPass(
       } catch (error) {
         notes.push(`drops archive: the daily run stopped (${error instanceof Error ? error.message : String(error)})`);
       }
+    }
+    if (housekeeping && !slices.stopping()) {
+      // A slow housekeeping turn must not spend its own next cooldown while
+      // running. Slow-pass backoff otherwise makes every later turn due again.
+      lastStorePass.set(route.root, startedAt + Math.max(0, performance.now() - passStarted));
     }
     return notes;
   };

@@ -74,7 +74,7 @@ import { directoryEntriesSteps } from '../file/directory-snapshot.ts';
 // receives neither.
 import { createHash } from 'node:crypto';
 import { writeStateFile } from '../file-write.ts';
-import { existsSync, lstatSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, opendirSync } from 'node:fs';
 import { mkdirSync, renameSync, rmdirSync, unlinkSync } from '../host/guarded-fs.ts';
 import { basename, dirname, join, sep } from 'node:path';
 import { logTag, type Caller } from '../caller.ts';
@@ -992,8 +992,9 @@ export function* escalationSteps(
   const lockWaitMs = options.lockWaitMs ?? 10_000;
   const report: EscalationReport = { escalated: [], refused: [], deferred: [], unreadable: [], scanned: 0 };
 
-  for (const found of yield* markersUnderSteps(ctx.root)) {
+  for (const found of markersUnderSteps(ctx.root)) {
     yield;
+    if (typeof found !== 'object') continue;
     if (found.kind === 'unreadable') {
       report.unreadable.push(found.path);
       continue;
@@ -1036,7 +1037,7 @@ export function* escalationSteps(
 
 /** True when the locked step would find nothing to do: no pending intent, and either a delivery,
  *  a walk still trying, an escalation already decided, or a due instant still ahead. */
-function settledAt(marker: FallbackMarker, at: Date): boolean {
+function settledAt(marker: Pick<FallbackMarker, 'status' | 'escalatedAt' | 'dueAt'> & { outbox?: unknown }, at: Date): boolean {
   if (marker.outbox !== undefined) return false;
   if (marker.status === 'delivered' || marker.status === 'trying' || marker.status === 'pending') return true;
   if (marker.escalatedAt !== undefined) return true;
@@ -1065,7 +1066,7 @@ export type FinishedKind = 'delivered' | 'refused' | 'expired';
  * A `trying` episode is `expired` by kind; whether it is old enough to retire is the retention
  * word's question, not this one's.
  */
-export function finishedKind(marker: FallbackMarker): FinishedKind | null {
+export function finishedKind(marker: Pick<FallbackMarker, 'status' | 'escalatedAt'> & { outbox?: unknown }): FinishedKind | null {
   if (marker.outbox !== undefined) return null;
   if (marker.status === 'delivered') return 'delivered';
   if (marker.status === 'all-failed') return marker.escalatedAt !== undefined ? 'refused' : null;
@@ -1185,7 +1186,8 @@ export function* planRetirementSteps(
   const words = new Map<string, FallbackRetention>();
   const ordered: { order: string; candidate: RetirementCandidate }[] = [];
   let count = 0;
-  for (const found of yield* markersUnderSteps(ctx.root)) {
+  for (const found of markersUnderSteps(ctx.root)) {
+    if (typeof found !== 'object') { yield; continue; }
     count += 1;
     if (count % DIR_SCAN_CHUNK === 0) yield;
     if (found.kind === 'unreadable') {
@@ -1867,37 +1869,80 @@ function writeMarker(path: string, marker: FallbackMarker): { ok: true } | { ok:
  * is re-read under its key lock inside `escalateOne` — so a stale stamp can never mint an event;
  * losing the stamp to a clock too coarse to move would cost at most that one re-read.
  */
-type CachedMarkerRead = { mtimeMs: number; size: number; read: MarkerRead };
-
+type MarkerStamp = { dev: number; ino: number; mtimeMs: number; ctimeMs: number; size: number };
+type ScanMarker = Pick<FallbackMarker, 'messageId' | 'recipient' | 'status' | 'updatedAt' | 'dueAt' | 'escalatedAt'> & { outbox?: true };
+type ScanRead = Exclude<MarkerRead, {kind: 'ok'}> | {kind: 'ok'; marker: ScanMarker};
+type CachedMarkerRead = MarkerStamp & { read: ScanRead; bytes: number };
+type RootMarkerCache = { entries: Map<string, CachedMarkerRead>; bytes: number };
+// The owner-requested shared-child fix (2026-12-16): each root has its own
+// entry and encoded-size budget, independent of how many other roots it serves.
+export const MARKER_CACHE_ENTRIES_PER_ROOT = 2048;
+export const MARKER_CACHE_BYTES_PER_ROOT = 2 * 1024 * 1024;
+const MARKER_CACHE_ROOTS = 64;
 const markerReads = { read: 0, reused: 0 };
-const markerCache = new Map<string, CachedMarkerRead>();
-
-/** What this process's passes have read afresh, answered from a stamp, and how many stamps they
- *  hold now. A per-process diagnostic: the cache is memory, never a file. */
+const markerCaches = new Map<string, RootMarkerCache>();
+function cacheFor(root: string): RootMarkerCache {
+  const found = markerCaches.get(root);
+  if (found) { markerCaches.delete(root); markerCaches.set(root, found); return found; }
+  const made = { entries: new Map<string, CachedMarkerRead>(), bytes: 0 };
+  markerCaches.set(root, made);
+  while (markerCaches.size > MARKER_CACHE_ROOTS) markerCaches.delete(markerCaches.keys().next().value!);
+  return made;
+}
+function forgetMarker(cache: RootMarkerCache, path: string): void {
+  const held = cache.entries.get(path);
+  if (held) cache.bytes -= held.bytes;
+  cache.entries.delete(path);
+}
 export function markerCacheStats(): { read: number; reused: number; cached: number } {
-  return { read: markerReads.read, reused: markerReads.reused, cached: markerCache.size };
+  let cached = 0;
+  for (const root of markerCaches.values()) cached += root.entries.size;
+  return { read: markerReads.read, reused: markerReads.reused, cached };
+}
+export function markerCacheMemoryStats(): { roots: number; bytes: number; largestEntries: number; largestBytes: number } {
+  let bytes = 0, largestEntries = 0, largestBytes = 0;
+  for (const root of markerCaches.values()) { bytes += root.bytes; largestEntries = Math.max(largestEntries, root.entries.size); largestBytes = Math.max(largestBytes, root.bytes); }
+  return { roots: markerCaches.size, bytes, largestEntries, largestBytes };
 }
 
-function markerAtCached(path: string): MarkerRead {
-  let stamp: { mtimeMs: number; size: number } | null = null;
+/** Only scan decisions are cached. Every action still re-reads the complete
+ * marker under its episode lock. Attempt reasons/receipt bodies are not used by
+ * settledAt/finishedKind and must not keep entire transport reports resident. */
+const ownedMarkerText = (text: string): string => Buffer.from(text, 'utf16le').toString('utf16le');
+function scanMarker(read: MarkerRead): ScanRead {
+  if (read.kind !== 'ok') return read;
+  const m = read.marker, r = m.recipient;
+  return { kind: 'ok', marker: {
+    messageId: ownedMarkerText(m.messageId),
+    recipient: { team: ownedMarkerText(r.team), seat: ownedMarkerText(r.seat), toId: r.toId === null ? null : ownedMarkerText(r.toId), session: ownedMarkerText(r.session), root: ownedMarkerText(r.root) },
+    status: m.status, updatedAt: ownedMarkerText(m.updatedAt),
+    ...(m.dueAt === undefined ? {} : {dueAt: ownedMarkerText(m.dueAt)}),
+    ...(m.escalatedAt === undefined ? {} : {escalatedAt: ownedMarkerText(m.escalatedAt)}),
+    ...(m.outbox === undefined ? {} : {outbox: true}),
+  } };
+}
+function markerAtCached(root: string, path: string): ScanRead {
+  const cache = cacheFor(root);
+  let stamp: MarkerStamp | null = null;
   try {
     const stat = lstatSync(path);
-    // A symlink is never cached: `readNoFollow` refuses it, and a fresh read keeps saying so.
-    if (stat.isFile()) stamp = { mtimeMs: stat.mtimeMs, size: stat.size };
-  } catch {
-    stamp = null;
+    if (stat.isFile()) stamp = { dev: stat.dev, ino: stat.ino, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size };
+  } catch { /* The ordinary no-follow reader reports why. */ }
+  const held = cache.entries.get(path);
+  if (stamp && held && held.dev === stamp.dev && held.ino === stamp.ino && held.mtimeMs === stamp.mtimeMs && held.ctimeMs === stamp.ctimeMs && held.size === stamp.size) {
+    markerReads.reused++; cache.entries.delete(path); cache.entries.set(path, held); return held.read;
   }
-  if (stamp !== null) {
-    const cached = markerCache.get(path);
-    if (cached !== undefined && cached.mtimeMs === stamp.mtimeMs && cached.size === stamp.size) {
-      markerReads.reused += 1;
-      return cached.read;
+  const read = scanMarker(markerAt(path)); markerReads.read++;
+  forgetMarker(cache, path);
+  if (stamp) {
+    const bytes = Buffer.byteLength(JSON.stringify(read)) * 2 + path.length * 2 + 256;
+    // A sequential scan larger than the cache must not evict every earlier
+    // unchanged marker just to admit the next miss. Keep the bounded working
+    // set; changed/vanished entries release their space through forgetMarker.
+    if (cache.entries.size < MARKER_CACHE_ENTRIES_PER_ROOT && cache.bytes + bytes <= MARKER_CACHE_BYTES_PER_ROOT) {
+      cache.entries.set(path, { ...stamp, read, bytes }); cache.bytes += bytes;
     }
   }
-  const read = markerAt(path);
-  markerReads.read += 1;
-  if (stamp === null) markerCache.delete(path);
-  else markerCache.set(path, { ...stamp, read });
   return read;
 }
 
@@ -1909,40 +1954,37 @@ export const FALLBACK_STEP_CHUNK_MS = 50;
 
 const DIR_SCAN_CHUNK = FALLBACK_STEP_CHUNK_ENTRIES;
 
-/** All markers under a root's transport tree, sessions and seats sorted so a pass is ordered. A
- *  marker that cannot be trusted is returned as its path, never rewritten from a guess. */
-function* markersUnderSteps(
-  root: string,
-): Generator<void, ({ kind: 'ok'; path: string; marker: FallbackMarker } | { kind: 'unreadable'; path: string })[]> {
-  const found: ({ kind: 'ok'; path: string; marker: FallbackMarker } | { kind: 'unreadable'; path: string })[] = [];
+type FoundMarker = { kind: 'ok'; path: string; marker: ScanMarker } | { kind: 'unreadable'; path: string };
+/** Stream markers instead of retaining every parsed marker and filename until
+ * the whole root has been enumerated. Retirement separately orders candidates. */
+function* markersUnderSteps(root: string): Generator<FoundMarker | void, void, void> {
   const base = mailTreeOf(root);
-  const seen = new Set<string>();
-  let markerCount = 0;
+  let scanned = 0;
   for (const session of yield* folderNamesSteps(base)) {
-    const sessionDir = join(base, session);
-    for (const seat of yield* folderNamesSteps(sessionDir)) {
-      const seatDir = join(sessionDir, seat);
-      for (const name of yield* fileNamesSteps(seatDir, (entry) => entry.endsWith('.fallback.json'))) {
-        markerCount += 1;
-        if (markerCount % DIR_SCAN_CHUNK === 0) yield;
-        const path = join(seatDir, name);
-        seen.add(path);
-        const read = markerAtCached(path);
-        if (read.kind === 'ok') found.push({ kind: 'ok', path, marker: read.marker });
-        else if (read.kind === 'unreadable') found.push({ kind: 'unreadable', path });
-      }
+    for (const seat of yield* folderNamesSteps(join(base, session))) {
+      const folder = join(base, session, seat);
+      let reader: ReturnType<typeof opendirSync>;
+      try { reader = opendirSync(folder); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
+      try {
+        for (;;) {
+          const entry = reader.readSync();
+          if (entry === null) break;
+          if (++scanned % DIR_SCAN_CHUNK === 0) yield;
+          if (!entry.isFile() || !entry.name.endsWith('.fallback.json')) continue;
+          const path = join(folder, entry.name), read = markerAtCached(root, path);
+          if (read.kind === 'ok') yield { kind: 'ok', path, marker: read.marker };
+          else if (read.kind === 'unreadable') yield { kind: 'unreadable', path };
+        }
+      } finally { reader.closeSync(); }
     }
   }
-  // A marker that vanished from this root leaves the cache with it, so a long-lived daemon holds
-  // stamps for the tree it just walked and nothing older.
-  const prefix = `${base}${sep}`;
-  let cacheScanned = 0;
-  for (const path of markerCache.keys()) {
-    cacheScanned += 1;
-    if (cacheScanned % DIR_SCAN_CHUNK === 0) yield;
-    if (path.startsWith(prefix) && !seen.has(path)) markerCache.delete(path);
+  const cache = markerCaches.get(root);
+  if (cache) for (const path of cache.entries.keys()) {
+    if (++scanned % DIR_SCAN_CHUNK === 0) yield;
+    try { if (!lstatSync(path).isFile()) forgetMarker(cache, path); }
+    catch { forgetMarker(cache, path); }
   }
-  return found;
 }
 
 function* folderNamesSteps(dir: string, predicate?: (name: string) => boolean): Generator<void, string[]> {
