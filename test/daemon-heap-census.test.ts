@@ -507,7 +507,11 @@ describe('daemon heap census', () => {
 
     // Snapshot home files before heap census to prove no snapshot files are written
     const configDir = join(home, '.config', 'team');
-    const filesBefore = readdirSync(configDir).sort();
+    // The roots/state/stats writers rename these exact atomic temporaries while the
+    // daemon is running. Keep all other entries, including unexpected snapshot .tmp files.
+    const daemonAtomicTemporary = /^(?:daemon\.(?:roots|stats)\.json\.[0-9a-f]{16}|daemon\.roots\.json\.[1-9][0-9]*\.[0-9a-f]{8}|daemon\.state\.json\.[1-9][0-9]*)\.tmp$/;
+    const snapshotFiles = () => readdirSync(configDir).filter(name => !daemonAtomicTemporary.test(name)).sort();
+    const filesBefore = snapshotFiles();
 
     // 2. Opt-in JSON: team daemon status --heap --json
     const jsonIo = testIo(root);
@@ -570,7 +574,7 @@ describe('daemon heap census', () => {
     expect(JSON.stringify(postParsed.heap)).not.toContain(home);
 
     // 5. Verify zero heap-snapshot files written on disk
-    const filesAfter = readdirSync(configDir).sort();
+    const filesAfter = snapshotFiles();
     expect(filesAfter).toEqual(filesBefore);
 
     // 6. --heap on non-status verb is refused
