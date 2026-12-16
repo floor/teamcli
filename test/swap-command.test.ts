@@ -240,14 +240,20 @@ test.each([true, false])('a synthetic per-seat lobby foreign channel refuses bef
   expect(readFileSync(join(root, '.agents/team.yaml'), 'utf8')).toBe(before);
 });
 
-test('a synthetic non-git shipped channel restart keeps the same private lobby in its preview', async () => {
+test.each([true, false])('a synthetic non-git shipped channel restart keeps the same private lobby (dry=%s)', async dry => {
   const s = channelSwapWorld();
-  const world = fakeHerdr({ seat: 'worker', oldScreen: CLAUDE_IDLE.replaceAll('Opus 5.5', 'DeepSeek Flash') });
+  const world = fakeHerdr({ seat: 'worker', oldScreen: CLAUDE_IDLE.replaceAll('Opus 5.5', 'DeepSeek Flash'),
+    newScreen: CLAUDE_IDLE.replaceAll('Opus 5.5', 'DeepSeek Flash') });
   const io = testIo(root, OWNER);
-  expect(await runRestart(['worker', '--fresh', '--dry-run'], io, world.sources), io.out + io.err).toBe(0);
-  expect(io.out).toContain(join(s.lobby, 'worker'));
-  expect(world.did.signals).toEqual([]);
-  expect(world.did.runs).toEqual([]);
+  expect(await runRestart(['worker', '--fresh', ...(dry ? ['--dry-run'] : [])], io, world.sources), io.out + io.err).toBe(0);
+  if (dry) {
+    expect(io.out).toContain(join(s.lobby, 'worker'));
+    expect(world.did.signals).toEqual([]);
+    expect(world.did.runs).toEqual([]);
+  } else {
+    expect(world.did.runs.join('\n')).toContain('--dangerously-load-development-channels server:team-inbox');
+    expect(existsSync(join(s.lobby, 'worker/.mcp.json'))).toBe(true);
+  }
 });
 
 type FakeHerdr = {
