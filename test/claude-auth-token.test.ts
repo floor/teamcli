@@ -187,7 +187,7 @@ describe('the line rule', () => {
 });
 
 describe('the launch plan', () => {
-  test.each(['missing', 'without a wire model', 'configured'] as const)('a shipped Claude seat requires a usable DeepSeek route when its account is %s', (scenario) => {
+  test.each(['missing', 'without a wire model', 'configured', 'without any model'] as const)('a shipped Claude seat uses its declaration or the account default when its account is %s', (scenario) => {
     const w = world('login');
     if (scenario !== 'missing') {
       const file = launchAccountsPath(w.home, 'acme');
@@ -198,9 +198,9 @@ describe('the launch plan', () => {
     const steps = upPlan({
       root: w.root, home: w.home, team: { ...w.team, entity: 'acme' }, session: 'morning',
       sessionRunning: true, watchAlive: true, watchLabel: 'Watch', secretStore: fakeStore([]),
-      seats: [{ ...seat('provider', 'claude-code', 'claude'), launcher: 'claude-code', vendor: 'deepseek', model: 'DeepSeek Flash' }],
+      seats: [{ ...seat('provider', 'claude-code', 'claude'), launcher: 'claude-code', vendor: 'deepseek', model: scenario === 'without any model' ? undefined : 'DeepSeek Flash' }],
     });
-    if (scenario === 'configured') {
+    if (scenario === 'configured' || scenario === 'without a wire model') {
       const launch = steps.find((step) => step.do?.do === 'launch')?.do;
       if (launch?.do !== 'launch') throw new Error('the configured provider did not launch');
       expect(launch.command).toContain('ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic');
