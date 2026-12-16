@@ -4576,7 +4576,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(readScreen('codex', question).kind).toBe('question');
   });
 
-  test.each(['proven', 'unreadable birth', 'foreign foreground', 'replaced shell'])('an unread resume keeps its endpoint binding and only proven process identity (%s)', async (evidence) => {
+  test.each(['proven', 'unreadable birth', 'unproven anchor', 'foreign foreground', 'replaced shell'])('an unread resume keeps its endpoint binding and only proven process identity (%s)', async (evidence) => {
     const THREAD = '019a0000-aaaa-7bbb-8ccc-ddddeeeeffff';
     const { fixture, run, agentId } = seeded({
       registry: THREAD, state: THREAD, declaredCli: 'codex', workerSession: THREAD, launched: true,
@@ -4595,7 +4595,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     };
     run.sources.upLaunch.processInfo = () => ({ shell: submitted && evidence === 'replaced shell' ? 102 : 101, foreground: [201] });
     run.sources.upLaunch.processStartOf = pid => evidence === 'unreadable birth' && pid === 201 ? null : pid === 101 ? 1000 : 2000;
-    run.sources.upLaunch.readProcess = pid => pid === 201 ? { name: 'codex', ppid: 101 } : null;
+    run.sources.upLaunch.readProcess = pid => pid === 201 && evidence !== 'unproven anchor' ? { name: 'codex', ppid: 101 } : null;
     const foreground = run.sources.upLaunch.foreground;
     run.sources.upLaunch.foreground = (session, pane) => submitted && evidence === 'foreign foreground' ? ['editor'] : foreground(session, pane);
     const agents = run.sources.upLaunch.agents;

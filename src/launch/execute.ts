@@ -2979,9 +2979,9 @@ export async function executePlan(
           }
         };
         let pendingManagedRecorded = false;
-        const rememberManagedLaunch = (): void => {
+        const rememberManagedLaunch = (timeoutCapture = false): void => {
           const expected = options?.restoreConversation?.(op.seat);
-          if (pendingManagedRecorded || expected === undefined || !ranLines.has(op.seat)
+          if (pendingManagedRecorded || (expected === undefined && !timeoutCapture) || !ranLines.has(op.seat)
             || !reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames)) return;
           // Fresh submission owns this capture even while prompt/conversation proof
           // is pending. Never add births to a CLI that this invocation did not start.
@@ -2993,11 +2993,13 @@ export async function executePlan(
           const born = live === null ? null : bornOf(live.shell);
           const shell = launchShells.get(op.seat);
           if (live === null || born === null || live.cli_start?.length !== live.cli.length
+            || (timeoutCapture && live.cli_anchor === undefined)
             || shell?.shell !== live.shell || shell.born !== born) return;
           identities.set(op.seat, live);
           pendingManagedRecorded = recordSeat(op.seat, { stage: 'launched', pane: here.pane,
             ...(here.workspace ? { workspace: here.workspace } : {}), launched: live,
-            pane_shell: live.shell, pane_shell_start: born, agent_session: expected });
+            pane_shell: live.shell, pane_shell_start: born,
+            ...(expected === undefined ? {} : { agent_session: expected }) }, timeoutCapture);
         };
         // Only a managed endpoint readback needs to yield. Ordinary launches keep their
         // existing ordering relative to the other seats in the parallel launch window.
@@ -3434,6 +3436,11 @@ export async function executePlan(
           final(op.seat, { kind: 'left out', reason: named?.name ?? signIn?.name ?? reading }, untested() + closed + (signIn === null ? '' : `  ${signIn.step}\n`));
           break;
         }
+        // An unread Codex prompt is not a missing CLI. Retain only this invocation's
+        // submitted process, with complete births, a direct CLI anchor and the same launch
+        // shell generation. Publishing this proof also keeps a provisional replacement
+        // from restoring its predecessor after timeout; readiness itself remains refused.
+        if (outcome === 'timeout' && op.cli === 'codex') rememberManagedLaunch(true);
         if (
           outcome === 'timeout' &&
           (host.dialog?.mode === 'prompt' ||
