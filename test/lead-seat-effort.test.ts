@@ -172,19 +172,35 @@ test('a wrong pane or another team cannot set effort, and a role cap refuses the
   expect(w.text()).toBe(before);
 });
 
-test('a lead cannot set elevated effort or change the launch effort through another key', async () => {
+// dd7588147 removed the extra owner-only high ceiling. OD-20261215-02 / 87a1ff72d
+// keeps the resolved cap (seat-effort.ts:203-212) and CLI vocabulary (:138-143) distinct.
+test('an explicit max admits supported xhigh, but unsupported effort and direct launch edits still refuse', async () => {
   const w = fixture();
   const policy = writePolicySet(w.home, { level: 'team', target: teamIdOf(w.root), teamRoot: w.root, name: 'seat-effort-max', value: 'builder=max' }, { now: now() });
   expect(policy.ok).toBe(true);
   const before = w.text();
-  const io = testIo(w.root, lead);
-  expect(await runConfig(['set', 'seats.worker.effort', 'xhigh'], io, w.options)).toBe(1);
-  expect(io.err).toContain('xhigh needs the owner');
-  expect(await runConfig(['set', 'seats.worker.launch', 'codex -m gpt-6.1-sol -c model_reasoning_effort=xhigh'], io, w.options)).toBe(2);
+
+  // Minimal is a known policy word below max, but this CLI cannot launch it.
+  const unsupported = testIo(w.root, lead);
+  expect(await runConfig(['set', 'seats.worker.effort', 'minimal'], unsupported, w.options)).toBe(1);
+  expect(unsupported.err).toContain('codex takes low, medium, high, xhigh, max for this seat');
   expect(w.text()).toBe(before);
-  const owner = testIo(w.root, { kind: 'owner' });
-  expect(await runConfig(['set', 'seats.worker.effort', 'xhigh'], owner, w.options), owner.err).toBe(0);
-  expect(w.text()).toContain('effort: xhigh');
+
+  const io = testIo(w.root, lead);
+  expect(await runConfig(['set', 'seats.worker.effort', 'xhigh'], io, w.options), io.err).toBe(0);
+  const stored = readTeamConfig(w.root, { home: w.home, env });
+  expect(stored.ok && stored.team.seats.find((seat) => seat.name === 'worker')?.effort).toBe('xhigh');
+  expect(w.text()).not.toBe(before);
+
+  // A fresh scene keeps the direct-launch refusal independent of the admitted edit.
+  const direct = fixture();
+  const directBefore = direct.text();
+  const bypass = testIo(direct.root, lead);
+  expect(await runConfig(['set', 'seats.worker.launch', 'codex -m gpt-6.1-sol -c model_reasoning_effort=xhigh'], bypass, direct.options)).toBe(2);
+  expect(direct.text()).toBe(directBefore);
+  const owner = testIo(direct.root, { kind: 'owner' });
+  expect(await runConfig(['set', 'seats.worker.effort', 'xhigh'], owner, direct.options), owner.err).toBe(0);
+  expect(direct.text()).toContain('effort: xhigh');
 });
 
 test('Floor main orchestrator can write another Floor team but has no reach into another entity', async () => {

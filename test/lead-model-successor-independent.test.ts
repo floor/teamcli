@@ -1,6 +1,6 @@
 // Independent security-surface cases for a retired model's successor.
-// A same-vendor successor at the same or a lower verified class counts as in use
-// for a lead. Anything else is refused and names the owner command.
+// OD-20261215-01 / 2accab6c8f (seat-limits.ts:123-134) permits any
+// model under the unset wildcard; separate migration and predicate bounds remain.
 // This file does not change src.
 import { afterEach, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
@@ -110,11 +110,11 @@ const ARGON = `  - role: builder
     cwd: .
 `;
 
-function expectOwnerRefusal(root: string, before: string, code: number, out: string, err: string): void {
-  expect(code, out + err).not.toBe(0);
-  expect(err).toContain('is outside entity limit allowed-models');
-  expect(err).toContain('owner widens: team policy set --entity acme-ent allowed-models');
-  expect(yamlOf(root)).toBe(before);
+function expectSavedModel(root: string, before: string, code: number, out: string, err: string, model: string): void {
+  expect(code, out + err).toBe(0);
+  expect(err).not.toContain('allowed-models');
+  expect(yamlOf(root)).not.toBe(before);
+  expect(yamlOf(root)).toContain(model);
 }
 
 test('migration, config set, add and swap admit the same-class successor of an in-use retired model', async () => {
@@ -159,7 +159,7 @@ test('migration, config set, add and swap admit the same-class successor of an i
   expect(yamlOf(swapped.root)).toBe(swapBefore);
 });
 
-test('a higher-class model is refused and names the owner command, including through migration', async () => {
+test('a whole-seat write admits an unused model, while migration still refuses a higher cost class', async () => {
   const scene = makeScene(ARGON);
   const before = yamlOf(scene.root);
   const row = {
@@ -167,11 +167,14 @@ test('a higher-class model is refused and names the owner command, including thr
     model: 'Gemini Carbon', version: '4', effort: 'medium', launch: 'zsh ./account.sh agy --model gemini-4-carbon-medium', cwd: '.',
   };
   const set = testIo(scene.root, LEAD);
-  expectOwnerRefusal(scene.root, before, await runConfig(['set', 'seats.carbon-1', JSON.stringify(row)], set, scene.configOpts), set.out, set.err);
-  const move = testIo(scene.root, LEAD);
-  const moveCode = await runConfig(['set', 'seats.argon.model=Gemini 4 Carbon', '.version=4'], move, scene.configOpts);
+  expectSavedModel(scene.root, before, await runConfig(['set', 'seats.carbon-1', JSON.stringify(row)], set, scene.configOpts), set.out, set.err, 'Gemini Carbon');
+  // Isolate migration from the admitted whole-seat write above.
+  const migration = makeScene(ARGON);
+  const migrationBefore = yamlOf(migration.root);
+  const move = testIo(migration.root, LEAD);
+  const moveCode = await runConfig(['set', 'seats.argon.model=Gemini 4 Carbon', '.version=4'], move, migration.configOpts);
   expect(moveCode, move.out + move.err).not.toBe(0);
-  expect(yamlOf(scene.root)).toBe(before);
+  expect(yamlOf(migration.root)).toBe(migrationBefore);
   expect(move.out).not.toContain('saved ');
   expect(isRetiredModelSuccessor({
     seat: { cli: 'antigravity', vendor: 'google', model: 'Gemini Carbon', version: '4' },
@@ -200,7 +203,7 @@ test('a successor recorded at another vendor does not count as in use', async ()
   expect(yamlOf(scene.root)).not.toContain('name: cross');
 });
 
-test('a chained retirement does not admit the successor of the successor', async () => {
+test('the unset wildcard permits a lower model without needing a chained successor exception', async () => {
   const scene = makeScene(ARGON);
   const first = testIo(scene.root, LEAD);
   const admitted = await runConfig(['set', 'seats.argon.model=Gemini 4 Neon', '.version=4'], first, scene.configOpts);
@@ -209,10 +212,10 @@ test('a chained retirement does not admit the successor of the successor', async
   expect(after).toContain('gemini-4-neon-medium');
   const second = testIo(scene.root, LEAD);
   const hopped = await runConfig(['set', 'seats.argon.model=Gemini 4 Hydrogen', '.version=4'], second, scene.configOpts);
-  expect(hopped, second.out + second.err).not.toBe(0);
-  expect(second.err).toContain('owner widens: team policy set --entity acme-ent allowed-models');
-  expect(yamlOf(scene.root)).toBe(after);
-  expect(yamlOf(scene.root)).not.toContain('gemini-4-hydrogen');
+  expect(hopped, second.out + second.err).toBe(0);
+  expect(second.err).not.toContain('allowed-models');
+  expect(yamlOf(scene.root)).not.toBe(after);
+  expect(yamlOf(scene.root)).toContain('gemini-4-hydrogen-medium');
   expect(isRetiredModelSuccessor({
     seat: { cli: 'antigravity', vendor: 'google', model: 'Gemini Hydrogen', version: '4' },
     modelId: 'gemini-4-hydrogen-medium',
@@ -221,7 +224,7 @@ test('a chained retirement does not admit the successor of the successor', async
   })).toBe(false);
 });
 
-test('the successor of a model no seat uses is refused and names the owner command', async () => {
+test('an unused model may be recorded without any seat declaring its predecessor', async () => {
   const scene = makeScene();
   const before = yamlOf(scene.root);
   const row = {
@@ -229,10 +232,10 @@ test('the successor of a model no seat uses is refused and names the owner comma
     model: 'Gemini Neon', version: '4', effort: 'medium', launch: 'zsh ./account.sh agy --model gemini-4-neon-medium', cwd: '.',
   };
   const io = testIo(scene.root, LEAD);
-  expectOwnerRefusal(scene.root, before, await runConfig(['set', 'seats.neon-2', JSON.stringify(row)], io, scene.configOpts), io.out, io.err);
+  expectSavedModel(scene.root, before, await runConfig(['set', 'seats.neon-2', JSON.stringify(row)], io, scene.configOpts), io.out, io.err, 'Gemini Neon');
 });
 
-test('a vendor with no verified cost class cannot treat another model as a successor', async () => {
+test('an ordinary model write needs no verified successor class under the unset wildcard', async () => {
   expect(isRetiredModelSuccessor({
     seat: { cli: 'claude-code', vendor: 'anthropic', model: 'Claude Sonnet', version: '5.5' },
     modelId: 'claude-sonnet-5-5',
@@ -242,5 +245,5 @@ test('a vendor with no verified cost class cannot treat another model as a succe
   const scene = makeScene();
   const before = yamlOf(scene.root);
   const io = testIo(scene.root, LEAD);
-  expectOwnerRefusal(scene.root, before, await runConfig(['set', 'seats.worker.model', 'Claude Sonnet'], io, scene.configOpts), io.out, io.err);
+  expectSavedModel(scene.root, before, await runConfig(['set', 'seats.worker.model', 'Claude Sonnet'], io, scene.configOpts), io.out, io.err, 'Claude Sonnet');
 });

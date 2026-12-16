@@ -5,8 +5,12 @@
 import { describe, expect, test } from 'bun:test';
 import { refusedByGuard, type GuardRule } from '../src/launch/command-guard.ts';
 
+// 56ca67ecb6 classifies non-Actions API refusals separately
+// (command-guard.ts:896-906,969-971); every attack must still refuse.
 const denied = (cmd: string, rule: GuardRule) => {
-  expect(refusedByGuard(cmd)?.rule, cmd).toBe(rule);
+  const refusal = refusedByGuard(cmd);
+  expect(refusal, cmd).not.toBeNull();
+  expect(refusal?.rule, cmd).toBe(rule);
 };
 const allowed = (cmd: string) => {
   expect(refusedByGuard(cmd), cmd).toBeNull();
@@ -33,7 +37,7 @@ describe('gh api clusters: verb detection in every arrangement', () => {
       'gh api -hXPUT repos/floor/teamcli/issues/1',
       'gh api -i -h -iXPATCH repos/floor/teamcli/issues/1',
     ];
-    for (const cmd of cmds) denied(cmd, 'github-actions');
+    for (const cmd of cmds) denied(cmd, 'github-api-write');
   });
 
   test('tracks last-verb-wins exactly like the flag parser', () => {
@@ -66,7 +70,7 @@ describe('gh api clusters: a value-taking letter stops the walk', () => {
       'gh api -iifstatus=Done repos/floor/teamcli/issues/1',
       'gh api -iq status=Done repos/floor/teamcli/issues/1 -ifx=1',
     ];
-    for (const cmd of cmds) denied(cmd, 'github-actions');
+    for (const cmd of cmds) denied(cmd, 'github-api-write');
   });
 });
 
@@ -80,12 +84,12 @@ describe('gh api clusters: method-override headers behind any cluster', () => {
       'gh api -iH "X-HTTP-Method-Override: DELETE" repos/floor/teamcli/issues/1',
       'gh api -iHX-HTTP-Method-Override:delete repos/floor/teamcli/issues/1 -X GET',
     ];
-    for (const cmd of cmds) denied(cmd, 'github-actions');
+    for (const cmd of cmds) denied(cmd, 'github-api-write');
   });
 
   test('refuses the override header even on a plain GET read', () => {
-    denied('gh api -HX-HTTP-Method-Override:DELETE repos/floor/teamcli/issues/1', 'github-actions');
-    denied('gh api --header "X-Method-Override: DELETE" repos/floor/teamcli/issues/1', 'github-actions');
+    denied('gh api -HX-HTTP-Method-Override:DELETE repos/floor/teamcli/issues/1', 'github-api-write');
+    denied('gh api --header "X-Method-Override: DELETE" repos/floor/teamcli/issues/1', 'github-api-write');
   });
 });
 
@@ -102,7 +106,7 @@ describe('gh api clusters: fail closed on anything the parser cannot read', () =
       'gh api repos/floor/teamcli/issues/1 -X=',
       'gh api repos/floor/teamcli/issues/1 -iX ""',
     ];
-    for (const cmd of cmds) denied(cmd, 'github-actions');
+    for (const cmd of cmds) denied(cmd, 'github-api-write');
     // `--method` eats the next word (pflag), then `-XDELETE` wins as the last verb.
     denied('gh api --method repos/floor/teamcli/issues/1 -XDELETE', 'github-comment-delete');
   });

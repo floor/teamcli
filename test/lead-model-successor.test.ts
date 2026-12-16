@@ -81,7 +81,9 @@ ${extraSeats}`;
   return { root, home, options };
 }
 
-describe('retired-model successor rule under default allowed-models', () => {
+// OD-20261215-01 / 2accab6c8f (seat-limits.ts:123-134): the unset
+// wildcard needs no in-use successor exception. The predicate retains its own bounds.
+describe('unset allowed-models and the separate successor predicate', () => {
   test('a lead moves a retired in-use model to its same-vendor, same-class successor without a card', async () => {
     const s = makeScene(`  - role: builder
     name: argon
@@ -129,7 +131,7 @@ describe('retired-model successor rule under default allowed-models', () => {
     expect(code, io.err).toBe(0);
   });
 
-  test('a higher-class model is refused with the owner widening command even when a retired model is in use', async () => {
+  test('a whole-seat write may introduce a higher-class model when allowed-models is unset', async () => {
     const s = makeScene(`  - role: builder
     name: argon
     cli: antigravity
@@ -151,12 +153,13 @@ describe('retired-model successor rule under default allowed-models', () => {
       effort: 'medium',
     };
     const code = await runConfig(['set', 'seats.carbon-1', JSON.stringify(row)], io, s.options);
-    expect(code).not.toBe(0);
-    expect(io.err).toContain('outside entity limit allowed-models');
-    expect(io.err).toContain('owner widens: team policy set --entity acme-ent allowed-models');
+    expect(code, io.out + io.err).toBe(0);
+    expect(io.err).not.toContain('allowed-models');
+    const stored = readTeamConfig(s.root, { home: s.home });
+    expect(stored.ok && stored.team.seats.find((seat) => seat.name === 'carbon-1')?.model).toBe('Gemini Carbon');
   });
 
-  test('a retired model with no catalogue replacement cannot be swapped to a higher-class unused model', async () => {
+  test('a whole-seat write needs no catalogue replacement when allowed-models is unset', async () => {
     const s = makeScene(`  - role: builder
     name: flash
     cli: antigravity
@@ -178,12 +181,13 @@ describe('retired-model successor rule under default allowed-models', () => {
       effort: 'medium',
     };
     const code = await runConfig(['set', 'seats.neon-1', JSON.stringify(row)], io, s.options);
-    expect(code).not.toBe(0);
-    expect(io.err).toContain('outside entity limit allowed-models');
-    expect(io.err).toContain('owner widens: team policy set --entity acme-ent allowed-models');
+    expect(code, io.out + io.err).toBe(0);
+    expect(io.err).not.toContain('allowed-models');
+    const stored = readTeamConfig(s.root, { home: s.home });
+    expect(stored.ok && stored.team.seats.find((seat) => seat.name === 'neon-1')?.model).toBe('Gemini Neon');
   });
 
-  test('an unused non-successor model is refused with the owner widening command', async () => {
+  test('an ordinary model write may introduce a non-successor when allowed-models is unset', async () => {
     const s = makeScene(`  - role: builder
     name: worker
     cli: claude-code
@@ -195,9 +199,10 @@ describe('retired-model successor rule under default allowed-models', () => {
 `);
     const io = testIo(s.root, LEAD);
     const code = await runConfig(['set', 'seats.worker.model', 'Claude Sonnet'], io, s.options);
-    expect(code).not.toBe(0);
-    expect(io.err).toContain('outside entity limit allowed-models');
-    expect(io.err).toContain('owner widens: team policy set --entity acme-ent allowed-models');
+    expect(code, io.out + io.err).toBe(0);
+    expect(io.err).not.toContain('allowed-models');
+    const stored = readTeamConfig(s.root, { home: s.home });
+    expect(stored.ok && stored.team.seats.find((seat) => seat.name === 'worker')?.model).toBe('Claude Sonnet');
   });
 
   test('isRetiredModelSuccessor enforces same-or-lower verified class and refuses higher, unverified, or retired targets', () => {

@@ -1,5 +1,6 @@
 // A recorded version/display correction is one validated write, with no launch rewrite.
 import { afterEach, expect, test } from 'bun:test';
+import { retireFixtures } from './helpers/retire-fixtures.ts';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,7 +13,7 @@ import { testIo } from './helpers.ts';
 import { intoRegistry } from './helpers/registry-team.ts';
 
 const roots: string[] = [];
-afterEach(() => { for (const root of roots.splice(0)) execFileSync('trash', [root]); });
+afterEach(() => { retireFixtures(roots.splice(0)); });
 function scene(source: 'file' | 'registry' = 'file') {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'config-version-')));
   roots.push(base);

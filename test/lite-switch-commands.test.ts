@@ -1,6 +1,7 @@
 // The Lite command surface: a synthetic caller with no grant, approval or owner record.
 // Host reads are scripted; effectful host calls and every credential-store call throw.
 import { afterEach, expect, test } from 'bun:test';
+import { retireFixtures } from './helpers/retire-fixtures.ts';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,7 +25,7 @@ const previousLite = process.env.TEAMCLI_LITE;
 afterEach(() => {
   if (previousLite === undefined) delete process.env.TEAMCLI_LITE;
   else process.env.TEAMCLI_LITE = previousLite;
-  for (const root of roots.splice(0)) execFileSync('trash', [root]);
+  retireFixtures(roots.splice(0));
 });
 const forbidden = (): never => { throw new Error('fixture reached an effectful host or credential store'); };
 const store: OwnerSeatKeyStore = {

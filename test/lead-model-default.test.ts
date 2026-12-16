@@ -145,29 +145,30 @@ seats:
   return { root, home, team: parsed.team, addSources };
 }
 
-describe('allowed-models default to entity in-use (cli, vendor, model, version) tuples', () => {
-  test('lead add --like with unused pricier model is refused naming allowed-models and in-use tuples', async () => {
+// OD-20261215-01 / 2accab6c8f removed the in-use-only default
+// (seat-limits.ts:123-134). Only an explicit owner list restricts model IDs.
+describe('unset allowed-models permits any model; explicit lists still bind', () => {
+  test('lead add --like may introduce an unused model when allowed-models is unset', async () => {
     const { root, addSources } = makeScene();
     const io = testIo(root, LEAD);
     const code = await runAdd(['builder-2', '--like', 'worker', '--model', 'claude-opus-5-5', '--dry-run'], io, addSources);
-    expect(code).toBe(1);
-    expect(io.err).toContain('is outside entity limit allowed-models (in use:');
-    expect(io.err).toContain('owner widens: team policy set --entity acme-ent allowed-models');
+    expect(code, io.out + io.err).toBe(0);
+    expect(io.err).not.toContain('allowed-models');
   });
 
-  test('lead add --temporary --like with unused model is refused, while copying in-use seat passes', async () => {
+  test('temporary add permits both unused and already-declared models when allowed-models is unset', async () => {
     const { root, addSources } = makeScene();
     const okIo = testIo(root, LEAD);
     const okCode = await runAdd(['--temporary', '--like', 'worker', '--until', 'result:done.txt', '--dry-run'], okIo, addSources);
     expect(okCode, okIo.out + okIo.err).toBe(0);
 
-    const badIo = testIo(root, LEAD);
-    const badCode = await runAdd(['--temporary', '--like', 'worker', '--model', 'claude-opus-5-5', '--until', 'result:done.txt', '--dry-run'], badIo, addSources);
-    expect(badCode).toBe(1);
-    expect(badIo.err).toContain('is outside entity limit allowed-models (in use:');
+    const unusedIo = testIo(root, LEAD);
+    const unusedCode = await runAdd(['--temporary', '--like', 'worker', '--model', 'claude-opus-5-5', '--until', 'result:done.txt', '--dry-run'], unusedIo, addSources);
+    expect(unusedCode, unusedIo.out + unusedIo.err).toBe(0);
+    expect(unusedIo.err).not.toContain('allowed-models');
   });
 
-  test('lead config set changing model or moving an in-use model to a different vendor is refused; keeping current model passes', async () => {
+  test('lead config may change model, vendor, declaration and launch when allowed-models is unset', async () => {
     const { root, home } = makeScene();
     const opts = { home, now: () => NOW, agents: () => [] };
 
@@ -175,33 +176,33 @@ describe('allowed-models default to entity in-use (cli, vendor, model, version) 
     const keepIo = testIo(root, LEAD);
     expect(await runConfig(['set', 'seats.worker.label', 'worker-renamed'], keepIo, opts), keepIo.err).toBe(0);
 
-    // Changing to unused pricier model refused
+    // An unused model needs no owner card under the unset wildcard.
     const pricierIo = testIo(root, LEAD);
-    expect(await runConfig(['set', 'seats.worker.model', 'Claude Opus'], pricierIo, opts)).toBe(2);
-    expect(pricierIo.err).toContain('is outside entity limit allowed-models (in use:');
+    expect(await runConfig(['set', 'seats.worker.model', 'Claude Opus'], pricierIo, opts), pricierIo.out + pricierIo.err).toBe(0);
+    expect(pricierIo.err).not.toContain('allowed-models');
 
-    // Moving in-use model to a different vendor refused
+    // Vendor changes remain subject to any explicit vendor cap, not in-use tuples.
     const vendorIo = testIo(root, LEAD);
-    expect(await runConfig(['set', 'seats.worker.vendor', 'openrouter'], vendorIo, opts)).toBe(2);
-    expect(vendorIo.err).toContain('is outside entity limit allowed-models (in use:');
+    expect(await runConfig(['set', 'seats.worker.vendor', 'openrouter'], vendorIo, opts), vendorIo.out + vendorIo.err).toBe(0);
+    expect(vendorIo.err).not.toContain('allowed-models');
 
-    // Whole-seat set changing model to unused tuple refused
+    // Whole-seat writes follow the same unset wildcard.
     const wholeIo = testIo(root, LEAD);
     const wholeBlock = '{role: builder, name: worker, cli: claude-code, vendor: anthropic, model: "Claude Opus", version: "5.5", launch: "claude --model claude-opus-5-5", cwd: "."}';
-    expect(await runConfig(['set', 'seats.worker', wholeBlock], wholeIo, opts)).toBe(2);
-    expect(wholeIo.err).toContain('is outside entity limit allowed-models (in use:');
+    expect(await runConfig(['set', 'seats.worker', wholeBlock], wholeIo, opts), wholeIo.out + wholeIo.err).toBe(0);
+    expect(wholeIo.err).not.toContain('allowed-models');
 
-    // Smuggling an unused model via launch line alone is also refused
+    // An explicit launch model is not restricted to an already-declared ID.
     const launchIo = testIo(root, LEAD);
-    expect(await runConfig(['set', 'seats.worker.launch', 'claude --model claude-opus-5-5'], launchIo, opts)).toBe(2);
-    expect(launchIo.err).toContain('is outside entity limit allowed-models (in use:');
+    expect(await runConfig(['set', 'seats.worker.launch', 'claude --model claude-opus-5-5'], launchIo, opts), launchIo.out + launchIo.err).toBe(0);
+    expect(launchIo.err).not.toContain('allowed-models');
 
     // Owner is unaffected
     const ownerIo = testIo(root, OWNER);
     expect(await runConfig(['set', 'seats.worker.model', 'Claude Opus'], ownerIo, opts), ownerIo.err).toBe(0);
   });
 
-  test('entity-wide in-use tuples include peer teams of the same entity, and explicit allowed-models policy overrides default', () => {
+  test('unused and peer-team models pass by default, while an explicit allowed-models list binds', () => {
     const { root, home, team } = makeScene({ extraTeam: true });
     const worker = team.seats.find((s) => s.name === 'worker')!;
 
@@ -212,12 +213,12 @@ describe('allowed-models default to entity in-use (cli, vendor, model, version) 
     });
     expect(peerTuple).toBeNull();
 
-    // Unused tuple (Claude Opus 5.5) is refused
+    // An unused tuple (Claude Opus 5.5) also passes before a list is set.
     const unused = checkStaffingLimits({
       home, root, team, now: NOW,
       seat: { ...worker, model: 'Claude Opus', version: '5.5', launch: 'claude --model claude-opus-5-5' },
     });
-    expect(unused).toContain('is outside entity limit allowed-models (in use:');
+    expect(unused).toBeNull();
 
     // Explicit owner policy allows claude-opus-5-5
     expect(writePolicySet(home, {
@@ -228,9 +229,15 @@ describe('allowed-models default to entity in-use (cli, vendor, model, version) 
       seat: { ...worker, model: 'Claude Opus', version: '5.5', launch: 'claude --model claude-opus-5-5' },
     });
     expect(widened).toBeNull();
+    const excluded = checkStaffingLimits({
+      home, root, team, now: NOW,
+      seat: { ...worker, cli: 'codex', vendor: 'openai', model: 'GPT Sol', version: '6.1', launch: 'codex -m gpt-6.1-sol' },
+    });
+    expect(excluded).toContain('allowed-models');
+    expect(excluded).toContain('owner widens: team policy set entity allowed-models gpt-6.1-sol --entity acme-ent');
   });
 
-  test('omitted version matches omitted version and does not silently match a different version', () => {
+  test('unset allowed-models does not restrict a model by an already-declared version', () => {
     const { root, home, team } = makeScene();
     const noVerTeam = { ...team, seats: team.seats.map((s) => ({ ...s, version: '' })) };
     const worker = noVerTeam.seats.find((s) => s.name === 'worker')!;
@@ -238,15 +245,15 @@ describe('allowed-models default to entity in-use (cli, vendor, model, version) 
     // Same omitted version passes
     expect(checkStaffingLimits({ home, root, team: noVerTeam, now: NOW, seat: worker })).toBeNull();
 
-    // Changing to version "5.5" when in-use tuple has omitted version is refused
+    // An explicit version needs no matching in-use tuple under the unset wildcard.
     const changedVer = checkStaffingLimits({
       home, root, team: noVerTeam, now: NOW,
       seat: { ...worker, version: '5.5' },
     });
-    expect(changedVer).toContain('is outside entity limit allowed-models (in use:');
+    expect(changedVer).toBeNull();
   });
 
-  test('lead swap to an unused model/vendor tuple is refused naming allowed-models and in-use tuples', async () => {
+  test('lead swap may introduce an unused model when allowed-models is unset', async () => {
     const { root, home } = makeScene();
     const io = testIo(root, LEAD);
     const code = await runSwap(['worker', 'claude-code', '--model', 'claude-opus-5-5', '--dry-run'], io, {
@@ -254,12 +261,11 @@ describe('allowed-models default to entity in-use (cli, vendor, model, version) 
       now: () => NOW,
       sources: { sessionRunning: () => false, agents: () => [] } as unknown as RestartSources,
     });
-    expect(code).toBe(1);
-    expect(io.err).toContain('is outside entity limit allowed-models (in use:');
-    expect(io.err).toContain('owner widens: team policy set --entity acme-ent allowed-models');
+    expect(code, io.out + io.err).toBe(0);
+    expect(io.err).not.toContain('allowed-models');
   });
 
-  test('model-migration path (seats.<seat>.model=... .version=...) refuses unused Google model and allows in-use Google model', async () => {
+  test('model migration permits unused and already-declared models when allowed-models is unset', async () => {
     const { root, home } = makeScene();
     const yamlPath = join(root, '.agents', 'team.yaml');
     const baseYaml = `format: 1
@@ -295,15 +301,13 @@ seats:
     writeFileSync(yamlPath, baseYaml);
     const opts = { home, now: () => NOW, modelCatalogue: () => ['gemini-4-hydrogen-medium'] };
 
-    // Unused non-successor Google model (lower cost class, non-retired source) is refused for lead with owner widening command (no invalid --request hint)
-    const denied = testIo(root, LEAD);
-    const deniedCode = await runConfig(['set', 'seats.neon.model=Gemini 4 Hydrogen', '.version=4'], denied, opts);
-    expect(deniedCode).toBe(1);
-    expect(denied.err).toContain('is outside entity limit allowed-models (in use:');
-    expect(denied.err).toContain('owner widens: team policy set --entity acme-ent allowed-models');
-    expect(denied.err).not.toContain('--request');
+    // An unused lower-class model is permitted without an in-use tuple.
+    const unusedIo = testIo(root, LEAD);
+    const unusedCode = await runConfig(['set', 'seats.neon.model=Gemini 4 Hydrogen', '.version=4'], unusedIo, opts);
+    expect(unusedCode, unusedIo.out + unusedIo.err).toBe(0);
+    expect(unusedIo.err).not.toContain('allowed-models');
 
-    // Once another seat uses Gemini Hydrogen 4 (gemini-4-hydrogen-medium), migrating neon passes
+    // Declaring the same model on a peer does not change the default decision.
     writeFileSync(yamlPath, `${baseYaml}  - role: builder
     name: hydrogen-peer
     cli: antigravity
@@ -318,7 +322,7 @@ seats:
     expect(allowedCode, allowed.out + allowed.err).toBe(0);
   });
 
-  test('explicit launch model ID is refused when no in-use seat has a verifiable launch model ID', () => {
+  test('unset allowed-models needs no verifiable baseline launch, but an explicit list needs a verifiable target', () => {
     const { root, home, team } = makeScene();
     // All baseline seats use opaque wrapper launches with no verifiable launch model ID
     const opaqueTeam = {
@@ -326,13 +330,18 @@ seats:
       seats: team.seats.map((s) => ({ ...s, launch: 'zsh ./opaque-wrapper.sh' })),
     };
     const worker = opaqueTeam.seats.find((s) => s.name === 'worker')!;
-    const refused = checkStaffingLimits({
+    const permitted = checkStaffingLimits({
       home, root, team: opaqueTeam, baselineTeam: opaqueTeam, now: NOW,
       seat: { ...worker, launch: 'claude --model claude-opus-5-5' },
     });
-    expect(refused).not.toBeNull();
-    expect(refused!).toContain('is outside entity limit allowed-models (in use:');
-    expect(refused!).toContain('owner widens: team policy set --entity acme-ent allowed-models claude-opus-5-5');
+    expect(permitted).toBeNull();
+    expect(checkStaffingLimits({ home, root, team: opaqueTeam, now: NOW, seat: worker })).toBeNull();
+    expect(writePolicySet(home, {
+      level: 'entity', target: 'acme-ent', name: 'allowed-models', value: ['claude-sonnet-5-5'],
+    }, { now: NOW }).ok).toBe(true);
+    const unverifiable = checkStaffingLimits({ home, root, team: opaqueTeam, now: NOW, seat: worker });
+    expect(unverifiable).toContain('allowed-models in force requires a verifiable launch model ID');
+    expect(unverifiable).toContain('owner widens: team policy set entity allowed-models "*" --entity acme-ent');
   });
 
   test('unparseable pre-edit team record fails closed on lead config set (never falls back to edited team)', async () => {
