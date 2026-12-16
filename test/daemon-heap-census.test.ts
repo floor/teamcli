@@ -25,6 +25,7 @@ import {
   readChoresActivePhases,
   readChoresPhaseGrowth,
   readDaemonHeapCensus,
+  readProcessHeapCensus,
   sanitizeHeapTeamLabel,
   topChoresPhaseGrowth,
   type ChoresPhaseGrowth,
@@ -534,6 +535,11 @@ describe('daemon heap census', () => {
     expect(alphaChild!.state).toBe('answered');
     expect(alphaChild!.heap).not.toBeNull();
     expect(alphaChild!.heap!.objectCount).toBeGreaterThan(0);
+    expect(census.daemon).toHaveProperty('allocatorRaw.malloc_normal.current');
+    expect(census.daemon).toHaveProperty('allocatorRaw.malloc_huge.total');
+    expect(alphaChild!.heap).toHaveProperty('allocatorRaw.malloc_normal.peak');
+    expect(alphaChild!.heap).toHaveProperty('allocatorRaw.reserved.current');
+    expect(alphaChild!.heap).toHaveProperty('allocatorRaw.committed.current');
     expect(alphaChild!.activePhases).toHaveLength(1);
     expect(alphaChild!.activePhases[0]!.phase).toBe('fallback');
     expect(alphaChild!.activePhases[0]!.root).toBe('team-alpha');
@@ -902,6 +908,53 @@ describe('daemon heap census', () => {
       expect(missing).not.toHaveProperty('mallocCurrentBytes');
       expect(missing).not.toHaveProperty('mallocTotalAllocatedBytes');
     }
+  });
+
+  test('raw allocator counters come from one capture and survive daemon and child boundaries', () => {
+    let calls = 0;
+    const allocatorRaw = { malloc_normal: { current: -7, total: 101, peak: 89 },
+      malloc_huge: { current: 23, total: 303, peak: 67 }, reserved: { current: 900 }, committed: { current: 600 } };
+    const collected = collectHeapCensus(() => new Date('2026-01-01T00:00:00.000Z'), () => {
+      calls++;
+      return { heapSize: 1, heapCapacity: 2, extraMemorySize: 0, objectCount: 0,
+        mimalloc: { ...allocatorRaw, privateText: 'never-forward-this', reserved: { current: 900, privateText: 'never-forward-this' } } };
+    });
+    expect(calls).toBe(1);
+    expect(collected).toMatchObject({ pid: process.pid, at: '2026-01-01T00:00:00.000Z',
+      allocatorRaw, mallocTotalAllocatedBytes: 404 });
+    expect(collected).not.toHaveProperty('mallocCurrentBytes'); // Existing sum still rejects a negative bucket.
+    expect(JSON.stringify(collected)).not.toContain('never-forward-this');
+    expect(readProcessHeapCensus(JSON.parse(JSON.stringify(collected)))).toMatchObject({ allocatorRaw });
+    const childHeap = { ...collected!, pid: 4202, allocatorRaw: { ...allocatorRaw,
+      malloc_normal: { current: -11, total: 202, peak: 91 } } };
+    const child = readChildMessage({ type: 'heap-census-result', id: 'raw-fixture', at: collected!.at,
+      heap: childHeap, activePhases: [] });
+    expect(child).toMatchObject({ heap: { pid: 4202, allocatorRaw: childHeap.allocatorRaw } });
+    const census = readDaemonHeapCensus(JSON.parse(JSON.stringify({ at: collected!.at,
+      daemon: { ...collected!, pid: 4201 }, chores: [{ group: 'shared', mode: 'shared', teams: ['fixture'],
+        pid: 4202, state: 'answered', heap: childHeap, activePhases: [] }] })));
+    expect(census?.daemon).toMatchObject({ pid: 4201, allocatorRaw });
+    expect(census?.chores[0]?.heap).toMatchObject({ pid: 4202, allocatorRaw: childHeap.allocatorRaw });
+  });
+
+  test('raw allocator diagnostics omit invalid or absent counters without inventing zero', () => {
+    const base = { pid: 4201, at: '2026-01-01T00:00:00.000Z', rssBytes: 100,
+      heapSizeBytes: 50, heapCapacityBytes: 80, extraMemoryBytes: 10, objectCount: 1, topTypes: [] };
+    const partial = { malloc_normal: { current: -1.25, total: Number.POSITIVE_INFINITY, peak: 'private' },
+      malloc_huge: { current: 0, total: 0, peak: 0 }, reserved: { current: -2 }, committed: { current: Number.NaN },
+      privateText: 'never-forward-this' };
+    const expected = { malloc_normal: { current: -1.25 }, malloc_huge: { current: 0, total: 0, peak: 0 }, reserved: { current: -2 } };
+    expect(readProcessHeapCensus({ ...base, allocatorRaw: partial })).toMatchObject({ allocatorRaw: expected });
+    const collect = (mimalloc: Record<string, unknown> | undefined) => collectHeapCensus(
+      () => new Date(base.at), () => ({ heapSize: 50, heapCapacity: 80, extraMemorySize: 10, objectCount: 1, mimalloc }));
+    expect(collect(partial)).toMatchObject({ allocatorRaw: expected });
+    for (const raw of [undefined, null, [], 'invalid', {}, { malloc_normal: { current: 'invalid' }, committed: { current: null } }]) {
+      const read = readProcessHeapCensus({ ...base, allocatorRaw: raw });
+      expect(read).not.toBeNull();
+      expect(read).not.toHaveProperty('allocatorRaw');
+    }
+    expect(collect(undefined)).not.toHaveProperty('allocatorRaw');
+    expect(collect({ malloc_normal: { peak: Number.NaN } })).not.toHaveProperty('allocatorRaw');
   });
 
   test('allocator field rename keeps census rows readable across an install', () => {
