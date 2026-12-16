@@ -459,7 +459,7 @@ describe('event-driven daemon presence hosting', () => {
     let releaseSlowActivity!: () => void;
     let activityEntered = false;
     let hangNextIngest = false;
-    let releaseHungIngest: (() => void) | null = null;
+    const hung: { release?: () => void } = {};
     let ingestEnteredHung = false;
 
     const started = await startMachineDaemon({
@@ -477,7 +477,7 @@ describe('event-driven daemon presence hosting', () => {
           step: async () => {
             if (hangNextIngest) {
               ingestEnteredHung = true;
-              await new Promise<void>((resolve) => { releaseHungIngest = resolve; });
+              await new Promise<void>((resolve) => { hung.release = resolve; });
             }
             return {
               ingested: [],
@@ -492,7 +492,7 @@ describe('event-driven daemon presence hosting', () => {
           },
           close: async () => {
             closed = true;
-            releaseHungIngest?.();
+            hung.release?.();
             return { quiesced: true };
           },
           isClosed: () => closed,
@@ -542,7 +542,7 @@ describe('event-driven daemon presence hosting', () => {
       expect(duringHungIngest?.why).toBe('no presence step finished inside the liveness window');
     } finally {
       releaseSlowActivity?.();
-      releaseHungIngest?.();
+      hung.release?.();
     }
   }, 15_000);
 });
