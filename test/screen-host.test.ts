@@ -510,12 +510,19 @@ seats:
 
   test('launch readiness treats a readable agentList missing the new pane as unknown, while an unreadable agentList still fails closed', async () => {
     const w = makeRepoWorld(BASE_YAML);
-    // Readable agentList returns [] (pane not listed yet right after launch, so bound agentStatus
-    // returns null just like herdr.agentStatus does) -> recognised idle + live process reaches ready.
+    // Readable agentList returns [] while the fresh pane is starting up (so bound agentStatus
+    // returns null just like herdr.agentStatus does) -> recognised idle + live process reaches
+    // ready, and renameAgent then lists the named pane.
     const unlisted = makeSwapHarness(w, { initialStatus: 'unknown', postLaunchStatus: 'unknown', targetCli: 'antigravity' });
+    let renamed = false;
     const baseAgents = unlisted.sources.upLaunch.agents;
-    unlisted.sources.upLaunch.agents = (session) => (baseAgents(session) ?? []).filter((agent) => agent.pane !== 'pane-worker-2');
-    unlisted.sources.upLaunch.agentStatus = (_session, pane) => (pane === 'pane-worker-2' ? null : 'unknown');
+    const baseRename = unlisted.sources.upLaunch.renameAgent;
+    unlisted.sources.upLaunch.renameAgent = (session, pane, name) => {
+      renamed = true;
+      return baseRename(session, pane, name);
+    };
+    unlisted.sources.upLaunch.agents = (session) => (baseAgents(session) ?? []).filter((agent) => renamed || agent.pane !== 'pane-worker-2');
+    unlisted.sources.upLaunch.agentStatus = (_session, pane) => (!renamed && pane === 'pane-worker-2' ? null : 'unknown');
     const okIo = makeIo(w.root, w.home);
     const okCode = await runSwap(['worker', 'antigravity', '--plain-launch'], okIo, {
       home: w.home,
@@ -525,6 +532,7 @@ seats:
       profileCheckRuns: true,
     });
     expect(okCode, `${okIo.out}\n${okIo.err}`).toBe(0);
+    expect(renamed).toBe(true);
 
     // Unreadable agentList (returns null) must still fail closed on readiness.
     const w2 = makeRepoWorld(BASE_YAML);
