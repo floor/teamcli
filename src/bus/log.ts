@@ -1093,7 +1093,10 @@ function* streamEventsSteps(project: string, root: string, home: string, kept: n
     oldestSeq, newestSeq };
 }
 
-function streamAppendIndexOf(project: string, root: string, home: string, kept: number, wanted: WantedKey | 'all' | null, signedHistory = false, useSeals = true) {
+type StreamAppendResult = { ok: true; index: {
+  duplicates: Map<string, SignedEventRecord>; newestSeq: number | null; path: string; files: (LogFileStamp | null)[];
+} } | { ok: false; reason: string };
+function streamAppendIndexOf(project: string, root: string, home: string, kept: number, wanted: WantedKey | 'all' | null, signedHistory = false, useSeals = true): StreamAppendResult {
   const opened = drainSteps(streamOffsetsOf(project, root, home, kept, signedHistory, useSeals));
   if (!opened.ok) return opened;
   const duplicates = new Map<string, SignedEventRecord>();
