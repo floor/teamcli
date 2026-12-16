@@ -214,6 +214,7 @@ export function makeHubEventPoster(input: HubPosterOptions): HubPoster {
             }
             cursor = record.payload.seq;
           }
+          if (!closed && read.cursor > cursor) cursor = read.cursor;
           return;
         }
       } finally {

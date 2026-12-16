@@ -71,6 +71,42 @@ export function busMarkerPath(root: string): string {
   return join(root, '.agents', 'bus.pid');
 }
 
+/** Serializes bus reconciliation passes across roots hosted in the same process so many hosted
+ *  checkouts never stack simultaneous catalog scans and webhook replays on one heap. A bus that
+ *  is aborted while waiting leaves the queue immediately so `close()` never stalls on a sibling. */
+let reconcileTurn: Promise<void> = Promise.resolve();
+let busReconcileSlot = 0;
+
+function withReconcileSlot<T>(signal: AbortSignal, fn: () => Promise<T>): Promise<T | null> {
+  if (signal.aborted) return Promise.resolve(null);
+  const prior = reconcileTurn;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  reconcileTurn = prior.then(() => gate);
+  const wait = new Promise<void>((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const onAbort = (): void => resolve();
+    signal.addEventListener('abort', onAbort, { once: true });
+    void prior.then(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    });
+  });
+  return wait
+    .then(async () => {
+      if (signal.aborted) return null;
+      return await fn();
+    })
+    .finally(() => {
+      release();
+    });
+}
+
 export type BusOwner = 'daemon' | 'standalone';
 
 export type BusMarker = { pid: number; started: string; build?: string; owner?: BusOwner };
@@ -1064,42 +1100,44 @@ async function startBusWalk(input: StartBusInput, path: string): Promise<StartBu
       if (closing.signal.aborted) return Promise.resolve([]);
       reloadWebhookRoutes();
       if (reconcileRun !== null) return reconcileRun;
-      const run = reconcilePassAsync({
-        project: input.team.project,
-        root: input.root,
-        session: input.team.session,
-        home,
-        now: now(),
-        maxBytes: input.maxLogBytes,
-        kept: input.keptLogFiles,
-        retentionSeconds: input.retentionSeconds,
-        ...(input.heldThresholdSeconds !== undefined ? { heldThresholdSeconds: input.heldThresholdSeconds } : {}),
-        onEvent: fanOut,
-        // A record the pass will not raise is named once: a linked file or folder, an unsigned
-        // record or one addressed elsewhere. The refusal says where and why, never what the
-        // record said.
-        onRefused: (refusal) => {
-          input.stderr(`team bus: ${refusal.where} was not raised: ${refusal.reason}\n`);
-        },
-        state: reconcileState,
-        signal: closing.signal,
-      }).then(
-        async (res) => {
-          // A cancelled pass is the closing bus's own abort, not a failure: the walk stopped
-          // between slices and left every unread record for the next pass. Only a result that
-          // failed for its own reason marks the walk as stopped on an error.
-          if (!res.ok && res.cancelled !== true) firstPassError = true;
-          // Policy writers append directly to the signed log. Recover those hub events, and
-          // durable known-unsent deliveries, on this existing pass rather than another timer.
-          if (!closing.signal.aborted) await builtIn?.replay();
-          return res.ok ? res.raised : [];
-        },
-        (error: unknown) => {
-          firstPassError = true;
-          input.stderr(`team bus: reconcile failed: ${error instanceof Error ? error.message : String(error)}\n`);
-          return [];
-        },
-      );
+      const run = withReconcileSlot(closing.signal, () =>
+        reconcilePassAsync({
+          project: input.team.project,
+          root: input.root,
+          session: input.team.session,
+          home,
+          now: now(),
+          maxBytes: input.maxLogBytes,
+          kept: input.keptLogFiles,
+          retentionSeconds: input.retentionSeconds,
+          ...(input.heldThresholdSeconds !== undefined ? { heldThresholdSeconds: input.heldThresholdSeconds } : {}),
+          onEvent: fanOut,
+          // A record the pass will not raise is named once: a linked file or folder, an unsigned
+          // record or one addressed elsewhere. The refusal says where and why, never what the
+          // record said.
+          onRefused: (refusal) => {
+            input.stderr(`team bus: ${refusal.where} was not raised: ${refusal.reason}\n`);
+          },
+          state: reconcileState,
+          signal: closing.signal,
+        }).then(
+          async (res) => {
+            // A cancelled pass is the closing bus's own abort, not a failure: the walk stopped
+            // between slices and left every unread record for the next pass. Only a result that
+            // failed for its own reason marks the walk as stopped on an error.
+            if (!res.ok && res.cancelled !== true) firstPassError = true;
+            // Policy writers append directly to the signed log. Recover those hub events, and
+            // durable known-unsent deliveries, on this existing pass rather than another timer.
+            if (!closing.signal.aborted) await builtIn?.replay();
+            return res.ok ? res.raised : [];
+          },
+          (error: unknown) => {
+            firstPassError = true;
+            input.stderr(`team bus: reconcile failed: ${error instanceof Error ? error.message : String(error)}\n`);
+            return [];
+          },
+        ),
+      ).then((raised) => raised ?? []);
       reconcileRun = run;
       void run.finally(() => {
         if (reconcileRun === run) reconcileRun = null;
@@ -1146,14 +1184,35 @@ async function startBusWalk(input: StartBusInput, path: string): Promise<StartBu
       });
     }
 
-    const timer =
-      reconcileIntervalMs > 0
-        ? setInterval(() => {
-            // The pass answers its own failures; an interval tick never starts a second pass.
-            void runReconcile();
-          }, reconcileIntervalMs)
-        : undefined;
-    timer?.unref?.();
+    // Stagger periodic reconciliation across multiple bus servers hosted in one daemon so all
+    // roots never fire simultaneously on the same 120 s tick. Short test intervals (< 10 s) stay
+    // unstaggered so test timings remain exact.
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let staggerTimer: ReturnType<typeof setTimeout> | undefined;
+    if (reconcileIntervalMs > 0) {
+      const staggerMs = reconcileIntervalMs >= 10_000
+        ? (busReconcileSlot++ % 12) * Math.floor(reconcileIntervalMs / 12)
+        : 0;
+      const armInterval = (): void => {
+        if (closing.signal.aborted) return;
+        timer = setInterval(() => {
+          // The pass answers its own failures; an interval tick never starts a second pass.
+          void runReconcile();
+        }, reconcileIntervalMs);
+        timer.unref?.();
+      };
+      if (staggerMs > 0) {
+        staggerTimer = setTimeout(() => {
+          staggerTimer = undefined;
+          if (closing.signal.aborted) return;
+          void runReconcile();
+          armInterval();
+        }, reconcileIntervalMs + staggerMs);
+        staggerTimer.unref?.();
+      } else {
+        armInterval();
+      }
+    }
 
     let closingPromise: Promise<void> | null = null;
     const handle: BusHandle = {
@@ -1187,6 +1246,7 @@ async function startBusWalk(input: StartBusInput, path: string): Promise<StartBu
               // The pass answers its own failures; close has nothing to add.
             }
           }
+          if (staggerTimer !== undefined) clearTimeout(staggerTimer);
           if (timer !== undefined) clearInterval(timer);
           subscribers.clear();
           for (const socket of sockets) socket.destroy();

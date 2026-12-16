@@ -2642,10 +2642,12 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       } catch (error) {
         logPresenceOnce(one.route, `the held step failed: ${error instanceof Error ? error.message : String(error)}`);
       }
-    })().finally(() => {
+    })()).finally(() => {
       if (presenceRuns.get(one.route.root) === run) presenceRuns.delete(one.route.root);
-      if (presenceDirty.delete(one.route.root) && !closed && !one.detaching) requestPresence(one);
-    }));
+      if (presenceDirty.delete(one.route.root) && !closed && !one.detaching) {
+        setImmediate(() => requestPresence(one));
+      }
+    });
     return run;
   };
 
