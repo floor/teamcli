@@ -3175,9 +3175,13 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   let handoffRun: Promise<void> | null = null;
   let handoffStartupDone = false;
   const handoffRetries = new Map<string, { attempts: number; nextAt: number; detail: string }>();
-  // 2026-12-16 handoff incident: an unchanged hold spawned a full child every
-  // 15-second beat. Begin at the existing restore retry ceiling (60 s), double
-  // to the existing restore wait budget (30 min), and retain the actual cause.
+  // Scheduling choice for the 2026-12-16 handoff incident: an unchanged hold
+  // reloaded the full child graph every 15-second beat. Reuse the existing 60 s
+  // restore retry ceiling as the first delay, then double delays (60, 120, 240… s)
+  // up to the existing 30 min restore wait budget; repeat that capped interval.
+  // Thus attempts are no earlier than 60 s, 180 s, 420 s… after the first hold.
+  // This trades prompt repeated retries for recovery without a person; these
+  // numbers are an engineering choice, not a measured CLI startup allowance.
   const handoffInitialMs = Math.max(HANDOFF_POLL_MS * 2, input.restoreRetryMaxDelayMs ?? 60_000);
   const handoffMaxMs = Math.max(handoffInitialMs, input.restoreRetryBudgetMs ?? RESTORE_RETRY_BUDGET_MS);
   const holdHandoff = (root: string, detail: string, cause = detail): void => {

@@ -68,8 +68,15 @@ seats:
     expect(text).toContain('lead: its recorded ready prompt is unverified');expect(text).toContain('retry');
     time+=15001;await pause();expect(calls, JSON.stringify(started.daemon.roots[0]?.restore)).toBe(2);
     time+=60001;await pause();expect(calls, JSON.stringify(started.daemon.roots[0]?.restore)).toBe(2);
-    possible=true;time+=60001;await pause();expect(calls).toBe(3);
-    expect(started.daemon.roots[0]?.restore).toBeUndefined();
     time+=60001;await pause();expect(calls).toBe(3);
+    // Incident scheduling choice: delays 60,120,240,480,960,1800 s, then
+    // repeat 1800 s (the existing restore wait budget), never the 15 s beat.
+    for (const delay of [240000,480000,960000,1800000,1800000]) {
+      const before=calls;time+=delay-15001;await pause();expect(calls).toBe(before);
+      time+=15001;await pause();expect(calls).toBe(before+1);
+    }
+    possible=true;time+=1800001;await pause();expect(calls).toBe(9);
+    expect(started.daemon.roots[0]?.restore).toBeUndefined();
+    time+=1800001;await pause();expect(calls).toBe(9);
   } finally {await started.daemon.close();}
 });
