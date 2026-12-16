@@ -3438,10 +3438,20 @@ export async function executePlan(
             && /\bInitializing…/.test(plainText(host.paneText?.(session, here.pane) ?? ''));
           // The same pure activity reading governs a stop's preview and fresh signal guard.
           // No status seam means this adapter supplies only its profile reading; a failed read
-          // remains missing. Explicit busy words from either live source always hold readiness.
-          const listedStatus = host.agentList?.(session)?.find(agent => agent.pane === here.pane)?.status;
-          const hostStatus = host.agentStatus === undefined ? listedStatus ?? 'unknown' : host.agentStatus(session, here.pane);
-          const busyStatus = [listedStatus, hostStatus].find(status => status === 'working' || status === 'blocked');
+          // remains missing. A readable host (`agentList !== null`) that has not yet listed this
+          // freshly launched pane has no opinion yet (`unknown`), not an unreadable host — `herdr`'s
+          // `agentStatus` returns `null` for both unlisted panes and unreadable lists. Explicit busy
+          // words from either live source always hold readiness.
+          const listedAgents = host.agentList?.(session);
+          const listedEntry = listedAgents?.find(agent => agent.pane === here.pane);
+          const listedStatus = listedEntry?.status;
+          const directStatus = host.agentStatus === undefined ? undefined : host.agentStatus(session, here.pane);
+          const hostStatus = listedAgents === null
+            ? null
+            : listedEntry === undefined && listedAgents !== undefined
+              ? (directStatus ?? 'unknown')
+              : (host.agentStatus === undefined ? (listedStatus ?? 'unknown') : directStatus);
+          const busyStatus = [listedStatus, directStatus].find(status => status === 'working' || status === 'blocked');
           const activity = kind === 'idle' ? readScreenHost({ cli: op.cli, kind: 'idle', composer: 'empty', status: busyStatus ?? hostStatus }) : null;
           readinessHold = activity !== null && activity.decision !== 'free' ? activity.reason : undefined;
           if (((kind === 'idle' && activity?.decision === 'free') || privacyNotice || (launchPromptFirstTurn && kind === 'working' && !vibeInitializing)) && back !== true && grokFrameMatches

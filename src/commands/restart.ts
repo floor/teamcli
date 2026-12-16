@@ -2376,6 +2376,10 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         ? { stdout: () => {}, stderr: (text) => { notes.push(...text.split('\n').filter((line) => line !== '')); }, isTTY: false }
         : { stdout: out.stdout, stderr: out.stderr, isTTY: out.stdoutIsTTY ?? false },
     );
+    // The declaration this launch actually runs: on a swap, `team` still holds the seat's old
+    // declaration, which would walk the general brief with the replaced CLI and route sign-in on
+    // the old CLI instead of the new one.
+    const launchedTeam = input.next === undefined ? team : { ...team, seats: team.seats.map((seat) => (seat.name === next.name ? next : seat)) };
     // The general seat brief goes first, before the state hook and the plan's rules line: the
     // claim is written before the hook that resolves it and the signed drop before the launch. A
     // delivery that cannot be written is said and logged, and the launch goes on; `team check`
@@ -2386,7 +2390,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       session,
       home,
       now: sources.now?.() ?? new Date(),
-      team,
+      team: launchedTeam,
       state: readState(dir).sessions[session] ?? emptySession(),
       attributed: [planSeat.name],
       // A single-seat restart briefs that seat alone, never the whole team.
@@ -2432,9 +2436,6 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     // The state hook lands before the plan types the launch line. A seat whose settings file did
     // not land is said once, in the log, and relaunches with the file's own line.
     const plannedHooks = plannedCliHooks(dir, session, [planSeat]);
-    // The sign-in is decided on the declaration this launch runs: on a swap, `team` still holds
-    // the seat's old one, which would route a seat leaving Claude and strand one arriving.
-    const launchedTeam = input.next === undefined ? team : { ...team, seats: team.seats.map((seat) => (seat.name === next.name ? next : seat)) };
     const leadBriefsRes = leadBriefsDirForLaunch(launchedTeam, home, root, planSeat.name);
     const hookRefusals: Record<string, string> = {};
     const installed = installCliHooks(dir, session, [{ ...planSeat, fresh: true, ...leadBriefsHookFields(launchedTeam, home, root, planSeat.name, leadBriefsRes), ...(home !== undefined && claudeTokenSeats({ home, root, team: launchedTeam, ...(sources.upLaunch.secretStore === undefined ? {} : { store: sources.upLaunch.secretStore }) }).has(planSeat.name) ? { claudeRoute: true as const } : {}), desktopControl: seatDesktopControl({ team, seat: planSeat.name, home: home ?? null, root }), ...(team.seats.find((item) => item.name === planSeat.name)?.inbound === undefined ? {} : { inbound: team.seats.find((item) => item.name === planSeat.name)!.inbound! }) }], { project: team.project, root, home, entity: launchedTeam.entity }, undefined, undefined, (line: string) => noteIo.stdout(`${line}\n`), hookRefusals);
@@ -3869,7 +3870,7 @@ function hostOf(input: {
     paneText: (_name, pane) => launch.paneText(session, pane),
     foreground: (_name, pane) => launch.foreground(session, pane),
     shellBack: (_name, pane) => launch.shellBack?.(session, pane) ?? null,
-    agentStatus: (_name, pane) => launch.agentStatus?.(session, pane) ?? null,
+    ...(launch.agentStatus === undefined ? {} : { agentStatus: (_name, pane) => launch.agentStatus!(session, pane) }),
     processInfo: (_name, pane, fresh) => launch.processInfo?.(session, pane, fresh) ?? null,
     // Keep the launch's process readers together. Without them the executor reads the process table.
     ...(launch.processStartOf ? { processStartOf: launch.processStartOf } : {}),

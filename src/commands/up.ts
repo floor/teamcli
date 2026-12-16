@@ -5507,7 +5507,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       paneText: (session, pane) => launch.paneText(session, pane),
       foreground: (session, pane) => launch.foreground(session, pane),
       shellBack: (session, pane) => launch.shellBack?.(session, pane) ?? null,
-      agentStatus: (session, pane) => launch.agentStatus?.(session, pane) ?? null,
+      ...(launch.agentStatus === undefined ? {} : { agentStatus: (session, pane) => launch.agentStatus!(session, pane) }),
       processInfo: (session, pane, fresh) => launch.processInfo?.(session, pane, fresh) ?? null,
       ...(launch.processStartOf ? { processStartOf: launch.processStartOf } : {}),
       ...(launch.seatLaunch === undefined ? {} : { seatLaunch: launch.seatLaunch }),

@@ -3208,7 +3208,7 @@ function hostOf(input: {
     paneText: (_name, pane) => launch.paneText(session, pane),
     foreground: (_name, pane) => launch.foreground(session, pane),
     shellBack: (_name, pane) => launch.shellBack?.(session, pane) ?? null,
-    agentStatus: (_name, pane) => launch.agentStatus?.(session, pane) ?? null,
+    ...(launch.agentStatus === undefined ? {} : { agentStatus: (_name, pane) => launch.agentStatus!(session, pane) }),
     processInfo: (_name, pane, fresh) => launch.processInfo?.(session, pane, fresh) ?? null,
     ...(launch.processStartOf ? { processStartOf: launch.processStartOf } : {}),
     sleep: launch.sleep,

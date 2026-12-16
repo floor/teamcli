@@ -4,6 +4,7 @@
 // in the table is the one restart closes, and a wall the table calls past is one a send may cross.
 import type { LimitContext } from '../quota/limit-reset.ts';
 import { herdrUnreliable } from '../profiles/index.ts';
+import { readScreenHost } from '../launch/screen-host.ts';
 import { ownBoxText } from '../watch/own-box.ts';
 import { hasBackgroundWork, screenWord, type Screen } from '../watch/screen.ts';
 import {
@@ -151,10 +152,26 @@ export function readSeatState(input: {
     ? reconcileStatusWithScreen(input.cli, status, input.screenText)
     : status;
   const past = reading.limit === 'unproven';
+  const unknownReading = !herdrUnreliable(input.cli) && status === 'unknown'
+    ? readScreenHost({ cli: input.cli, kind: screen.kind, status })
+    : null;
+  const resolvedUnknown = unknownReading === null || unknownReading.decision === 'unknown'
+    ? null
+    : unknownReading.decision === 'working'
+      ? 'working'
+      : unknownReading.decision === 'blocked'
+        ? 'blocked'
+        : 'idle';
   // A profile herdr cannot report is read from its screen; a wall past its reset is its prompt.
-  const base = !herdrUnreliable(input.cli) ? reconciledStatus : past ? 'idle' : screenWord(screen);
+  // An explicit `unknown` host word resolves from a recognised screen via the shared reading;
+  // known host words keep their existing display rules untouched.
+  const base = !herdrUnreliable(input.cli)
+    ? (resolvedUnknown ?? reconciledStatus)
+    : past ? 'idle' : screenWord(screen);
   // A herdr word outside its own set is said in a note, unless the profile's screen stands for it.
-  const odd = (herdrUnreliable(input.cli) && screen.kind !== 'unknown') || HERDR_WORDS.has(status) ? {} : { odd: status };
+  const odd = (herdrUnreliable(input.cli) && screen.kind !== 'unknown')
+    || resolvedUnknown !== null
+    || HERDR_WORDS.has(status) ? {} : { odd: status };
   const reason = blockedReason(reading, base);
   if (reason !== null) {
     const wall = screen.kind === 'rate limit' && screen.reset !== null ? input.limits?.seenAt?.(screen.reset.value) ?? null : null;

@@ -870,7 +870,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       channelDialogKey: (current, pane) => launch.pressEnter?.(current, pane) ?? false,
       foreground: (current, pane) => launch.foreground(current, pane),
       shellBack: (current, pane) => launch.shellBack?.(current, pane) ?? null,
-      agentStatus: (current, pane) => launch.agentStatus?.(current, pane) ?? null,
+      ...(launch.agentStatus === undefined ? {} : { agentStatus: (current, pane) => launch.agentStatus!(current, pane) }),
       agentPanes: (current) => launch.agentPanes(current),
       createWorkspace: (current, cwd, label) => launch.createWorkspace(current, cwd, label),
       confirmLobby: () => (lobbySeen ? recheckLaunchLobby(effectiveHome, lobbySeen, { lobby: teamLobby, projectRoot: root, lite: reloadLite, env: io.env, seatFolders: [...new Set([...team.seats.map((s) => s.name), seat.name])] }) : null),
