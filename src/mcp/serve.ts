@@ -1104,6 +1104,7 @@ function watchChannel(
       every(options.fallbackMs ?? CHANNEL_IDLE_MS);
     },
   }, {
+    home: serving.home,
     ...(options.follow === undefined ? {} : { follow: options.follow }),
     ...(options.retryMinMs === undefined ? {} : { minMs: options.retryMinMs }),
     ...(options.retryMaxMs === undefined ? {} : { maxMs: options.retryMaxMs }),

@@ -89,8 +89,10 @@ export function placeAtLogEnd(team: FeedTeam, position: TeamPosition, home: stri
   const end = tail === null ? -1 : tail.lastIndexOf(0x0a);
   if (tail !== null && end >= 0) {
     const start = tail.lastIndexOf(0x0a, end - 1) + 1;
-    const last = parseSignedEventLine(tail.subarray(start, end).toString('utf8'));
-    if (last !== null) {
+    const signed = eventLogSettingsFor(team.root, home).signedHistory;
+    const text = tail.subarray(start, end).toString('utf8');
+    const last = signed ? parseSignedEventLine(text) : parsePlainEventLine(text);
+    if (last !== null && (!signed || verifySignedEvent(last, home))) {
       position.log = last.payload.seq;
       position.ino = ino;
       position.off = size - window + end + 1;
