@@ -811,8 +811,8 @@ describe('daemon heap census', () => {
         objectCount: 200_000,
         objectTypeCounts: { string: 150_000 },
         mimalloc: {
-          malloc_normal: { current: 24 * 1024 * 1024 },
-          malloc_huge: { current: 8 * 1024 * 1024 },
+          malloc_normal: { current: 24 * 1024 * 1024, total: 128 * 1024 * 1024 },
+          malloc_huge: { current: 8 * 1024 * 1024, total: 384 * 1024 * 1024 },
         },
       }),
     );
@@ -821,7 +821,10 @@ describe('daemon heap census', () => {
     expect(synthetic!.extraNonArrayBufferBytes).toBe(
       Math.max(0, 80 * 1024 * 1024 - (synthetic!.arrayBuffersBytes ?? 0)),
     );
-    expect(synthetic!.mallocBytes).toBe(32 * 1024 * 1024);
+    expect(synthetic).toMatchObject({
+      mallocCurrentBytes: 32 * 1024 * 1024,
+      mallocTotalAllocatedBytes: 512 * 1024 * 1024,
+    });
 
     const parsed = readDaemonHeapCensus({
       at: '2026-12-16T08:00:00.000Z',
@@ -829,18 +832,71 @@ describe('daemon heap census', () => {
       chores: [],
     });
     expect(parsed).not.toBeNull();
-    expect(parsed!.daemon?.mallocBytes).toBe(32 * 1024 * 1024);
+    expect(parsed!.daemon).toMatchObject({
+      mallocCurrentBytes: 32 * 1024 * 1024,
+      mallocTotalAllocatedBytes: 512 * 1024 * 1024,
+    });
     expect(parsed!.daemon?.extraNonArrayBufferBytes).toBe(synthetic!.extraNonArrayBufferBytes);
 
     const formatted = formatHeapCensusLines(parsed!).join('\n');
-    expect(formatted).toContain('mallocCumul=32.0 MB');
-    expect(formatted).not.toContain(' malloc=32.0 MB');
+    expect(formatted).toContain('mallocCurrent=32.0 MB');
+    expect(formatted).toContain('mallocTotalAllocated=512.0 MB');
 
     // Reject negative breakdown fields
     expect(readDaemonHeapCensus({
       at: '2026-12-16T08:00:00.000Z',
-      daemon: { ...synthetic!, mallocBytes: -1 },
+      daemon: { ...synthetic!, mallocCurrentBytes: -1 },
       chores: [],
     })).toBeNull();
+  });
+
+  test('allocator current and cumulative fields survive daemon and child readers independently', () => {
+    const heap = {
+      pid: 1234,
+      at: '2026-12-16T08:00:00.000Z',
+      rssBytes: 64 * 1024 * 1024,
+      heapSizeBytes: 16 * 1024 * 1024,
+      heapCapacityBytes: 24 * 1024 * 1024,
+      extraMemoryBytes: 8 * 1024 * 1024,
+      objectCount: 100,
+      topTypes: [],
+      mallocCurrentBytes: 32 * 1024 * 1024,
+      mallocTotalAllocatedBytes: 512 * 1024 * 1024,
+    };
+    const parsed = readDaemonHeapCensus({ at: heap.at, daemon: heap, chores: [] });
+    expect(parsed?.daemon).toEqual(heap);
+    const child = readChildMessage({ type: 'heap-census-result', id: 'fixture-census',
+      at: heap.at, heap, activePhases: [] });
+    expect(child).toMatchObject({ type: 'heap-census-result', heap });
+    for (const field of ['mallocCurrentBytes', 'mallocTotalAllocatedBytes']) {
+      for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY, '32 MB']) {
+        const bad = { ...heap, [field]: invalid };
+        expect(readDaemonHeapCensus({ at: heap.at, daemon: bad, chores: [] })).toBeNull();
+        expect(readChildMessage({ type: 'heap-census-result', id: 'fixture-census',
+          at: heap.at, heap: bad, activePhases: [] })).toBeNull();
+      }
+    }
+  });
+
+  test('allocator sums preserve zero and omit incomplete or invalid raw counters', () => {
+    const stats = { heapSize: 1, heapCapacity: 1, extraMemorySize: 0, objectCount: 0 };
+    const collect = (mimalloc: Record<string, unknown> | undefined) => collectHeapCensus(
+      () => new Date('2026-12-16T08:00:00.000Z'), () => ({ ...stats, mimalloc }),
+    );
+    expect(collect({ malloc_normal: { current: 0, total: 0 }, malloc_huge: { current: 0, total: 0 } }))
+      .toMatchObject({ mallocCurrentBytes: 0, mallocTotalAllocatedBytes: 0 });
+    const currentOnly = collect({ malloc_normal: { current: 2 }, malloc_huge: { current: 3 } });
+    expect(currentOnly).toMatchObject({ mallocCurrentBytes: 5 });
+    expect(currentOnly).not.toHaveProperty('mallocTotalAllocatedBytes');
+    const totalOnly = collect({ malloc_normal: { total: 7 }, malloc_huge: { total: 11 } });
+    expect(totalOnly).toMatchObject({ mallocTotalAllocatedBytes: 18 });
+    expect(totalOnly).not.toHaveProperty('mallocCurrentBytes');
+    for (const raw of [undefined, {}, { malloc_normal: { current: 2, total: 7 } },
+      { malloc_normal: { current: 2, total: 7 }, malloc_huge: { current: -1, total: Number.NaN } }]) {
+      const missing = collect(raw);
+      expect(missing).not.toBeNull();
+      expect(missing).not.toHaveProperty('mallocCurrentBytes');
+      expect(missing).not.toHaveProperty('mallocTotalAllocatedBytes');
+    }
   });
 });
