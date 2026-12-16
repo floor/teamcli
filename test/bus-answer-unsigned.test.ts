@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { appendEvent, eventLogPath } from '../src/bus/log.ts';
 import { nudgeBus, parseBusAnswer, startBus, subscribeBusOnce, type BusHandle } from '../src/bus/server.ts';
 import { followBus, type BusFollow } from '../src/bus/follow.ts';
-import { validateTeamFile } from '../src/config/validate.ts';
+import { validateTeamFile } from '../src/file/validate.ts';
 import { freshPosition, placeAtLogEnd } from '../src/events/sources.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
