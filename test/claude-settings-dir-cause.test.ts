@@ -150,7 +150,7 @@ describe('Claude private generated settings directory refusal names its exact ca
     expect(await runWithSettings(badSidecarSettings)).toContain('managed permission record is not private');
   });
 
-  test('executePlan names why no private generated settings file was installed (custom --settings flag or non-0700 seat-state folder)', async () => {
+  test('executePlan names why no private generated settings file was installed (custom --settings flag or symlinked seat-state folder)', async () => {
     // 1. Seat launch declares its own --settings flag
     const w1 = makeWorld();
     const refusals1: Record<string, string> = {};
@@ -200,11 +200,12 @@ describe('Claude private generated settings directory refusal names its exact ca
     expect(report1.dropped).toContain('worker');
     expect(logs1.join('\n')).toContain('--settings');
 
-    // 2. seat-state directory has mode 0755 instead of 0700
+    // 2. seat-state directory is a symlink (still refused with exact cause, never set aside)
     const w2 = makeWorld();
+    const outside = join(w2.base, 'outside-seat-state');
+    mkdirSync(outside, { mode: 0o700 });
     const seatState = join(w2.dir, 'seat-state');
-    mkdirSync(seatState, { mode: 0o755 });
-    chmodSync(seatState, 0o755);
+    symlinkSync(outside, seatState);
     const refusals2: Record<string, string> = {};
     const installed2 = installCliHooks(
       w2.dir,
@@ -217,8 +218,9 @@ describe('Claude private generated settings directory refusal names its exact ca
       refusals2,
     );
     expect(installed2.worker).toBeUndefined();
-    expect(refusals2.worker).toContain('0755');
-    expect(refusals2.worker).toContain('0700');
+    expect(refusals2.worker).toContain(seatState);
+    expect(refusals2.worker).toContain('symbolic link');
+    expect(refusals2.worker).not.toContain('chmod');
 
     const steps2 = upPlan({
       root: w2.root,
@@ -251,6 +253,6 @@ describe('Claude private generated settings directory refusal names its exact ca
       say: (line) => { logs2.push(line); },
     }));
     expect(report2.dropped).toContain('worker');
-    expect(logs2.join('\n')).toContain('0755');
+    expect(logs2.join('\n')).toContain('symbolic link');
   });
 });

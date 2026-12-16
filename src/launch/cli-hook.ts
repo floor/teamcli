@@ -37,10 +37,10 @@ import { launchAccountFor } from '../launchers/accounts.ts';
 import { claudeDesktopDeny, claudeDesktopSettings } from './desktop-control.ts';
 import { closeSync, constants, lstatSync, readFileSync, readSync, realpathSync, type Stats } from 'node:fs';
 import { fchmodSync, lutimesSync, openSync, renameSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
-import { OWN_FOLDER_MODE, makeOneFolder, makeOwnFolder, octalMode, systemFolderOps, tightenOwnFolder, type FolderOps } from '../own-folder.ts';
+import { OWN_FOLDER_MODE, makeOneFolder, makeOwnFolder, octalMode, systemFolderOps, type FolderOps } from '../own-folder.ts';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SEAT_NAME } from '../file/sections/seats.ts';
 import { inboundPolicyOf, wrapperInboundOf, type CrossSessionInbound } from './declaration.ts';
@@ -528,23 +528,23 @@ function mine(held: Stats): boolean {
 }
 
 /** A folder the writer keeps: made at `0700` when absent (one `mkdir`, never wider than asked),
- *  and otherwise a real directory of this user's at `0700`. On Linux only, an existing real
- *  directory of this account that is group-writable and not world-writable (legacy umask 002,
- *  e.g. `0775`/`0770`) is tightened to `0700` via fd-verified `fchmod` (`src/own-folder.ts`);
- *  on macOS (where ACLs do not follow mode bits), or for `0755`, `0777`, links, files, or another
- *  owner, it is never changed and refuses with the folder path and role-named repair step. */
+ *  and otherwise a real directory of this account at `0700`.
+ *  When a pre-existing generated folder is a real directory owned by this account (`lstat`, no
+ *  symlink, `uid === euid`, matching `dev` and `ino` on an `O_NOFOLLOW` descriptor) but has a
+ *  mode other than `0700`, its contents are never reused and no `chmod` is ever called: it is
+ *  atomically renamed aside in the same parent to `<name>.too-open-<UTC stamp>` (with collision
+ *  suffixes if needed) and recreated clean at `0700` via `makeOneFolder`.
+ *  Symlinks, non-directories, foreign owners, and unverified swaps refuse with the folder and
+ *  cause, with no shell command. */
 export function ensureCliHookFolder(
   path: string,
   ops: FolderOps = systemFolderOps,
   label = 'folder',
-): { ok: true; tightened?: string } | { ok: false; why: string } {
-  const uid = ops.uid();
-  const owned = (st: Stats): boolean => uid === undefined || st.uid === uid;
-  const where = shellQuote(path);
-  const modeRefusal = (mode: number): { ok: false; why: string } => ({
-    ok: false,
-    why: `${label} ${path} mode is ${octalMode(mode)}, expected 0700; the account owner must inspect it, run chmod 700 ${where}${ops.platform === 'darwin' ? ` (and chmod -N ${where} if an ACL is set)` : ''}, and then retry the restart`,
-  });
+  options: { allowSetAside?: boolean } = {},
+): { ok: true; aside?: string; note?: string } | { ok: false; why: string } {
+  const allowSetAside = options.allowSetAside ?? true;
+  const euid = ops === systemFolderOps ? (process.geteuid?.() ?? ops.uid()) : ops.uid();
+  const owned = (st: Stats): boolean => euid === undefined || st.uid === euid;
   let held = ops.lstat(path);
   let made = false;
   if (held === undefined) {
@@ -560,46 +560,92 @@ export function ensureCliHookFolder(
   if (!held.isDirectory()) {
     return {
       ok: false,
-      why: `${label} ${path} is ${held.isSymbolicLink() ? 'a symbolic link' : 'not a directory'}; the account owner must replace it with a real 0700 directory and then retry the restart`,
+      why: `${label} ${path} is ${held.isSymbolicLink() ? 'a symbolic link' : 'not a directory'}`,
     };
   }
   if (!owned(held)) {
-    return {
-      ok: false,
-      why: `${label} ${path} is not owned by this user; the account owner must take ownership with mode 0700 and then retry the restart`,
-    };
+    return { ok: false, why: `${label} ${path} is not owned by this user` };
   }
   if (made) {
     if ((held.mode & 0o7777 & ~OWN_FOLDER_MODE) !== 0) {
       return { ok: false, why: `${label} ${path} was made with mode 0700 but has mode ${octalMode(held.mode)}` };
     }
-    if ((held.mode & 0o777) !== OWN_FOLDER_MODE) return modeRefusal(held.mode);
+    if ((held.mode & 0o777) !== OWN_FOLDER_MODE) {
+      return { ok: false, why: `${label} ${path} mode is ${octalMode(held.mode)}, expected 0700` };
+    }
     return { ok: true };
   }
-  let tightened: string | undefined;
-  if ((held.mode & 0o777) !== OWN_FOLDER_MODE) {
-    const note = tightenOwnFolder(path, 0o077, ops);
-    if (note !== null) {
-      tightened = note;
-      held = ops.lstat(path);
-      if (held === undefined) return { ok: false, why: `${label} ${path} disappeared after tightening` };
-      if (!held.isDirectory()) {
-        return {
-          ok: false,
-          why: `${label} ${path} is ${held.isSymbolicLink() ? 'a symbolic link' : 'not a directory'}; the account owner must replace it with a real 0700 directory and then retry the restart`,
-        };
-      }
-      if (!owned(held)) {
-        return {
-          ok: false,
-          why: `${label} ${path} is not owned by this user; the account owner must take ownership with mode 0700 and then retry the restart`,
-        };
-      }
+  const mode = held.mode & 0o777;
+  if (mode === OWN_FOLDER_MODE) return { ok: true };
+  if (!allowSetAside) {
+    return { ok: false, why: `${label} ${path} mode is ${octalMode(mode)}, expected 0700` };
+  }
+
+  // Verify the pre-existing directory via an O_NOFOLLOW descriptor before renaming aside.
+  let fd: number;
+  try {
+    fd = ops.open(path);
+  } catch {
+    return { ok: false, why: `${label} ${path} changed or could not be opened without following links` };
+  }
+  try {
+    const opened = ops.fstat(fd);
+    if (!opened.isDirectory() || opened.dev !== held.dev || opened.ino !== held.ino || !owned(opened)) {
+      return { ok: false, why: `${label} ${path} changed or could not be verified as an owned directory` };
+    }
+  } finally {
+    ops.close(fd);
+  }
+
+  // Atomically rename aside in the same parent without modifying mode or reusing contents.
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const baseAside = join(dirname(path), `${basename(path)}.too-open-${stamp}`);
+  let aside: string | null = null;
+  for (let n = 0; n < 100; n += 1) {
+    const candidate = n === 0 ? baseAside : `${baseAside}-${n}`;
+    if (ops.lstat(candidate) !== undefined) continue;
+    try {
+      renameSync(path, candidate);
+      aside = candidate;
+      break;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST' || code === 'ENOTEMPTY' || code === 'ENOTDIR' || code === 'EISDIR') continue;
+      return { ok: false, why: `${label} ${path} mode is ${octalMode(mode)}, expected 0700, and could not be set aside${code ? ` (${code})` : ''}` };
     }
   }
-  const mode = held.mode & 0o777;
-  if (mode !== OWN_FOLDER_MODE) return modeRefusal(mode);
-  return tightened === undefined ? { ok: true } : { ok: true, tightened };
+  if (aside === null) {
+    return { ok: false, why: `${label} ${path} mode is ${octalMode(mode)}, expected 0700, and no free aside path was available` };
+  }
+
+  let recreated: boolean;
+  try {
+    recreated = makeOneFolder(path, OWN_FOLDER_MODE, ops);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return { ok: false, why: `${label} ${path} was set aside to ${aside} but could not be recreated${code ? ` (${code})` : ''}` };
+  }
+  const fresh = ops.lstat(path);
+  if (fresh === undefined) {
+    return { ok: false, why: `${label} ${path} disappeared immediately after recreation` };
+  }
+  if (!fresh.isDirectory()) {
+    return { ok: false, why: `${label} ${path} is ${fresh.isSymbolicLink() ? 'a symbolic link' : 'not a directory'}` };
+  }
+  if (!owned(fresh)) {
+    return { ok: false, why: `${label} ${path} is not owned by this user` };
+  }
+  if (recreated && (fresh.mode & 0o7777 & ~OWN_FOLDER_MODE) !== 0) {
+    return { ok: false, why: `${label} ${path} was made with mode 0700 but has mode ${octalMode(fresh.mode)}` };
+  }
+  if ((fresh.mode & 0o777) !== OWN_FOLDER_MODE) {
+    return { ok: false, why: `${label} ${path} mode is ${octalMode(fresh.mode)}, expected 0700` };
+  }
+  return {
+    ok: true,
+    aside,
+    note: `${label} ${path} had mode ${octalMode(mode)} (expected 0700); set aside to ${aside} and recreated at 0700`,
+  };
 }
 
 /** Whether the file already holds exactly this text, read without following a link. False on
@@ -949,7 +995,7 @@ function writeCliHooks(
   const ensureAndLog = (path: string, label: string): string | null => {
     const result = ensureCliHookFolder(path, systemFolderOps, label);
     if (!result.ok) return result.why;
-    if (result.tightened !== undefined) logLine(dir, 'launch', 'team', result.tightened);
+    if (result.note !== undefined) logLine(dir, 'launch', 'team', result.note);
     return null;
   };
   for (const each of hooksFoldersFor(dir, folder)) {
@@ -1429,7 +1475,7 @@ function claimLegacyState(older: string, path: string): void {
   const seatStateDir = dirname(sessionDir);
   try {
     for (const folder of [seatStateDir, sessionDir, seatDir]) {
-      if (!ensureCliHookFolder(folder).ok) return;
+      if (!ensureCliHookFolder(folder, systemFolderOps, 'seat-state folder', { allowSetAside: false }).ok) return;
     }
     renameSync(older, path);
   } catch {
