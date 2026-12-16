@@ -803,6 +803,10 @@ function buildGates(): Record<string, Gate> {
       kind: 'any-caller',
       why: 'the listing reads the built-in policy names and changes nothing, so any caller reads it without an account or team record',
     },
+    'policy:history': {
+      kind: 'team-read',
+      why: 'reads the resolved bus history setting for the current team through the existing policy view read gate, without changing policy or history',
+    },
     'policy:set': {
       kind: 'owner-only',
       why: 'the owner alone sets the policy, from a terminal outside herdr, signed and logged',

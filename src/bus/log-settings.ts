@@ -23,11 +23,13 @@ import { teamConfigRecordPath } from '../registry/team-config-store.ts';
 import { teamIdOf } from '../registry/teams.ts';
 import { machineSettingsPath } from '../settings/declared.ts';
 import { DEFAULT_EVENT_RETENTION_SECONDS, EVENT_LOG_KEPT, EVENT_LOG_TOTAL_BYTES } from './kinds.ts';
+import type { PolicyLevel } from '../policy/types.ts';
 
 /** The log's settings in force, and why the release defaults stand in when they do. */
 export type EventLogSettings = {
   /** History verification is owner-controlled; delivery authentication is separate. */
   signedHistory: boolean;
+  signedHistoryLevel: PolicyLevel | 'default' | 'unknown';
   /** The most the open segment may hold before an append rotates it. */
   segmentBytes: number;
   /** The age after which a sealed segment is dropped; `0` is the explicit keep-all word. */
@@ -41,6 +43,7 @@ export type EventLogSettings = {
 /** A store with no team configuration keeps today's constants exactly. */
 const UNCONFIGURED: EventLogSettings = {
   signedHistory: false,
+  signedHistoryLevel: 'default',
   segmentBytes: EVENT_LOG_TOTAL_BYTES,
   retentionSeconds: DEFAULT_EVENT_RETENTION_SECONDS,
   kept: EVENT_LOG_KEPT,
@@ -77,6 +80,7 @@ export function eventLogSettingsOf(
   if (team === null) return { ...UNCONFIGURED };
   const defaults: EventLogSettings = {
     signedHistory: true,
+    signedHistoryLevel: 'unknown',
     segmentBytes: EVENT_SEGMENT_BYTES,
     retentionSeconds: DEFAULT_EVENT_RETENTION_SECONDS,
     kept: retainedSlotsFor(EVENT_SEGMENT_BYTES),
@@ -108,7 +112,8 @@ export function eventLogSettingsOf(
         ? days * 86_400
         : DEFAULT_EVENT_RETENTION_SECONDS;
     return { segmentBytes, retentionSeconds, kept: retainedSlotsFor(segmentBytes),
-      signedHistory: resolved.policies['bus-signed-history']?.value === 'on' };
+      signedHistory: resolved.policies['bus-signed-history']?.value === 'on',
+      signedHistoryLevel: resolved.policies['bus-signed-history']?.level ?? 'default' };
   } catch (error) {
     return { ...defaults, unknown: error instanceof Error ? error.message : String(error) };
   }
@@ -192,6 +197,7 @@ function resolveEventLogSettings(
   } catch (error) {
     return {
       signedHistory: true,
+      signedHistoryLevel: 'unknown',
       segmentBytes: EVENT_SEGMENT_BYTES,
       retentionSeconds: DEFAULT_EVENT_RETENTION_SECONDS,
       kept: retainedSlotsFor(EVENT_SEGMENT_BYTES),
@@ -203,6 +209,7 @@ function resolveEventLogSettings(
     const why = loaded.errors.map((problem) => problem.message).join('; ');
     return {
       signedHistory: true,
+      signedHistoryLevel: 'unknown',
       segmentBytes: EVENT_SEGMENT_BYTES,
       retentionSeconds: DEFAULT_EVENT_RETENTION_SECONDS,
       kept: retainedSlotsFor(EVENT_SEGMENT_BYTES),
