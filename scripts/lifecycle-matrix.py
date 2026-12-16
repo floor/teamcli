@@ -37,6 +37,7 @@ import hashlib
 import json
 import os
 import platform
+import pwd
 import shlex
 import shutil
 import signal
@@ -168,9 +169,13 @@ def print_tables(rows):
         print()
 
 
+def real_account_home() -> Path:
+    return Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+
+
 def real_daemon_snapshot() -> dict[str, object]:
     """Read-only snapshot of the real account's daemon PID and daemon.sock inode."""
-    real_home = Path.home().resolve()
+    real_home = real_account_home()
     cfg = real_home / '.config' / 'team'
     sock = cfg / 'daemon.sock'
     state_file = cfg / 'daemon.state.json'
@@ -206,7 +211,7 @@ def format_daemon_snapshot(tag: str, snap: dict[str, object]) -> str:
 
 
 def live_body():
-    path = Path.home() / '.config' / 'team' / 'teams.yaml'
+    path = real_account_home() / '.config' / 'team' / 'teams.yaml'
     if not path.exists():
         return None
     return path.read_bytes()
@@ -554,7 +559,7 @@ class ScratchDaemon:
         self.verified_gone: bool = False
 
     def assert_socket_isolated(self):
-        real_sock = (Path.home().resolve() / '.config' / 'team' / 'daemon.sock').resolve()
+        real_sock = (real_account_home() / '.config' / 'team' / 'daemon.sock').resolve()
         if not self.socket_path.is_relative_to(self.home):
             raise RuntimeError(f'scratch daemon socket {self.socket_path} is outside synthetic home {self.home}')
         if self.socket_path == real_sock:
@@ -901,7 +906,7 @@ def execute_matrix(team_explicit: str, bun_bin: str, herdr_bin: str, effects: bo
         home2 = (run_root / 'h2').resolve()
         home1.mkdir(mode=0o700)
         home2.mkdir(mode=0o700)
-        if home1 == Path.home().resolve() or home2 == Path.home().resolve():
+        if home1 == real_account_home() or home2 == real_account_home():
             raise SystemExit('refusing to use the live home')
         os.chmod(home1, 0o700)
         os.chmod(home2, 0o700)

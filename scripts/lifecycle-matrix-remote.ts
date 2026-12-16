@@ -1,9 +1,9 @@
 // Synthetic peer helper for scripts/lifecycle-matrix.py.
 // Keeps all synthetic keys, policies, and remote-main records strictly inside the
 // throwaway scratch homes; never reads the machine's credential store or live home.
+import { execFileSync } from 'node:child_process';
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { Caller, CallerSources, Process } from '../src/caller.ts';
 import { approveOwnerAction } from '../src/client/owner-action.ts';
@@ -126,6 +126,34 @@ function liveStreamIo(cwd: string): Io {
 
 const RUN_MARKER = '.lifecycle-matrix-run';
 
+function realOsAccountHome(): string | null {
+  const uid = process.getuid?.();
+  if (uid !== undefined) {
+    try {
+      const passwd = readFileSync('/etc/passwd', 'utf8');
+      for (const line of passwd.split('\n')) {
+        if (!line || line.startsWith('#')) continue;
+        const parts = line.split(':');
+        if (parts.length >= 6 && Number(parts[2]) === uid && parts[5]) {
+          return parts[5];
+        }
+      }
+    } catch {
+      // Fall through to POSIX getpwuid on platforms without user rows in /etc/passwd (macOS).
+    }
+  }
+  try {
+    const out = execFileSync('python3', ['-c', 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 5_000,
+    }).trim();
+    return out !== '' ? out : null;
+  } catch {
+    return null;
+  }
+}
+
 function assertSyntheticHome(runRoot: string | undefined, home: string | undefined): { ok: true; home: string; runRoot: string } | { ok: false; why: string } {
   if (!runRoot || !home) {
     return { ok: false, why: 'refused: both <run-root> and <home> are required' };
@@ -154,11 +182,15 @@ function assertSyntheticHome(runRoot: string | undefined, home: string | undefin
   } catch {
     return { ok: false, why: `refused: home "${home}" does not exist` };
   }
+  const rawAccountHome = realOsAccountHome();
+  if (rawAccountHome === null) {
+    return { ok: false, why: 'refused: could not resolve the real OS account home to verify isolation' };
+  }
   const realAccountHome = (() => {
     try {
-      return realpathSync(userInfo().homedir);
+      return realpathSync(rawAccountHome);
     } catch {
-      return resolve(userInfo().homedir);
+      return resolve(rawAccountHome);
     }
   })();
   if (realHome === realAccountHome || realAccountHome.startsWith(`${realHome}/`)) {
