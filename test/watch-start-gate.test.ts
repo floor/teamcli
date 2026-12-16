@@ -199,7 +199,8 @@ function makePipeChild(
   };
 
   const served = serveChoresChild({
-    config: { beatMs: config.beatMs, routes: config.routes, home: config.home, maxConcurrent: config.maxConcurrent },
+    config: { beatMs: config.beatMs, routes: config.routes, home: config.home },
+    maxConcurrent: config.maxConcurrent,
     stdin,
     stdout,
     now,
@@ -249,7 +250,7 @@ function makePipeChild(
     },
     stop() {
       endChild();
-      return exited;
+      return exited.then(() => {});
     },
     exited,
   };
