@@ -11,8 +11,12 @@ const lead: LeadGithubWriteContext = {
   placeholderAllowed: true,
 };
 
-const denied = (cmd: string, rule: GuardRule = 'github-actions') => {
-  expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, lead)?.rule, cmd).toBe(rule);
+// 56ca67ecb6 split non-Actions API refusals from Actions refusals
+// (command-guard.ts githubRefusalRule); every attack must still be refused.
+const denied = (cmd: string, rule: GuardRule = 'github-api-write') => {
+  const refusal = refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, lead);
+  expect(refusal, cmd).not.toBeNull();
+  expect(refusal?.rule, cmd).toBe(rule);
 };
 const allowed = (cmd: string) => {
   expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, lead), cmd).toBeNull();
@@ -320,12 +324,12 @@ describe('lead gh api writes: issue-close value sets', () => {
   });
 
   test('refuses issue-close fields under the other narrowings', () => {
-    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed', ACTIONS_COMMANDS_DEFAULT, statusOnly)?.rule).toBe('github-actions');
-    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state_reason=duplicate', ACTIONS_COMMANDS_DEFAULT, statusOnly)?.rule).toBe('github-actions');
-    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed', ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['milestones'] })?.rule).toBe('github-actions');
-    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f status=Done', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-actions');
-    expect(refusedByGuard('gh api -X POST repos/floor/material/milestones -f title=v1', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-actions');
-    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f status=Done', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed', ACTIONS_COMMANDS_DEFAULT, statusOnly)?.rule).toBe('github-api-write');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state_reason=duplicate', ACTIONS_COMMANDS_DEFAULT, statusOnly)?.rule).toBe('github-api-write');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed', ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['milestones'] })?.rule).toBe('github-api-write');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f status=Done', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-api-write');
+    expect(refusedByGuard('gh api -X POST repos/floor/material/milestones -f title=v1', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-api-write');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f status=Done', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-api-write');
   });
 });
 
@@ -382,18 +386,18 @@ describe('lead gh api writes: issue-milestone and milestone-state value grammar'
   test('refuses issue-milestone and milestone-state under the other narrowings', () => {
     const assign = 'gh api -X PATCH repos/floor/material/issues/1 -f milestone=9';
     const close = 'gh api -X PATCH repos/floor/material/milestones/7 -f state=closed';
-    expect(refusedByGuard(assign, ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['issue-status'] })?.rule).toBe('github-actions');
-    expect(refusedByGuard(assign, ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['issue-close'] })?.rule).toBe('github-actions');
-    expect(refusedByGuard(assign, ACTIONS_COMMANDS_DEFAULT, milestoneStateOnly)?.rule).toBe('github-actions');
-    expect(refusedByGuard(assign, ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['milestones'] })?.rule).toBe('github-actions');
-    expect(refusedByGuard(close, ACTIONS_COMMANDS_DEFAULT, milestoneOnly)?.rule).toBe('github-actions');
-    expect(refusedByGuard(close, ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['milestones'] })?.rule).toBe('github-actions');
-    expect(refusedByGuard(close, ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['issue-status', 'issue-close', 'issue-milestone', 'milestones'] })?.rule).toBe('github-actions');
+    expect(refusedByGuard(assign, ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['issue-status'] })?.rule).toBe('github-api-write');
+    expect(refusedByGuard(assign, ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['issue-close'] })?.rule).toBe('github-api-write');
+    expect(refusedByGuard(assign, ACTIONS_COMMANDS_DEFAULT, milestoneStateOnly)?.rule).toBe('github-api-write');
+    expect(refusedByGuard(assign, ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['milestones'] })?.rule).toBe('github-api-write');
+    expect(refusedByGuard(close, ACTIONS_COMMANDS_DEFAULT, milestoneOnly)?.rule).toBe('github-api-write');
+    expect(refusedByGuard(close, ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['milestones'] })?.rule).toBe('github-api-write');
+    expect(refusedByGuard(close, ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['issue-status', 'issue-close', 'issue-milestone', 'milestones'] })?.rule).toBe('github-api-write');
     expect(refusedByGuard(assign, ACTIONS_COMMANDS_DEFAULT, milestoneOnly)).toBeNull();
     expect(refusedByGuard(close, ACTIONS_COMMANDS_DEFAULT, milestoneStateOnly)).toBeNull();
-    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f status=Done', ACTIONS_COMMANDS_DEFAULT, milestoneOnly)?.rule).toBe('github-actions');
-    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed', ACTIONS_COMMANDS_DEFAULT, milestoneOnly)?.rule).toBe('github-actions');
-    expect(refusedByGuard('gh api -X POST repos/floor/material/milestones -f title=v1', ACTIONS_COMMANDS_DEFAULT, milestoneStateOnly)?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f status=Done', ACTIONS_COMMANDS_DEFAULT, milestoneOnly)?.rule).toBe('github-api-write');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed', ACTIONS_COMMANDS_DEFAULT, milestoneOnly)?.rule).toBe('github-api-write');
+    expect(refusedByGuard('gh api -X POST repos/floor/material/milestones -f title=v1', ACTIONS_COMMANDS_DEFAULT, milestoneStateOnly)?.rule).toBe('github-api-write');
   });
 
   test('milestone-state PATCH: path grammar, duplicate in-set fields, and cluster forms', () => {
