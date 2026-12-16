@@ -74,6 +74,8 @@ export type PresenceIngestInput = {
   /** The durable line writer. Production uses the fsync'd append above; a test replaces it to
    *  stage the failure this module must survive: bytes that landed while fsync failed. */
   append?: (path: string, line: PresenceLogLine) => Promise<void>;
+  /** Test-only observer invoked whenever exact duplicate verification falls back to scanning the log. */
+  onLogRescan?: (id: string) => void;
 };
 
 export type PresenceCloseResult = { quiesced: true };
@@ -91,14 +93,16 @@ export type PresenceIngester = {
 
 const INGEST_CHECKPOINT_VERSION = 1;
 const INGEST_FP_BYTES = 64;
-// 32 KiB Bloom filter (262,144 bits, k=3 hashes) per active seat: ~3 MB across 96 seats.
-// False negatives are impossible; rare false positives (~1-2% at 30k IDs) verify exact
-// equality via a single streaming scan of `events.jsonl` with zero retained ID strings.
-const INGEST_BLOOM_BYTES = 32 * 1024;
+// 64 KiB Bloom filter (524,288 bits, k=5 hashes) per active seat: ~6 MB across 96 seats.
+// False negatives are impossible; rare steady-state false positives (~0.2% at 36k IDs) verify
+// exact equality via a single streaming scan of `events.jsonl` with zero retained ID strings.
+const INGEST_BLOOM_BYTES = 64 * 1024;
 const INGEST_BLOOM_BITS = INGEST_BLOOM_BYTES * 8;
+const INGEST_BLOOM_MASK = INGEST_BLOOM_BITS - 1;
+const INGEST_BLOOM_HASHES = 5;
 const RECENT_IDS_CAP = 256;
 
-function bloomHashes(id: string): [number, number, number] {
+function idHashPair(id: string): [number, number] {
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b1;
   for (let i = 0; i < id.length; i++) {
@@ -113,28 +117,34 @@ function bloomHashes(id: string): [number, number, number] {
   h1 ^= h1 >>> 13;
   h2 = Math.imul(h2, 0xc2b2ae35);
   h2 ^= h2 >>> 16;
-  const a = h1 >>> 0;
-  const b = (h2 >>> 0) | 1;
-  return [
-    a % INGEST_BLOOM_BITS,
-    ((a + b) >>> 0) % INGEST_BLOOM_BITS,
-    ((a + Math.imul(b, 2)) >>> 0) % INGEST_BLOOM_BITS,
-  ];
+  return [h1 >>> 0, h2 >>> 0];
+}
+
+/** 53-bit exact-integer fingerprint used transiently during a cold full-log scan so Bloom false
+ *  positives never trigger O(N^2) prefix rescans; freed as soon as loadIndex returns. */
+function idFp53(id: string): number {
+  const [h1, h2] = idHashPair(id);
+  return h1 * 0x200000 + (h2 & 0x1fffff);
 }
 
 function bloomAdd(buf: Buffer, id: string): void {
-  const [b0, b1, b2] = bloomHashes(id);
-  buf[b0 >>> 3] = (buf[b0 >>> 3] ?? 0) | (1 << (b0 & 7));
-  buf[b1 >>> 3] = (buf[b1 >>> 3] ?? 0) | (1 << (b1 & 7));
-  buf[b2 >>> 3] = (buf[b2 >>> 3] ?? 0) | (1 << (b2 & 7));
+  const [a, h2] = idHashPair(id);
+  const b = h2 | 1;
+  for (let i = 0; i < INGEST_BLOOM_HASHES; i++) {
+    const bit = ((a + Math.imul(b, i)) >>> 0) & INGEST_BLOOM_MASK;
+    buf[bit >>> 3] = (buf[bit >>> 3] ?? 0) | (1 << (bit & 7));
+  }
 }
 
 function bloomMightContain(buf: Buffer | null, id: string): boolean {
   if (buf === null) return false;
-  const [b0, b1, b2] = bloomHashes(id);
-  return (((buf[b0 >>> 3] ?? 0) & (1 << (b0 & 7))) !== 0)
-    && (((buf[b1 >>> 3] ?? 0) & (1 << (b1 & 7))) !== 0)
-    && (((buf[b2 >>> 3] ?? 0) & (1 << (b2 & 7))) !== 0);
+  const [a, h2] = idHashPair(id);
+  const b = h2 | 1;
+  for (let i = 0; i < INGEST_BLOOM_HASHES; i++) {
+    const bit = ((a + Math.imul(b, i)) >>> 0) & INGEST_BLOOM_MASK;
+    if (((buf[bit >>> 3] ?? 0) & (1 << (bit & 7))) === 0) return false;
+  }
+  return true;
 }
 
 async function readRangeBytes(handle: FileHandle, start: number, len: number): Promise<Buffer> {
@@ -420,6 +430,7 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
   }
   const now = input.now ?? (() => new Date());
   const append = input.append ?? appendDurable;
+  const onLogRescan = input.onLogRescan;
   const stateDir = input.stateDir;
   const session = input.session;
   const indexes = new Map<string, SeatIndex>();
@@ -674,6 +685,7 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
   async function hasSeenId(paths: PresencePaths, index: SeatIndex, id: string): Promise<boolean> {
     if (index.recentIds.has(id)) return true;
     if (!bloomMightContain(index.bloom, id)) return false;
+    onLogRescan?.(id);
     return await logFileContainsId(paths.log, id);
   }
 
@@ -763,6 +775,9 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
       let position = 0;
       let seenBytes = 0;
       let expectedSeq = 1;
+      // During a cold full scan (no valid checkpoint), a transient 53-bit fingerprint set prevents
+      // Bloom false positives from triggering O(N^2) prefix scans; it is released on return.
+      let coldScanFp: Set<number> | null = null;
       if (checkpoint !== null) {
         index.seq = checkpoint.seq;
         index.seenCount = checkpoint.count;
@@ -772,6 +787,7 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
         seenBytes = checkpoint.offset;
         expectedSeq = checkpoint.seq + 1;
       } else {
+        coldScanFp = new Set<number>();
         shouldPersist = true;
       }
 
@@ -796,8 +812,20 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
           const line = readPresenceLogLine(text);
           if ('why' in line) throw new PresenceLogFault(`log line ${String(expectedSeq)} is not a presence line: ${line.why}`);
           if (line.seq !== expectedSeq) throw new PresenceLogFault(`log line ${String(expectedSeq)} carries seq ${String(line.seq)}`);
-          if (bloomMightContain(index.bloom, line.id) && await logContainsId(handle, line.id, lineStartOffset)) {
-            throw new PresenceLogFault(`the log repeats event id ${line.id}`);
+          if (coldScanFp !== null) {
+            const fp = idFp53(line.id);
+            if (coldScanFp.has(fp)) {
+              onLogRescan?.(line.id);
+              if (await logContainsId(handle, line.id, lineStartOffset)) {
+                throw new PresenceLogFault(`the log repeats event id ${line.id}`);
+              }
+            }
+            coldScanFp.add(fp);
+          } else if (bloomMightContain(index.bloom, line.id)) {
+            onLogRescan?.(line.id);
+            if (await logContainsId(handle, line.id, lineStartOffset)) {
+              throw new PresenceLogFault(`the log repeats event id ${line.id}`);
+            }
           }
           recordSeenInMemory(index, line.id);
           index.seq = line.seq;
