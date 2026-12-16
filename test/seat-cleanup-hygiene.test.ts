@@ -9,7 +9,7 @@ const made: string[] = [], closes: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of closes.splice(0)) await close(); for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 function fixture() {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'seat-cleanup-'))); made.push(base);
-  const home = join(base, 'home'), root = join(base, 'root'); mkdirSync(home); mkdirSync(root);
+  const home = join(base, 'home'), root = join(base, 'root'); mkdirSync(home, { mode: 0o700 }); mkdirSync(root, { mode: 0o700 });
   const temp = seatTempOf(home, root, 'fixture', 'member'); prepareSeatTemp(temp); writeFileSync(join(temp.path, 'old'), 'old');
   const agent = { id: 'agt_000000000001', seat_handle: 'seat_000000000001', lifecycle: 'stopped', reach: { pane: 'fixture-pane', agent_session: 'old-conversation' } } as Agent;
   return { home, root, temp, session: 'fixture', seat: 'member', agent, state: { stage: 'ready' as const, id: agent.seat_handle!, pane: 'fixture-pane', agent_session: 'old-conversation', launched: { shell: 100, cli: [101], cli_start: [1000] } } };

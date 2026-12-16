@@ -2009,7 +2009,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       workSinceBeat: () => beatWork.take(),
       since,
       now,
-      routes: routes.flatMap((route) => {
+      routes: (input.choresHosting === true ? routes : []).flatMap((route) => {
         const team = teams.get(route.root);
         const entry = routeTeams.get(route.root);
         return team === undefined || entry === undefined

@@ -161,8 +161,12 @@ export function choresConfigProblem(raw: unknown): string | null {
   const machine = config.machine;
   if (machine !== undefined) {
     if (!machine || typeof machine !== 'object' || Array.isArray(machine)) return 'the token names a malformed machine chore';
+    const hygiene = (machine as Record<string, unknown>).diskHygiene;
+    if (hygiene !== undefined && hygiene !== true) return 'the token names malformed disk hygiene';
     const reminders = (machine as Record<string, unknown>).reminders;
     if (!reminders || typeof reminders !== 'object' || Array.isArray(reminders)) return 'the token names a machine chore without its reminders';
+    const enabled = (reminders as Record<string, unknown>).enabled;
+    if (enabled !== undefined && typeof enabled !== 'boolean') return 'the token names malformed machine reminders';
     const hosted = (reminders as Record<string, unknown>).hosted;
     if (!Array.isArray(hosted) || hosted.some((root) => typeof root !== 'string' || root === '')) {
       return 'the token names reminders without their hosted checkouts';

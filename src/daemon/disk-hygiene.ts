@@ -41,11 +41,11 @@ export function createTrashPurge(input: PurgeOptions) {
   let running = false;
   const closeActive = (): void => { active?.tree.close(); active?.info.close(); active = null; };
   const close = (): void => { closeActive(); try { listing?.closeSync(); } catch {} listing = null; };
-  return { close, async pass(): Promise<PurgeReport> {
+  return { close, async pass(options: { deadline?: number; limit?: number } = {}): Promise<PurgeReport> {
     const report: PurgeReport = { visited: 0, removed: 0, entries: 0, pending: active !== null, refused: [] };
     if (selected === null || running) return report;
     running = true;
-    const budget = { left: input.limit ?? HYGIENE_ENTRY_LIMIT, deadline: Date.now() + (input.budgetMs ?? HYGIENE_TURN_MS), beforeRemove: input.beforeRemove };
+    const budget = { left: options.limit ?? input.limit ?? HYGIENE_ENTRY_LIMIT, deadline: options.deadline ?? Date.now() + (input.budgetMs ?? HYGIENE_TURN_MS), beforeRemove: input.beforeRemove };
     let topLevel = 0;
     try {
       while (budget.left > 0 && Date.now() < budget.deadline) {
