@@ -150,5 +150,5 @@ test('keeping a ready native-queue seat provisions the private mail leaf an olde
   const io = testIo(w.root); io.callerSources = sources(w, []);
   plantRecord(w.home, w.root, 'acme', 'helper', MINE, 'synthetic own mail', { from: 'lead', at: NOW.toISOString() });
   expect(await runAck([MINE], io, { home: w.home, now: () => NOW })).toBe(1);
-  expect(io.err).toContain('private mail folder was not writable');
+  expect(io.err).toContain('unplaced');
 });
