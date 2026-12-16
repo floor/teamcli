@@ -20,10 +20,13 @@ import type { HostedWatchState } from '../src/watch/hosted.ts';
 import { testIo } from './helpers.ts';
 
 const START = Date.parse('2026-12-14T11:26:00Z');
-// Decision: three paced intervals without a completed pass is stalled, independently of
-// the child's heartbeat. The source default is 120 s; these scenes also pin a 240 s pace.
+// Served pacing plus pass allowance (ef7b22976): three retained wait intervals
+// plus one ordinary pass interval, independently of the child's heartbeat.
 const INTERVAL = 120_000;
-const STALLED = 3 * INTERVAL;
+const STALLED = 480_000; // 3 x 120 s wait + 120 s ordinary pass.
+const SLOW_STALLED = 840_000; // 3 x 240 s wait + 120 s ordinary pass.
+const LONG_WAIT = 720_000;
+const LONG_STALLED = 2_280_000; // 3 x 720 s served wait + 120 s ordinary pass.
 const TEAM = `format: 1
 entity: fixture-entity
 project: fixture-project
@@ -58,7 +61,7 @@ function fixture() {
 function state(root: string, last = START): HostedWatchState {
   return { routeId: 'fixture-route', root, team: 'fixture-project', session: 'fixture-session',
     phase: 'running', startedAt: new Date(START).toISOString(), lastCycleAt: new Date(last).toISOString(),
-    intervalSeconds: 120, lastCycleOutcome: 'pass', cycles: 1, failures: 0, effects: 'open', required: true, why: null };
+    intervalSeconds: 120, ordinaryIntervalSeconds: 120, lastCycleOutcome: 'pass', cycles: 1, failures: 0, effects: 'open', required: true, why: null };
 }
 function health(root: string, watch: HostedWatchState, now: number): DaemonHealth {
   return { daemon: 'teamcli', socket: 'fixture-socket', state: 'running', running: true, pid: 7, uid: null,
@@ -102,15 +105,15 @@ test('a slower paced watch is judged by its own interval, and a fresh cycle clea
   const { root } = fixture();
   // Internal watch metadata, not a new team setting. The pass chose a 240 s interval.
   const slow = { ...state(root), intervalSeconds: 240 };
-  const before = health(root, slow, START + 3 * 240_000 - 1);
+  const before = health(root, slow, START + SLOW_STALLED - 1);
   expect(hostedWatchRunning(before, root, 'fixture-session')).toBe(true);
-  expect(hostedWatchNotes(before, new Date(START + 3 * 240_000 - 1)).join('\n')).not.toContain('stalled');
-  const due = health(root, slow, START + 3 * 240_000);
+  expect(hostedWatchNotes(before, new Date(START + SLOW_STALLED - 1)).join('\n')).not.toContain('stalled');
+  const due = health(root, slow, START + SLOW_STALLED);
   expect(hostedWatchRunning(due, root, 'fixture-session')).toBe(false);
-  expect(hostedWatchNotes(due, new Date(START + 3 * 240_000)).join('\n')).toContain('stalled');
-  const fresh = health(root, { ...slow, lastCycleAt: new Date(START + 3 * 240_000).toISOString(), cycles: 2 }, START + 3 * 240_000);
+  expect(hostedWatchNotes(due, new Date(START + SLOW_STALLED)).join('\n')).toContain('stalled');
+  const fresh = health(root, { ...slow, lastCycleAt: new Date(START + SLOW_STALLED).toISOString(), cycles: 2 }, START + SLOW_STALLED);
   expect(hostedWatchRunning(fresh, root, 'fixture-session')).toBe(true);
-  expect(hostedWatchNotes(fresh, new Date(START + 3 * 240_000)).join('\n')).not.toContain('stalled');
+  expect(hostedWatchNotes(fresh, new Date(START + SLOW_STALLED)).join('\n')).not.toContain('stalled');
 });
 
 test('the daemon replaces a stalled watch even while its child keeps heartbeating, and passes resume', async () => {
@@ -179,15 +182,15 @@ test('the actual paced interval crosses the child protocol and the daemon state 
   const host = createHostedWatch({ route: { root, team: 'fixture-project', session: 'fixture-session', seats: ['lead'] },
     now: () => new Date(START),
     run: async loop => {
-      loop.paced?.(240);
+      loop.paced?.(240, 120);
       loop.cycled(new Date(START));
       await loop.wait(240_000);
       return 0;
     },
   });
   try {
-    expect(host.state()).toMatchObject({ intervalSeconds: 240, cycles: 1 });
-    expect(readWatchState(host.state())).toMatchObject({ intervalSeconds: 240 });
+    expect(host.state()).toMatchObject({ intervalSeconds: 240, ordinaryIntervalSeconds: 120, cycles: 1 });
+    expect(readWatchState(host.state())).toMatchObject({ intervalSeconds: 240, ordinaryIntervalSeconds: 120 });
     // Older records remain readable; malformed new metadata is not accepted as a pace.
     expect(readWatchState({ ...host.state(), intervalSeconds: undefined })).not.toBeNull();
     expect(readWatchState({ ...host.state(), intervalSeconds: -1 })).toBeNull();
@@ -219,19 +222,27 @@ test('a watch hosted without a dedicated child leaves at its seam and resumes wi
     initialBusStart: async () => ({ kind: 'busy' }),
     hostedWatch: () => ({ effects: 'blocked', run: async loop => {
       const generation = ++runs;
+      const wait = generation === 1 ? LONG_WAIT : INTERVAL;
       mostActive = Math.max(mostActive, ++active);
       try {
-        loop.paced?.(120);
         do {
           loop.cycled(new Date(at));
-        } while (await loop.wait(generation === 1 ? STALLED * 2 : INTERVAL));
+          // As the real watch does, announce the chosen served wait and ordinary
+          // pace explicitly; wait() itself does not publish pacing metadata.
+          loop.paced?.(wait / 1000, INTERVAL / 1000);
+        } while (await loop.wait(wait));
         return 0;
       } finally { active--; }
     } }),
   });
   if (started.kind !== 'serving') throw new Error(`synthetic daemon did not bind: ${JSON.stringify(started)}`);
   clean.push(() => started.daemon.close());
-  at += STALLED;
+  // The actual wait is longer than the ordinary pace. At the old ordinary-only
+  // deadline it must still be left alone, then recover at the served-wait bound.
+  at = START + STALLED;
+  await until(() => { const r = readDaemonState(home); return r.kind === 'ok' && r.state.heartbeatAt === new Date(at).toISOString(); }, 'the served wait was not observed');
+  expect(runs).toBe(1);
+  at = START + LONG_STALLED;
   await until(() => runs === 2, 'the stalled in-process watch did not leave and restart');
   await until(() => { const r = readDaemonState(home); return r.kind === 'ok' && r.state.roots[0]?.watch?.lastCycleAt === new Date(at).toISOString(); }, 'no fresh pass after the fault');
   expect(mostActive).toBe(1);
