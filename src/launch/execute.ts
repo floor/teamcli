@@ -774,6 +774,8 @@ export type ExecuteOptions = {
   beforeLaunchLine?: (seat: string, pane: string, command: string) => string | null;
   /** A restore which must confirm this exact conversation before recording the new CLI ready. */
   restoreConversation?: (seat: string) => string | undefined;
+  /** Resume a ready check against the seat's already recorded owned endpoint. Null refuses. */
+  restoreEndpoint?: (seat: string) => string | null | undefined;
   verifyRestoreEndpoint?: (endpoint: string, conversation: string) => Promise<boolean>;
   /** Maximum number of seats to launch and wait on concurrently. Defaults to 1 (serial). */
   concurrency?: number;
@@ -2928,8 +2930,8 @@ export async function executePlan(
                 : 'the relaunched CLI did not prove its recorded conversation; left at launched');
             }
           };
-          const endpoint = restoreEndpoints.get(op.seat);
-          const readback = endpoint === undefined ? undefined : options?.verifyRestoreEndpoint?.(endpoint, expected);
+          const endpoint = restoreEndpoints.get(op.seat) ?? options?.restoreEndpoint?.(op.seat);
+          const readback = typeof endpoint === 'string' ? options?.verifyRestoreEndpoint?.(endpoint, expected) : undefined;
           if (readback !== undefined) {
             return readback.then((matches) => finishRestore(matches && (reported === undefined || reported === expected)));
           }

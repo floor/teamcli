@@ -707,6 +707,15 @@ test.each([
     expect(readState(stateDir).sessions.sweep?.seats.worker).toMatchObject({ stage: 'launched', agent_session: id });
     // The existing CLI must be finishable after its endpoint becomes provable,
     // without another launch line or a fresh conversation.
+    updateState(stateDir, all => {
+      const seat = all.sessions.sweep!.seats.worker!;
+      const binding = seat.presence_binding ?? 'prs_aabbccddeeff';
+      seat.presence_binding = binding;
+      seat.codex_endpoint = { url: 'unix:///fixture/own-endpoint.sock', binding, pid: 9876, started_at: NOW.toISOString(), config: [] };
+    });
+    const unproven = await runRestoreSweepForRoute(input);
+    expect(unproven).toMatchObject({ kind: 'ran', failed: true });
+    expect(readState(stateDir).sessions.sweep?.seats.worker?.stage).toBe('launched');
     endpointWrong = false;
     const finished = await runRestoreSweepForRoute(input);
     expect(finished).toMatchObject({ kind: 'ran', failed: false });

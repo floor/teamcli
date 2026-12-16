@@ -3592,6 +3592,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   const restoreAtShell = new Set<string>();
   const managedScope = { root, dir, session, team, sources };
   const managedTargets = new Map<string, ManagedRestore>();
+  const managedFinishing = new Set<string>();
   const managedHolds = new Set<string>();
   const ownerHandoff = internal?.ownerHandoff;
   // Seats whose CLI exited in their own live shell: kept as they are, with no adoption or repair.
@@ -3854,6 +3855,23 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         restoreKept.set(seat.name, kept);
         managedHolds.add(seat.name);
         internal?.onHandoffHold?.(seat.name, why);
+        planned = planSeat(kept);
+      }
+    } else if (handoff.kind === 'finishing') {
+      const base = planSeat(undefined);
+      const target = handoff.target;
+      const why = checkManagedConversation(managedScope, seat, target);
+      if (why === null && (base.stage === 'launched' || base.stage === 'named') && base.agentLive
+        && base.repair === undefined && base.adopted === undefined
+        && base.pane === target.pane && base.workspace === target.workspace) {
+        managedTargets.set(seat.name, target);
+        managedFinishing.add(seat.name);
+        planned = { ...base, launch: held?.launch_line ?? base.launch, resolveSession: target.id, resumeRequired: true };
+      } else {
+        const reason = why ?? 'its recorded CLI cannot yet finish its ready proof without another launch';
+        const kept = { reason, uncertain: true };
+        restoreKept.set(seat.name, kept);managedHolds.add(seat.name);
+        internal?.onHandoffHold?.(seat.name, reason);
         planned = planSeat(kept);
       }
     } else if (handoff.kind === 'hold') {
@@ -5843,6 +5861,12 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       exitStateDir: dir,
       ...(upTalkyOn ? { talkyCarrier: { root, team: team.project, lite: upLiteOn, env: io.env } } : {}),
       restoreConversation: (name) => managedTargets.get(name)?.id,
+      restoreEndpoint: (name) => {
+        if (!managedFinishing.has(name) || !managedTargets.get(name)?.requireEndpoint) return undefined;
+        const held = readState(dir).sessions[session]?.seats[name];
+        const endpoint = inspectRecordedCodexEndpoint(held?.codex_endpoint, held?.presence_binding);
+        return endpoint.kind === 'ok' ? endpoint.record.url : null;
+      },
       noFreshFallback: new Set(managedTargets.keys()),
       verifyRestoreEndpoint: async (endpoint, conversation) => {
         const threads = await sources.codexThreads?.(endpoint);
