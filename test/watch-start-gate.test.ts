@@ -353,6 +353,13 @@ describe('hosted watch waiting fairly at the shared pass gate', () => {
     expect(startOrder.indexOf('team-behind#1')).toBeGreaterThan(-1);
     expect(startOrder.indexOf('team-waiter#1')).toBeLessThan(startOrder.indexOf('team-behind#1'));
 
+    // runPass completion precedes cycle publication. The roots writer is async,
+    // so fence its saved row instead of reading the previous starting snapshot.
+    await until(() => {
+      const saved = readDaemonState(home);
+      return saved.kind === 'ok' && saved.state.roots.find((r) => r.root === waiter)?.watch?.phase === 'running';
+    }, 'completed waiter was not published as running');
+    expect(faultedRoots).toEqual([]);
     const state = readDaemonState(home);
     expect(state.kind).toBe('ok');
     if (state.kind === 'ok') {
