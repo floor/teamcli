@@ -207,7 +207,7 @@ test('dry run validates a remote launch without writing, and local config remain
 
 test('remote main can configure the lead launch identity through the validated editor', async () => {
   const s = await server();
-  for (const [key, value] of Object.entries({ launch: 'claude --model claude-opus-5-5 --dangerously-skip-permissions', model: 'Claude Opus', version: '5.5', display: 'Synthetic lead model' })) {
+  for (const [key, value] of Object.entries({ launch: 'claude --model claude-opus-5-5 --dangerously-skip-permissions', model: 'Claude Opus', version: '5.5', display: 'Synthetic lead model 5.5' })) {
     const io = ssh(s), words = s.words({ [key]: value });
     words[words.indexOf('--seat') + 1] = 'chief';
     expect(await runRemoteMain(words, io, s.sources), `${key}: ${io.err}`).toBe(0);
@@ -263,9 +263,34 @@ test('remote model declaration creates a new seat through the shipped recipe pat
   const s = await server();
   const words = ['team-add', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', defaultMachineName(), '--team', 'web', '--seat', 'synthetic-review', '--vendor', 'anthropic', '--model', 'Claude Opus', '--version', '5.5', '--role', 'reviewer'];
   const io = ssh(s);
-  const addSources: AddSources = { home: s.home, now: () => NOW, sessionState: () => 'absent', agents: () => [], workspaces: () => [], doctor: {} as AddSources['doctor'], launch: {} as AddSources['launch'] };
+  const addSources: AddSources = { home: s.home, now: () => NOW, sessionState: () => 'absent', agents: () => [], workspaces: () => [], doctor: { home: s.home, now: () => NOW, herdrVersion: () => '0.9.5', sessionRunning: () => false, agentList: () => [], version: () => '2.1.346', onPath: () => true, loggedIn: () => true }, launch: {} as AddSources['launch'] };
   expect(await runRemoteMain(words, io, { ...s.sources, addRunner: (argv, addIo) => runAdd(argv, addIo, addSources) }), io.err).toBe(0);
   const read = readTeamConfig(s.root, { home: s.home });
   expect(read.ok && read.team.seats.find(seat => seat.name === 'synthetic-review')).toMatchObject({ role: 'reviewer', cli: 'claude-code', vendor: 'anthropic', model: 'Claude Opus', version: '5.5', launcher: 'claude-code' });
   expect(io.out).toContain('recorded');
+});
+
+
+test('lead edits and new declarations require the signed remote-main record', async () => {
+  const w = world(), before = readFileSync(w.file, 'utf8');
+  const sources: RemoteMainSources = { home: w.home, now: () => NOW, ownerSeatStore: seatOwner(w.home),
+    configRunner: async () => { throw new Error('unsigned caller reached config'); },
+    addRunner: async () => { throw new Error('unsigned caller reached add'); } };
+  const origin = ['--entity', 'acme', '--as', 'chief@acme', '--from-machine', defaultMachineName(), '--team', 'web'];
+  for (const words of [
+    ['seat-config-set', ...origin, '--seat', 'chief', '--value', JSON.stringify({ launch: 'claude' })],
+    ['team-add', ...origin, '--seat', 'synthetic-review', '--vendor', 'anthropic', '--model', 'Claude Opus', '--version', '5.5'],
+  ]) expect(await runRemoteMain(words, ssh(w), sources)).not.toBe(0);
+  expect(readFileSync(w.file, 'utf8')).toBe(before);
+});
+
+test('new remote declarations verify the loaded entity before recipe resolution', async () => {
+  const s = await server();
+  writeFileSync(s.file, readFileSync(s.file, 'utf8').replace('entity: acme', 'entity: other'));
+  const before = readFileSync(s.file, 'utf8');
+  const words = ['team-add', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', defaultMachineName(), '--team', 'web', '--seat', 'synthetic-review', '--vendor', 'anthropic', '--model', 'Claude Opus', '--version', '5.5'];
+  let called = false;
+  expect(await runRemoteMain(words, ssh(s), { ...s.sources, addRunner: async () => { called = true; return 0; } })).not.toBe(0);
+  expect(called).toBe(false);
+  expect(readFileSync(s.file, 'utf8')).toBe(before);
 });
