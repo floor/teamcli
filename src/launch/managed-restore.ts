@@ -121,7 +121,7 @@ export function managedRestoreReading(scope: Scope, seat: Seat): ManagedReading 
               requireChannel: held.channel_launch === true || channelLaunchEnabled(held.launch_line),
               requireEndpoint: held.codex_endpoint !== undefined } };
           }
-          return hold('its last TeamCLI restore did not reach a verified ready prompt');
+          return hold('its last TeamCLI restore did not reach a verified ready prompt and its current CLI identity is not proven; restart the seat to record a fresh launch');
         }
       } catch { /* No prior handoff is waiting. */ }
       return { kind: 'ordinary' };

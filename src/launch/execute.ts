@@ -2920,6 +2920,25 @@ export async function executePlan(
             recordIdle(grok);
             return;
           }
+          // This invocation submitted the managed launch and has now seen its CLI
+          // in front. Keep its ownership while ready/conversation proof is pending;
+          // otherwise a failed readback leaves the predecessor identity at launched
+          // and no later pass can prove the new process belongs to this handoff.
+          // Existing running panes never gain fresh birth proof here.
+          if (ranLines.has(op.seat)) {
+            const process = host.processInfo?.(session, here.pane, true) ?? null;
+            const reader = { processNames: profileFor(op.cli)?.processNames ?? [], read: host.readProcess ?? readWithPs };
+            const live = op.cli === 'antigravity'
+              ? freshLaunchedIdentity(process, bornOf, reader, host.processGone ?? processHasExited).identity
+              : launchedIdentity(process, bornOf, reader);
+            const born = live === null ? null : bornOf(live.shell);
+            if (live !== null && born !== null) {
+              identities.set(op.seat, live);
+              recordSeat(op.seat, { stage: 'launched', pane: here.pane,
+                ...(here.workspace ? { workspace: here.workspace } : {}), launched: live,
+                pane_shell: live.shell, pane_shell_start: born, agent_session: expected });
+            }
+          }
           const reported = liveSession(op.seat, here.pane, op.cli);
           const finishRestore = (matches: boolean): void => {
             if (matches) {

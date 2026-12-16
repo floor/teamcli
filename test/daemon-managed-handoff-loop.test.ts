@@ -60,6 +60,8 @@ seats:
   try {
     for(let n=0;n<100&&calls===0;n++)await pause();
     expect(calls).toBe(1);
+    // The retry clock starts on completion, not when the child accepts its work.
+    for(let n=0;n<100&&started.daemon.roots[0]?.restore===undefined;n++)await pause();
     for(let n=0;n<3;n++){time+=15001;await pause();}
     expect(calls).toBe(1);
     const text=restorePhrases(started.daemon.roots).join(' ');
