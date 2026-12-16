@@ -193,7 +193,7 @@ function channelSwapWorld() {
   mkdirSync(join(lobby, 'worker'), { recursive: true, mode: 0o700 });
   const accounts = join(home, '.config/team/entities/lab');
   mkdirSync(accounts, { recursive: true, mode: 0o700 });
-  writeFileSync(join(accounts, 'accounts.yaml'), 'format: 1\naccounts:\n  deepseek:\n    provider: deepseek\n    endpoint: https://api.deepseek.com/anthropic\n    keychain: synthetic-provider-key\n    default_model: deepseek-flash\n');
+  writeFileSync(join(accounts, 'accounts.yaml'), 'format: 1\naccounts:\n  deepseek:\n    provider: deepseek\n    endpoint: https://api.deepseek.com/anthropic\n    keychain: synthetic-provider-key\n    default_model: deepseek-flash\n', { mode: 0o600 });
   upsertTeam(home, teamIdOf(root), { root, project: 'acme', session: 'acme', entity: 'lab', lobby, lifecycle: 'running' });
   const loaded = readTeamConfig(root, { home });
   if (!loaded.ok) throw new Error(JSON.stringify(loaded.errors));
