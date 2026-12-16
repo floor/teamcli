@@ -706,6 +706,14 @@ export function launchCommandOrRefusal(
         const key = `mcp_servers.team_inbox.tools.${tool}.approval_mode`;
         if (!configured.some(word => word.split('=')[0]?.trim() === key)) options.push('-c', `${key}="auto"`);
       }
+      // This is an execution tool, not a read/receipt tool. The CLI's exact per-tool
+      // approval only reaches the existing daemon admission; it does not admit a check.
+      // Pinned 0.177.3 denies unannotated tools under never with auto, but accepts approve.
+      const checkApproval = 'mcp_servers.team_inbox.tools.remote_check.approval_mode';
+      if (!configured.some(word => {
+        const key = word.split('=')[0]?.trim();
+        return key !== undefined && (key === checkApproval || checkApproval.startsWith(`${key}.`));
+      })) options.push('-c', `${checkApproval}="approve"`);
     }
     if (profile.cli === 'gemini') {
       if (place.scratch !== undefined) {
