@@ -393,7 +393,8 @@ describe('exact git, scp, and ssh command construction (no shell injection)', ()
     expect(REMOTE_CHECK_SCRIPT).toContain('trap cleanup EXIT INT TERM HUP');
     expect(REMOTE_CHECK_SCRIPT).toContain('rm -rf -- "$scratch" "$bundle"');
     expect(REMOTE_CHECK_SCRIPT).toContain('git clone -q -- "$bundle" "$scratch"');
-    expect(REMOTE_CHECK_SCRIPT).toContain('git -C "$scratch" checkout -q -- "$sha"');
+    expect(REMOTE_CHECK_SCRIPT).toContain('git -C "$scratch" -c advice.detachedHead=false checkout -q --detach "$sha" --');
+    expect(REMOTE_CHECK_SCRIPT).not.toContain('checkout -q -- "$sha"');
     expect(REMOTE_CHECK_SCRIPT).toContain('bun install');
     expect(REMOTE_CHECK_SCRIPT).toContain('bun run typecheck');
     expect(REMOTE_CHECK_SCRIPT).toContain('bun run build');
@@ -652,5 +653,18 @@ describe('end-to-end daemon remote-check verb, queueing, and CLI', () => {
     expect(directCalled).toBe(false);
     expect(run.err()).toContain('the machine daemon is not running');
     expect(run.err()).toContain('the check server');
+  });
+
+  test('CLI dispatch prints remote-check usage for `team check remote --help` and `-h`', async () => {
+    const { main } = await import('../src/cli.ts');
+    const fx = makeFixture();
+    for (const flag of ['--help', '-h']) {
+      const r = makeIo(fx.root);
+      const rc = await main(['check', 'remote', flag], r.io);
+      expect(rc).toBe(0);
+      expect(r.out()).toContain('Usage: team check remote typecheck');
+      expect(r.out()).toContain('memory-gate');
+      expect(r.out()).not.toContain('--close-orphans');
+    }
   });
 });
