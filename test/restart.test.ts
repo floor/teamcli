@@ -3974,7 +3974,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     const stopped = () => interrupted || run.did.signals.length > 0;
     if (interrupted) {
       const agents = run.sources.agents;
-      run.sources.agents = session => agents(session)?.filter(agent => agent.pane !== 'pane-old');
+      run.sources.agents = session => agents(session)?.filter(agent => run.did.runs.length > 0 || agent.pane !== 'pane-old');
       run.sources.upLaunch.agents = run.sources.agents;
     }
     run.sources.doctor = { ...run.sources.doctor, version: () => '1.4.2' };
