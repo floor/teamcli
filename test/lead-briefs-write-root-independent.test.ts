@@ -590,7 +590,17 @@ describe('lead briefs write root stays inside the entity folder', () => {
     const f = makeFixture();
     expectAdmits(f);
     const casedRoot = join(dirname(f.worktrees), cased(basename(f.worktrees)));
-    expectRefused(f, casedRoot, [casedRoot, f.worktrees]);
+    // adb78e454a bounds briefs to the entity root, not only its worktrees child.
+    // An absent case variant is inside that boundary, but missing grants nothing.
+    if (volumeFoldsCase(dirname(f.worktrees))) {
+      expectRefused(f, casedRoot, [casedRoot, f.worktrees]);
+    } else {
+      expect(existsSync(casedRoot)).toBe(false);
+      const missing = viewFor(f, teamOf(casedRoot), 'lead');
+      expect(missing.res.kind, JSON.stringify(missing.res)).toBe('missing');
+      if (missing.res.kind === 'missing') expect(missing.res.path).toBe(casedRoot);
+      assertNotGranted(missing, [casedRoot, f.worktrees]);
+    }
     const casedGit = join(f.worktrees, 'proj', 'repo', '.GIT');
     const repoDir = join(f.worktrees, 'proj', 'repo');
     if (volumeFoldsCase(repoDir)) {
@@ -611,12 +621,16 @@ describe('lead briefs write root stays inside the entity folder', () => {
     expectRefused(f, casedOutside, [casedOutside, f.outsideDir]);
     const casedBriefs = join(casedRoot, 'proj', cased(basename(f.briefsDir)));
     const inside = viewFor(f, teamOf(casedBriefs), 'lead');
-    if (inside.res.kind === 'ok') {
+    if (volumeFoldsCase(dirname(f.worktrees))) {
+      expect(inside.res.kind).toBe('ok');
+      if (inside.res.kind !== 'ok') throw new Error('the existing case alias did not resolve');
       expect(realpathSync(inside.res.path)).toBe(realpathSync(f.briefsDir));
       assertScoped(inside, inside.res.path, f);
     } else {
-      expect(inside.res.kind).toBe('refused');
+      expect(existsSync(casedBriefs)).toBe(false);
+      expect(inside.res.kind).toBe('missing');
       assertNotGranted(inside, [f.outsideDir, casedOutside, f.evilDir]);
+      assertNotGranted(inside, [casedBriefs, f.briefsDir, f.worktrees]);
     }
   });
 
