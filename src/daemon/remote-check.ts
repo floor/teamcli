@@ -13,12 +13,12 @@
 // canonical worktree.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { entityFolders } from '../entities.ts';
 import type { TeamFile } from '../file/types.ts';
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from '../host/guarded-fs.ts';
+import { chmodSync, mkdirSync, rmSync, writeFileSync, mkdtempSync } from '../host/guarded-fs.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { readState, type State } from '../state.ts';
 import { parseYaml, toValue } from '../yaml.ts';

@@ -4,8 +4,8 @@
 // check honours this marker only within its bounded window so a slow planned restart does not
 // roll active queue roots back to dark, while unplanned crashes, expired markers and non-daemon
 // legacy actors still trip rollback.
-import { closeSync, constants, fstatSync, readFileSync, unlinkSync } from 'node:fs';
-import { chmodSync, mkdirSync, openSync, renameSync, writeFileSync } from '../host/guarded-fs.ts';
+import { closeSync, constants, fstatSync, readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, openSync, renameSync, writeFileSync, unlinkSync } from '../host/guarded-fs.ts';
 import { daemonPlannedRestartPath, machineConfigDir } from './paths.ts';
 
 /**
