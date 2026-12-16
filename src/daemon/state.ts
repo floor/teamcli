@@ -92,7 +92,7 @@ export type DaemonRootPresence = { state: 'pending'; why: string } | DaemonRootP
  */
 export type DaemonRootFirstPass =
   | { running: true; scanned: number; doneAt: null }
-  | { running: false; scanned: number; doneAt: string; errors: boolean };
+  | { running: false; scanned: number; doneAt: string; errors: boolean; failure?: { ok: false; reason: string; cause?: 'source-changed'; retryable?: true } };
 
 /** One checkout this process hosts, recorded so a later `team daemon status` can tell a running
  *  daemon from a running daemon that silently hosts nothing for a checkout. */
@@ -138,6 +138,8 @@ export type DaemonRootState = {
    * read as "caught up". Display data, not a hosting fact: a malformed one is left out.
    */
   firstPass?: DaemonRootFirstPass;
+  /** Display evidence only; never used to compute readiness or the queue floor. */
+  lastSuccessfulReconcile?: { at: string; checked: number; raised: number };
   /**
    * Where the route's heavy chores run, and how the child that runs them is doing. Present only
    * when the daemon was started with a chores seam; a route without the field was never started
@@ -405,6 +407,7 @@ function rootsOf(raw: unknown): DaemonRootState[] | null {
     const watch = watchOf(entry.watch);
     const presence = presenceOf(entry.presence);
     const firstPass = firstPassOf(entry.firstPass);
+    const lastSuccessfulReconcile = reconcileSuccessOf(entry.lastSuccessfulReconcile);
     const chores = choresOf(entry.chores);
     const restore = restoreOf(entry.restore);
     roots.push({
@@ -421,6 +424,7 @@ function rootsOf(raw: unknown): DaemonRootState[] | null {
       ...(watch === null ? {} : { watch }),
       ...(presence === null ? {} : { presence }),
       ...(firstPass === null ? {} : { firstPass }),
+      ...(lastSuccessfulReconcile === null ? {} : { lastSuccessfulReconcile }),
       ...(chores === null ? {} : { chores }),
       ...(restore === null ? {} : { restore }),
     });
@@ -511,7 +515,22 @@ function firstPassOf(raw: unknown): DaemonRootFirstPass | null {
   }
   if (typeof entry.doneAt !== 'string' || entry.doneAt === '') return null;
   if (typeof entry.errors !== 'boolean') return null;
-  return { running: false, scanned: entry.scanned as number, doneAt: entry.doneAt, errors: entry.errors };
+  const failure = entry.failure as Record<string, unknown> | undefined;
+  const validFailure = failure != null && typeof failure === 'object' && !Array.isArray(failure)
+    && failure.ok === false && typeof failure.reason === 'string';
+  return { running: false, scanned: entry.scanned as number, doneAt: entry.doneAt, errors: entry.errors,
+    ...(!validFailure ? {} : { failure: { ok: false as const, reason: failure.reason as string,
+      ...(failure.cause === 'source-changed' && failure.retryable === true
+        ? { cause: 'source-changed' as const, retryable: true as const } : {}) } }) };
+}
+
+function reconcileSuccessOf(raw: unknown): DaemonRootState['lastSuccessfulReconcile'] | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const entry = raw as Record<string, unknown>;
+  if (typeof entry.at !== 'string' || !Number.isFinite(Date.parse(entry.at))
+    || !Number.isSafeInteger(entry.checked) || (entry.checked as number) < 0
+    || !Number.isSafeInteger(entry.raised) || (entry.raised as number) < 0) return null;
+  return { at: entry.at, checked: entry.checked as number, raised: entry.raised as number };
 }
 
 /** A presence lifecycle record is display evidence for an operator, not a hosting fact: a

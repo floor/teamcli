@@ -6,6 +6,9 @@ import { appendEvent, eventLogPath, openEventBriefCatalogSteps } from '../src/bu
 import * as reconcile from '../src/bus/reconcile.ts';
 import { startBus, type BusHandle } from '../src/bus/server.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
+import { daemonStatePath } from '../src/daemon/paths.ts';
+import { readDaemonState } from '../src/daemon/state.ts';
+import { firstPassPhrases } from '../src/daemon/health_display.ts';
 
 const roots: string[] = [];
 const handles: BusHandle[] = [];
@@ -87,8 +90,37 @@ test('one scheduler follow-up succeeds without a periodic timer and preserves th
   const handle = started.handle as SuccessHandle;
   await until(() => handle.lastSuccessfulReconcile?.() != null);
   expect(attempts).toBe(2);
-  expect(handle.firstPass()).toMatchObject({ running: false, errors: true });
+  expect(handle.firstPass()).toMatchObject({ running: false, errors: true,
+    failure: { cause: 'source-changed', retryable: true } });
   expect(handle.lastSuccessfulReconcile?.()).toMatchObject({ at: expect.any(String), checked: expect.any(Number), raised: expect.any(Number) });
+});
+
+test('persisted status keeps the first refusal and the later success as separate evidence', () => {
+  const w = world();
+  const doneAt = '2026-12-16T15:00:00.000Z', at = '2026-12-16T15:00:01.000Z';
+  const firstPass = { running: false, scanned: 4, doneAt, errors: true,
+    failure: { ok: false, reason: 'the event log source changed during read', cause: 'source-changed', retryable: true } };
+  const success = { at, checked: 5, raised: 2 };
+  const row = { root: w.root, team: 'acme', send: 'serving', bus: 'serving', why: null, firstPass };
+  fs.mkdirSync(join(w.home, '.config/team'), { recursive: true });
+  fs.writeFileSync(daemonStatePath(w.home), JSON.stringify({
+    format: 1, pid: 42, uid: 501, since: doneAt, startedBy: 'service-manager',
+    version: '0.5.26', gitHead: null, heartbeatAt: at, socket: join(w.home, 'd.sock'),
+    features: { broker: 'absent' }, stuck: [], roots: [
+      { ...row, lastSuccessfulReconcile: success },
+      { ...row, root: join(w.root, 'other'), lastSuccessfulReconcile: { ...success, checked: -1 } },
+    ],
+  }));
+  const loaded = readDaemonState(w.home);
+  expect(loaded.kind).toBe('ok');
+  if (loaded.kind !== 'ok') return;
+  expect(loaded.state.roots[0]?.firstPass).toEqual(firstPass);
+  expect(loaded.state.roots[0]?.lastSuccessfulReconcile).toEqual(success);
+  expect(loaded.state.roots[1]?.lastSuccessfulReconcile).toBeUndefined();
+  const words = firstPassPhrases(loaded.state.roots.slice(0, 1));
+  expect(words).toHaveLength(2);
+  expect(words[0]).toContain(`first pass ended with errors at ${doneAt}`);
+  expect(words[1]).toContain(`last successful reconciliation at ${at}`);
 });
 
 test.each(['source-changed', 'read-failed'] as const)('automatic follow-up stays bounded for %s', async cause => {
