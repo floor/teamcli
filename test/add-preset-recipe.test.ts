@@ -24,7 +24,7 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function fixtureWorld(opts: { visibility?: 'public' | 'private'; donorVisibility?: 'public' | 'private'; vendorsLimit?: string } = {}) {
+function fixtureWorld(opts: { visibility?: 'public' | 'private'; donorVisibility?: 'public' | 'private'; vendorsLimit?: string; vibeDonor?: boolean } = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'add-preset-recipe-')));
   dirs.push(base);
   const home = join(base, 'home');
@@ -106,7 +106,7 @@ seats:
     roster: [],
   });
 
-  // Register a donor team in the same entity with a Grok seat
+  // Register donor recipes in the same entity and visibility, as CLI-changing swaps require.
   const donorYaml = `format: 1
 project: donor-team
 entity: demo
@@ -137,7 +137,15 @@ seats:
     version: "6.1"
     cwd: .
     launch: codex -m gpt-6.1-sol -a never -s danger-full-access
-`;
+${opts.vibeDonor ? `  - name: recipe-vibe
+    role: reviewer
+    cli: vibe
+    vendor: mistral
+    model: Mistral Large
+    version: "4"
+    cwd: .
+    launch: vibe
+` : ''}`;
   writeFileSync(join(donorRoot, '.agents', 'team.yaml'), donorYaml);
   upsertTeam(home, teamIdOf(donorRoot), {
     root: donorRoot,
@@ -254,7 +262,7 @@ describe('team add --preset and --recipe (P1.5 Commit 2)', () => {
   });
 
   test('team add and team swap refuse an unlisted vendor when limits.vendors is set, and fail closed if running list is unreadable', async () => {
-    const { home, root, lobby } = fixtureWorld({ vendorsLimit: '  vendors:\n    anthropic: 4\n' });
+    const { home, root, lobby } = fixtureWorld({ vendorsLimit: '  vendors:\n    anthropic: 4\n', vibeDonor: true });
     const yamlPath = join(root, '.agents', 'team.yaml');
     const updatedYaml = `${readFileSync(yamlPath, 'utf8')}  - name: builder-1
     role: builder
