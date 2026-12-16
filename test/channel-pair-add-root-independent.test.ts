@@ -60,10 +60,10 @@ function makeTeamRepo(base: string, home: string, name: string, lobbyPath: strin
   const seatYaml = seats.map((seat) => `  - name: ${seat}
     role: ${seat === 'lead' ? 'coordinator' : 'implementer'}
     cli: claude-code
-    vendor: synthetic
-    model: Test
-    version: "1"
-    launch: claude ${FLAG}`).join('\n');
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    launch: claude --model claude-opus-5-5 ${FLAG}`).join('\n');
 
   const text = `format: 1
 project: ${name}
