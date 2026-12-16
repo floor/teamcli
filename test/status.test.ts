@@ -323,7 +323,7 @@ describe('team status', () => {
     );
     const io = testIo(dir, { kind: 'owner' });
     expect(await runStatus(['--file', file], io, { ...sources, home })).toBe(1);
-    expect(io.out).toContain('note: codex-acme: queued, not woken — 1 unread; its oldest unread drop has waited 11m, past the 60s unread window; no wake attempt recorded');
+    expect(io.out).toContain('note: codex-acme: queued, not woken — 1 unread; its oldest unread drop has waited 11m, past the 60s unread window; watch and typed wakes are skipped (idle-by-design seat)');
   });
 
   test('a seat whose model can\'t be read is a note, not a difference', async () => {
