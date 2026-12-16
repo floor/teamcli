@@ -200,12 +200,11 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     if (!isOwner(caller) && !isLite({ home, root, team: current.ok ? current.team : undefined, env: rawIo.env })) {
       if (current.ok && seatEdit.edits.some((edit) =>
         edit.seat === current.team.orchestrator
-        || edit.seat === current.team.operator
         || current.team.seats.some((s) => s.name === edit.seat && s.human),
       )) {
         refuse(io, json, 'config', {
           id: 'config.orchestrator',
-          message: `only the owner changes the orchestrator's or a human seat; this call is ${describeCaller(caller)}`,
+          message: `the owner or the entity coordinator changes the orchestrator's seat (human seats stay owner-only); this call is ${describeCaller(caller)}`,
           repair: null,
           rule: 'owner-only',
         });
@@ -242,7 +241,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     const caller = callerOf(rawIo);
     refuse(io, json, 'config', {
       id: 'config.orchestrator',
-      message: `only the owner changes the orchestrator's seat; this call is ${describeCaller(caller)}`,
+      message: `the owner or the entity coordinator changes the orchestrator's seat; this call is ${describeCaller(caller)}`,
       repair: null,
       rule: 'owner-only',
     });
@@ -1030,12 +1029,10 @@ export function isOwnerReservedConfigPath(
     if (idx >= 0) {
       const targetSeat = team.seats[idx]!;
       if (targetSeat.name === team.orchestrator) return true;
-      if (team.operator !== undefined && targetSeat.name === team.operator) return true;
       if (targetSeat.human === true) return true;
     } else {
       if (/^\d+$/.test(path[1])) return true;
       if (path[1] === team.orchestrator) return true;
-      if (team.operator !== undefined && path[1] === team.operator) return true;
     }
     if (typeof path[2] === 'string' && OWNER_RESERVED_SEAT_FIELDS.has(path[2])) return true;
   }
@@ -1043,7 +1040,7 @@ export function isOwnerReservedConfigPath(
 }
 
 const OWNER_RESERVED_SEAT_ROLES: ReadonlySet<string> = new Set([
-  'orchestrator', 'coordinator', 'operator',
+  'orchestrator', 'coordinator',
 ]);
 
 /** Whether a whole-seat `config set seats.<seat> <block>` payload carries any owner-reserved

@@ -334,19 +334,21 @@ describe('general-grant team-scope admission: swap queue / now / cancel & owner-
     expect(await runSwap(['now', 'builder'], nowIo, opts)).toBe(1);
     expect(nowIo.err).not.toContain('only the owner');
 
-    // Swap now on orchestrator seat stays owner-only
+    // Swap now on sub-team orchestrator passes caller gate under default coordinator lifecycle policy
     const nowOrchIo = makeIo(w.subRoot, w.home, w.coordinator);
     expect(await runSwap(['now', 'orchestrator'], nowOrchIo, opts)).toBe(1);
-    expect(nowOrchIo.err).toContain('only the owner changes the orchestrator');
+    expect(nowOrchIo.err).toContain('declares no model rule');
+    expect(nowOrchIo.err.toLowerCase()).not.toContain('only the owner');
 
     // --file stays owner-only
     const fileIo = makeIo(w.subRoot, w.home, w.coordinator);
     expect(await runSwap(['queue', 'builder', '--file', join(w.subRoot, '.agents', 'team.yaml')], fileIo, opts)).toBe(1);
 
-    // Foreign entity refused
+    // Foreign entity refused (naming who may act, never "only the owner")
     const foreignIo = makeIo(w.foreignRoot, w.home, w.coordinator);
     expect(await runSwap(['cancel', 'builder'], foreignIo, opts)).toBe(1);
-    expect(foreignIo.err).toContain('only the owner');
+    expect(foreignIo.err).toContain('entity coordinator');
+    expect(foreignIo.err.toLowerCase()).not.toContain('only the owner');
   });
 
   test('grant, delegate, and revoke stay owner-only for the entity coordinator', async () => {

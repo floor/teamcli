@@ -429,7 +429,7 @@ test('flag gate: add --file inside this team root is the placed lead\'s', async 
   const io = testIo(root, seat('lead'));
   const code = await runAdd(['lead', '--file', join(root, '.agents', 'team.yaml')], io, addSources(home));
   expect(code).toBe(1);
-  expect(io.err).toContain("only the owner changes the orchestrator's seat");
+  expect(io.err).toContain("the owner or the entity coordinator changes the orchestrator's seat");
   expect(io.err.includes("--file is the owner's")).toBe(false);
 });
 
@@ -444,7 +444,7 @@ test('flag gate: add --file outside this team root stays the owner\'s', async ()
   const code = await runAdd(['lead', '--file', outside], io, addSources(home));
   expect(code).toBe(1);
   expect(io.err).toContain("--file is the owner's");
-  expect(io.err.includes('only the owner changes the orchestrator')).toBe(false);
+  expect(io.err.includes('changes the orchestrator')).toBe(false);
 });
 
 test('flag gate: add --file through a symlink that leaves the root stays the owner\'s', async () => {
@@ -476,7 +476,7 @@ test('flag gate: a lead placed through caller sources may aim --file inside this
   });
   const code = await runAdd(['lead', '--file', join(root, '.agents', 'team.yaml')], io, addSources(home));
   expect(code).toBe(1);
-  expect(io.err).toContain("only the owner changes the orchestrator's seat");
+  expect(io.err).toContain("the owner or the entity coordinator changes the orchestrator's seat");
   expect(io.err.includes("--file is the owner's")).toBe(false);
 });
 
@@ -487,7 +487,7 @@ test('flag gate: add --session of this team is the placed lead\'s', async () => 
   const io = testIo(root, seat('lead'));
   const code = await runAdd(['lead', '--session', 'acme'], io, addSources(home));
   expect(code).toBe(1);
-  expect(io.err).toContain("only the owner changes the orchestrator's seat");
+  expect(io.err).toContain("the owner or the entity coordinator changes the orchestrator's seat");
   expect(io.err.includes("--session is the owner's")).toBe(false);
 });
 
@@ -526,7 +526,7 @@ delegates:
   expect(code).toBe(0);
   // The stub records the workspace label. This file names no label of its own, so the title is the seat and its role.
   expect(started.creates).toEqual(['lead · coordinator']);
-  expect(io.err.includes("only the owner changes the orchestrator's seat")).toBe(false);
+  expect(io.err.includes("the owner or the entity coordinator changes the orchestrator's seat")).toBe(false);
 });
 
 test('a placed lead restores a stopped ordinary seat under the default', async () => {
@@ -766,7 +766,7 @@ test('a placed operator\'s config --request cannot move the orchestrator seat', 
   const io = testIo(root, seat('ops', 'pane-ops'));
   const code = await runConfig(['set', 'coordinator', 'ops', '--request'], io, { home, now: () => NOW });
   expect(code).toBe(1);
-  expect(io.err).toContain("only the owner changes the orchestrator's seat");
+  expect(io.err).toContain("the owner or the entity coordinator changes the orchestrator's seat");
   expect(readFileSync(file, 'utf8')).toBe(before);
 });
 

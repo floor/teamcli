@@ -221,7 +221,7 @@ describe('swapping a lead seat', () => {
     listed(made, 'op', 'w5:p1', 'w5');
     const io = testIo(dir, lead);
     expect(await runRemove(['op', '--keep'], io, made.sources)).toBe(1);
-    expect(io.err).toBe("team remove: only the owner, the granted seat or an approved delegate swaps the orchestrator's or the operator's seat: the file grants nothing\n");
+    expect(io.err).toBe("team remove: the owner, the entity coordinator, the granted seat or an approved delegate swaps the orchestrator's or the operator's seat: the file grants nothing\n");
     expect(made.typed).toEqual([]);
     expect(made.signals).toEqual([]);
     expect(made.closed).toEqual([]);
@@ -249,7 +249,7 @@ describe('swapping a lead seat', () => {
     listed(made, 'op', 'w5:p1', 'w5');
     const io = testIo(dir, lead);
     expect(await runRemove(['op'], io, made.sources)).toBe(1);
-    expect(io.err).toBe("team remove: only the owner removes the orchestrator's or the operator's seat; this call is lead\n");
+    expect(io.err).toBe("team remove: the owner or the entity coordinator removes the orchestrator's or the operator's seat; this call is lead\n");
   });
 
   test('an approved delegate swaps the orchestrator when the gate passes the swap', async () => {

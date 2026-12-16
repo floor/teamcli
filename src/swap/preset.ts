@@ -398,7 +398,7 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
     return fail('swap.caller', 'the caller has no readable record in this team');
   }
   if (!lite && coordinator === null && mayChangeTeamVerdict(judged.caller, team, standingOf(dir, team.session, judged.caller)).kind !== 'ok') {
-    return fail('swap.caller', 'only the owner or a placed lead or operator of this team swaps a preset');
+    return fail('swap.caller', 'the owner, the entity coordinator, or a placed lead or operator of this team swaps a preset');
   }
   // The default-rule lane adds this key to the catalogue. An explicit owner-asks word
   // (or an unreadable chain) must retain its refusal when the two branches are integrated.
@@ -408,16 +408,18 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   }
   const declared = team.seats.find(s => s.name === name);
   if (!declared || declared.human || declared.stopped) return fail('swap.seat', 'the target must be a declared, active agent seat');
-  // A sub-team's own lead cannot swap its orchestrator or operator; the owner or entity coordinator
-  // (when entity lifecycle policy admits it) may swap a non-human sub-team lead.
+  // A sub-team's own lead may swap its operator seat, but not its orchestrator seat; the owner
+  // or entity coordinator (when entity lifecycle policy admits it) may swap a non-human sub-team
+  // orchestrator or operator seat.
   const lifecyclePolicy = entityLifecyclePolicyOf(home, root, now, team);
   const coordLeadAllowed = coordinator !== null
     && lifecyclePolicy.coordinatorLeadManagement === 'on'
     && (name !== team.orchestrator || lifecyclePolicy.leadOrchestratorEdit === 'owner-or-coordinator');
-  if (!owner && !lite && !coordLeadAllowed && (name === team.orchestrator || name === team.operator)) {
-    return fail('swap.caller', coordinator !== null
-      ? `entity policy forbids coordinator preset-swap of ${name === team.orchestrator ? 'the orchestrator' : 'the operator'} seat`
-      : 'only the owner swaps the orchestrator or operator seat');
+  if (!owner && !lite && coordinator !== null && !coordLeadAllowed && (name === team.orchestrator || name === team.operator)) {
+    return fail('swap.caller', `entity policy forbids coordinator preset-swap of ${name === team.orchestrator ? 'the orchestrator' : 'the operator'} seat`);
+  }
+  if (!owner && !lite && coordinator === null && name === team.orchestrator) {
+    return fail('swap.caller', 'the owner or the entity coordinator swaps the orchestrator seat');
   }
   // A launcher TeamCLI ships is its own recipe; its model options apply to it alone.
   const choice: ShippedChoice = {

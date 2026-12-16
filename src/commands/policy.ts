@@ -530,17 +530,25 @@ type TargetContext = {
 type EntityMainPolicySetter = { tag: string; said: string };
 
 const ENTITY_MAIN_POLICY_KEYS = new Set(['cycle', 'codex-thread-isolation']);
+const ENTITY_SWAP_RULE_KEY = 'model-rule';
 
 function isEntityMainPolicyKey(name: string): boolean {
   return ENTITY_MAIN_POLICY_KEYS.has(normalizePolicyName(name));
 }
 
-/** Operational cycle and codex-thread-isolation changes alone are delegated to the placed entity
- * main. Client grants, project grand orchestrators, and unrelated or unregistered target teams
- * gain no admission. */
+function isEntitySwapRuleKey(name: string): boolean {
+  return normalizePolicyName(name) === ENTITY_SWAP_RULE_KEY;
+}
+
+/** Operational cycle and codex-thread-isolation changes are delegated to the placed entity main
+ * (without client grants); the entity swap rule (`model-rule`, entity level) is additionally
+ * delegated to both the placed entity main orchestrator and a general-grant holder. Project grand
+ * orchestrators and unrelated or unregistered target teams gain no admission. */
 function entityMainPolicyAdmits(io: Io, home: string, name: string, level: PolicyLevel, ctx: TargetContext): EntityMainPolicySetter | null {
   const canonical = normalizePolicyName(name);
-  if (!ENTITY_MAIN_POLICY_KEYS.has(canonical) || io.general !== undefined) return null;
+  const swapRule = canonical === ENTITY_SWAP_RULE_KEY;
+  if (!ENTITY_MAIN_POLICY_KEYS.has(canonical) && !(swapRule && level === 'entity')) return null;
+  if (ENTITY_MAIN_POLICY_KEYS.has(canonical) && io.general !== undefined) return null;
   try {
     const caller = walkCaller(io);
     const main = caller.kind === 'remote-main'
@@ -802,9 +810,11 @@ function executePolicySet(
   const canonicalName = normalizePolicyName(rest[1] ?? '');
   const cycle = canonicalName === 'cycle';
   const entityMainKey = isEntityMainPolicyKey(canonicalName);
-  const parsedMainLevel = entityMainKey ? parseLevelArg(rest[0] ?? '', values.seat) : null;
+  const entitySwapRule = isEntitySwapRuleKey(canonicalName);
+  const entityMainScoped = entityMainKey || entitySwapRule;
+  const parsedMainLevel = entityMainScoped ? parseLevelArg(rest[0] ?? '', values.seat) : null;
   const mainLevel = parsedMainLevel !== null && !('error' in parsedMainLevel) ? parsedMainLevel : null;
-  const cycleTarget = entityMainKey && mainLevel !== null && (cycle ? ['entity', 'project', 'team'].includes(mainLevel.level) : true)
+  const cycleTarget = entityMainScoped && mainLevel !== null && (cycle ? ['entity', 'project', 'team'].includes(mainLevel.level) : entitySwapRule ? mainLevel.level === 'entity' : true)
     ? resolveWriteTarget(options.home ?? homedir(), mainLevel.level, mainLevel.seatName, rest[1]!, values, rawIo.cwd, options.boundTarget) : null;
   const cycleMain = cycleTarget?.ok && mainLevel !== null && values.file === undefined && (!cycle || values.seat === undefined)
     ? entityMainPolicyAdmits(rawIo, options.home ?? homedir(), rest[1]!, mainLevel.level, cycleTarget.ctx) : null;
@@ -818,11 +828,13 @@ function executePolicySet(
   const leadSet = rest[1] !== undefined ? leadPolicyRun(rawIo, options, rest[0] ?? '', rest[1], values.seat, values.file) : null;
   if (leadSet !== null) io.stderr(`team policy: ${leadSet.warning}\n`);
   // A dry run prints the plan and writes nothing, so it never asks for Touch ID.
-  if ((!flags.has('dry-run') || entityMainKey) && !isOwner(caller) && leadSet === null && cycleMain === null) {
-    const msg = entityMainKey ? `only the owner or placed entity main orchestrator may switch ${canonicalName}; this call is ${describeCaller(caller)}`
+  if ((!flags.has('dry-run') || entityMainScoped) && !isOwner(caller) && leadSet === null && cycleMain === null) {
+    const msg = entitySwapRule
+      ? `the owner, a general-grant holder, or the placed entity main orchestrator sets ${canonicalName}; this call is ${describeCaller(caller)}`
+      : entityMainKey ? `only the owner or placed entity main orchestrator may switch ${canonicalName}; this call is ${describeCaller(caller)}`
       : `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
     // The owner's dev-mode admission for exactly this gate, skipped for owner-only lifecycle keys and entity-main keys.
-    const lift = entityMainKey || canonicalName === 'bus-signed-history' || isEntityLifecyclePolicyKey(rest[1] ?? '')
+    const lift = entityMainScoped || canonicalName === 'bus-signed-history' || isEntityLifecyclePolicyKey(rest[1] ?? '')
       ? null
       : devModeOwnerLiftAtCwd(rawIo, { command: 'policy', gate: 'set', refusal: msg, home: options.home ?? homedir(), admitsOperator: true });
     // Without the owner terminal, the owner's device: once an owner seat exists, one Touch ID from it.
@@ -1073,9 +1085,11 @@ function executePolicyUnset(
   const canonicalName = normalizePolicyName(rest[1] ?? '');
   const cycle = canonicalName === 'cycle';
   const entityMainKey = isEntityMainPolicyKey(canonicalName);
-  const parsedMainLevel = entityMainKey ? parseLevelArg(rest[0] ?? '', values.seat) : null;
+  const entitySwapRule = isEntitySwapRuleKey(canonicalName);
+  const entityMainScoped = entityMainKey || entitySwapRule;
+  const parsedMainLevel = entityMainScoped ? parseLevelArg(rest[0] ?? '', values.seat) : null;
   const mainLevel = parsedMainLevel !== null && !('error' in parsedMainLevel) ? parsedMainLevel : null;
-  const cycleTarget = entityMainKey && mainLevel !== null && (cycle ? ['entity', 'project', 'team'].includes(mainLevel.level) : true)
+  const cycleTarget = entityMainScoped && mainLevel !== null && (cycle ? ['entity', 'project', 'team'].includes(mainLevel.level) : entitySwapRule ? mainLevel.level === 'entity' : true)
     ? resolveWriteTarget(options.home ?? homedir(), mainLevel.level, mainLevel.seatName, rest[1]!, values, rawIo.cwd, options.boundTarget) : null;
   const cycleMain = cycleTarget?.ok && mainLevel !== null && values.file === undefined && (!cycle || values.seat === undefined)
     ? entityMainPolicyAdmits(rawIo, options.home ?? homedir(), rest[1]!, mainLevel.level, cycleTarget.ctx) : null;
@@ -1089,11 +1103,13 @@ function executePolicyUnset(
   const leadUnset = rest[1] !== undefined ? leadPolicyRun(rawIo, options, rest[0] ?? '', rest[1], values.seat, values.file) : null;
   if (leadUnset !== null) io.stderr(`team policy: ${leadUnset.warning}\n`);
   // A dry run prints the plan and writes nothing, so it never asks for Touch ID.
-  if ((!flags.has('dry-run') || entityMainKey) && !isOwner(caller) && leadUnset === null && cycleMain === null) {
-    const msg = entityMainKey ? `only the owner or placed entity main orchestrator may switch ${canonicalName}; this call is ${describeCaller(caller)}`
+  if ((!flags.has('dry-run') || entityMainScoped) && !isOwner(caller) && leadUnset === null && cycleMain === null) {
+    const msg = entitySwapRule
+      ? `the owner, a general-grant holder, or the placed entity main orchestrator unsets ${canonicalName}; this call is ${describeCaller(caller)}`
+      : entityMainKey ? `only the owner or placed entity main orchestrator may switch ${canonicalName}; this call is ${describeCaller(caller)}`
       : `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
     // The owner's dev-mode admission for exactly this gate, skipped for owner-only lifecycle keys and entity-main keys.
-    const lift = entityMainKey || canonicalName === 'bus-signed-history' || isEntityLifecyclePolicyKey(rest[1] ?? '')
+    const lift = entityMainScoped || canonicalName === 'bus-signed-history' || isEntityLifecyclePolicyKey(rest[1] ?? '')
       ? null
       : devModeOwnerLiftAtCwd(rawIo, { command: 'policy', gate: 'unset', refusal: msg, home: options.home ?? homedir(), admitsOperator: true });
     // Without the owner terminal, the owner's device: once an owner seat exists, one Touch ID from it.

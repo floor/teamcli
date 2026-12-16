@@ -139,11 +139,12 @@ is not a rollback.
 
 | Caller | May |
 | --- | --- |
-| the owner, from a terminal outside herdr | everything, including `now`, `--run` and `--file` |
-| the orchestrator's or the operator's seat, on the pane the state records for it | queue, `--run` and cancel, and the views |
+| the owner, from a terminal outside herdr (or a general-grant holder) | everything, including `now`, `--run`, preset swaps on any seat, and `--file` |
+| the entity coordinator (placed entity main orchestrator), on any team of the entity | preset swaps, `now`, `queue`, `--run`, `cancel`, and the views (including sub-team orchestrators and operators when entity lifecycle policy allows) |
+| the team's orchestrator or operator seat, on the pane the state records for it | preset swaps (including its own operator seat), `now` (except its own orchestrator), `queue`, `--run`, `cancel`, and the views |
 | any other seat of the team, on the pane the state records for it | the view and `--rule` |
 | any other caller, or a seat whose pane the state does not record | nothing: the view says `team swap: this team is not yours to read`; queue, `--run` and cancel name the placement |
-| a run with no terminal | `now` alone refuses it: `team swap: only the owner runs this, from a terminal outside herdr or its own seat` |
+| a run with no terminal | `now` alone refuses it: `team swap: only the owner, the entity coordinator, or the team's lead runs this, from a terminal outside herdr or its own seat` |
 
 ## Flags
 
@@ -167,9 +168,9 @@ is not a rollback.
 | `team swap: <why the team file did not load>` | 2 |
 | `team swap: team config is invalid, so a swap cannot write the new declaration or launch from it` | 2 |
 | `team swap: this team is not yours to read` | 1 |
-| `team swap: only the owner forces a swap; this call is <caller>` | 1 |
-| `team swap: only the owner runs this, from a terminal outside herdr or its own seat` | 1 |
-| `team swap: only the owner, the orchestrator or the operator queues, runs or cancels a swap; this call is <caller>` | 1 |
+| `team swap: the owner, the entity coordinator, or the team's lead forces a swap; this call is <caller>` | 1 |
+| `team swap: only the owner, the entity coordinator, or the team's lead runs this, from a terminal outside herdr or its own seat` | 1 |
+| `team swap: the owner, the entity coordinator, the orchestrator or the operator queues, runs or cancels a swap; this call is <caller>` | 1 |
 | `team swap: no pane is recorded for seat <name> in this session: a lead stops that seat and runs \`team up\`` | 1 |
 | `team swap: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`; \`team down --abandon\` first where that stop leaves the seat)` | 1 |
 | `team swap: no seat "<name>" is declared in <project>` | 1 |

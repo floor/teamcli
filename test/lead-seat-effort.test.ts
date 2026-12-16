@@ -168,7 +168,7 @@ test('a wrong pane or another team cannot set effort, and a role cap refuses the
   // A lead cannot change its own orchestrator/operator seat's effort (P1.6 / lead-orchestrator-edit).
   const selfIo = testIo(w.root, lead);
   expect(await runConfig(['set', 'seats.lead.effort=low'], selfIo, w.options)).toBe(1);
-  expect(selfIo.err).toContain("only the owner changes the orchestrator's or a human seat");
+  expect(selfIo.err).toContain("the owner or the entity coordinator changes the orchestrator's seat (human seats stay owner-only)");
   expect(w.text()).toBe(before);
 });
 
