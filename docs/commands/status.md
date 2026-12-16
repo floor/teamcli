@@ -427,8 +427,8 @@ line says where the figure was read in plain words, with its age:
 $ team status ; echo "exit $?"
 team beacon, session "beacon"
   SEAT           STATE        MODEL            PANE   REACH  WAKE
-  claude-keeper  not running  Claude Opus 5.5  -      typed  !pull-on-turn
-  claude-beacon  working      Claude Opus 5.5  pane1  typed  !pull-on-turn
+  claude-keeper  not running  Claude Opus 5.5  -      drop   !pull-on-turn
+  claude-beacon  working      Claude Opus 5.5  pane1  drop   !pull-on-turn
 budgets:
   openai  session  left 40%  used 60%  resets in 44m  -  read 2m ago  estimated  fresh
   openai  daily  left 70%  used 30%  resets not printed  claude-beacon  last seen 40m ago  read from a seat’s status bar (fallback)  stale
