@@ -2623,6 +2623,17 @@ export function upPlan(input: UpInput): Step[] {
     }
   }
 
+  // Orphans precede a seat's launch steps, but every plan-time admission must be known
+  // before offering that close, including in the dry run. A refused seat keeps its old folders.
+  const refusedSeats = new Set(steps.flatMap(step => {
+    const op = step.do;
+    return op?.do === 'refuse' || op?.do === 'record' && op.record.kind === 'left out' ? [op.seat] : [];
+  }));
+  for (let index = steps.length - 1; index >= 0; index--) {
+    const op = steps[index]?.do;
+    if (op?.do === 'close-orphan' && refusedSeats.has(op.seat)) steps.splice(index, 1);
+  }
+
   // The workspaces seats vacated close last, after every step that makes a replacement ready —
   // and after a stopped seat's own (there is no replacement to wait for). Each close re-reads
   // the host immediately before it; this plan only says which workspace to read.

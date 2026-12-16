@@ -5,6 +5,8 @@ import { installVibeBlockHooks } from './vibe-block-hooks.ts';
 import { expectSeatExit, prepareExitWatch, seatExitOf } from './exit-record.ts';
 import { withExitReturn } from './exit-command-adapter.ts';
 import { readStateShared } from '../state.ts';
+import { readTeamConfig } from '../file/team-config.ts';
+import { legacyDefaultSession } from '../file/sections/session.ts';
 import { codexDirectoryCommand, existingLaunchDirectories, prepareSeatMailDirectory, type LaunchDirectories } from './allowed-dirs.ts';
 import { grantCliHookDirectories } from './cli-hook.ts';
 import { namedLaunchDialog, signInStop, type NamedDialog } from './named-dialog.ts';
@@ -98,7 +100,7 @@ import { channelLaunchEnabled, withoutChannel } from '../mcp/channel.ts';
 import { freshFolderTrustChoice } from './fresh-folder-trust.ts';
 import { channelDialogAnswerLine, channelDialogFor, teamInboxChannel } from './channel-dialog.ts';
 import { channelApprovalCommand } from '../mcp/channel-approval.ts';
-import { foreignChannelPairProblem, prepareChannelConfig, type FreshChannelFolder } from '../mcp/launch-config.ts';
+import { foreignChannelPairProblem, planChannelPair, prepareChannelConfig, type FreshChannelFolder } from '../mcp/launch-config.ts';
 import { featureDialog, featureDialogClose } from './reboot.ts';
 import type { SeatState, WaitingRecord } from '../state.ts';
 import { continuitySessionOf } from '../registry/resume.ts';
@@ -922,7 +924,8 @@ export async function executePlan(
   const places = new Map<string, Place>();
   const dropped = new Set<string>();
   // Seats whose launch preconditions (machine load, ceilings) were checked before their CLI was
-  // exited or their pane closed in place. The launch that follows the exit does not ask again: a
+  // exited or their old workspace closed, including orphan cleanup. The launch that follows
+  // does not ask again: a
   // load reading that crossed in the seconds between would leave the seat a bare shell, half
   // stopped. A seat is either refused while it still runs, or relaunched.
   const allowedBeforeExit = new Set<string>();
@@ -937,7 +940,8 @@ export async function executePlan(
     const op = step.do;
     if (op !== undefined && op.do === 'launch' && op.seat && op.codexEndpoint !== undefined) managedEndpointDir.set(op.seat, op.codexEndpoint.dir);
   }
-  const allowBeforeExit = (seat: string): boolean => {
+  const allowBeforeExit = (seat: string, unchanged = 'left running, nothing typed'): boolean => {
+    if (allowedBeforeExit.has(seat)) return true;
     const endpointDir = managedEndpointDir.get(seat);
     const why = host.allow(seat)
       ?? (endpointDir === undefined || host.codexEndpointProblem === undefined
@@ -946,7 +950,7 @@ export async function executePlan(
     if (why) {
       if (restoreSeatNames.has(seat)) held = true;
       dropped.add(seat);
-      final(seat, { kind: 'left out', reason: `${why}; left running, nothing typed` });
+      final(seat, { kind: 'left out', reason: `${why}; ${unchanged}` });
       return false;
     }
     allowedBeforeExit.add(seat);
@@ -4704,6 +4708,47 @@ export async function executePlan(
         break;
       }
       case 'close-orphan': {
+        const launch = launches.get(op.seat);
+        if (launch !== undefined) {
+          // Cleanup is this launch's first destructive action. Admit it before closing,
+          // then carry that decision through create/launch as for a same-pane relaunch.
+          if (!allowBeforeExit(op.seat, 'nothing was launched or closed')) break;
+          const create = steps.find(step => step.do?.do === 'create' && step.do.seat === op.seat)?.do;
+          if (create?.do === 'create' && create.lobby && host.confirmLobby) {
+            const why = host.confirmLobby();
+            if (why) {
+              leftOut(op.seat, why.reason, `  ${why.detail}\n`);
+              break;
+            }
+          }
+          // Read existing pair members before cleanup; publication still reloads the record
+          // and repeats its file, claim and folder guards immediately before submission.
+          if (launch.channel !== undefined && launch.cwd !== undefined) {
+            try {
+              let present = true;
+              try { lstatSync(launch.cwd); }
+              catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') present = false; else throw error; }
+              if (present) {
+                // Match publication's canonical session transition, rather than treating
+                // this team's old pair as a foreign configuration during a rename.
+                const loaded = readTeamConfig(launch.channel.root, { home: launch.channel.home });
+                if (!loaded.ok) throw new Error('the registered channel team cannot be read');
+                const prior = options?.exitStateDir === undefined ? undefined
+                  : readStateShared(options.exitStateDir).sessions[session]?.renamed_from;
+                const { entity, inProject, project } = loaded.team;
+                const previousSession = session === project && prior !== session
+                  && (prior === legacyDefaultSession(project, entity, inProject) || entity !== null && prior === `${entity}-${project}`)
+                  ? prior : undefined;
+                planChannelPair({ ...launch.channel, seat: op.seat, session, cwd: launch.cwd,
+                  ...(previousSession === undefined ? {} : { previousSession }) },
+                create?.do === 'create' && create.lobby === true);
+              }
+            } catch (error) {
+              leftOut(op.seat, `its channel could not be prepared: ${error instanceof Error ? error.message : String(error)}; nothing was launched or closed`);
+              break;
+            }
+          }
+        }
         // A workspace `team` made for this seat that no record names: every reading the close is
         // judged by is taken here, immediately before it, never from the plan's. The close is the
         // host's own workspace close, as every seat workspace's; nothing is typed or signalled.
