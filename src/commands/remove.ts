@@ -43,7 +43,7 @@ import { registerEnd } from '../registry/sync.ts';
 import { captureDraft } from '../send/deliver.ts';
 import { boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
 import { ownPointerInBox } from '../send/own-pointer.ts';
-import { freshAgents, paneStillRunning, realSources as downSources, stateOf, stateOfPane, readStateOfPane, type DownSources } from './down.ts';
+import { freshAgents, paneStillRunning, realSources as downSources, stateOf, readStateOfPane, type DownSources } from './down.ts';
 import { retireDeclaredScratch } from '../daemon/seat-cleanup.ts';
 import { seatTempOf } from '../launch/seat-temp.ts';
 import { removeRulesFile } from '../launch/rules-file.ts';
@@ -1080,12 +1080,13 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       const profile = profileFor(cli);
       // The same process reading as the block above: an exited seat reaches `downPlan` as
       // `exited` and is closed without a key — by the owner and by an allowed caller alike.
-      const where = stateOfPane(agent.status, screen, {
+      const activity = readStateOfPane(agent.status, screen, {
         foreground: sources.foreground(session, agent.pane),
         shellBack: sources.shellBack ? sources.shellBack(session, agent.pane) : null,
         processNames: profile?.processNames ?? [],
         cli,
       });
+      const where = activity.decision;
       const exitInBox = where === 'unsent' && restingStatus(agent.status, cli) && boxHoldsOwnExit(cli, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
       const stopped = await stopRunning({
         io: noteIo,
@@ -1093,6 +1094,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
         seat: {
           name, cli, pane: agent.pane, workspace: agent.workspace,
           state: where,
+          ...(where === 'unknown' ? { stateReason: activity.reason } : {}),
           // The leave above already steps over a human's pane; the mark keeps this call from
           // typing into one even if a later path reaches it.
           ...(human ? { human: true as const } : {}),
