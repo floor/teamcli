@@ -118,9 +118,11 @@ export async function readPresenceTransitions(input: PresenceTransitionInput): P
     let nextOffset = afterOffset;
     let more = false;
     let stopped = false;
+    const remaining = size - position;
+    const chunk = remaining > 0 ? Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, remaining)) : Buffer.alloc(0);
     while (!stopped && position < size) {
-      const chunk = Buffer.alloc(READ_CHUNK_BYTES);
-      const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+      const toRead = Math.min(chunk.length, size - position);
+      const { bytesRead } = await handle.read(chunk, 0, toRead, position);
       if (bytesRead === 0) break;
       position += bytesRead;
       const data = pending.length === 0
