@@ -1085,3 +1085,52 @@ describe('the serve is bound to the seat and launch it was started for', () => {
     }
   });
 });
+
+
+describe('inbox startup diagnostics are observations, never placement', () => {
+  function startup(at: Place) {
+    return JSON.parse(readFileSync(join(at.root, '.agents', 'team.state.json'), 'utf8')).sessions[SESSION].seats.lead.inbox_startup;
+  }
+
+  test('a permanent placement refusal retains its exact pre-bind reason and exit code', async () => {
+    const at = place();
+    try {
+      const io = testIo(at.root, { kind: 'unplaced', reason: 'synthetic parent is outside the seat' });
+      const result = await runMcpServe({ seat: 'lead', session: SESSION, epoch: EPOCH_ONE }, io,
+        { lines: (async function* () {})(), write() {} }, { home: at.home });
+      expect(result).toBe(2);
+      expect(startup(at)).toMatchObject({ authority: 'none', phase: 'refused', exit_code: 2, requested_epoch: EPOCH_ONE });
+      expect(startup(at).reason).toContain('synthetic parent is outside the seat');
+      expect(existsSync(listenerPath(at.dropDir('lead')))).toBe(false);
+      // Diagnostic text, even a forged successful phase, places nobody.
+      const path = join(at.root, '.agents', 'team.state.json');
+      const state = JSON.parse(readFileSync(path, 'utf8'));
+      state.sessions[SESSION].seats.lead.inbox_startup.phase = 'bound';
+      writeFileSync(path, JSON.stringify(state));
+      expect(await runMcpServe({ seat: 'lead', session: SESSION }, io,
+        { lines: (async function* () {})(), write() {} }, { home: at.home })).toBe(2);
+      expect(existsSync(listenerPath(at.dropDir('lead')))).toBe(false);
+    } finally { at.cleanup(); }
+  });
+
+  test('a post-placement stream crash retains failure before any CLI log is consulted', async () => {
+    const at = place();
+    try {
+      const io = testIo(at.root, seatCaller('lead'));
+      const lines = (async function* () { throw new Error('synthetic transport failed'); yield ''; })();
+      await expect(runMcpServe({ seat: 'lead', session: SESSION }, io, { lines, write() {} }, { home: at.home })).rejects.toThrow('synthetic transport failed');
+      expect(startup(at)).toMatchObject({ authority: 'none', phase: 'failed', exit_code: 1, reason: 'synthetic transport failed' });
+      expect(existsSync(listenerPath(at.dropDir('lead')))).toBe(false);
+    } finally { at.cleanup(); }
+  });
+
+  test('a normal bound session retains its end without inventing a live listener', async () => {
+    const at = place();
+    try {
+      expect((await preloaded(at.root, at.home, [])).code).toBe(0);
+      expect(startup(at)).toMatchObject({ authority: 'none', phase: 'ended', exit_code: 0 });
+      expect(startup(at).bound_at).toBeString();
+      expect(existsSync(listenerPath(at.dropDir('lead')))).toBe(false);
+    } finally { at.cleanup(); }
+  });
+});
