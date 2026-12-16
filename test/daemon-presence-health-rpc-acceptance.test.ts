@@ -31,7 +31,7 @@ import {
   answerDaemonRequest, DAEMON_PROTOCOL_VERSION, formatDaemonResponse, parseDaemonRequest,
   type DaemonHealthSnapshot,
 } from '../src/daemon/protocol.ts';
-import { writeDaemonState, type DaemonRootState, type DaemonState } from '../src/daemon/state.ts';
+import { readDaemonState, writeDaemonState, type DaemonRootState, type DaemonState } from '../src/daemon/state.ts';
 
 const SESSION = 'crew';
 const SEAT = 'writer';
@@ -268,8 +268,12 @@ describe('the existing health answer carries fresh per-route presence', () => {
       session: SESSION, state: 'pending', healthy: false,
     });
     expect(typeof (reading.roots[0]!.presence as { why?: unknown }).why).toBe('string');
-    const persisted = readFileSync(daemonStatePath(world.home), 'utf8');
-    expect(JSON.parse(persisted).roots[0].presence).toBeUndefined();
+    const persisted = readDaemonState(world.home);
+    expect(persisted.kind).toBe('ok');
+    if (persisted.kind === 'ok') {
+      expect(persisted.state.roots).toHaveLength(1);
+      expect(persisted.state.roots[0]?.presence).toBeUndefined();
+    }
   }, 20_000);
 
   test('a real known backlog answers pending with its reason, then serving once caught up', async () => {
