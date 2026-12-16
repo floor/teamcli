@@ -1358,7 +1358,7 @@ describe("the watch's typed wake retry", () => {
     const sources = {
       ...typedSources(one, async (_pane, _line, _cli, _session, options) => {
         expect(options?.grokPaneKeys).toBe(true);
-        expect(options?.beforeEachKey?.()).toBe(true);
+        expect(await options?.beforeEachKey?.()).toBe(true);
         wakes++;
         return { ...TYPED_DELIVERED, lineWritten: true };
       }),
