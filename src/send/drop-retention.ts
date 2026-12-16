@@ -32,7 +32,7 @@ import { fallbackRead, fallbackEntries, fallbackCheck, fallbackSync } from '../d
 //    family that left the live folder is recorded in a signed manifest and named in the report.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, createPublicKey, type KeyObject } from 'node:crypto';
-import { closeSync, constants, readFileSync  } from 'node:fs';
+import { closeSync, constants, readFileSync, readSync  } from 'node:fs';
 import { fchmodSync, openSync, writeSync } from '../host/guarded-fs.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { openWrites } from '../host/guarded-fs.ts';
@@ -189,7 +189,7 @@ export const DROP_RETIREMENT_TURN_MS = 2_000;
 export const DROP_RETIREMENT_ENTRY_BUDGET = 4_096;
 export const DROP_RETIREMENT_BYTE_BUDGET = 4 * 1024 * 1024;
 const DROP_TRANSACTION_FAMILIES = 8;
-type TurnControl = { entries: number; bytes: number; atomic: boolean };
+type TurnControl = { entries: number; bytes: number; atomic: boolean; nextBytes: number; entryLimit: number; byteLimit: number };
 const retirementTurn = new AsyncLocalStorage<TurnControl>();
 function visitEntry(): void { const turn = retirementTurn.getStore(); if (turn) turn.entries++; }
 
@@ -1030,9 +1030,22 @@ function readRegularNoFollowInDir(atFfi: RelativeDirOps, dirHeld: HeldDir, name:
     if (process.getuid !== undefined && stat.uid !== process.getuid()) {
       throw new Error(`${path}: another user's file`);
     }
-    const bytes = readFileSync(fd);
-    fallbackRead(bytes.length, 1);
-    const turn = retirementTurn.getStore(); if (turn) turn.bytes += bytes.length;
+    const turn = retirementTurn.getStore();
+    let bytes: Buffer;
+    if (turn) {
+      if (stat.size > turn.byteLimit - turn.bytes) throw new Error("the drop file exceeds this turn's remaining read budget; left in place");
+      // A file growing after fstat cannot turn a bounded read into an unbounded allocation.
+      bytes = Buffer.alloc(stat.size); let length = 0;
+      while (length < bytes.length) {
+        const count = readSync(fd, bytes, length, bytes.length - length, length);
+        if (count === 0) break;
+        length += count;
+      }
+      turn.bytes += length; fallbackRead(length, 1);
+      const after = fstatSync(fd);
+      if (length !== stat.size || after.dev !== stat.dev || after.ino !== stat.ino || after.size !== stat.size
+        || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs) throw new Error('the drop file changed while being read');
+    } else { bytes = readFileSync(fd); fallbackRead(bytes.length, 1); }
     return bytes;
   } finally {
     closeSync(fd);
@@ -1161,6 +1174,12 @@ type CandidateFamily = {
   proofStamp?: string;
 };
 
+function familyReadBytes(folder: string, id: string, names: readonly string[]): number {
+  let bytes = 0;
+  for (const name of names) if (name === id || name.startsWith(`${id}.`)) bytes += Number(lstatSync(join(folder, name)).size);
+  return bytes;
+}
+
 function familyProofStamp(folder: string, id: string, names: readonly string[]): string {
   const digest = createHash('sha256');
   for (const name of names) if (name === id || name.startsWith(`${id}.`)) {
@@ -1224,6 +1243,8 @@ function* sortedDirEntriesSteps(dirPath: string): Generator<void, string[]> {
   try {
     let scanned = 0;
     for (;;) {
+      const turn = retirementTurn.getStore();
+      if (turn && turn.entries >= turn.entryLimit) yield;
       const entry = opened.readSync();
       if (entry === null) break;
       fallbackEntries(); visitEntry();
@@ -1600,6 +1621,12 @@ export function* dropRetirementSteps(
             || (fileSet.has(`${name}.channel-commit.lock`) && channelCommitActive(seatDir, name))) {
             stayed += 1; continue;
           }
+          if (turn) {
+            turn.nextBytes = familyReadBytes(seatDir, name, fileNames);
+            if (turn.nextBytes > turn.byteLimit) { skip(`${join(seatDir, name)}: family exceeds the turn read budget; left in place`); stayed++; turn.nextBytes=0; continue; }
+            yield;
+            turn.nextBytes = 0;
+          }
           const discoveryProof = turn ? familyProofStamp(seatDir, name, fileNames) : undefined;
           let recordData: Buffer;
           try {
@@ -1724,8 +1751,10 @@ export function* dropRetirementSteps(
       const chosen = candidates.slice(0, passLimit);
       // Cursor callers commit small independent batches. Each is durable before a budget pause.
       // One-shot callers keep their original transaction and report shape.
-      for (let batchAt = 0; batchAt < chosen.length; batchAt += turn ? DROP_TRANSACTION_FAMILIES : chosen.length) {
+      for (let batchAt = 0; batchAt < chosen.length;) {
       let selected = chosen.slice(batchAt, turn ? batchAt + DROP_TRANSACTION_FAMILIES : chosen.length);
+      if (turn) while (selected.length > 1 && selected.reduce((sum,item) => sum + familyReadBytes(item.seatHeld.path,item.id,item.files),0) > turn.byteLimit) selected.pop();
+      batchAt += selected.length;
       if (turn) {
         const namesBySeat = new Map<string, string[]>();
         for (const item of selected) if (!namesBySeat.has(item.seatHeld.path)) {
@@ -1735,8 +1764,10 @@ export function* dropRetirementSteps(
         // fresh discovery. Unchanged signed decisions still hold; live claims always win.
         selected = selected.filter(item => currentClaimIn(root, item.session, item.seat)?.id !== item.id
           && item.proofStamp === familyProofStamp(item.seatHeld.path, item.id, namesBySeat.get(item.seatHeld.path)!));
+        turn.nextBytes = selected.reduce((sum,item) => sum + familyReadBytes(item.seatHeld.path,item.id,item.files),0);
+        if (turn.nextBytes > turn.byteLimit) { skip('an archive family exceeds the turn read budget; left in place'); turn.nextBytes=0; continue; }
         yield;
-        turn.atomic = true;
+        turn.nextBytes=0;turn.atomic = true;
       }
       finalized = false;
 
@@ -1945,7 +1976,9 @@ export function* dropRetirementSteps(
       const manifestedFileSet = new Set<string>();
 
       for (const manifestName of manifestNames) {
+        if (turn) turn.nextBytes = Number(lstatSync(join(dateHeld.path,manifestName)).size);
         yield;
+        if (turn) turn.nextBytes=0;
         const manifestFullPath = join(dateHeld.path, manifestName);
         const mHeld = heldAt(manifestFullPath);
         if (mHeld.kind === 'link') {
@@ -2099,7 +2132,9 @@ export function* dropRetirementSteps(
       for (const manifest of verifiedManifests) {
         if (manifest.atMs > archiveCutoff) continue;
         for (const family of manifest.payload.families) {
+          if (turn) turn.nextBytes = family.files.reduce((sum,file) => sum+file.bytes,0)*2;
           yield;
+          if (turn) turn.nextBytes=0;
           const seatKey = `${family.session}/${family.seat}`;
           const presentSet = presentFilesBySeat.get(seatKey);
           if (presentSet === undefined || presentSet.size === 0) continue;
@@ -2371,16 +2406,19 @@ export async function retireDropsSliced(input: SlicedRetirementInput): Promise<D
   }
   if (!work) {
     const sink = {report:{at:input.at.toISOString(),archived:[],reclaimed:[],manifestPath:null,scanned:0,stayed:0,refused:null,skipped:[]} as DropRetirementReport};
-    const control = {entries:0,bytes:0,atomic:false};
+    const control = {entries:0,bytes:0,atomic:false,nextBytes:0,entryLimit,byteLimit};
     work = {signature,ffi:input.atFfi,steps:dropRetirementSteps(input,sink),sink,control,archived:0,reclaimed:0,scanned:0,stayed:0,skipped:0,busy:false};
     retirementCursors.set(input.cursor,work);
   }
   const held = work; held.busy = true; held.control.entries=0;held.control.bytes=0;
+  held.control.entryLimit=entryLimit;held.control.byteLimit=byteLimit;
   let pending = true, sliceStart = clock();
   try {
     for (;;) {
       if (input.slices.stopping()) { retirementTurn.run(held.control,()=>held.steps.return(held.sink.report)); pending=false; break; }
-      if (!held.control.atomic && (clock() >= deadline || held.control.entries >= entryLimit || held.control.bytes >= byteLimit)) break;
+      if (!held.control.atomic && (clock() >= deadline || held.control.entries >= entryLimit || held.control.bytes >= byteLimit
+        || (held.control.bytes > 0 && held.control.bytes + held.control.nextBytes > byteLimit))) break;
+      if (!held.control.atomic && held.control.nextBytes > byteLimit) throw new Error('a drop archive proof exceeds the per-turn read budget; left in place');
       const next = retirementTurn.run(held.control,()=>held.steps.next());
       if (next.done) {held.sink.report=next.value;pending=false;break;}
       if (clock()-sliceStart >= input.slices.sliceMs) {
