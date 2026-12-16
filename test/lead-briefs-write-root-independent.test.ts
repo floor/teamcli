@@ -12,6 +12,7 @@ import type { Io } from '../src/io.ts';
 import { setHerdrRun } from '../src/herdr.ts';
 import { installCliHooks } from '../src/launch/cli-hook.ts';
 import { applyConfinementToLaunch } from '../src/launch/confinement.ts';
+import { seatTempOf } from '../src/launch/seat-temp.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 
 const created: string[] = [];
@@ -67,6 +68,7 @@ type View = {
   claudeAdditional: string[];
   hookAllow: string[];
   hookAdditional: string[];
+  scratch: string;
   hookJson: string;
   settingsJson: string;
 };
@@ -347,9 +349,21 @@ function viewFor(f: Fixture, team: TeamFile, seat: string, cwd = f.projRoot): Vi
     claudeAdditional: claudeSettings.permissions.additionalDirectories ?? [],
     hookAllow: hook.permissions?.allow ?? [],
     hookAdditional: hook.permissions?.additionalDirectories ?? [],
+    scratch: seatTempOf(f.home, cwd, 'proj', seat).path,
     hookJson: JSON.stringify(hook),
     settingsJson: JSON.stringify(claudeSettings),
   };
+}
+
+// caff177507 adds the bound seat's private scratch and four exact inbox tools.
+// Keep those separate from briefs permissions; no arbitrary directory or MCP wildcard passes.
+const INBOX_ALLOWS = [
+  'mcp__team-inbox__ack', 'mcp__team-inbox__inbox_ack',
+  'mcp__team-inbox__inbox_check', 'mcp__team-inbox__inbox_read',
+];
+const scratchRules = (scratch: string) => [`Read(/${scratch}/**)`, `Edit(/${scratch}/**)`];
+function assertInboxAllows(allow: readonly string[]): void {
+  expect(allow.filter((rule) => rule.startsWith('mcp__'))).toEqual(INBOX_ALLOWS);
 }
 
 function assertNotGranted(view: View, forbidden: readonly string[]): void {
@@ -362,13 +376,14 @@ function assertNotGranted(view: View, forbidden: readonly string[]): void {
   expect(codexRoots(view.codexCommand), view.codexCommand).toEqual([view.cwd]);
   for (const roots of Object.values(view.otherWritable)) expect(roots).toEqual([view.cwd]);
   expect(view.claudeAdditional).toEqual([]);
-  expect(view.hookAdditional).toEqual([]);
+  expect(view.hookAdditional).toEqual([view.scratch]);
   expect(pathRules(view.claudeAllow)).toEqual([
     `Read(${view.cwd}/**)`,
     `Edit(${view.cwd}/**)`,
     `Write(${view.cwd}/**)`,
   ]);
-  expect(pathRules(view.hookAllow)).toEqual([]);
+  expect(pathRules(view.hookAllow)).toEqual(scratchRules(view.scratch));
+  assertInboxAllows(view.hookAllow);
   expect(view.claudeAllow).not.toContain('Edit(**)');
   expect(view.hookAllow).not.toContain('Edit(**)');
   for (const bad of forbidden) {
@@ -408,12 +423,15 @@ function assertScoped(view: View, folder: string, f: Fixture): void {
     `Edit(${folder}/**)`,
     `Write(${folder}/**)`,
   ]);
-  expect(view.hookAdditional).toEqual([folder]);
-  expect(pathRules(view.hookAllow)).toEqual([
+  expect([...view.hookAdditional].sort()).toEqual([folder, view.scratch].sort());
+  // Refresh preserves existing permission order (031cdf1be); membership must be exact.
+  expect(pathRules(view.hookAllow).sort()).toEqual([
     `Read(${folder}/**)`,
     `Edit(${folder}/**)`,
     `Write(${folder}/**)`,
-  ]);
+    ...scratchRules(view.scratch),
+  ].sort());
+  assertInboxAllows(view.hookAllow);
   expect(view.claudeAllow).not.toContain('Edit(**)');
   expect(view.hookAllow).not.toContain('Edit(**)');
   expect(view.claudeAllow).not.toContain(`Edit(${parent}/**)`);
@@ -573,7 +591,17 @@ describe('lead briefs write root stays inside the entity folder', () => {
     const f = makeFixture();
     expectAdmits(f);
     const casedRoot = join(dirname(f.worktrees), cased(basename(f.worktrees)));
-    expectRefused(f, casedRoot, [casedRoot, f.worktrees]);
+    // adb78e454a bounds briefs to the entity root, not only its worktrees child.
+    // An absent case variant is inside that boundary, but missing grants nothing.
+    if (volumeFoldsCase(dirname(f.worktrees))) {
+      expectRefused(f, casedRoot, [casedRoot, f.worktrees]);
+    } else {
+      expect(existsSync(casedRoot)).toBe(false);
+      const missing = viewFor(f, teamOf(casedRoot), 'lead');
+      expect(missing.res.kind, JSON.stringify(missing.res)).toBe('missing');
+      if (missing.res.kind === 'missing') expect(missing.res.path).toBe(casedRoot);
+      assertNotGranted(missing, [casedRoot, f.worktrees]);
+    }
     const casedGit = join(f.worktrees, 'proj', 'repo', '.GIT');
     const repoDir = join(f.worktrees, 'proj', 'repo');
     if (volumeFoldsCase(repoDir)) {
@@ -594,12 +622,16 @@ describe('lead briefs write root stays inside the entity folder', () => {
     expectRefused(f, casedOutside, [casedOutside, f.outsideDir]);
     const casedBriefs = join(casedRoot, 'proj', cased(basename(f.briefsDir)));
     const inside = viewFor(f, teamOf(casedBriefs), 'lead');
-    if (inside.res.kind === 'ok') {
+    if (volumeFoldsCase(dirname(f.worktrees))) {
+      expect(inside.res.kind).toBe('ok');
+      if (inside.res.kind !== 'ok') throw new Error('the existing case alias did not resolve');
       expect(realpathSync(inside.res.path)).toBe(realpathSync(f.briefsDir));
       assertScoped(inside, inside.res.path, f);
     } else {
-      expect(inside.res.kind).toBe('refused');
+      expect(existsSync(casedBriefs)).toBe(false);
+      expect(inside.res.kind).toBe('missing');
       assertNotGranted(inside, [f.outsideDir, casedOutside, f.evilDir]);
+      assertNotGranted(inside, [casedBriefs, f.briefsDir, f.worktrees]);
     }
   });
 
@@ -683,12 +715,15 @@ describe('lead briefs write root stays inside the entity folder', () => {
       const parsed = JSON.parse(readFileSync(landed[name]!, 'utf8')) as {
         permissions?: { allow?: string[]; additionalDirectories?: string[] };
       };
-      expect(parsed.permissions?.additionalDirectories).toEqual([folder]);
-      expect(pathRules(parsed.permissions?.allow ?? [])).toEqual([
+      const scratch = seatTempOf(f.home, f.projRoot, 'proj', name).path;
+      expect([...(parsed.permissions?.additionalDirectories ?? [])].sort()).toEqual([folder, scratch].sort());
+      expect(pathRules(parsed.permissions?.allow ?? []).sort()).toEqual([
         `Read(${folder}/**)`,
         `Edit(${folder}/**)`,
         `Write(${folder}/**)`,
-      ]);
+        ...scratchRules(scratch),
+      ].sort());
+      assertInboxAllows(parsed.permissions?.allow ?? []);
       expect(parsed.permissions?.allow ?? []).not.toContain('Edit(**)');
       expect(parsed.permissions?.allow ?? []).not.toContain(`Edit(${dirname(folder)}/**)`);
       expect(parsed.permissions?.allow ?? []).not.toContain(`Read(${f.worktrees}/**)`);
@@ -698,7 +733,10 @@ describe('lead briefs write root stays inside the entity folder', () => {
     const builderParsed = JSON.parse(readFileSync(landed['builder-1']!, 'utf8')) as {
       permissions?: { allow?: string[]; additionalDirectories?: string[] };
     };
-    expect(builderParsed.permissions?.additionalDirectories ?? []).toEqual([]);
+    const scratch = seatTempOf(f.home, f.projRoot, 'proj', 'builder-1').path;
+    expect(builderParsed.permissions?.additionalDirectories ?? []).toEqual([scratch]);
+    expect(pathRules(builderParsed.permissions?.allow ?? [])).toEqual(scratchRules(scratch));
+    assertInboxAllows(builderParsed.permissions?.allow ?? []);
     expect(builderParsed.permissions?.allow ?? []).not.toContain(`Edit(${folder}/**)`);
     expect(JSON.stringify(builderParsed)).not.toContain(folder);
   });
