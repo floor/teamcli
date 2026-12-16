@@ -81,7 +81,7 @@ export type ProcessHeapCensus = {
   arrayBuffersBytes?: number;
   /** `max(0, extraMemoryBytes - arrayBuffersBytes)`: out-of-line JS string buffers and other JSC extra memory. */
   extraNonArrayBufferBytes?: number;
-  /** Native allocator live bytes (`mimalloc.malloc_normal.current + malloc_huge.current`), when exposed. */
+  /** Cumulative native allocator counter (`mimalloc.malloc_normal.current + malloc_huge.current`), not resident bytes. */
   mallocBytes?: number;
   objectCount: number;
   topTypes: HeapTypeCount[];
@@ -458,7 +458,7 @@ function formatExtraBreakdown(h: ProcessHeapCensus): string {
   if (h.extraNonArrayBufferBytes !== undefined) parts.push(`nonAB=${mb(h.extraNonArrayBufferBytes)}`);
   if (h.arrayBuffersBytes !== undefined) parts.push(`ab=${mb(h.arrayBuffersBytes)}`);
   const detail = parts.length > 0 ? ` (${parts.join(' ')})` : '';
-  const malloc = h.mallocBytes === undefined ? '' : ` malloc=${mb(h.mallocBytes)}`;
+  const malloc = h.mallocBytes === undefined ? '' : ` mallocCumul=${mb(h.mallocBytes)}`;
   return `extra=${mb(h.extraMemoryBytes)}${detail}${malloc}`;
 }
 
