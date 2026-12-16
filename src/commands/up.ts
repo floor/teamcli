@@ -93,7 +93,7 @@ import { recordSidebarReloads } from '../registry/sidebar-reloads.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { endpointCleanupHost } from '../launch/endpoint-cleanup.ts';
 import { reportedLiveAgent } from '../launch/agent.ts';
-import { leadBriefsDirForLaunch } from '../file/briefs.ts';
+import { leadBriefsHookFields } from '../file/briefs.ts';
 import { dropClaudeRoutes, installCliHooks, plannedCliHooks, resetCliHookState, restorePresenceBinding } from '../launch/cli-hook.ts';
 import { executePlan, launchKind, restoreSummaryOf, type Report, type RestoreSweepSummary } from '../launch/execute.ts';
 import { launcherCoverRefusal } from '../launch/launcher-cover.ts';
@@ -4329,12 +4329,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   const inboundOf = (name: string) => team.seats.find((item) => item.name === name)?.inbound;
   // The seats handed the store's subscription token get the direct route in their file.
   const tokenSeats = sources.home === undefined ? new Set<string>() : claudeTokenSeats({ home: sources.home, root, team, ...(sources.launch?.secretStore === undefined ? {} : { store: sources.launch.secretStore }) });
-  const briefsDirOf = (name: string): string | undefined => {
-    const res = leadBriefsDirForLaunch(team, sources.home, root, name);
-    return res.kind === 'ok' ? res.path : undefined;
-  };
   const hookSeats = (fresh: readonly string[] = []) => seats.map(({ name, cli, launch, human, launcher, vendor, account, model, role, access, permissionMode }) => {
-    const briefsDir = briefsDirOf(name);
     return {
       name, cli, launch,
       ...(launcher === undefined ? {} : { launcher }),
@@ -4344,7 +4339,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       ...(role === undefined ? {} : { role }),
       ...(access === undefined ? {} : { access }),
       ...(permissionMode === undefined ? {} : { permissionMode }),
-      ...(briefsDir === undefined ? {} : { briefsDir }),
+      ...leadBriefsHookFields(team, sources.home, root, name),
       ...(tokenSeats.has(name) ? { claudeRoute: true as const } : {}),
       desktopControl: seatDesktopControl({ team, seat: name, home: sources.home ?? null, root }),
       ...(inboundOf(name) === undefined ? {} : { inbound: inboundOf(name) }),

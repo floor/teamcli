@@ -2451,16 +2451,24 @@ export async function executePlan(
             }
           }
           const grants = existingLaunchDirectories(access.home, access, tempDir);
-          if (!grants.ok) { leftOut(op.seat, `${grants.why}; nothing was launched`); break; }
+          if (!grants.ok) {
+            // Its current resolver refused this set: retire only this writer's old entries.
+            const path = op.directoryAccess.settingsPath;
+            const retired = op.cli !== 'claude-code' || path === undefined
+              || grantCliHookDirectories(path, { readOnly: [], readWrite: [] }, op.directoryAccess.settingsBinding === undefined ? undefined
+                : { ...op.directoryAccess.settingsBinding, refusedLocations: [...access.readOnly, ...access.readWrite] });
+            leftOut(op.seat, `${grants.why}${retired ? '' : '; its previous directory grants could not be retired'}; nothing was launched`);
+            break;
+          }
           directoryGrants = grants.directories;
           if (op.cli === 'codex') {
             const placed = codexDirectoryCommand(command, grants.directories.readWrite, codexEndpointConfig(command));
             if (!placed.ok) { leftOut(op.seat, `${placed.why}; nothing was launched`); break; }
             command = placed.command;
           }
-          if (op.cli === 'claude-code' && (grants.directories.readOnly.length > 0 || grants.directories.readWrite.length > 0)) {
+          if (op.cli === 'claude-code' && (op.directoryAccess.settingsPath !== undefined || grants.directories.readOnly.length > 0 || grants.directories.readWrite.length > 0)) {
             const path = op.directoryAccess.settingsPath;
-            if (path === undefined || !grantCliHookDirectories(path, grants.directories)) {
+            if (path === undefined || !grantCliHookDirectories(path, grants.directories, op.directoryAccess.settingsBinding)) {
               leftOut(op.seat, 'its allowed directories could not be added to its private generated Claude settings; nothing was launched');
               break;
             }

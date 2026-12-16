@@ -102,7 +102,7 @@ import { bindCodexSeatThread } from '../launch/codex-thread-binding.ts';
 import { readLoadedCodexThreads, type CodexLoadedThreadsRead } from '../daemon/presence/codex-source.ts';
 import { inspectRecordedCodexEndpoint } from '../daemon/presence/endpoint-record.ts';
 import { GENERAL_BRIEF_SHA256, currentBriefEpochs, deliverBriefForAttribution, walkBriefDeliveries } from '../launch/general-brief.ts';
-import { leadBriefsDirForLaunch } from '../file/briefs.ts';
+import { leadBriefsDirForLaunch, leadBriefsHookFields } from '../file/briefs.ts';
 import { installCliHooks, plannedCliHooks, resetCliHookState, setsSettings } from '../launch/cli-hook.ts';
 import { bindPane, boxHoldsOwnExit, closeProblem, isBlockingDialogKind, isOwnerReservedDialogKind, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
 import { cliExitedInRecordedShell, launchedIdentity, paneHoldsOnlyShell, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
@@ -2413,7 +2413,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     // the seat's old one, which would route a seat leaving Claude and strand one arriving.
     const launchedTeam = input.next === undefined ? team : { ...team, seats: team.seats.map((seat) => (seat.name === next.name ? next : seat)) };
     const leadBriefsRes = leadBriefsDirForLaunch(launchedTeam, home, root, planSeat.name);
-    const installed = installCliHooks(dir, session, [{ ...planSeat, fresh: true, ...(leadBriefsRes.kind === 'ok' ? { briefsDir: leadBriefsRes.path } : {}), ...(home !== undefined && claudeTokenSeats({ home, root, team: launchedTeam, ...(sources.upLaunch.secretStore === undefined ? {} : { store: sources.upLaunch.secretStore }) }).has(planSeat.name) ? { claudeRoute: true as const } : {}), desktopControl: seatDesktopControl({ team, seat: planSeat.name, home: home ?? null, root }), ...(team.seats.find((item) => item.name === planSeat.name)?.inbound === undefined ? {} : { inbound: team.seats.find((item) => item.name === planSeat.name)!.inbound! }) }], { project: team.project, root, home, entity: launchedTeam.entity }, undefined, undefined, (line: string) => noteIo.stdout(`${line}\n`));
+    const installed = installCliHooks(dir, session, [{ ...planSeat, fresh: true, ...leadBriefsHookFields(launchedTeam, home, root, planSeat.name, leadBriefsRes), ...(home !== undefined && claudeTokenSeats({ home, root, team: launchedTeam, ...(sources.upLaunch.secretStore === undefined ? {} : { store: sources.upLaunch.secretStore }) }).has(planSeat.name) ? { claudeRoute: true as const } : {}), desktopControl: seatDesktopControl({ team, seat: planSeat.name, home: home ?? null, root }), ...(team.seats.find((item) => item.name === planSeat.name)?.inbound === undefined ? {} : { inbound: team.seats.find((item) => item.name === planSeat.name)!.inbound! }) }], { project: team.project, root, home, entity: launchedTeam.entity }, undefined, undefined, (line: string) => noteIo.stdout(`${line}\n`));
     const preparedPresence = deadShell === undefined ? undefined : readState(dir).sessions[session]?.seats[name]?.presence_binding;
     if (plannedHooks[planSeat.name] !== undefined && installed[planSeat.name] === undefined) {
       logLine(dir, input.command, who, `${planSeat.name}: no state hook written; its launch line is the file's own`, sources.now());

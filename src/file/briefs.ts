@@ -378,3 +378,24 @@ export function leadBriefsDirForLaunch(
     note,
   });
 }
+
+/** Carry only an exact declared location for legacy grant retirement; never infer ownership
+ * from a permission pattern. Loaded team records have already expanded their folder words. */
+export function leadBriefsHookFields(
+  team: Parameters<typeof leadBriefsDirForLaunch>[0], home: string | undefined, root: string, seat: string,
+  result = leadBriefsDirForLaunch(team, home, root, seat),
+): { briefsDir?: string; refusedBriefsDir?: string } {
+  if (result.kind === 'ok') return { briefsDir: result.path };
+  if (!team || !home || !team.briefs) return {};
+  // Operators acquire their admitted briefs through the post-launch writer, not here.
+  // Carry only a refusal for retiring an exact legacy entry; never add a grant here.
+  if (result.kind === 'none' && team.seats.find(item => item.name === seat)?.role === 'operator') {
+    result = resolveBriefsDir({ raw: team.briefs, home, entity: team.entity, root, project: team.project,
+      ...(team.workspace === undefined ? {} : { workspaceMode: team.workspace.mode, workspacePath: team.workspace.path }),
+      seats: team.seats, mode: 'launch' });
+    if (result.kind !== 'refused') return {};
+  } else if (result.kind !== 'refused' || team.orchestrator !== seat) return {};
+  const candidate = expandHome(team.briefs.trim(), home);
+  if (!isAbsolute(candidate) || /[\x00-\x1f\x7f`*?\[\]{}()]/.test(candidate)) return {};
+  return { refusedBriefsDir: resolve(candidate) };
+}
