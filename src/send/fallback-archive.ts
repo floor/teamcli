@@ -114,9 +114,10 @@ export function* compactFallbackArchiveSteps(store: string): Generator<void, Com
   const report: CompactReport = { compacted: 0, reason: null };
   if (active.has(store)) return report;
   active.add(store);
+  let completed = false;
   try {
     try { lstatSync(archive); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return report;
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') { completed = true; return report; }
       throw error;
     }
     const problem = ensureFoldersBelow(store, ['locks', 'fallback-archive', 'fallback-archive/markers', 'fallback-archive/attempts', 'fallback-archive/packs']);
@@ -130,7 +131,7 @@ export function* compactFallbackArchiveSteps(store: string): Generator<void, Com
       scans.set(store, scan);
       while (scans.size > 64) { const key = scans.keys().next().value!; closeScan(scans.get(key)!); scans.delete(key); }
     }
-    if (scan.done === before) { totals.skipped++; return report; }
+    if (scan.done === before) { totals.skipped++; completed = true; return report; }
     if (scan.expected !== before) { closeScan(scan); scan.phase = 0; scan.wrote = false; scan.retry = false; scan.done = null; }
     scan.expected = before;
     const candidates = new Map<string, Map<string, string[]>>();
@@ -170,6 +171,7 @@ export function* compactFallbackArchiveSteps(store: string): Generator<void, Com
                     for (const source of files) {
                       let before: Stats;
                       try { before = lstatSync(source); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
+                      if (before.size > MAX_INPUT_BYTES) { report.reason ??= 'the archived input exceeds its byte limit; the individual proof stays'; continue; }
                       const name = basename(source), old = pack.files[name];
                       const removedBytes = old === undefined ? 0 : quotedBytes(name) + 1 + quotedBytes(old);
                       // UTF-8 input bytes are a lower bound for its JSON-string
@@ -210,7 +212,7 @@ export function* compactFallbackArchiveSteps(store: string): Generator<void, Com
             };
             collect(0);
           }, { waitMs: 0 });
-        } catch (error) { if (error instanceof LockBusyError) scan.retry = true; else report.reason ??= error instanceof Error ? error.message : 'the fallback archive was left unchanged'; }
+        } catch (error) { scan.retry = true; if (!(error instanceof LockBusyError)) report.reason ??= error instanceof Error ? error.message : 'the fallback archive was left unchanged'; }
         finally { try { rmdirSync(lock); } catch { /* A concurrent holder keeps its lock. */ } }
         // Full packs split by more bits of the same episode hash. Lookup
         // checks the legacy pack first, then its bounded-depth descendants.
@@ -234,12 +236,19 @@ export function* compactFallbackArchiveSteps(store: string): Generator<void, Com
         closeScan(scan); scan.phase = 0; scan.wrote = false; scan.retry = false;
       }
     }
+    completed = true;
     return report;
   } catch (error) {
     report.reason ??= error instanceof Error ? error.message : 'the fallback archive was left unchanged';
     const scan = scans.get(store); if (scan) { closeScan(scan); scans.delete(store); }
+    completed = true;
     return report;
-  } finally { active.delete(store); }
+  } finally {
+    active.delete(store);
+    // An abandoned slice has not processed its collected names. Reset the
+    // cursor so a resumed caller cannot mark those untouched proofs complete.
+    if (!completed) { const scan = scans.get(store); if (scan) closeScan(scan); scans.delete(store); }
+  }
 }
 export function compactFallbackArchive(store: string): CompactReport {
   const steps = compactFallbackArchiveSteps(store);

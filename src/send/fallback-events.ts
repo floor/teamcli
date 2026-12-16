@@ -1961,7 +1961,9 @@ function* markersUnderSteps(root: string): Generator<FoundMarker | void, void, v
   for (const session of yield* folderNamesSteps(base)) {
     for (const seat of yield* folderNamesSteps(join(base, session))) {
       const folder = join(base, session, seat);
-      const reader = opendirSync(folder);
+      let reader: ReturnType<typeof opendirSync>;
+      try { reader = opendirSync(folder); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
       try {
         for (;;) {
           const entry = reader.readSync();
