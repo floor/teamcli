@@ -7,6 +7,7 @@ import { basename, dirname, join } from 'node:path';
 import { plainLine } from './launch/plain.ts';
 import { LOG_FILE, withLock } from './state.ts';
 import { getRelativeDirOps } from './send/drop-retention.ts';
+import { isSandboxWriteRefusal, stageConfinedEvidence } from './send/evidence-outbox.ts';
 
 const MAX_BYTES = 1_000_000;
 const KEPT = 3;
@@ -36,6 +37,7 @@ export function logLine(dir: string, command: string, caller: string, what: stri
   const path = join(dir, LOG_FILE), root = dirname(dir);
   const quarantined: string[] = [];
   let failed = false;
+  let failureError: unknown;
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     ownFile(path, root); // Validate the parent chain before creating the writer lock.
@@ -48,7 +50,13 @@ export function logLine(dir: string, command: string, caller: string, what: stri
       if (size > 0 && size + bytes > MAX_BYTES) rotate(path, root, quarantined);
       appendStateFile(path, entry, root);
     }, { waitMs: 0 }); // Evidence never waits behind another writer or changes delivery's result.
-  } catch { failed = true; }
+  } catch (error) {
+    failed = true;
+    failureError = error;
+  }
+  if (failed && isSandboxWriteRefusal(failureError) && stageConfinedEvidence(dir, command, what, now)) {
+    return;
+  }
   if (failed || quarantined.length > 0) {
     let links = '';
     try {
