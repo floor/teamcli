@@ -1,3 +1,4 @@
+import { verifiedWakeRead } from '../../send/wake-read.ts';
 import { noteWakeDelivery } from '../../send/wake-delivery-notice.ts';
 import { clearUnrecognisedScreen, leadOfRoot, noteUnrecognisedScreen } from '../../send/unrecognised-screen.ts';
 import { recordDeliveredBody } from '../../send/readable-wake.ts';
@@ -38,7 +39,7 @@ export type WakeChildDeps = {
   agents: SeatAgents;
   processes(session: string, pane: string): PaneProcesses | null;
   /** The pane walk the child exists to run (`deliverTypedWake` in the real entry). */
-  walk(host: TypedWakeHost, pane: string, line: string, cli: string): Promise<TypedWakeResult>;
+  walk(host: TypedWakeHost, pane: string, line: string, cli: string, options?: { receipt?: () => boolean }): Promise<TypedWakeResult>;
   wakeHost(session: string): TypedWakeHost;
   now(): Date;
 };
@@ -173,6 +174,17 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
     return { outcome: 'coalesced' };
   }
 
+  const receipt = (): boolean => verifiedWakeRead(request, dirname(request.dropPath));
+  const read = async (): Promise<WakeChildOutcome> => {
+    const reason = 'the signed read receipt is present; no wake was needed';
+    markWake(marker, { id: request.id, at: deps.now().toISOString(), state: 'read', evidence: 'receipt' });
+    await noteWakeDelivery({ ...request, at: deps.now(), delivered: true, reason }, { durableOnly: true });
+    return { outcome: 'delivered', reason };
+  };
+  // Queue acceptance and process proof may precede a channel/native read. A
+  // confirmed message needs no pane inspection and no typed leg.
+  if (receipt()) return read();
+
   // The one check before any typed line: a daemon wake never types into the owner's or a person's pane.
   const protectedPane = typedPaneRefusal(request.root, request.home, request.seat);
   if (protectedPane !== null) return refuse(protectedPane);
@@ -188,7 +200,9 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
   }
   try {
     const host = deps.wakeHost(request.session);
-    const walk = await deps.walk(host, found.pane, request.line, request.cli);
+    if (receipt()) return await read();
+    const walk = await deps.walk(host, found.pane, request.line, request.cli, { receipt });
+    if (!walk.typed && receipt()) return await read();
     const ms = Math.max(0, deps.now().getTime() - request.stagedAt);
     const seatDrops = seatMailDirIn(request.dir, request.session, request.seat);
     if (!walk.delivered) {

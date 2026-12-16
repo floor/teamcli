@@ -10,6 +10,8 @@
 // the delivery history, and writes none. This module holds only that ordered act and returns what
 // happened, in words the callers turn into their own refusals. A `replied` receipt is the read
 // that came before an answer and serves the id exactly as a `read` receipt does.
+import { closeWakeDeliveryAfterRead } from './wake-delivery-close.ts';
+import { verifiedWakeRead } from './wake-read.ts';
 import { type KeyObject } from 'node:crypto';
 import { dirname } from 'node:path';
 import { heldAt, type Held } from '../launch/rules-file.ts';
@@ -47,6 +49,15 @@ export type RecordReadOutcome =
   | { kind: 'unwritten'; reason: 'changed' | 'write' | 'durable' };
 
 export function publishRecordRead(input: RecordReadInput): RecordReadOutcome {
+  const outcome = publishRecordReadInner(input);
+  if ((outcome.kind === 'published' || outcome.kind === 'served')
+    && verifiedWakeRead({ ...input, seat: input.to }, input.dropDir)) {
+    closeWakeDeliveryAfterRead(input.root, input.session, input.to, input.id);
+  }
+  return outcome;
+}
+
+function publishRecordReadInner(input: RecordReadInput): RecordReadOutcome {
   const { dropDir, id, to, root, session, home, key, at, readBy, epoch, lead } = input;
   const context = { to, root, session, ...(lead === undefined ? {} : { lead }) };
   const servedNow = (): boolean => isRead(dropDir, id, context, key);

@@ -491,10 +491,11 @@ export async function deliverLeadTypedWake(
   cli: string,
   options: TypedWakeOptions = {},
 ): Promise<TypedWakeResult> {
+  if (options.receipt?.()) return { delivered: true, typed: false, tries: 0, reason: RECEIPT_REASON };
   host = readPastWall(host, cli, options.past);
   // Every key this wake may press, the draft-clearing keys included, waits behind the attempt's
   // `emitted` step (rfc-event-comms §5, E6).
-  if (options.beforeFirstKey !== undefined || options.beforeEachKey !== undefined) host = keyFenced(host, options.beforeFirstKey, options.beforeEachKey);
+  if (options.beforeFirstKey !== undefined || options.beforeEachKey !== undefined || options.receipt !== undefined) host = keyFenced(host, options.beforeFirstKey, options.beforeEachKey, options.receipt);
   const screen = await host.read(pane);
   const kind = screen === null ? 'unreadable' : readScreen(cli, screen).kind;
   const holdsLine = screen !== null && holdsWakeLine(cli, line, screen);
@@ -516,7 +517,7 @@ export async function deliverLeadTypedWake(
     draft = captured.text;
     for (const key of clear) {
       if (!(await host.key(pane, key))) {
-        const restored = await restoreDraft(host, pane, cli, line, draft, options);
+        const restored = await withoutReceiptGates(host, () => restoreDraft(host, pane, cli, line, draft!, options));
         const note = restored.note ?? 'the draft was left';
         return { delivered: false, typed: false, tries: 0, reason: `the pane did not take the clear key; the wake line was not typed; ${note}` };
       }
@@ -524,7 +525,7 @@ export async function deliverLeadTypedWake(
     const cleared = await host.read(pane);
     const clearedKind = cleared === null ? 'unreadable' : readScreen(cli, cleared).kind;
     if (clearedKind !== 'idle') {
-      const restored = await restoreDraft(host, pane, cli, line, draft, options);
+      const restored = await withoutReceiptGates(host, () => restoreDraft(host, pane, cli, line, draft!, options));
       const note = restored.note ?? 'the draft was left';
       return { delivered: false, typed: false, tries: 0, reason: `the box did not empty; ${note}; the wake line was not typed` };
     }
@@ -534,7 +535,7 @@ export async function deliverLeadTypedWake(
   const { beforeFirstKey: _first, beforeEachKey: _each, ...inner } = options;
   const result = await deliverTypedWake(host, pane, line, cli, inner);
   if (draft !== null) {
-    const restored = await restoreDraft(host, pane, cli, line, draft, options);
+    const restored = await withoutReceiptGates(host, () => restoreDraft(host, pane, cli, line, draft!, options));
     if (restored.note !== null) {
       return {
         ...result,
@@ -553,20 +554,22 @@ export async function deliverTypedWake(
   cli: string,
   options: TypedWakeOptions = {},
 ): Promise<TypedWakeResult> {
+  if (options.receipt?.()) return { delivered: true, typed: false, tries: 0, reason: RECEIPT_REASON };
   const max = typedWakeMaxFor(cli);
   if (/[\x00-\x08\x0b-\x1f\x7f]/.test(line) || Buffer.byteLength(line, 'utf8') > max) {
     return { delivered: false, typed: false, tries: 0, reason: `the wake does not fit ${String(max)} bytes; nothing was typed` };
   }
   const marks: WakeMarks = {};
   host = readPastWall(host, cli, options.past);
-  const fenced = options.beforeFirstKey === undefined && options.beforeEachKey === undefined ? host : keyFenced(host, options.beforeFirstKey, options.beforeEachKey);
-  const result = await walkTypedWake(fenced, pane, line, cli, options, marks);
+  const fenced = options.beforeFirstKey === undefined && options.beforeEachKey === undefined && options.receipt === undefined ? host : keyFenced(host, options.beforeFirstKey, options.beforeEachKey, options.receipt);
+  const walked = await walkTypedWake(fenced, pane, line, cli, options, marks);
+  const result = options.receipt?.() ? { ...walked, delivered: true, reason: RECEIPT_REASON } : walked;
   const { lineWritten, stuckInBox: markedStuck, ...rest } = marks;
   // The watch never leaves its own text in a composer: a line this wake wrote and did not see
   // submitted (or a receipt that came while it still sat) is taken back out of the box.
   const back = options.emptyBoxOnly !== true && options.past === undefined && lineWritten === true
     && ((!result.delivered && rest.submittedAt === undefined) || result.reason === RECEIPT_REASON)
-    ? await withdrawLine(fenced, pane, cli, line, options.enterSettleMs ?? WAKE_ENTER_SETTLE_MS)
+    ? await withoutReceiptGates(fenced, () => withdrawLine(fenced, pane, cli, line, options.enterSettleMs ?? WAKE_ENTER_SETTLE_MS))
     : null;
   const written = lineWritten === true && (result.delivered || back?.removed !== true);
   const stuck = !result.delivered && (
@@ -808,7 +811,20 @@ async function clearByExitKey(
 /** The host with every key path behind two gates: `each` is asked before every key of any kind,
  *  and the first key also waits for the one-shot `gate`. A false answer from either refuses that
  *  key and every later one (the pane takes nothing more). Reads pass through. */
-function keyFenced(host: TypedWakeHost, gate?: () => boolean, each?: () => boolean | Promise<boolean>): TypedWakeHost {
+const receiptGates = new WeakMap<TypedWakeHost, { parent: TypedWakeHost; enabled: boolean }>();
+
+/** A verified read cancels the wake, but its own leftover/draft cleanup remains
+ * authorized. Disable only read cancellation for cleanup; ownership gates stay on. */
+async function withoutReceiptGates<T>(host: TypedWakeHost, run: () => Promise<T>): Promise<T> {
+  const gates: { parent: TypedWakeHost; enabled: boolean }[] = [];
+  for (let held = receiptGates.get(host); held !== undefined; held = receiptGates.get(held.parent)) {
+    if (held.enabled) { held.enabled = false; gates.push(held); }
+  }
+  try { return await run(); } finally { for (const held of gates) held.enabled = true; }
+}
+
+function keyFenced(host: TypedWakeHost, gate?: () => boolean, each?: () => boolean | Promise<boolean>, receipt?: () => boolean): TypedWakeHost {
+  const readGate = { parent: host, enabled: true };
   let state: 'closed' | 'open' | 'refused' = gate === undefined ? 'open' : 'closed';
   /** Set when the one-shot gate itself refused: that answer is final and is never asked again. */
   let gateRefused = false;
@@ -824,7 +840,9 @@ function keyFenced(host: TypedWakeHost, gate?: () => boolean, each?: () => boole
       if (state === 'open') gateOpened = true;
       else gateRefused = true;
     }
-    return state === 'open';
+    // The unread listing and two idle reads are snapshots. A channel or native
+    // reader may confirm during the awaited process proof; check at the effect.
+    return state === 'open' && !(readGate.enabled && receipt?.());
   };
   const fenced: TypedWakeHost = {
     read: (pane) => host.read(pane),
@@ -837,6 +855,7 @@ function keyFenced(host: TypedWakeHost, gate?: () => boolean, each?: () => boole
   // A per-key proof that refused is asked again, only on the wake's own request and only after the
   // gate opened: the one-shot gate's own refusal is final. Every key after a reopen still passes
   // the proof again, as every key always does.
+  receiptGates.set(fenced, readGate);
   reopeners.set(fenced, async () => {
     if (state !== 'refused') return true;
     if (gateRefused || !gateOpened || each === undefined) return false;
@@ -1048,6 +1067,7 @@ async function walkTypedWake(
         ...(!keyedReturn && backgroundTaskRunning(cli, secondScreen) ? { deferred: true as const } : {}),
       };
     }
+    if (options.receipt?.()) return { delivered: true, typed: keyedReturn, tries: 0, reason: RECEIPT_REASON };
     if (agentPrompt) {
       return submitByAgentPrompt(host, pane, line, cli, pollMs, ackSettleMs, verifyMs, clock, keyedReturn, marks, options.receipt);
     }

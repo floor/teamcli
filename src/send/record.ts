@@ -1,3 +1,5 @@
+import { closeWakeDeliveryAfterRead } from './wake-delivery-close.ts';
+import { verifiedWakeRead } from './wake-read.ts';
 import { fallbackParse } from '../diagnostics/fallback-stats.ts';
 import { fallbackLstatSync as lstatSync } from '../diagnostics/fallback-stats.ts';
 import { fallbackSync } from '../diagnostics/fallback-stats.ts';
@@ -1718,7 +1720,13 @@ export function writeReceipt(dropDir: string, receipt: SignedReceipt, home: stri
   if (held.kind !== 'missing' && held.kind !== 'file') {
     return { ok: false, reason: 'the receipt path is held by something that is not a file' };
   }
-  if (receivedAt(path, receipt, home, brief)) return { ok: true, path, existing: true };
+  const closeRead = (): void => {
+    if ((status === 'read' || status === 'replied') && verifiedWakeRead({ home, root: receipt.payload.root,
+      session: receipt.payload.session, seat: receipt.payload.to, id }, dropDir)) {
+      closeWakeDeliveryAfterRead(receipt.payload.root, receipt.payload.session, receipt.payload.to, id);
+    }
+  };
+  if (receivedAt(path, receipt, home, brief)) { closeRead(); return { ok: true, path, existing: true }; }
   if (brief !== undefined && held.kind === 'file') {
     return { ok: false, reason: 'the read receipt name is held by a file that does not verify for this brief' };
   }
@@ -1727,6 +1735,7 @@ export function writeReceipt(dropDir: string, receipt: SignedReceipt, home: stri
   } catch {
     return { ok: false, reason: 'the receipt could not be written' };
   }
+  closeRead();
   return { ok: true, path };
 }
 

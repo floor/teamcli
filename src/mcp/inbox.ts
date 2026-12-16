@@ -1,3 +1,4 @@
+import { closeWakeDeliveryAfterRead } from '../send/wake-delivery-close.ts';
 import { directoryEntriesSteps } from '../file/directory-snapshot.ts';
 import { finishReadSteps } from '../file/read-steps.ts';
 import { copyFor, isFirstRead, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
@@ -954,11 +955,13 @@ export function readMessage(
   // and no body follows. A brief's own delivery never takes this path — only a seat reads it.
   const clearedNow = (): boolean =>
     binding === undefined && leadAckReceiptAt(target.dropDir, id, context, key) !== null;
-  const alreadyServed = (): InboxRead => ({
-    ok: false,
-    reason: `message ${JSON.stringify(id)} was already served in this inbox`,
-    served: 'already-served',
-  });
+  const closeRead = (): void => {
+    if (receiptHeldNow()) closeWakeDeliveryAfterRead(target.root, target.session, target.seat, id);
+  };
+  const alreadyServed = (): InboxRead => {
+    closeRead();
+    return { ok: false, reason: `message ${JSON.stringify(id)} was already served in this inbox`, served: 'already-served' };
+  };
   const readName = receiptPath(target.dropDir, id);
   const repliedName = receiptFile(target.dropDir, id, 'replied');
   const occupied = (): InboxRead => ({
@@ -1055,6 +1058,7 @@ export function readMessage(
     if (!flushReceipt(readName, target.dropDir)) {
       return { ok: false, reason: 'the receipt could not be made durable, so the message is not returned' };
     }
+    closeRead();
     return true;
   };
   // E7b: every copy of a stamped record names its message and its delivery number, taken durably
