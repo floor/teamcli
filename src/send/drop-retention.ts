@@ -16,9 +16,9 @@ import { fallbackRead, fallbackEntries, fallbackCheck, fallbackSync } from '../d
 //    `.pending`, `.taken`, `.fallback.json` or `.fallback-note-*` marker, whose signed `at`
 //    timestamps (record and verified receipts) are older than the resolved retention window, may
 //    move. Unread drops, general briefs and client records never move.
-// 2. Never follow a symbolic link, never leave `<root>/.agents/send-drops`, and refuse the whole
-//    pass before moving anything if any link, non-regular entry, foreign-owned entry or unexpected
-//    file name appears anywhere in the tree.
+// 2. Never follow a symbolic link or leave `<root>/.agents/send-drops`. Validate each seat
+//    namespace before moving its families; unknown companions hold their family in place.
+//    A later refusal never invalidates an earlier completed, signed archive transaction.
 // 3. Source and destination directories are opened step-by-step from `send-drops` with
 //    `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` (`openat`/`mkdirat` via the host C library FFI in both
 //    supported JS runtimes) and held open across the pass; moves use `renameatx_np(..., RENAME_EXCL)`
@@ -31,6 +31,7 @@ import { fallbackRead, fallbackEntries, fallbackCheck, fallbackSync } from '../d
 //    receipts move last. If the pass stops at a slice boundary or fails on a later family, every
 //    family that left the live folder is recorded in a signed manifest and named in the report.
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { RetirementIndex, RetirementNames } from './drop-retirement-index.ts';
 import { createHash, createPublicKey, type KeyObject } from 'node:crypto';
 import { closeSync, constants, readFileSync, readSync  } from 'node:fs';
 import { fchmodSync, openSync, writeSync } from '../host/guarded-fs.ts';
@@ -189,7 +190,9 @@ export const DROP_RETIREMENT_TURN_MS = 2_000;
 export const DROP_RETIREMENT_ENTRY_BUDGET = 4_096;
 export const DROP_RETIREMENT_BYTE_BUDGET = 4 * 1024 * 1024;
 const DROP_TRANSACTION_FAMILIES = 8;
-type TurnControl = { entries: number; bytes: number; atomic: boolean; generation: number; nextBytes: number; entryLimit: number; byteLimit: number };
+type DirectoryNames = string[] | RetirementNames;
+type NameSet = Set<string> | RetirementNames;
+type TurnControl = { entries: number; bytes: number; atomic: boolean; generation: number; nextBytes: number; entryLimit: number; byteLimit: number; index?: RetirementIndex; releaseResults?: () => void };
 const retirementTurn = new AsyncLocalStorage<TurnControl>();
 function visitEntry(): void { const turn = retirementTurn.getStore(); if (turn) turn.entries++; }
 
@@ -1174,15 +1177,15 @@ type CandidateFamily = {
   proofStamp?: string;
 };
 
-function familyReadBytes(folder: string, id: string, names: readonly string[]): number {
+function familyReadBytes(folder: string, id: string, names: Iterable<string>): number {
   let bytes = 0;
-  for (const name of names) if (name === id || name.startsWith(`${id}.`)) bytes += Number(lstatSync(join(folder, name)).size);
+  for (const name of names instanceof RetirementNames ? names.family(id) : names) if (name === id || name.startsWith(`${id}.`)) bytes += Number(lstatSync(join(folder, name)).size);
   return bytes;
 }
 
-function familyProofStamp(folder: string, id: string, names: readonly string[]): string {
+function familyProofStamp(folder: string, id: string, names: Iterable<string>): string {
   const digest = createHash('sha256');
-  for (const name of names) if (name === id || name.startsWith(`${id}.`)) {
+  for (const name of names instanceof RetirementNames ? names.family(id) : names) if (name === id || name.startsWith(`${id}.`)) {
     const value = lstatSync(join(folder, name), { bigint: true });
     digest.update(`${name}\0${value.dev}:${value.ino}:${value.mode}:${value.uid}:${value.nlink}:${value.size}:${value.mtimeNs}:${value.ctimeNs}\0`);
   }
@@ -1237,8 +1240,8 @@ function writeArchiveManifestInHeldDir(
 /** Directory entries read or non-candidate files skipped before yielding to the slice clock. */
 const DIR_SCAN_CHUNK = 64;
 
-function* sortedDirEntriesSteps(dirPath: string): Generator<void, string[]> {
-  const names: string[] = [];
+function* sortedDirEntriesSteps(dirPath: string): Generator<void, DirectoryNames> {
+  const names: DirectoryNames = retirementTurn.getStore()?.index?.names() ?? [];
   const opened = opendirSync(dirPath);
   try {
     let scanned = 0;
@@ -1248,7 +1251,7 @@ function* sortedDirEntriesSteps(dirPath: string): Generator<void, string[]> {
       const entry = opened.readSync();
       if (entry === null) break;
       fallbackEntries(); visitEntry();
-      names.push(entry.name);
+      if (names instanceof RetirementNames) names.add(entry.name); else names.push(entry.name);
       scanned += 1;
       if (scanned % DIR_SCAN_CHUNK === 0) yield;
     }
@@ -1257,8 +1260,8 @@ function* sortedDirEntriesSteps(dirPath: string): Generator<void, string[]> {
       opened.closeSync();
     } catch {}
   }
-  if (names.length >= DIR_SCAN_CHUNK) yield;
-  names.sort();
+  if (names instanceof RetirementNames) yield;
+  else { if (names.length >= DIR_SCAN_CHUNK) yield; names.sort(); }
   return names;
 }
 
@@ -1289,6 +1292,10 @@ export function* dropRetirementSteps(
   let key: KeyObject | null = null;
   let finalized = false;
   let manifestStart = 0;
+  let index: RetirementIndex | undefined;
+  if (turn) turn.releaseResults = () => {
+    if (movedRecords.length === 0 && manifestStart === archived.length) { archived.length = 0; reclaimed.length = 0; manifestStart = 0; }
+  };
 
   const atFfi = input.atFfi !== undefined ? input.atFfi : getRelativeDirOps();
 
@@ -1462,18 +1469,183 @@ export function* dropRetirementSteps(
     if (keyState.kind === 'missing') return snapshot();
     if (keyState.kind === 'unreadable') return fail(`the message key is unreadable: ${keyState.why}`);
     key = keyState.key;
+    if (turn) {
+      try { index = new RetirementIndex(); turn.index = index; }
+      catch (error) { return fail(`the bounded retirement metadata index is unavailable: ${error instanceof Error ? error.message : String(error)}`); }
+    }
 
-    // Phase 1: Full pre-flight tree inspection + candidate discovery.
-    // Any link, non-regular entry in a seat folder, foreign-owned entry, or unexpected file name
-    // refuses the whole pass before a single file is moved.
-    let sessionEntries: string[];
+    // Phase 1: Inspect each seat namespace before deciding and committing its families.
+    // Cursor calls retain paged disk metadata and commit small durable batches before moving
+    // to the next seat. The one-shot API keeps its existing global candidate ordering.
+    let sessionEntries: DirectoryNames;
     try {
       sessionEntries = yield* sortedDirEntriesSteps(sendDropsDir);
     } catch (error) {
       return fail(`${sendDropsDir}: ${error instanceof Error ? error.message : String(error)}`);
     }
 
+    const steadyLimit = input.limit ?? DROP_ARCHIVE_PASS_LIMIT;
+    const backlogAbove = input.backlogAbove ?? DAEMON_BACKLOG_DEFAULTS.above;
+    const backlogLimit = input.backlogLimit ?? DAEMON_BACKLOG_DEFAULTS.limit;
+    let eligible = 0, selectedTotal = 0;
+    const namesBySeat = new Map<string, { generation: number; names: DirectoryNames }>();
+    const destHeldBySeat = new Map<string, HeldDir>();
+    const moveFfi = atFfi, moveRootHeld = sendDropsHeld;
+    function* moveChosen(chosen: CandidateFamily[]): Generator<void, DropRetirementReport | null> {
+      for (let batchAt = 0; batchAt < chosen.length;) {
+      let selected = chosen.slice(batchAt, turn ? batchAt + DROP_TRANSACTION_FAMILIES : chosen.length);
+      if (turn) while (selected.length > 1 && selected.reduce((sum,item) => sum + familyReadBytes(item.seatHeld.path,item.id,item.files),0) > turn.byteLimit) selected.pop();
+      batchAt += selected.length;
+      if (turn) {
+        // Refresh on each resumed turn, not for every eight-file transaction. Our own moves
+        // only remove live names. Keep per-family inode/change checks and current holds below;
+        // never turn one directory into an O(families * entries) re-list within a turn.
+        for (const item of selected) if (namesBySeat.get(item.seatHeld.path)?.generation !== turn.generation) {
+          const names = yield* sortedDirEntriesSteps(item.seatHeld.path);
+          namesBySeat.set(item.seatHeld.path, {generation:turn.generation,names});
+        }
+        // A proof or companion changed while this cursor waited: leave that family for the next
+        // fresh discovery. Unchanged signed decisions still hold; live claims always win.
+        selected = selected.filter(item => currentClaimIn(root, item.session, item.seat)?.id !== item.id
+          && ['.pending','.taken','.fallback.json'].every(suffix => heldAt(join(item.seatHeld.path,`${item.id}${suffix}`)).kind === 'missing')
+          && item.proofStamp === familyProofStamp(item.seatHeld.path, item.id, namesBySeat.get(item.seatHeld.path)!.names));
+        turn.nextBytes = selected.reduce((sum,item) => sum + familyReadBytes(item.seatHeld.path,item.id,item.files),0);
+        if (turn.nextBytes > turn.byteLimit) { skip('an archive family exceeds the turn read budget; left in place'); turn.nextBytes=0; continue; }
+        yield;
+        turn.nextBytes=0;turn.atomic = true;
+      }
+      finalized = false;
+
+      // Phase 2: Open and hold destination archive directories (`O_RDONLY | O_DIRECTORY | O_NOFOLLOW`)
+      // and hash every source file before moving anything.
+      if (archiveDateHeld === null) {
+        const openedDateDir = openSubdirChain(moveFfi, moveRootHeld, [DROP_ARCHIVE_DIR, date], true, openedFds);
+        if (!openedDateDir.ok) return fail(openedDateDir.reason);
+        archiveDateHeld = openedDateDir.dir;
+      }
+      for (const item of selected) {
+        const seatKey = `${item.session}/${item.seat}`;
+        if (destHeldBySeat.has(seatKey)) continue;
+        const absDest = join(sendDropsDir, DROP_ARCHIVE_DIR, date, item.session, item.seat);
+        if (!insideSendDrops(sendDropsDir, absDest)) {
+          return fail(`${absDest}: destination escapes send-drops`);
+        }
+        const openedDest = openSubdirChain(
+          moveFfi,
+          moveRootHeld,
+          [DROP_ARCHIVE_DIR, date, item.session, item.seat],
+          true,
+          openedFds,
+        );
+        if (!openedDest.ok) return fail(openedDest.reason);
+        destHeldBySeat.set(seatKey, openedDest.dir);
+      }
+
+      type PreparedFamily = {
+        candidate: CandidateFamily;
+        destHeld: HeldDir;
+        hashed: { name: string; digest: string; bytes: number }[];
+      };
+      const prepared: PreparedFamily[] = [];
+
+      for (const item of selected) {
+        yield;
+        const destHeld = destHeldBySeat.get(`${item.session}/${item.seat}`)!;
+        for (const file of item.files) {
+          const destPath = join(destHeld.path, file);
+          const existing = heldAt(destPath);
+          if (existing.kind === 'link') {
+            return fail(`${destPath}: a symbolic link was found and not followed`);
+          }
+          if (existing.kind !== 'missing') {
+            return fail(`${destPath}: destination already holds ${file}`);
+          }
+        }
+        const hashed: { name: string; digest: string; bytes: number }[] = [];
+        for (const file of item.files) {
+          try {
+            const data = readRegularNoFollowInDir(moveFfi, item.seatHeld, file);
+            hashed.push({
+              name: file,
+              digest: createHash('sha256').update(data).digest('hex'),
+              bytes: data.byteLength,
+            });
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : String(error));
+          }
+        }
+        prepared.push({ candidate: item, destHeld, hashed });
+      }
+
+      // Phase 3: Move each family relative to the held `seatHeld.fd` and `destHeld.fd` descriptors
+      // (record and non-receipt sidecars first, receipts last). If the pass stops at a slice boundary
+      // or fails on a later family, `finalizeMoved()` in `finally` writes the signed manifest for every family that completed its move.
+      for (const item of prepared) {
+        yield;
+        const { candidate, destHeld, hashed } = item;
+        const movedFiles: MovedFile[] = [];
+        const movedNames: string[] = [];
+        let familyFailed: string | null = null;
+        for (const file of hashed) {
+          const source = join(candidate.seatHeld.path, file.name);
+          const dest = join(destHeld.path, file.name);
+          if (!insideSendDrops(sendDropsDir, source) || !insideSendDrops(sendDropsDir, dest)) {
+            familyFailed = 'archive move path escapes send-drops';
+            break;
+          }
+          const moveRes = moveFileBetweenHeldDirs(
+            moveFfi,
+            moveRootHeld,
+            candidate.seatHeld,
+            destHeld,
+            file.name,
+            root,
+          );
+          if (!moveRes.ok) {
+            familyFailed = moveRes.reason;
+            break;
+          }
+          movedNames.push(file.name);
+          movedFiles.push({
+            digest: file.digest,
+            bytes: file.bytes,
+            source: relative(root, source).split(sep).join('/'),
+            dest: relative(root, dest).split(sep).join('/'),
+          });
+        }
+        if (familyFailed !== null) {
+          const stuck: string[] = [];
+          for (let i = movedNames.length - 1; i >= 0; i -= 1) {
+            const undone = undoMovedFile(moveFfi, destHeld, candidate.seatHeld, movedNames[i]!);
+            if (!undone.ok) stuck.push(undone.reason);
+          }
+          refused = stuck.length === 0 ? familyFailed : `${familyFailed}; ${stuck.join('; ')}`;
+          break;
+        }
+        movedRecords.push({ srcHeld: candidate.seatHeld, destHeld, files: movedNames });
+        archived.push({
+          session: candidate.session,
+          seat: candidate.seat,
+          id: candidate.id,
+          files: movedFiles,
+        });
+        snapshot();
+      }
+
+      finalizeMoved();
+      if (turn) turn.atomic = false;
+      if (refused !== null) return snapshot();
+      yield;
+      }
+      return null;
+    }
+
     const candidates: CandidateFamily[] = [];
+    // If a custom backlog threshold exceeds the steady allowance, defer only metadata
+    // until the threshold is crossed. Do not lose that original backlog allowance or
+    // accumulate the deferred candidates in the suspended generator heap.
+    const deferred = index?.values<CandidateFamily>();
+    let deferredDrained = false;
 
     for (const session of sessionEntries) {
       yield;
@@ -1502,7 +1674,7 @@ export function* dropRetirementSteps(
       const sessionProblem = folderProblemAt(sessionDir);
       if (sessionProblem !== null) return fail(`${sessionDir}: ${sessionProblem}`);
 
-      let seatEntries: string[];
+      let seatEntries: DirectoryNames;
       try {
         seatEntries = yield* sortedDirEntriesSteps(sessionDir);
       } catch (error) {
@@ -1537,20 +1709,20 @@ export function* dropRetirementSteps(
         if (!openedSeat.ok) return fail(openedSeat.reason);
         const seatHeld = openedSeat.dir;
 
-        let fileNames: string[];
+        let fileNames: DirectoryNames;
         try {
           fileNames = yield* sortedDirEntriesSteps(seatDir);
         } catch (error) {
           return fail(`${seatDir}: ${error instanceof Error ? error.message : String(error)}`);
         }
 
-        const fileSet = new Set<string>();
-        const fallbackNoteIds = new Set<string>();
+        const fileSet: NameSet = index?.names() ?? new Set<string>();
+        const fallbackNoteIds: NameSet = index?.names() ?? new Set<string>();
         // An entry the pass does not know is skipped and said, never moved: the message it may
         // belong to (the name before its first dot) stays where it is with all its files, and the
         // rest of the team's mail is archived as usual. Before 2026-11-15 one such entry switched
         // archiving off for the whole team.
-        const heldBack = new Set<string>();
+        const heldBack: NameSet = index?.names() ?? new Set<string>();
         const holdBack = (name: string, why: string): void => {
           skip(`${join(seatDir, name)}: ${why}`);
           const dot = name.indexOf('.');
@@ -1599,6 +1771,7 @@ export function* dropRetirementSteps(
           }
         }
 
+        if (turn) namesBySeat.set(seatDir, { generation: turn.generation, names: fileNames });
         const activeClaim = currentClaimIn(root, session, seat);
 
         let candidateCheckCount = 0;
@@ -1727,179 +1900,46 @@ export function* dropRetirementSteps(
           if (discoveryProof !== undefined && discoveryProof !== familyProofStamp(seatDir, name, fileNames)) {
             stayed += 1; continue;
           }
-          candidates.push({ session, seat, id: name, seatHeld, files: familyFiles, newestMs,
-            ...(discoveryProof === undefined ? {} : {proofStamp: discoveryProof}),
-          });
+          eligible++;
+          const passLimit = eligible > backlogAbove ? Math.max(steadyLimit,backlogLimit) : steadyLimit;
+          if (turn && !deferredDrained && eligible > backlogAbove) {
+            deferredDrained = true;
+            for (const earlier of deferred!) {
+              if (selectedTotal >= passLimit) break;
+              candidates.push(earlier); selectedTotal++;
+              if (candidates.length >= DROP_TRANSACTION_FAMILIES) {
+                const issue = yield* moveChosen(candidates.splice(0));
+                if (issue !== null) return issue;
+              }
+            }
+          }
+          const candidate = { session, seat, id: name, seatHeld, files: familyFiles, newestMs,
+            ...(discoveryProof === undefined ? {} : {proofStamp: discoveryProof}) };
+          if (!turn || selectedTotal < passLimit) {
+            candidates.push(candidate); selectedTotal++;
+          } else if (!deferredDrained) deferred?.push(candidate);
+          if (turn && candidates.length >= DROP_TRANSACTION_FAMILIES) {
+            const issue = yield* moveChosen(candidates.splice(0));
+            if (issue !== null) return issue;
+          }
+        }
+        if (turn && candidates.length > 0) {
+          const issue = yield* moveChosen(candidates.splice(0));
+          if (issue !== null) return issue;
         }
       }
     }
 
-    const steadyLimit = input.limit ?? DROP_ARCHIVE_PASS_LIMIT;
-    const backlogAbove = input.backlogAbove ?? DAEMON_BACKLOG_DEFAULTS.above;
-    const backlogLimit = input.backlogLimit ?? DAEMON_BACKLOG_DEFAULTS.limit;
-
+    if (turn) {
+      const passLimit = eligible > backlogAbove ? Math.max(steadyLimit,backlogLimit) : steadyLimit;
+      fallbackCheck('drop-retirement-limit', eligible > passLimit, passLimit);
+    }
     if (candidates.length > 0) {
-      candidates.sort((a, b) =>
-        a.newestMs - b.newestMs ||
-        a.session.localeCompare(b.session) ||
-        a.seat.localeCompare(b.seat) ||
-        a.id.localeCompare(b.id),
-      );
-
-      const passLimit = candidates.length > backlogAbove ? Math.max(steadyLimit, backlogLimit) : steadyLimit;
+      candidates.sort((a,b) => a.newestMs-b.newestMs || a.session.localeCompare(b.session) || a.seat.localeCompare(b.seat) || a.id.localeCompare(b.id));
+      const passLimit = candidates.length > backlogAbove ? Math.max(steadyLimit,backlogLimit) : steadyLimit;
       fallbackCheck('drop-retirement-limit', candidates.length > passLimit, passLimit);
-      const chosen = candidates.slice(0, passLimit);
-      const namesBySeat = new Map<string, { generation: number; names: string[] }>();
-      // Destination handles belong to seats, not batches. Reopening them for every small
-      // transaction would multiply retained descriptors while a cursor waits between turns.
-      const destHeldBySeat = new Map<string, HeldDir>();
-      // Cursor callers commit small independent batches. Each is durable before a budget pause.
-      // One-shot callers keep their original transaction and report shape.
-      for (let batchAt = 0; batchAt < chosen.length;) {
-      let selected = chosen.slice(batchAt, turn ? batchAt + DROP_TRANSACTION_FAMILIES : chosen.length);
-      if (turn) while (selected.length > 1 && selected.reduce((sum,item) => sum + familyReadBytes(item.seatHeld.path,item.id,item.files),0) > turn.byteLimit) selected.pop();
-      batchAt += selected.length;
-      if (turn) {
-        // Refresh on each resumed turn, not for every eight-file transaction. Our own moves
-        // only remove live names. Keep per-family inode/change checks and current holds below;
-        // never turn one directory into an O(families * entries) re-list within a turn.
-        for (const item of selected) if (namesBySeat.get(item.seatHeld.path)?.generation !== turn.generation) {
-          const names = yield* sortedDirEntriesSteps(item.seatHeld.path);
-          namesBySeat.set(item.seatHeld.path, {generation:turn.generation,names});
-        }
-        // A proof or companion changed while this cursor waited: leave that family for the next
-        // fresh discovery. Unchanged signed decisions still hold; live claims always win.
-        selected = selected.filter(item => currentClaimIn(root, item.session, item.seat)?.id !== item.id
-          && ['.pending','.taken','.fallback.json'].every(suffix => heldAt(join(item.seatHeld.path,`${item.id}${suffix}`)).kind === 'missing')
-          && item.proofStamp === familyProofStamp(item.seatHeld.path, item.id, namesBySeat.get(item.seatHeld.path)!.names));
-        turn.nextBytes = selected.reduce((sum,item) => sum + familyReadBytes(item.seatHeld.path,item.id,item.files),0);
-        if (turn.nextBytes > turn.byteLimit) { skip('an archive family exceeds the turn read budget; left in place'); turn.nextBytes=0; continue; }
-        yield;
-        turn.nextBytes=0;turn.atomic = true;
-      }
-      finalized = false;
-
-      // Phase 2: Open and hold destination archive directories (`O_RDONLY | O_DIRECTORY | O_NOFOLLOW`)
-      // and hash every source file before moving anything.
-      if (archiveDateHeld === null) {
-        const openedDateDir = openSubdirChain(atFfi, sendDropsHeld, [DROP_ARCHIVE_DIR, date], true, openedFds);
-        if (!openedDateDir.ok) return fail(openedDateDir.reason);
-        archiveDateHeld = openedDateDir.dir;
-      }
-      for (const item of selected) {
-        const seatKey = `${item.session}/${item.seat}`;
-        if (destHeldBySeat.has(seatKey)) continue;
-        const absDest = join(sendDropsDir, DROP_ARCHIVE_DIR, date, item.session, item.seat);
-        if (!insideSendDrops(sendDropsDir, absDest)) {
-          return fail(`${absDest}: destination escapes send-drops`);
-        }
-        const openedDest = openSubdirChain(
-          atFfi,
-          sendDropsHeld,
-          [DROP_ARCHIVE_DIR, date, item.session, item.seat],
-          true,
-          openedFds,
-        );
-        if (!openedDest.ok) return fail(openedDest.reason);
-        destHeldBySeat.set(seatKey, openedDest.dir);
-      }
-
-      type PreparedFamily = {
-        candidate: CandidateFamily;
-        destHeld: HeldDir;
-        hashed: { name: string; digest: string; bytes: number }[];
-      };
-      const prepared: PreparedFamily[] = [];
-
-      for (const item of selected) {
-        yield;
-        const destHeld = destHeldBySeat.get(`${item.session}/${item.seat}`)!;
-        for (const file of item.files) {
-          const destPath = join(destHeld.path, file);
-          const existing = heldAt(destPath);
-          if (existing.kind === 'link') {
-            return fail(`${destPath}: a symbolic link was found and not followed`);
-          }
-          if (existing.kind !== 'missing') {
-            return fail(`${destPath}: destination already holds ${file}`);
-          }
-        }
-        const hashed: { name: string; digest: string; bytes: number }[] = [];
-        for (const file of item.files) {
-          try {
-            const data = readRegularNoFollowInDir(atFfi, item.seatHeld, file);
-            hashed.push({
-              name: file,
-              digest: createHash('sha256').update(data).digest('hex'),
-              bytes: data.byteLength,
-            });
-          } catch (error) {
-            return fail(error instanceof Error ? error.message : String(error));
-          }
-        }
-        prepared.push({ candidate: item, destHeld, hashed });
-      }
-
-      // Phase 3: Move each family relative to the held `seatHeld.fd` and `destHeld.fd` descriptors
-      // (record and non-receipt sidecars first, receipts last). If the pass stops at a slice boundary
-      // or fails on a later family, `finalizeMoved()` in `finally` writes the signed manifest for every family that completed its move.
-      for (const item of prepared) {
-        yield;
-        const { candidate, destHeld, hashed } = item;
-        const movedFiles: MovedFile[] = [];
-        const movedNames: string[] = [];
-        let familyFailed: string | null = null;
-        for (const file of hashed) {
-          const source = join(candidate.seatHeld.path, file.name);
-          const dest = join(destHeld.path, file.name);
-          if (!insideSendDrops(sendDropsDir, source) || !insideSendDrops(sendDropsDir, dest)) {
-            familyFailed = 'archive move path escapes send-drops';
-            break;
-          }
-          const moveRes = moveFileBetweenHeldDirs(
-            atFfi,
-            sendDropsHeld,
-            candidate.seatHeld,
-            destHeld,
-            file.name,
-            root,
-          );
-          if (!moveRes.ok) {
-            familyFailed = moveRes.reason;
-            break;
-          }
-          movedNames.push(file.name);
-          movedFiles.push({
-            digest: file.digest,
-            bytes: file.bytes,
-            source: relative(root, source).split(sep).join('/'),
-            dest: relative(root, dest).split(sep).join('/'),
-          });
-        }
-        if (familyFailed !== null) {
-          const stuck: string[] = [];
-          for (let i = movedNames.length - 1; i >= 0; i -= 1) {
-            const undone = undoMovedFile(atFfi, destHeld, candidate.seatHeld, movedNames[i]!);
-            if (!undone.ok) stuck.push(undone.reason);
-          }
-          refused = stuck.length === 0 ? familyFailed : `${familyFailed}; ${stuck.join('; ')}`;
-          break;
-        }
-        movedRecords.push({ srcHeld: candidate.seatHeld, destHeld, files: movedNames });
-        archived.push({
-          session: candidate.session,
-          seat: candidate.seat,
-          id: candidate.id,
-          files: movedFiles,
-        });
-        snapshot();
-      }
-
-      finalizeMoved();
-      if (turn) turn.atomic = false;
-      if (refused !== null) return snapshot();
-      yield;
-      }
+      const issue = yield* moveChosen(candidates.splice(0,passLimit));
+      if (issue !== null) return issue;
     }
 
     // Phase 4 (Slice 3): Reclaim archived drop families inside `.archive/<YYYY-MM-DD>/<session>/<seat>/`
@@ -1921,7 +1961,7 @@ export function* dropRetirementSteps(
     if (!openedArchiveBase.ok) return fail(openedArchiveBase.reason);
     const archiveBaseHeld = openedArchiveBase.dir;
 
-    let dateEntries: string[];
+    let dateEntries: DirectoryNames;
     try {
       dateEntries = yield* sortedDirEntriesSteps(archiveBaseHeld.path);
     } catch (error) {
@@ -1954,15 +1994,15 @@ export function* dropRetirementSteps(
       if (!openedDate.ok) return fail(openedDate.reason);
       const dateHeld = openedDate.dir;
 
-      let dateChildren: string[];
+      let dateChildren: DirectoryNames;
       try {
         dateChildren = yield* sortedDirEntriesSteps(dateHeld.path);
       } catch (error) {
         return fail(`${dateHeld.path}: ${error instanceof Error ? error.message : String(error)}`);
       }
 
-      const manifestNames: string[] = [];
-      const archiveSessionNames: string[] = [];
+      const manifestNames: NameSet = index?.names() ?? new Set<string>();
+      const archiveSessionNames: NameSet = index?.names() ?? new Set<string>();
       let dateChildCount = 0;
       for (const child of dateChildren) {
         dateChildCount += 1;
@@ -1972,16 +2012,17 @@ export function* dropRetirementSteps(
           return fail(`${childPath}: path escapes send-drops`);
         }
         if (/^manifest-[A-Za-z0-9_-]+\.json$/.test(child)) {
-          manifestNames.push(child);
+          manifestNames.add(child);
         } else if (RECORD_NAME.test(child)) {
-          archiveSessionNames.push(child);
+          archiveSessionNames.add(child);
         } else {
           return fail(`${childPath}: unexpected entry in archive date folder`);
         }
       }
 
-      const verifiedManifests: { name: string; payload: DropArchivePayload; atMs: number }[] = [];
-      const manifestedFileSet = new Set<string>();
+      type VerifiedManifest = { name: string; payload: DropArchivePayload; atMs: number };
+      const verifiedManifests = index?.values<VerifiedManifest>() ?? [] as VerifiedManifest[];
+      const manifestedFileSet: NameSet = index?.names() ?? new Set<string>();
 
       for (const manifestName of manifestNames) {
         if (turn) turn.nextBytes = Number(lstatSync(join(dateHeld.path,manifestName)).size);
@@ -2040,7 +2081,7 @@ export function* dropRetirementSteps(
 
       const archiveSessionHelds = new Map<string, HeldDir>();
       const archiveSeatHelds = new Map<string, HeldDir>();
-      const presentFilesBySeat = new Map<string, Set<string>>();
+      const presentFilesBySeat = new Map<string, NameSet>();
 
       for (const session of archiveSessionNames) {
         yield;
@@ -2066,7 +2107,7 @@ export function* dropRetirementSteps(
         const sessionHeld = openedSession.dir;
         archiveSessionHelds.set(session, sessionHeld);
 
-        let seatNames: string[];
+        let seatNames: DirectoryNames;
         try {
           seatNames = yield* sortedDirEntriesSteps(sessionHeld.path);
         } catch (error) {
@@ -2101,14 +2142,14 @@ export function* dropRetirementSteps(
           const seatKey = `${session}/${seat}`;
           archiveSeatHelds.set(seatKey, seatHeld);
 
-          let archivedFiles: string[];
+          let archivedFiles: DirectoryNames;
           try {
             archivedFiles = yield* sortedDirEntriesSteps(seatHeld.path);
           } catch (error) {
             return fail(`${seatHeld.path}: ${error instanceof Error ? error.message : String(error)}`);
           }
 
-          const presentSet = new Set<string>();
+          const presentSet: NameSet = index?.names() ?? new Set<string>();
           for (const fileName of archivedFiles) {
             yield;
             const filePath = join(seatHeld.path, fileName);
@@ -2341,6 +2382,8 @@ export function* dropRetirementSteps(
     return snapshot();
   } finally {
     finalizeMoved();
+    index?.close();
+    if (turn) { turn.index = undefined; turn.releaseResults = undefined; }
     for (let i = openedFds.length - 1; i >= 0; i -= 1) {
       try {
         closeSync(openedFds[i]!);
@@ -2438,6 +2481,11 @@ export async function retireDropsSliced(input: SlicedRetirementInput): Promise<D
     const result={...report,at:input.at.toISOString(),archived:report.archived.slice(held.archived),reclaimed:report.reclaimed.slice(held.reclaimed),
       scanned:report.scanned-held.scanned,stayed:report.stayed-held.stayed,skipped:report.skipped.slice(held.skipped),pending};
     held.archived=report.archived.length;held.reclaimed=report.reclaimed.length;held.scanned=report.scanned;held.stayed=report.stayed;held.skipped=report.skipped.length;
+    if (pending) {
+      held.control.releaseResults?.();
+      held.sink.report = {...report, archived: [], reclaimed: []};
+      held.archived = 0; held.reclaimed = 0;
+    }
     return result;
   } catch(error) {
     try {retirementTurn.run(held.control,()=>held.steps.return(held.sink.report));} finally {pending=false;}
