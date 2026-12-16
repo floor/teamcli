@@ -102,11 +102,16 @@ import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, MAIN_PANE_CAP_
 import { EVENT_THRESHOLDS } from '../policy/events.ts';
 import { DEFAULT_WATCH_WAKE_TRIES } from '../profiles/profile.ts';
 import {
+  clearWakeHold,
   markWake as mark,
+  readWakeHold,
+  readWakeResult,
+  recordWakeHold,
   releaseWake as release,
   reserveWake as reserve,
   wakeMarkAt,
   wakePath,
+  wakeResultPath,
   type WakeMark,
 } from '../send/wake-marker.ts';
 import { markPending, pendingDropPath } from '../send/pending.ts';
@@ -139,7 +144,7 @@ import { endHold, firstHold, firstHoldOfPause, heldScreenKey, wakePauseOf, wakeP
 import { grokWakePaneProof, grokWakePaneProofAsync, seatProcessVerdict, typedPaneProof, typedPaneProofAsync, type AsyncTypedPaneSources, type TypedPaneSources } from '../launch/identity.ts';
 import { READ_LIMITS_DEFAULT_MS } from './read-limits.ts';
 import { hasBackgroundWork, readScreen } from './screen.ts';
-import { seatDropDir, seatMailDirIn } from '../queue/mail-tree.ts';
+import { seatDropDir, seatListingDirs, seatMailDirIn } from '../queue/mail-tree.ts';
 import { backoffMs } from '../queue/handover.ts';
 import { claimLineClear, settleLineClear, wakeHoldOf, wakeLimitOf, wakeLimitWords, wakeLinesPath, type WakeLimit } from './wake-limit.ts';
 import { liveRecordPath, seatFolderOf } from '../send/drop-folder.ts';
@@ -1736,7 +1741,10 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // A box holding exactly a line TeamCLI typed (the exit text of a typed stop, an own wake line)
     // is its own leftover, never a person's draft. A seat with no mail has it cleared here, once
     // and logged once; a seat with mail has it taken out by the wake below, before any new line.
-    if (unread.length === 0 && fresh.length === 0) continue;
+    if (unread.length === 0 && fresh.length === 0) {
+      clearWakeHold(dropDir);
+      continue;
+    }
     // The seat's class is read only for a seat something waits at: the window is the one its
     // delivery class earns, and a seat with nothing unread costs no read.
     const leadWindow = scene.team.watch.leadUnreadAfter;
@@ -1984,11 +1992,27 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // herdr can carry the previous working status over the idle composer too. The wake
     // still requires two fresh idle reads and re-proves the recorded launch before each key.
     const grokIdle = linuxGrok && kind === 'idle' && (status === null || status === 'unknown' || status === 'working');
-    if ((retry === null || !herdrUnreliable(seat.cli)) && status !== 'idle' && status !== 'done' && !grokIdle && !scrolledWake && !pastBusyWord) continue;
+    if ((retry === null || !herdrUnreliable(seat.cli)) && status !== 'idle' && status !== 'done' && !grokIdle && !scrolledWake && !pastBusyWord) {
+      recordWakeHold(dropDir, {
+        kind: 'status',
+        reason: `terminal host status is ${status ?? 'unreadable'} (screen ${kind})`,
+        at: scene.now.toISOString(),
+      });
+      continue;
+    }
     // A pane scrolled back over its transcript, or at a post-turn feedback survey the profile
     // skips once, is handled by the typed retry alone: that wake sends the profile's single key
     // and reads the box again. The drop-file leg types into no screen but the visible composer.
-    if (kind !== 'idle' && kind !== 'unsent' && !(retry !== null && (kind === 'scroll back' || kind === 'feedback survey'))) continue;
+    if (kind !== 'idle' && kind !== 'unsent' && !(retry !== null && (kind === 'scroll back' || kind === 'feedback survey'))) {
+      recordWakeHold(dropDir, {
+        kind: kind === 'working' ? 'working' : 'screen',
+        reason: kind === 'working' && reading.background === true
+          ? 'screen working with a background task running'
+          : `screen ${kind}`,
+        at: scene.now.toISOString(),
+      });
+      continue;
+    }
     const lock = acquireSeatLock(scene.dir, scene.session, seat.name);
     if (!('release' in lock)) continue;
     try {
@@ -2359,6 +2383,11 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
             // Still doing its own work: give back the wake reservation without spending a
             // retry. The ordinary next pass re-reads both the pane and the drop's admission.
             for (const id of reserved) release(wakePath(dropDir, id));
+            recordWakeHold(dropDir, {
+              kind: 'deferred',
+              reason: `background task running (${typed.reason})`,
+              at,
+            });
             scene.say(`${seat.name}: queued while a background task runs; no wake line was typed`, false);
             continue;
           }
@@ -2389,6 +2418,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           }
           continue;
         }
+        clearWakeHold(dropDir);
         await wakeDelivery(true, typed.reason, message.id);
         // The working screen showed after an Enter this wake pressed. The trigger is the seat's
         // own receipt-writing read, so a receipt already at the message is the read itself.
@@ -2461,6 +2491,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         continue;
       }
       if (result.outcome !== 'delivered') continue;
+      clearWakeHold(dropDir);
       scene.onWakeTaken?.(seat.name);
       const draft = result.draft === undefined ? undefined : draftNote(result.draft);
       // The wake's trigger is the seat's own receipt-writing read: a receipt that landed inside
@@ -3009,6 +3040,7 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
     const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
     const unread = mail.unread(seat.name);
     if (unread.length === 0) {
+      clearWakeHold(dropDir);
       if (!mail.partial(seat.name)) closeStuckEpisode(mail, dropDir);
       continue;
     }
@@ -3022,19 +3054,38 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
       closeStuckEpisode(mail, dropDir);
     }
     if (covered) continue;
-    // The reason the watch cannot reach the seat. A proven working word younger than the bound is
-    // the one live turn that excuses it; every other state is named, with what the watch saw.
+    // Twice this seat's own window (`2 * windowForSeat`), and `watch.stuck_after` for a seat
+    // whose wakes are held across working/ready flips: anchor escalation to the oldest unread
+    // drop and the uninterrupted `.wake-held.json` episode rather than `workingSince` alone.
+    const threshold = windowForSeat(window, seat) * 1000 * 2;
+    const oldest = unread.reduce((one, other) => (Date.parse(one.ts) <= Date.parse(other.ts) ? one : other));
+    const oldestAge = nowMs - Date.parse(oldest.ts);
+    if (!(oldestAge >= threshold)) continue;
+    const wakeHold = readWakeHold(dropDir);
     const since = reading.workingSince.get(seat.name);
     let reason: { class: 'screen' | 'presence'; kind: string; word: string; ageMin?: number } | null = null;
     if (since !== undefined) {
       const ageMs = nowMs - Date.parse(since);
-      if (ageMs < reading.stuckAfterSeconds * 1000) continue;
-      reason = {
-        class: 'presence',
-        kind: 'working',
-        word: `presence says working since ${since}`,
-        ageMin: Math.max(1, Math.round(ageMs / 60_000)),
-      };
+      const stuckAfterMs = reading.stuckAfterSeconds * 1000;
+      const holdSinceMs = wakeHold !== null ? Date.parse(wakeHold.since) : NaN;
+      const holdAgeMs = Number.isFinite(holdSinceMs) ? nowMs - holdSinceMs : 0;
+      if (ageMs >= stuckAfterMs) {
+        reason = {
+          class: 'presence',
+          kind: 'working',
+          word: `presence says working since ${since}`,
+          ageMin: Math.max(1, Math.round(ageMs / 60_000)),
+        };
+      } else if (wakeHold !== null && (holdAgeMs >= stuckAfterMs || oldestAge >= stuckAfterMs)) {
+        reason = {
+          class: 'screen',
+          kind: 'held',
+          word: `wake held (${wakeHold.reason}) since ${wakeHold.since}, past watch.stuck_after (${String(reading.stuckAfterSeconds)}s) and 2x unread window (${String(Math.round(threshold / 1000))}s)`,
+          ageMin: Math.max(1, Math.round(Math.max(holdAgeMs, oldestAge) / 60_000)),
+        };
+      } else {
+        continue;
+      }
     } else {
       const stale = reading.stalePresence?.get(seat.name);
       if (stale !== undefined) {
@@ -3080,11 +3131,6 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
         }
       }
     }
-    // Twice this seat's own window, as the generic report reads it: the stall the lead is owed.
-    const threshold = windowForSeat(window, seat) * 1000 * 2;
-    const oldest = unread.reduce((one, other) => (Date.parse(one.ts) <= Date.parse(other.ts) ? one : other));
-    const oldestAge = nowMs - Date.parse(oldest.ts);
-    if (!(oldestAge >= threshold)) continue;
     if (lead === null) continue;
     const count = unread.length;
     const minutes = Math.max(1, Math.round(oldestAge / 60_000));
@@ -3098,10 +3144,16 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
     // the hourly cap held back is said too.
     deliveredWakes ??= deliveredTypedWakesOf(scene, home);
     const woken = newestWakeOf(deliveredWakes, unreadIds);
-    const retry = wakeTryOf(dropDir, oldest.id);
-    const refusal = retry !== null && retry.tries > 0 && !retry.typed
-      ? '; the last recorded wake retry sent no keys'
-      : '';
+    const sidecarDirs = seatListingDirs(dropDir);
+    const retry = sidecarDirs.map((one) => wakeTryOf(one, oldest.id)).find((one) => one !== null) ?? null;
+    const wakeResult = sidecarDirs.map((one) => readWakeResult(wakeResultPath(one, oldest.id), oldest.id)).find((one) => one !== null) ?? null;
+    const refusal = retry !== null && retry.tries > 0
+      ? (retry.reason ? `; last wake retry: ${retry.reason}` : (!retry.typed ? '; the last recorded wake retry sent no keys' : ''))
+      : wakeResult !== null
+        ? `; last wake outcome (${wakeResult.outcome}): ${wakeResult.reason}`
+        : wakeHold !== null && !reason.word.includes(wakeHold.reason)
+          ? `; wake held (${wakeHold.reason}) since ${wakeHold.since}`
+          : '';
     const typedWord = (woken === undefined
       ? 'no wake line was typed for any of them'
       : `a typed wake was delivered at ${woken} and the seat has not read it since; this report typed nothing`) + refusal + capHeldWords(dropDir, nowMs);

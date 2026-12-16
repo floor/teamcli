@@ -29,8 +29,10 @@ import { legStep } from '../../send/steps.ts';
 import { typedPaneRefusal } from '../../send/main-pane-fallback.ts';
 import { isWakeStuckInBox, type TypedWakeHost, type TypedWakeResult } from '../../send/typed-wake.ts';
 import {
+  clearWakeHold,
   clearWakeResult,
   markWake,
+  recordWakeHold,
   releaseWake,
   wakeMarkAt,
   wakePath,
@@ -220,7 +222,9 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
     const seatDrops = seatMailDirIn(request.dir, request.session, request.seat);
     if (!walk.delivered) {
       if (walk.deferred === true && !walk.typed) {
-        writeWakeResult(resultPath, { id: request.id, at: deps.now().toISOString(), outcome: 'queued', reason: walk.reason });
+        const at = deps.now().toISOString();
+        writeWakeResult(resultPath, { id: request.id, at, outcome: 'queued', reason: walk.reason });
+        recordWakeHold(seatDrops, { kind: 'deferred', reason: `background task running (${walk.reason})`, at });
         releaseWake(marker);
         await record(walk.reason, false, ms, walk);
         return { outcome: 'queued', reason: walk.reason };
@@ -243,6 +247,7 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
       return { outcome: 'failed', reason: walk.reason };
     }
     clearUnrecognisedScreen(seatDrops);
+    clearWakeHold(seatDrops);
     recordDeliveredBody({ dropDir: seatDrops, id: request.id, root: request.root, session: request.session, seat: request.seat, home: request.home, wake: request.line, via: 'typed' });
     clearWakeResult(resultPath);
     markWake(marker, {
