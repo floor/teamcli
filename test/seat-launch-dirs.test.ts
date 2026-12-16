@@ -148,7 +148,7 @@ test('execution prepares and grants only the own scratch folder before the nativ
 function operatorWorld() {
   const w = world(); const worktrees = join(w.base, 'worktrees'), briefs = join(worktrees, 'briefs');
   mkdirSync(briefs, { recursive: true }); mkdirSync(join(w.home, '.config/team'), { recursive: true });
-  writeFileSync(join(w.home, '.config/team/entities.yaml'), `acme:\n  root: ${w.root}\n  worktrees: ${worktrees}\n`);
+  writeFileSync(join(w.home, '.config/team/entities.yaml'), `acme:\n  root: ${w.base}\n  worktrees: ${worktrees}\n`);
   expect(git(w.root, ['init', '--quiet']).code).toBe(0);
   const team = { entity: 'acme', project: 'demo', operator: 'builder', workspace: { mode: 'shared' },
     seats: [{ name: 'operator', role: 'operator', cli: 'codex' }, { name: 'builder', role: 'implementer', cli: 'codex' }] } as unknown as TeamFile;
