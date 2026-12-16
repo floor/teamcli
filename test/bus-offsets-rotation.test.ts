@@ -123,7 +123,9 @@ test('eventOffsetsSteps verifies prefix hashes across rotation and rebuilds on t
     renameSync(live, seg1);
     writeSegment(live, [makeRecord(2, 'a2')]);
     const cleanRot = drain(eventOffsetsSteps([seg1, live], parseLine, { scope: 'signed:test', verifyPrefix: true }));
-    expect(cleanRot.full).toBe(false);
+    // Since 4a2c6474d, an unsealed signed source changed outside an owned append
+    // rebuilds and verifies every record, even when the change is a clean rotation.
+    expect(cleanRot.full).toBe(true);
     expect(cleanRot.entries.length).toBe(2);
 
     // Tamper seg1 in place without changing length, and append to live.
@@ -133,6 +135,8 @@ test('eventOffsetsSteps verifies prefix hashes across rotation and rebuilds on t
     const rebuilt = drain(eventOffsetsSteps([seg1, live], parseLine, { scope: 'signed:test', verifyPrefix: true }));
     expect(rebuilt.full).toBe(true);
     expect(rebuilt.entries.length).toBe(3);
+    const changed = [...rebuilt.entries.matching(offsetKey({ kind: 'message.arrived', record_id: 'a1', session: 'team-a' }))][0];
+    expect(eventAt(rebuilt, changed!, parseLine)?.payload.reason).toBe('tampered');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
