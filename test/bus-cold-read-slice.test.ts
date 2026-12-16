@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 // Cold reads over large retained bus logs, on the real paths a daemon uses at start.
 //
 // Three scenes. (1) A caught-up read after one appended record parses and verifies only the bytes
@@ -121,6 +122,7 @@ function addRoot(world: World, name: string, lines: number): Root {
     { now: new Date() },
   );
   if (!wrote.ok) throw new Error(wrote.why);
+  enableSignedHistory(root, world.home);
   fillLog(world.home, root, lines);
   return { root, dir };
 }

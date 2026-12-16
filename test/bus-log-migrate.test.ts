@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 // Migration: a store written before seals existed has its segments verified in full once and then
 // sealed oldest first, each seal naming the one before it. A segment whose lines do not all verify
 // is never sealed and blocks every newer seal; a segment whose seal exists but does not hold is
@@ -69,6 +70,7 @@ function makeWorld(name: string): World {
     { now: NOW },
   );
   if (!written.ok) throw new Error(written.why);
+  enableSignedHistory(root, home);
   return { root, home };
 }
 

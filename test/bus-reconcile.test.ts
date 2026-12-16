@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -50,6 +51,7 @@ function makeScratch(): { root: string; home: string } {
   // The pass reads the team's configuration once to know which seat may write a clearance: a
   // receipt naming any other seat raises nothing.
   writeFileSync(join(root, '.agents', 'team.yaml'), SAMPLE_TEAM_YAML);
+  enableSignedHistory(root, home);
   return { root, home };
 }
 

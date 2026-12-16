@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 import { afterEach, expect, test } from 'bun:test';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,6 +15,7 @@ test('a held key defers closed sealing and pruning; retry verifies records and r
   const base = mkdtempSync(join(tmpdir(), 'independent-closed-seal-')); made.push(base);
   const root = join(base, 'project'); const home = join(base, 'home');
   mkdirSync(join(root, '.agents'), { recursive: true }); mkdirSync(home);
+  enableSignedHistory(root, home);
   const project = 'sample';
   for (let n = 0; n < 4; n++) {
     expect(appendEvent(project, root, home, { ts: new Date().toISOString(), kind: 'seat.working',

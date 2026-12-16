@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 // The append index hydrates from the sealed segments' signed indexes: the id map and the newest
 // sequence come from the indexes, so a fresh process appends to a log whose sealed segments
 // cannot even be read, and reads only the open segment's bytes and the appended record's own
@@ -76,6 +77,7 @@ function makeWorld(name: string): World {
   mkdirSync(join(root, '.agents'), { recursive: true });
   execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' });
   writeFileSync(join(root, '.agents', 'team.yaml'), TEAM_YAML);
+  enableSignedHistory(root, home);
   return { root, home };
 }
 

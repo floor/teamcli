@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 // Sealed segments: a rotation closes the live segment and writes it a signed seal and the
 // per-record index the seal vouches for. The scenes pin what the seal signs (range, line count,
 // byte count, digest, predecessor, the segment file's own mtime), that a later rotation carries
@@ -83,6 +84,7 @@ function makeWorld(name: string): World {
     { now: NOW },
   );
   if (!written.ok) throw new Error(written.why);
+  enableSignedHistory(root, home);
   return { root, home, teamId };
 }
 

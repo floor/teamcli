@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { appendFileSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,7 +19,9 @@ const dirs: string[] = [];
 function makeScratch(): { root: string; home: string } {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-bus-incremental-')));
   dirs.push(base);
-  return { root: join(base, 'repo'), home: join(base, 'home') };
+  const root = join(base, 'repo'), home = join(base, 'home');
+  enableSignedHistory(root, home);
+  return { root, home };
 }
 
 afterEach(() => {

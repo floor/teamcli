@@ -1,3 +1,4 @@
+import { enableSignedHistory } from './signed-history-fixture.ts';
 // Independent verification of bus event-log rotation, signed segment seals, drop declarations,
 // and keep-all retention:
 // 1. A tampered seal or tampered index is never trusted and the segment is read and verified in full.
@@ -101,6 +102,7 @@ function makeWorld(label: string): World {
     { now: NOW },
   );
   if (!segPolicy.ok) throw new Error(segPolicy.why);
+  enableSignedHistory(root, home);
   return { root, home };
 }
 
