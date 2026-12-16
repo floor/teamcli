@@ -136,9 +136,10 @@ describe('the log is evidence, never a decision', () => {
       const path = join(made.dir, LOG_FILE);
       if (existsSync(path)) renameSync(path, join(made.root, 'earlier-evidence.log'));
       mkdirSync(path);
-      const io = testIo(made.root, { kind: 'seat', name: 'helper', pane: 'pane-helper', session: 'acme' });
+      const io = testIo(made.root, { kind: 'owner' });
       const host = fake(made);
-      expect(await runSend(['lead', 'synthetic socket send'], io, host)).toBe(0);
+      const code = await runSend(['lead', 'synthetic socket send'], io, host);
+      expect({ code, refusal: io.err }).toMatchObject({ code: 0 });
       expect(host.frames.length).toBeGreaterThan(0);
       expect(io.out).toContain('socket');
       expect(statSync(path).isDirectory()).toBe(true);
