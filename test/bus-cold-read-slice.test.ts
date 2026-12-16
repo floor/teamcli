@@ -30,7 +30,7 @@ import { daemonSocketPath, daemonStatePath } from '../src/daemon/paths.ts';
 import { PRESENCE_STATE_OF, presenceId, type PresenceEvent } from '../src/daemon/presence/contract.ts';
 import { createPresenceIngester } from '../src/daemon/presence/ingest.ts';
 import { createPresencePublisher, presenceRecordIdOf } from '../src/daemon/presence/publish.ts';
-import { stagePresenceRecord } from '../src/daemon/presence/spool.ts';
+import { presencePaths, stagePresenceRecord } from '../src/daemon/presence/spool.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { writePolicySet } from '../src/policy/index.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
@@ -351,7 +351,23 @@ describe('the presence publisher over a large retained bus log', () => {
       expect(Number.isFinite(Date.parse(payload.presence_observed_at ?? ''))).toBe(true);
     }
 
-    // A replay from an empty cursor answers duplicate for every transition and writes nothing.
+    // 2f677d30c: publish.ts persists the per-seat cursor, so a normal restart
+    // reads no already-published transition (read:102/294, write:137/382).
+    const restartedPublisher = createPresencePublisher({
+      stateDir: root.dir, session: SESSION, project: PROJECT, root: root.root, home: world.home,
+    });
+    const restart = await restartedPublisher(new Date(Date.parse(AT) + 1_500_000));
+    const restartedSeat = restart.seats[0]!;
+    expect(restartedSeat.read).toBe(0);
+    expect(restartedSeat.published).toBe(0);
+    expect(restartedSeat.duplicate).toBe(0);
+    expect(restartedSeat.cursor).toBe(TRANSITIONS);
+    expect(restartedSeat.failure).toBeNull();
+    // Explicitly lose only this synthetic publication cursor to exercise a
+    // genuine replay. Every original duplicate/no-write assertion stays below.
+    const presence = presencePaths(root.dir, SESSION, SEAT);
+    if (presence === null) throw new Error('the fixture presence path was refused');
+    rmSync(presence.publishCursor);
     const replayPublisher = createPresencePublisher({
       stateDir: root.dir, session: SESSION, project: PROJECT, root: root.root, home: world.home,
     });
