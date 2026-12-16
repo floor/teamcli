@@ -161,25 +161,25 @@ describe('a caught-up read', () => {
   // Far above the reader's 64-line slice: the slicing is proven at this size as at 20,000.
   const LINES = 2_000;
 
-  test('reads only what moved, keeps exactly the full read\'s records, and re-checks bytes whose stamps were put back', async () => {
+  test('reuses metadata, verifies selected originals and re-checks rewrites whose stamps were put back', async () => {
     const world = makeWorld([LINES], 'caught-up');
     const root = world.roots[0]!.root;
     const logPath = eventLogPath(PROJECT, root, world.home);
 
     const cold = ok(readEvents(PROJECT, root, world.home));
     expect(cold.full).toBe(true);
-    expect(cold.checked).toBe(LINES);
+    // streamOffsetsOf indexes each line; eventAt verifies each returned original.
+    expect(cold.checked).toBe(LINES * 2);
     expect(cold.events).toHaveLength(LINES);
 
-    // Nothing moved: the stamps the last read saw answer the next one without touching the log.
+    // Nothing moved: reuse metadata, but verify selected original payloads again.
     const quiet = ok(readEvents(PROJECT, root, world.home));
     expect(quiet.full).toBe(false);
-    expect(quiet.checked).toBe(0);
+    expect(quiet.checked).toBe(LINES);
     expect(quiet.events).toHaveLength(LINES);
-    // Those three answers are the mechanism, not a duration: a stamp match returns the earlier
-    // read's own records (`full: false`) and checks no signature (`checked: 0`), so no retained
-    // line was parsed or hashed again. A host that does not schedule the process stretches any
-    // wall duration without changing what the read did, so no wall bound is asserted here.
+    // Metadata reuse avoids another indexing pass. Payloads are not retained in
+    // the cache, so the selected-original checks remain exactly LINES, not zero.
+    // These are operation bounds independent of host scheduling.
 
     const appended = appendEvent(PROJECT, root, world.home, {
       ts: AT, kind: 'message.arrived', session: SESSION, record_id: 'r-append-1',
@@ -189,7 +189,8 @@ describe('a caught-up read', () => {
 
     const caught = ok(readEvents(PROJECT, root, world.home));
     expect(caught.full).toBe(false);
-    expect(caught.checked).toBe(1);
+    // The own append already advanced metadata; every returned original verifies.
+    expect(caught.checked).toBe(LINES + 1);
     expect(caught.unverified).toBe(0);
     expect(caught.events).toHaveLength(LINES + 1);
     expect(caught.newestSeq).toBe(LINES + 1);
@@ -216,6 +217,7 @@ describe('a caught-up read', () => {
       project: string, root: string, home: string, options?: { kept?: number },
     ) => Promise<EventReadResult>)(PROJECT, root, world.home));
     expect(sliced.full).toBe(false);
+    expect(sliced.checked).toBe(LINES + 1);
     expect(payloads(sliced)).toEqual(payloads(caught));
 
     // Same inode, same size, modification time put back within a microsecond: only the inode
@@ -238,6 +240,7 @@ describe('a caught-up read', () => {
 
     const caughtRewrite = ok(readEvents(PROJECT, root, world.home));
     expect(caughtRewrite.full).toBe(true);
+    expect(caughtRewrite.checked).toBe((LINES + 1) + LINES);
     expect(caughtRewrite.unverified).toBe(1);
     expect(caughtRewrite.events).toHaveLength(LINES);
   }, 30_000);
@@ -326,7 +329,8 @@ describe('the presence publisher over a large retained bus log', () => {
     // Every published record carries exactly the fields the contract names for its transition,
     // in sequence order, under its deterministic record id.
     const read = ok(readEvents(PROJECT, root.root, world.home));
-    expect(read.full).toBe(true);
+    // Publication already populated the shared catalog; only its tail extends.
+    expect(read.full).toBe(false);
     expect(read.unverified).toBe(0);
     expect(read.events).toHaveLength(LINES + TRANSITIONS);
     for (const transition of staged) {

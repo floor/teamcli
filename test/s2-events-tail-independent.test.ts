@@ -285,7 +285,10 @@ describe('S2: an oversized open file migrates in slices and its records stay dup
     const migratedDuplicate = appendOk(at, 'coil-big-1', 'message.arrived', { maxBytes: SEGMENT, kept: KEPT });
     expect(migratedDuplicate.duplicate).toBe(true);
     expect(migratedDuplicate.record.payload.seq).toBe(1);
-    expect(appendIndexReads().files).toBe(1);
+    // readEvents above populated the shared catalog. A duplicate opens only
+    // its selected original, with no scan/hash pass over unchanged source files.
+    const duplicateBytes = Buffer.byteLength(JSON.stringify(read.events.find(event => event.payload.record_id === 'coil-big-1')!));
+    expect(appendIndexReads()).toEqual({ files: 0, lines: 1, bytes: duplicateBytes });
     expect(appendIndexReads().bytes).toBeLessThan(openBytes + 2_048);
 
     const tailDuplicate = appendOk(at, 'coil-big-31', 'message.arrived', { maxBytes: SEGMENT, kept: KEPT });

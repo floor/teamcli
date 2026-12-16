@@ -131,11 +131,12 @@ describe('cursor reads across a sealed set', () => {
     expect(idsOf(read)).toEqual(open.map((line) => line.record_id));
     expect(read.oldestSeq).toBe(1);
     expect(read.newestSeq).toBe(Math.max(...open.map((line) => line.seq)));
-    expect(read.checked).toBe(open.length);
+    // Cold metadata indexing plus eventAt's selected-original verification.
+    expect(read.checked).toBe(open.length * 2);
     expect(read.unverified).toBe(0);
   });
 
-  test('an idle tail cursor is answered without re-checking the open segment', () => {
+  test('an idle tail cursor reuses metadata and verifies only its selected originals', () => {
     const world = makeWorld('idle');
     appendUntilSealed(world, 1, 'r');
     appendPadded(world, 'open-1');
@@ -145,11 +146,12 @@ describe('cursor reads across a sealed set', () => {
     const first = cursorRead(world, sealedTail);
     if (!first.ok) throw new Error(first.reason);
     if (first.kind !== 'events') throw new Error(first.kind);
+    // Own appends already advanced the catalog; only selected originals verify.
     expect(first.checked).toBe(open.length);
     const second = cursorRead(world, sealedTail);
     if (!second.ok) throw new Error(second.reason);
     if (second.kind !== 'events') throw new Error(second.kind);
-    expect(second.checked).toBe(0);
+    expect(second.checked).toBe(open.length);
     expect(idsOf(second)).toEqual(idsOf(first));
 
     // A cursor at the newest record has nothing to return and does not move.
@@ -158,6 +160,7 @@ describe('cursor reads across a sealed set', () => {
     if (!atEnd.ok) throw new Error(atEnd.reason);
     if (atEnd.kind !== 'events') throw new Error(atEnd.kind);
     expect(atEnd.events).toEqual([]);
+    expect(atEnd.checked).toBe(0);
     expect(atEnd.cursor).toBe(newest);
   });
 

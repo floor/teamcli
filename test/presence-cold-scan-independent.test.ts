@@ -406,7 +406,8 @@ describe('fix/presence-cold-scan independent verification', () => {
     // 1. Cold synchronous read verifies every line and refuses the planted mid-log line.
     const cold = unwrapRead(readEvents(PROJECT, root, world.home));
     expect(cold.full).toBe(true);
-    expect(cold.checked).toBe(TOTAL);
+    // Index every signed wrapper, then verify every selected valid original.
+    expect(cold.checked).toBe(TOTAL + (TOTAL - 1));
     expect(cold.unverified).toBe(1);
     expect(cold.events).toHaveLength(TOTAL - 1);
     expect(cold.events.some((e) => e.payload.seq === BAD_SEQ)).toBe(false);
@@ -439,7 +440,7 @@ describe('fix/presence-cold-scan independent verification', () => {
     // First read builds both in-memory and on-disk checkpoints.
     const initial = unwrapRead(readEvents(PROJECT, root, world.home));
     expect(initial.full).toBe(true);
-    expect(initial.checked).toBe(TOTAL);
+    expect(initial.checked).toBe(TOTAL * 2);
     expect(initial.unverified).toBe(0);
     expect(initial.events).toHaveLength(TOTAL);
     const checkpointFile = join(storePath(PROJECT, root, world.home), 'verify-checkpoint.json');
@@ -460,7 +461,7 @@ describe('fix/presence-cold-scan independent verification', () => {
 
     const afterTamper = unwrapRead(await readEventsSliced(PROJECT, root, world.home));
     expect(afterTamper.full).toBe(true);
-    expect(afterTamper.checked).toBe(TOTAL);
+    expect(afterTamper.checked).toBe(TOTAL + (TOTAL - 1));
     expect(afterTamper.unverified).toBe(1);
     expect(afterTamper.events).toHaveLength(TOTAL - 1);
     expect(afterTamper.events.some((e) => e.payload.seq === targetIdx + 1)).toBe(false);
@@ -485,7 +486,7 @@ describe('fix/presence-cold-scan independent verification', () => {
     writeFileSync(logPath, `${origLines.slice(0, keptCount).join('\n')}\n`);
     const afterWholeTruncate = unwrapRead(await readEventsSliced(PROJECT, root, world.home));
     expect(afterWholeTruncate.full).toBe(true);
-    expect(afterWholeTruncate.checked).toBe(keptCount);
+    expect(afterWholeTruncate.checked).toBe(keptCount * 2);
     expect(afterWholeTruncate.unverified).toBe(0);
     expect(afterWholeTruncate.events).toHaveLength(keptCount);
     expect(afterWholeTruncate.newestSeq).toBe(keptCount);
