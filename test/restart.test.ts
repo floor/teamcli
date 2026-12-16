@@ -4593,6 +4593,11 @@ describe('team restart resumes the seat\'s own recorded session', () => {
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(1);
     expect(io.out + io.err).toContain('timeout');
+    const line = io.err.split('\n').find(row => row.includes('idle-wait diagnostic: '));
+    expect(line).toBeDefined();
+    const diagnostic = JSON.parse(line!.split('idle-wait diagnostic: ')[1]!);
+    expect(diagnostic).toMatchObject({ cli: 'codex', lastDuringWait: 'unknown', reading: 'unknown',
+      composer: 'unknown', reason: 'no status row with accepted trailing chrome', rows: ['synthetic unread startup frame'] });
     expect(run.did.runs.join('\n')).toContain(`resume ${THREAD}`);
     expect(asked).toEqual([ownedEndpointUrl(fixture, BINDING)]);
     const state = readState(fixture.dir).sessions.acme?.seats.worker;
