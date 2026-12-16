@@ -136,6 +136,8 @@ export type SeatState = {
    * by the register and launch paths. Absent when the launch's reading had none.
    */
   agent_session?: string;
+  /** Launch-only metadata carried with this conversation's proven binding. */
+  conversation_launch?: import('./sessions/launch-context.ts').ConversationLaunch;
   /**
    * The pane's own shell pid, and that process's start instant in epoch milliseconds, read when
    * the workspace was created. A pane herdr has not named yet is placed by this identity: a
@@ -1017,6 +1019,12 @@ function stateOf(path: string, dir: string, parsed: unknown): State {
       // model or launch line is.
       if (seat.agent_session !== undefined && (typeof seat.agent_session !== 'string' || seat.agent_session === '')) {
         delete seat.agent_session;
+      }
+      if (seat.conversation_launch !== undefined) {
+        const context = seat.conversation_launch;
+        if (context === null || typeof context !== 'object' || context.id !== seat.agent_session
+          || typeof context.provider !== 'string'
+          || !['api-key', 'subscription', 'unknown'].includes(context.auth_kind)) delete seat.conversation_launch;
       }
       // A pane shell and its start enter from the file like every other value: each must be a
       // positive integer, and a start with no shell to belong to goes with it. A shell with no

@@ -1,3 +1,4 @@
+import type {AuthKind} from '../sessions/launch-context.ts';
 import { createHash } from 'node:crypto';
 import { installVibeBlockHooks } from './vibe-block-hooks.ts';
 import { expectSeatExit, prepareExitWatch, seatExitOf } from './exit-record.ts';
@@ -345,6 +346,7 @@ export type Host = {
       pane_shell_start?: number;
       /** The agent session read with the process, stored beside `launched`. */
       agent_session?: string;
+      conversation_launch?: import('../sessions/launch-context.ts').ConversationLaunch;
       /** The declaration this launch reached the prompt with. `effort: null` clears a stored word. */
       model?: string;
       version?: string;
@@ -377,6 +379,7 @@ export type Host = {
       workspace?: string;
       command: string;
       cli_session?: string;
+      auth_kind?: AuthKind;
       containment?: LaunchContainment;
       /** Why the open session this launch replaces ended, when this run closed it on purpose. */
       replaces?: SessionEndReason;
@@ -1446,8 +1449,17 @@ export async function executePlan(
     // not overwrite that recipe before the final handoff check validates it.
     const preparingManaged = options?.restoreConversation?.(seat) !== undefined && !ranLines.has(seat);
     const write = preparingManaged || line === undefined || patch.launch_line !== undefined ? keptStarts(seat, patch) : { ...keptStarts(seat, patch), launch_line: line };
-    if (keepProvenLaunch === true) host.record(seat, write, true);
-    else host.record(seat, write);
+    // Only this run's successfully submitted line may state the conversation's
+    // launch context. Carry it with the proven session binding so deferred
+    // registry publication cannot retain the preceding conversation's context.
+    const launch = launches.get(seat);
+    const context = ranLines.has(seat) && write.agent_session !== undefined
+      && launchSessions.get(seat) === write.agent_session && launch?.conversationProvider !== undefined
+      ? { id: write.agent_session, provider: launch.conversationProvider, auth_kind: launch.authKind ?? 'unknown' as const }
+      : undefined;
+    const recorded = context === undefined ? write : { ...write, conversation_launch: context };
+    if (keepProvenLaunch === true) host.record(seat, recorded, true);
+    else host.record(seat, recorded);
     return true;
   };
   // The seats this run launched: only a launch carries rules; a seat already running is never
@@ -2779,6 +2791,7 @@ export async function executePlan(
         if (knownSession !== undefined) launchSessions.set(op.seat, knownSession);
         host.sessionStarted?.(op.seat, {
           pane: here.pane,
+          auth_kind: op.authKind ?? 'unknown',
           ...(here.workspace === undefined ? {} : { workspace: here.workspace }),
           command: launch.command,
           ...(containment === undefined ? {} : { containment }),

@@ -15,7 +15,7 @@ import type { Launch } from '../src/commands/up.ts';
 import type { TeamFile } from '../src/file/types.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
-import { registerAgent } from '../src/registry/agents.ts';
+import { findAgent, registerAgent, updateAgent } from '../src/registry/agents.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
 import { beginSession, endSession } from '../src/sessions/registry.ts';
 import { storePath } from '../src/store/store.ts';
@@ -189,25 +189,26 @@ type Harness = {
   closed: string[];
 };
 
-function makeHarness(fixture: Fixture): Harness {
+function makeHarness(fixture: Fixture, withIdentity = false): Harness {
   const ran: { pane: string; command: string }[] = [];
   const closed: string[] = [];
   let leadAlive = true;
   let workerAlive = true;
+  let workerSession = 'sess-latest';
   const boxes = new Map<string, string>();
   const shelled = new Set<string>();
-  const newPanes = new Map<string, { text: string; agent: boolean; name: string | null; workspace: string }>();
+  const newPanes = new Map<string, { text: string; agent: boolean; name: string | null; workspace: string; session?: string }>();
 
   const agents = (): HerdrAgent[] => [
     ...(leadAlive
       ? [{ name: 'lead', agent: 'claude-code', pane: 'pane-lead', workspace: 'ws-lead', status: 'idle' as const, cwd: fixture.root, session: 'sess-lead-only' }]
       : []),
     ...(workerAlive
-      ? [{ name: 'worker', agent: 'claude-code', pane: 'pane-old', workspace: 'ws-old', status: 'idle' as const, cwd: fixture.root, session: 'sess-latest' }]
+      ? [{ name: 'worker', agent: 'claude-code', pane: 'pane-old', workspace: 'ws-old', status: 'idle' as const, cwd: fixture.root, session: workerSession }]
       : []),
     ...[...newPanes.entries()].filter(([, slot]) => slot.agent).map(([pane, slot]) => ({
       // A blank herdr name is null. An empty string is another seat's name.
-      name: slot.name, agent: 'claude-code', pane, workspace: slot.workspace, status: 'idle' as const, cwd: fixture.root,
+      name: slot.name, agent: 'claude-code', pane, workspace: slot.workspace, status: 'idle' as const, cwd: fixture.root, ...(slot.session === undefined ? {} : { session: slot.session }),
     })),
   ];
 
@@ -228,12 +229,17 @@ function makeHarness(fixture: Fixture): Harness {
     deleteSession: () => true,
     kill: () => true,
     // The stop types nothing: it signals the seat's CLI, which then leaves its pane.
-    stopIo: stopIoFor(fixture.dir, { running: (pane) => !shelled.has(pane), end: (pane) => { shelled.add(pane); } }),
+    stopIo: stopIoFor(fixture.dir, { running: (pane) => !shelled.has(pane), end: (pane) => { shelled.add(pane); if (pane === 'pane-old') workerAlive = false; } }),
     sleep: async () => {},
     now: () => NOW,
   };
 
   const upLaunch: Launch = {
+    ...(withIdentity ? {
+      processInfo: (_session: string, pane: string) => newPanes.has(pane) ? { shell: 100, foreground: newPanes.get(pane)?.agent ? [101] : [100] } : null,
+      processStartOf: (pid: number) => pid * 100,
+      readProcess: (pid: number) => ({ ppid: pid === 101 ? 100 : 1, name: pid === 101 ? 'claude' : 'zsh' }),
+    } : {}),
     sessionState: () => 'running',
     startServer: () => true,
     sessionUp: () => true,
@@ -244,7 +250,8 @@ function makeHarness(fixture: Fixture): Harness {
     paneRun(_session, pane, command) {
       ran.push({ pane, command });
       const slot = newPanes.get(pane);
-      if (slot) slot.agent = true;
+      if (pane === 'pane-old') { workerAlive = true; workerSession = /(?:--resume|--session-id)(?:=|\s+)['"]?([A-Za-z0-9._:-]+)/.exec(command)?.[1] ?? ''; shelled.delete(pane); boxes.set(pane, CLAUDE_IDLE); }
+      if (slot) { slot.agent = true; slot.session = /(?:--resume|--session-id)(?:=|\s+)['"]?([A-Za-z0-9._:-]+)/.exec(command)?.[1]; }
       return true;
     },
     renameAgent(_session, pane, name) {
@@ -263,7 +270,7 @@ function makeHarness(fixture: Fixture): Harness {
       return true;
     },
     agentStatus: () => 'idle',
-    foreground: (_session, pane) => (shelled.has(pane) ? ['zsh'] : ['claude']),
+    foreground: (_session, pane) => (shelled.has(pane) || (newPanes.has(pane) && !newPanes.get(pane)?.agent) ? ['zsh'] : ['claude']),
     sleep: async () => {},
     now: () => NOW,
   };
@@ -288,7 +295,7 @@ function makeHarness(fixture: Fixture): Harness {
     screen: () => ({ kind: 'idle' }),
     screenText: (_session, pane) => boxes.get(pane) ?? claudeBox(''),
     status: () => 'idle',
-    foreground: (_session, pane) => (shelled.has(pane) ? ['zsh'] : ['claude']),
+    foreground: (_session, pane) => (shelled.has(pane) || (newPanes.has(pane) && !newPanes.get(pane)?.agent) ? ['zsh'] : ['claude']),
     now: () => NOW,
     sleep: async () => {},
     launch: downLaunch,
@@ -625,4 +632,23 @@ describe('team restart for a self-restart request', () => {
     expect(harness.ran[0]?.command).not.toContain('--continue');
     expect(existsSync(selfRestartPath(fixture.dir, 'acme', 'worker'))).toBe(false);
   });
+});
+
+
+test('provider-mismatched restart plans and runs fresh while preserving the old-pane stop proof',async()=>{
+ const fixture=makeFixture();seedSeatWithSessions(fixture);
+ const agent=findAgent(fixture.home,{team:teamIdOf(fixture.root),seat:'worker'})!;
+ updateAgent(fixture.home,agent.id,{conversation_launch:{id:'sess-latest',provider:'deepseek',auth_kind:'api-key'}});
+ const harness=makeHarness(fixture,true),dry=testIo(fixture.root,leadCaller);
+ expect(await runRestart(['worker','--dry-run'],dry,harness.sources),dry.err).toBe(0);
+ expect(dry.out).toContain('not resuming');expect(dry.out).not.toContain('--resume sess-latest');
+ expect(harness.closed).toEqual([]);expect(harness.ran).toEqual([]);
+ const live=testIo(fixture.root,leadCaller);
+ expect(await runRestart(['worker'],live,harness.sources),live.err).toBe(0);
+ expect(harness.ran).toHaveLength(1);expect(harness.ran[0]?.command).not.toContain('--resume');
+ expect(live.err).toContain('provider');
+ const current=findAgent(fixture.home,{team:teamIdOf(fixture.root),seat:'worker'})!;
+ expect(current.reach.agent_session).not.toBe('sess-latest');
+ expect(current.conversation_launch?.id).toBe(current.reach.agent_session ?? undefined);
+ expect(current.conversation_launch?.provider).toBe('anthropic');
 });

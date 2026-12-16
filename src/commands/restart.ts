@@ -882,7 +882,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
     : boundSession.kind === 'bound' && boundSession.recorded.launch
       ? { id: boundSession.recorded.sessionId, launch: boundSession.recorded.launch }
       : undefined;
-  if (pinnedResume !== undefined) {
+  if (pinnedResume !== undefined && !(ownSession.kind === 'refused' && ownSession.fresh === true)) {
     const pinnedRead = pinnedSeatSession({
       home,
       root,
@@ -915,6 +915,12 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
     resume = pinnedResume;
   } else if (ownSession.kind === 'refused') {
     noResume(ownSession.why);
+    if (ownSession.fresh === true) {
+      const named = namedResumeTarget(declared.cli, declared.launch);
+      const stripped = named === null ? declared.launch : withoutResume(declared.cli, declared.launch);
+      if (stripped === null) return notReadyRefused(out, json, `${name}: cannot start fresh: its resume selection cannot be removed safely`);
+      clearedLaunch = stripped;
+    }
   } else if (resumeCandidate !== undefined) {
     const recordedPane = recordedSeat?.pane;
     const listed = recordedPane === undefined
@@ -1431,6 +1437,16 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
 
   // Inspect the target seat's current pane before any preflight or stop.
   let continuitySession = input.command === 'restart' ? (input.continuity ?? input.resume) : undefined;
+  // Every direct restart caller (including swap and watchdog recovery) makes
+  // the same launch-compatibility check; the old pane's continuity stays intact.
+  const compatible = recordedSeatSession({ home, root, herdrSession: session, seat: next, state: recordedSession.seats[name] });
+  if (compatible.kind === 'refused' && compatible.fresh === true) {
+    const stripped = namedResumeTarget(next.cli, next.launch) === null ? next.launch : withoutResume(next.cli, next.launch);
+    if (stripped === null) return { kind: 'not-ready', message: `${name}: cannot safely remove its incompatible resume selection` };
+    input.resume = undefined;
+    input.registryLaunch = stripped;
+    input.resumeNote = `not resuming its recorded conversation (${compatible.why})`;
+  }
   const vibeRules = declared.cli === 'vibe' ? rulesFilePath(team.project, root, home, name) ?? undefined : undefined;
   const liteMode = isLite({ home, root, env: out.env, team });
   const inspect = (held: SeatState | undefined, listed: readonly HerdrAgent[],
@@ -3980,6 +3996,7 @@ function hostOf(input: {
           session,
           seat,
           pane: started.pane,
+          ...(started.auth_kind === undefined ? {} : { auth_kind: started.auth_kind }),
           ...(started.workspace === undefined ? {} : { workspace: started.workspace }),
           ...(sessionId === undefined ? {} : { cli_session: sessionId }),
           ...(started.containment === undefined ? {} : { containment: started.containment }),

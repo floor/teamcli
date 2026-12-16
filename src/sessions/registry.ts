@@ -17,6 +17,9 @@
 // The file is append-only: `appendStoreLine` is called with `rotate: false`, so no line is ever
 // dropped or rewritten. A missing entry (a token count, a cost, a link, a CLI retention) is
 // absent, never zero: "unknown" is a reading the command prints, not a value the registry writes.
+import { authKind, type AuthKind } from './launch-context.ts';
+import { findAgent, recordConversationLaunch } from '../registry/agents.ts';
+import { teamIdOf } from '../registry/teams.ts';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -81,6 +84,8 @@ export type SessionStartEvent = {
   effort?: string;
   /** The account the seat spends: its own `account:`, else the vendor, which is the account. */
   account: string;
+  /** Only the kind the launch proved; absent on old records. No credential value. */
+  auth_kind?: AuthKind;
   /** The terminal-host session the seat was launched in. */
   herdr_session: string;
   pane?: string;
@@ -260,6 +265,7 @@ export function parseSessionLine(raw: string): SessionEvent | null {
       ...(version === undefined ? {} : { version }),
       ...(effort === undefined ? {} : { effort }),
       account,
+      ...(authKind(parsed.auth_kind) ? { auth_kind: parsed.auth_kind } : {}),
       herdr_session: herdrSession,
       ...(pane === undefined ? {} : { pane }),
       ...(workspace === undefined ? {} : { workspace }),
@@ -416,6 +422,7 @@ export type BeginInput = {
   pane: string;
   workspace?: string;
   cli_session?: string;
+  auth_kind?: AuthKind;
   containment?: LaunchContainment;
   /**
    * The handover file the new conversation reads first, when the launch replaces a conversation
@@ -464,7 +471,7 @@ export function beginSession(input: BeginInput): { id: string } | { note: string
   const ts = now.toISOString();
   const storeDir = sessionsPath(team, root, home);
   try {
-    return withLock(storeDir, () => {
+    const result = withLock(storeDir, () => {
       const read = readStoreSessions(storeDir, home);
       if (!read.ok) return { note: read.reason };
       const open = read.sessions.filter(
@@ -506,6 +513,7 @@ export function beginSession(input: BeginInput): { id: string } | { note: string
         ...(seat.version ? { version: seat.version } : {}),
         ...(seat.effort ? { effort: seat.effort } : {}),
         account: seat.account ?? seat.vendor,
+        auth_kind: input.auth_kind ?? 'unknown',
         herdr_session: session,
         pane: input.pane,
         ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
@@ -519,6 +527,13 @@ export function beginSession(input: BeginInput): { id: string } | { note: string
       if (!written.ok) return written;
       return { id };
     });
+    if ('id' in result && input.cli_session !== undefined) {
+      const agent = findAgent(home, { team: teamIdOf(root), seat: seat.name });
+      if (agent !== null && agent.cli === seat.cli && agent.reach.session === session) {
+        recordConversationLaunch(home, agent.id, input.pane, { id: input.cli_session, provider: seat.vendor, auth_kind: input.auth_kind ?? 'unknown' });
+      }
+    }
+    return result;
   } catch (error) {
     return { note: error instanceof Error ? error.message : String(error) };
   }

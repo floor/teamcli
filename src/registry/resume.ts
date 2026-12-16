@@ -4,6 +4,7 @@
 // state this launch wrote. The record is offered as a resume id only while both name the same
 // agent, seat, team, CLI and id: a record that does not is foreign or stale, and no resume is
 // offered from it. No CLI home, transcript, credential or session file is read here.
+import { resumeLaunchProblem } from '../sessions/launch-context.ts';
 import { readStoreSessions } from '../sessions/registry.ts';
 import type { SeatState } from '../state.ts';
 import { storePath } from '../store/store.ts';
@@ -52,7 +53,7 @@ export type RecordedSeatSession = {
 export type RecordedSeatSessionRead =
   | { kind: 'bound'; recorded: RecordedSeatSession }
   | { kind: 'none'; why: string }
-  | { kind: 'refused'; why: string };
+  | { kind: 'refused'; why: string; fresh?: true };
 
 /**
  * The resume id one seat's own records agree on. `state` is the seat state the current run reads;
@@ -76,13 +77,19 @@ export function recordedSeatSession(input: {
   home: string;
   root: string;
   herdrSession: string;
-  seat: { name: string; cli: string };
+  seat: { name: string; cli: string; vendor?: string; launch?: string; launcher?: string };
   state: SeatBindingState | undefined;
   /** Optional caller-owned snapshot; never retained or modified by this reader. */
   agents?: readonly Agent[];
 }): RecordedSeatSessionRead {
   const read = readSeatBinding(input);
   if (read.kind !== 'bound') return read;
+  const context = read.agent.conversation_launch?.id === read.id ? read.agent.conversation_launch
+    : { id: read.id, provider: read.agent.lab, auth_kind: 'unknown' as const };
+  if (context.id === read.id) {
+    const why = resumeLaunchProblem(context, input.seat);
+    if (why !== null) return { kind: 'refused', why, fresh: true };
+  }
   // A resume writes the id into a new launch line: the state copy must name it too, so a
   // record the launch did not write is never resumed. Continuity reads the binding directly.
   if (!read.stateAgrees) return { kind: 'none', why: 'the seat state names no agent session' };
@@ -108,7 +115,7 @@ export function recordedSeatContinuity(input: {
   home: string;
   root: string;
   herdrSession: string;
-  seat: { name: string; cli: string };
+  seat: { name: string; cli: string; vendor?: string; launch?: string; launcher?: string };
   state: SeatBindingState | undefined;
 }): RecordedSeatSessionRead {
   const read = readSeatBinding(input);
@@ -136,7 +143,7 @@ export function continuityIdOfSeat(input: {
   home: string;
   root: string;
   herdrSession: string;
-  seat: { name: string; cli: string };
+  seat: { name: string; cli: string; vendor?: string; launch?: string; launcher?: string };
   state: SeatBindingState | undefined;
 }): string | null {
   return continuityIdOf(recordedSeatContinuity(input), input.state);
@@ -195,7 +202,7 @@ type SeatLookup = {
   home: string;
   root: string;
   herdrSession: string;
-  seat: { name: string; cli: string };
+  seat: { name: string; cli: string; vendor?: string; launch?: string; launcher?: string };
   state: SeatBindingState | undefined;
   agents?: readonly Agent[];
 };
@@ -256,7 +263,7 @@ export function recordedSeatRecord(input: {
   home: string;
   root: string;
   herdrSession: string;
-  seat: { name: string; cli: string };
+  seat: { name: string; cli: string; vendor?: string; launch?: string; launcher?: string };
   state: SeatBindingState | undefined;
 }): RecordedSeatRecordRead {
   const record = readSeatRecord(input);
@@ -274,7 +281,7 @@ export function pinnedSeatSession(input: {
   root: string;
   herdrSession: string;
   project: string;
-  seat: { name: string; cli: string };
+  seat: { name: string; cli: string; vendor?: string; launch?: string; launcher?: string };
   state: SeatBindingState | undefined;
   sessionId: string;
 }): RecordedSeatSessionRead {
@@ -285,6 +292,12 @@ export function pinnedSeatSession(input: {
   const record = readSeatRecord(input);
   if (record.kind === 'refused') return record;
   if (record.kind === 'bound') {
+    const context = record.agent.conversation_launch?.id === sessionId ? record.agent.conversation_launch
+      : record.agent.reach.agent_session === sessionId ? { id: sessionId, provider: record.agent.lab, auth_kind: 'unknown' as const } : undefined;
+    if (context?.id === sessionId) {
+      const why = resumeLaunchProblem(context, input.seat);
+      if (why !== null) return { kind: 'refused', why, fresh: true };
+    }
     const live = record.state?.agent_session;
     const current = record.agent.reach.agent_session;
     if (
@@ -314,6 +327,9 @@ export function pinnedSeatSession(input: {
       one.cli === input.seat.cli,
   );
   if (own.length > 0) {
+    const previous = own.at(-1)!;
+    const why = resumeLaunchProblem({ id: sessionId, provider: previous.lab, auth_kind: previous.auth_kind ?? 'unknown' }, input.seat);
+    if (why !== null) return { kind: 'refused', why, fresh: true };
     if (record.kind === 'bound') {
       return { kind: 'bound', recorded: recordedOf({ agent: record.agent, id: sessionId }) };
     }

@@ -20,7 +20,7 @@ import type { TeamFile } from '../src/file/types.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
 import { RESTART_OUTPUT_SCHEMA } from '../src/output/schema.ts';
-import { registerAgent } from '../src/registry/agents.ts';
+import { findAgent, registerAgent, updateAgent } from '../src/registry/agents.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
 import { observeRoute, type HealthRoute, type SeatHealthHost } from '../src/seat-health/live.ts';
 import { runWatchdogSlice, watchdogState } from '../src/seat-health/pass.ts';
@@ -213,7 +213,7 @@ function makeRestartHarness(
   let workerAlive = true;
   const boxes = new Map<string, string>();
   const shelled = new Set<string>();
-  const newPanes = new Map<string, { text: string; agent: boolean; name: string | null; workspace: string }>();
+  const newPanes = new Map<string, { text: string; agent: boolean; name: string | null; workspace: string; session?: string }>();
   const oldStatus = options.paneStillWorking === true ? ('working' as const) : ('idle' as const);
   const oldScreenKind = options.paneStillWorking === true ? ('working' as const) : ('idle' as const);
 
@@ -240,7 +240,7 @@ function makeRestartHarness(
       workspace: slot.workspace,
       status: 'idle' as const,
       cwd: fixture.root,
-      session: BOUND_CLI_SESSION,
+      session: slot.session,
     })),
   ];
 
@@ -283,7 +283,7 @@ function makeRestartHarness(
     paneRun(_session, pane, command) {
       did.runs.push(command);
       const slot = newPanes.get(pane);
-      if (slot) slot.agent = true;
+      if (slot) { slot.agent = true; slot.session = /(?:--resume|--session-id)(?:=|\s+)['"]?([A-Za-z0-9._:-]+)/.exec(command)?.[1]; }
       return true;
     },
     renameAgent(_session, pane, name) {
@@ -441,4 +441,18 @@ describe('watchdog -> team restart -> conversation resume + checkpoint handover 
       'worker: restarted after 15 minutes with the screen unchanged; the recorded conversation was resumed; a handover file was already there',
     ]);
   });
+});
+
+
+test('watchdog recovery starts fresh on a provider mismatch even with unknown auth kind',async()=>{
+ const fixture=makeFixture(),agent=findAgent(fixture.home,{team:teamIdOf(fixture.root),seat:'worker'})!;
+ updateAgent(fixture.home,agent.id,{conversation_launch:{id:BOUND_CLI_SESSION,provider:'deepseek',auth_kind:'unknown'}});
+ const host=makeWatchdogHost(),route=healthRouteOf(fixture),state=watchdogState(),harness=makeRestartHarness(fixture);
+ const notices:string[]=[],pending:Promise<RestartReady|{kind:'failed'}>[]=[];
+ const run=async(at:number)=>runWatchdogSlice(state,{seats:await observeRoute(route,host),now:at,
+ restart:(_seat,args)=>{const job=(async():Promise<RestartReady|{kind:'failed'}>=>{const io=testIo(fixture.root,{kind:'seat',name:'lead',pane:'pane-lead',session:'acme'});const code=await runRestart(args.slice(1),io,harness.sources);const ready=readRestartReady(io.out);expect(io.out).toContain('provider');return code===0&&ready!==null?ready:{kind:'failed'};})();pending.push(job);return job;},lead:text=>notices.push(text)});
+ await run(0);await run(WATCHDOG_AFTER_MS);await Promise.all(pending);await new Promise(resolve=>setTimeout(resolve,0));
+ expect(pending).toHaveLength(1);expect(harness.did.runs).toHaveLength(1);
+ expect(harness.did.runs[0]).not.toContain('--resume');expect(harness.did.runs[0]).toContain('--session-id');
+ expect(notices.join('\n')).toContain('fresh conversation');expect(notices.join('\n')).not.toContain('was resumed');
 });

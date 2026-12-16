@@ -99,7 +99,8 @@ export function restartLandedText(seat: string, stillMs: number, ready: RestartR
     : ready.handoverAsked !== undefined
       ? 'the checkpoint may be stale'
       : 'no handover file was there';
-  return `${seat}: restarted after ${waited} with the screen unchanged; the recorded conversation was resumed; ${handover}`;
+  const conversation = ready.fresh === true ? 'a fresh conversation was started' : 'the recorded conversation was resumed';
+  return `${seat}: restarted after ${waited} with the screen unchanged; ${conversation}; ${handover}`;
 }
 
 export function watchdogPass(

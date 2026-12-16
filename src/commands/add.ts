@@ -3301,6 +3301,7 @@ function hostOf(input: {
         session,
         seat,
         pane: started.pane,
+        ...(started.auth_kind === undefined ? {} : { auth_kind: started.auth_kind }),
         ...(started.workspace === undefined ? {} : { workspace: started.workspace }),
         ...(started.cli_session === undefined ? {} : { cli_session: started.cli_session }),
         ...(started.containment === undefined ? {} : { containment: started.containment }),
