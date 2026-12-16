@@ -30,13 +30,24 @@ export type WatchPassGateOptions = {
   /** Pass duration threshold above which a root is classified as slow (mirrors `beatMs = 5_000`
    *  in `src/daemon/chores/child.ts`). */
   slowThresholdMs?: number;
+  /** Default starvation-aging bound when a request omits `maxWaitMs`. Defaults to one watch
+   *  interval (`defaultWatch().interval * 1_000` = 120 s in `src/file/sections/watch.ts:97-99`),
+   *  so no queued root is bypassed past one full ordinary watch interval. */
+  defaultMaxWaitMs?: number;
   now?: () => Date;
 };
 
 export type WatchPassGate = {
   /** Requests one active-pass slot for `root`. Invokes `grant()` once a slot is held (possibly
-   *  synchronously). Returns a cancel function that removes a still-queued request without firing `grant()`. */
-  request(root: string, priority: 'nudged' | 'normal', grant: () => void): () => void;
+   *  synchronously). Returns a cancel function that removes a still-queued request without firing `grant()`.
+   *  `options.maxWaitMs` bounds how long this waiter may be passed over by fast or nudged arrivals
+   *  before becoming starvation-protected (one ordinary watch interval by default). */
+  request(
+    root: string,
+    priority: 'nudged' | 'normal',
+    grant: () => void,
+    options?: { maxWaitMs?: number },
+  ): () => void;
   /** Promotes a still-queued normal request for `root` ahead of non-nudged peers in its class. */
   promote(root: string): void;
   /** Yields execution at a cooperative slice boundary when a fast/quiet root is waiting, loaning
@@ -69,11 +80,56 @@ export type WatchPassGate = {
 export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPassGate {
   const maxConcurrent = Math.max(1, Math.floor(options.maxConcurrent ?? 2));
   const slowThresholdMs = Math.max(1, Math.floor(options.slowThresholdMs ?? 5_000));
+  const defaultMaxWaitMs = Math.max(1, Math.floor(options.defaultMaxWaitMs ?? defaultWatch().interval * 1_000));
   const now = options.now ?? (() => new Date());
 
-  type ActiveSlot = { startedAtMs: number; slow: boolean; paused: boolean };
-  type QueuedRequest = { root: string; priority: 'nudged' | 'normal'; grant: () => void; cancelled: boolean };
+  type ActiveSlot = { startedAtMs: number; slow: boolean; paused: boolean; pausedAtMs: number | null; pausedTotalMs: number };
+  type QueuedRequest = {
+    root: string;
+    priority: 'nudged' | 'normal';
+    grant: () => void;
+    cancelled: boolean;
+    enqueuedAtMs: number;
+    maxWaitMs: number;
+  };
   type PausedWaiter = { root: string; resume: () => void; done: boolean };
+
+  const isAged = (entry: QueuedRequest, nowMs: number): boolean =>
+    !entry.cancelled && nowMs - entry.enqueuedAtMs >= entry.maxWaitMs;
+
+  const oldestAgedIndex = (queue: QueuedRequest[], nowMs: number): number => {
+    let bestIdx = -1;
+    let bestAt = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < queue.length; i += 1) {
+      const entry = queue[i]!;
+      if (!isAged(entry, nowMs)) continue;
+      if (entry.enqueuedAtMs < bestAt) {
+        bestAt = entry.enqueuedAtMs;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  };
+
+  const popNext = (queue: QueuedRequest[], nowMs: number): QueuedRequest | undefined => {
+    const agedIdx = oldestAgedIndex(queue, nowMs);
+    if (agedIdx !== -1) return queue.splice(agedIdx, 1)[0];
+    return queue.shift();
+  };
+
+  const pausedMsOf = (slot: ActiveSlot, nowMs: number): number =>
+    slot.pausedTotalMs + (slot.paused && slot.pausedAtMs !== null ? Math.max(0, nowMs - slot.pausedAtMs) : 0);
+
+  const activeWorkMs = (slot: ActiveSlot, nowMs: number): number =>
+    Math.max(0, nowMs - slot.startedAtMs - pausedMsOf(slot, nowMs));
+
+  const endSlotPause = (slot: ActiveSlot, nowMs: number): void => {
+    if (slot.paused && slot.pausedAtMs !== null) {
+      slot.pausedTotalMs += Math.max(0, nowMs - slot.pausedAtMs);
+    }
+    slot.paused = false;
+    slot.pausedAtMs = null;
+  };
 
   const active = new Map<string, ActiveSlot>();
   const slowRoots = new Set<string>();
@@ -99,7 +155,7 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
   const countActiveSlow = (nowMs: number): number => {
     let count = 0;
     for (const slot of active.values()) {
-      if (slot.slow || nowMs - slot.startedAtMs >= slowThresholdMs) count += 1;
+      if (slot.slow || activeWorkMs(slot, nowMs) >= slowThresholdMs) count += 1;
     }
     return count;
   };
@@ -127,15 +183,52 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
     try {
       for (;;) {
         let progressed = false;
+        const nowMs = now().getTime();
+        // 0a. Interval-bounded aging: once a queued slow root has waited one full ordinary
+        //     interval (`maxWaitMs`), admit it on the next open slot ahead of un-aged fast or
+        //     nudged arrivals, while strictly preserving the `active.size < maxConcurrent` memory cap.
+        while (active.size < maxConcurrent && countRunning() < maxConcurrent) {
+          const agedSlowIdx = oldestAgedIndex(slowQueue, nowMs);
+          if (agedSlowIdx === -1) break;
+          const agedFastIdx = oldestAgedIndex(fastQueue, nowMs);
+          if (agedFastIdx !== -1 && fastQueue[agedFastIdx]!.enqueuedAtMs < slowQueue[agedSlowIdx]!.enqueuedAtMs) {
+            break;
+          }
+          const entry = slowQueue.splice(agedSlowIdx, 1)[0]!;
+          if (entry.cancelled || active.has(entry.root)) continue;
+          active.set(entry.root, { startedAtMs: nowMs, slow: true, paused: false, pausedAtMs: null, pausedTotalMs: 0 });
+          progressed = true;
+          try {
+            entry.grant();
+          } catch {
+            active.delete(entry.root);
+          }
+        }
+        // 0b. When an aged slow root is waiting for a slot to free, resume paused slow passes
+        //     ahead of letting un-aged fast arrivals borrow the 3rd slot indefinitely.
+        while (
+          countRunning() < maxConcurrent
+          && resumeQueue.length > 0
+          && oldestAgedIndex(slowQueue, nowMs) !== -1
+          && oldestAgedIndex(fastQueue, nowMs) === -1
+        ) {
+          const waiter = resumeQueue.shift()!;
+          if (waiter.done) continue;
+          const slot = active.get(waiter.root);
+          if (slot !== undefined) endSlotPause(slot, nowMs);
+          waiter.done = true;
+          progressed = true;
+          waiter.resume();
+        }
         // 1. Unmeasured and measured-fast roots both start in `fastQueue` (a heavy root costs at
         //    most one pass before demotion to `slowRoots`). At most one fast-class root may borrow
         //    a paused slot (`active.size < maxConcurrent + 1`) so cold start never cascades past
         //    maxConcurrent + 1 in memory while quiet roots preempt heavy passes immediately.
         while (countRunning() < maxConcurrent && fastQueue.length > 0) {
           if (active.size >= maxConcurrent + 1) break;
-          const entry = fastQueue.shift()!;
-          if (entry.cancelled || active.has(entry.root)) continue;
-          active.set(entry.root, { startedAtMs: now().getTime(), slow: false, paused: false });
+          const entry = popNext(fastQueue, nowMs);
+          if (entry === undefined || entry.cancelled || active.has(entry.root)) continue;
+          active.set(entry.root, { startedAtMs: nowMs, slow: false, paused: false, pausedAtMs: null, pausedTotalMs: 0 });
           progressed = true;
           try {
             entry.grant();
@@ -149,7 +242,7 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
           const waiter = resumeQueue.shift()!;
           if (waiter.done) continue;
           const slot = active.get(waiter.root);
-          if (slot !== undefined) slot.paused = false;
+          if (slot !== undefined) endSlotPause(slot, nowMs);
           waiter.done = true;
           progressed = true;
           waiter.resume();
@@ -157,9 +250,9 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
         // 3. Admit slow roots only while TOTAL in-memory active passes (running + paused) stay
         //    within maxConcurrent, so a third slow root never enters memory on a yielded slot.
         while (active.size < maxConcurrent && countRunning() < maxConcurrent && slowQueue.length > 0) {
-          const entry = slowQueue.shift()!;
-          if (entry.cancelled || active.has(entry.root)) continue;
-          active.set(entry.root, { startedAtMs: now().getTime(), slow: true, paused: false });
+          const entry = popNext(slowQueue, nowMs);
+          if (entry === undefined || entry.cancelled || active.has(entry.root)) continue;
+          active.set(entry.root, { startedAtMs: nowMs, slow: true, paused: false, pausedAtMs: null, pausedTotalMs: 0 });
           progressed = true;
           try {
             entry.grant();
@@ -188,20 +281,39 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
         }
       }
     }
-    const elapsed = durationMs ?? Math.max(0, now().getTime() - held.startedAtMs);
+    const nowMs = now().getTime();
+    const pausedMs = pausedMsOf(held, nowMs);
+    const elapsed = durationMs !== undefined
+      ? Math.max(0, durationMs - pausedMs)
+      : activeWorkMs(held, nowMs);
     if (elapsed >= slowThresholdMs) slowRoots.add(root);
     else slowRoots.delete(root);
     drain();
   };
 
   return {
-    request(root: string, priority: 'nudged' | 'normal', grant: () => void): () => void {
+    request(
+      root: string,
+      priority: 'nudged' | 'normal',
+      grant: () => void,
+      reqOptions?: { maxWaitMs?: number },
+    ): () => void {
       if (active.has(root)) {
         grant();
         return () => {};
       }
       const queue = slowRoots.has(root) ? slowQueue : fastQueue;
-      const entry: QueuedRequest = { root, priority, grant, cancelled: false };
+      const maxWaitMs = reqOptions?.maxWaitMs !== undefined && Number.isFinite(reqOptions.maxWaitMs) && reqOptions.maxWaitMs > 0
+        ? Math.floor(reqOptions.maxWaitMs)
+        : defaultMaxWaitMs;
+      const entry: QueuedRequest = {
+        root,
+        priority,
+        grant,
+        cancelled: false,
+        enqueuedAtMs: now().getTime(),
+        maxWaitMs,
+      };
       insertQueue(queue, entry);
       drain();
       return () => {
@@ -228,13 +340,17 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
       const slot = active.get(root);
       if (slot === undefined || slot.paused) return Promise.resolve();
       const nowMs = now().getTime();
-      if (!slot.slow && nowMs - slot.startedAtMs >= slowThresholdMs) {
+      if (!slot.slow && activeWorkMs(slot, nowMs) >= slowThresholdMs) {
         slot.slow = true;
         slowRoots.add(root);
       }
-      const shouldYield = hasNudgedFastWaiting() || (slot.slow && hasFastWaiting());
+      const slowAged = oldestAgedIndex(slowQueue, nowMs) !== -1;
+      const shouldYield = slowAged
+        ? oldestAgedIndex(fastQueue, nowMs) !== -1
+        : hasNudgedFastWaiting() || (slot.slow && hasFastWaiting());
       if (!shouldYield) return Promise.resolve();
       slot.paused = true;
+      slot.pausedAtMs = nowMs;
       return new Promise<void>((resolve) => {
         const waiter: PausedWaiter = { root, resume: resolve, done: false };
         const onAbort = (): void => {
@@ -243,7 +359,7 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
           const idx = resumeQueue.indexOf(waiter);
           if (idx !== -1) resumeQueue.splice(idx, 1);
           const cur = active.get(root);
-          if (cur !== undefined) cur.paused = false;
+          if (cur !== undefined) endSlotPause(cur, now().getTime());
           resolve();
         };
         if (signal !== undefined) {
@@ -485,7 +601,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
       }
       settled = true;
       onGranted();
-    });
+    }, { maxWaitMs: ordinaryIntervalSeconds * 1_000 });
     if (!settled) {
       beginGateWait();
       cancelPendingGate = () => {
