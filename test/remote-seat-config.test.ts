@@ -234,14 +234,14 @@ test('remote lead launch identity retains local validation and all other protect
 
 test('owner-signed general grant already admits a local lead launch edit and rejects a wrong key or expiry', async () => {
   const s = await server(), pair = newClientKeyPair();
-  const keys = writeClientKeyFiles(join(s.base, 'synthetic-client'), pair);
+  const keys = writeClientKeyFiles(join(s.home, '.config', 'team-client', 'synthetic-client'), pair);
   if (!keys.ok) throw new Error(keys.why);
   const issued = issueOwnerGeneralGrant(s.home, { clientId: 'synthetic-main', publicKey: pair.publicKey, entities: ['*'], ops: ['config'], mayIssue: false, expires: new Date(NOW.getTime() + 60_000) }, NOW);
   if (!issued.ok) throw new Error(issued.why);
   const line = 'claude --model claude-opus-5-5 --dangerously-skip-permissions';
   const io = s.io();
   expect(await runConfig(['set', 'seats.chief.launch', line, '--general', issued.path, '--key', keys.keyPath], io, { home: s.home, now: () => NOW }), io.err).toBe(0);
-  const wrong = writeClientKeyFiles(join(s.base, 'other-client'), newClientKeyPair());
+  const wrong = writeClientKeyFiles(join(s.home, '.config', 'team-client', 'other-client'), newClientKeyPair());
   if (!wrong.ok) throw new Error(wrong.why);
   for (const [key, now] of [[wrong.keyPath, NOW], [keys.keyPath, new Date(NOW.getTime() + 120_000)]] as const) {
     const denied = s.io();

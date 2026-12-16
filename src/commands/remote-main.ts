@@ -561,7 +561,15 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     const bound = bindRemoteTargetConfig(home, teamName, admitted.claim.entity);
     if (!bound.ok) return refused(io, json, bound.why);
     if (!bound.loaded.team.seats.some(seat => seat.name === seatName)) return refused(io, json, `team "${teamName}" has no seat "${seatName}"`);
-    const reservedKeys = Object.keys(values).filter(key => isOwnerReservedConfigPath(['seats', seatName, key], bound.loaded.team));
+    // The verified remote-main record admits staffing the lead's launch identity, just as
+    // a local general-grant edit does. This exception is not authority over the seat's role,
+    // privileges or any other protected record field; the ordinary editor still validates it.
+    const leadIdentity = seatName === bound.loaded.team.orchestrator
+      && !bound.loaded.team.seats.find(seat => seat.name === seatName)?.human;
+    const identityKeys = new Set(['launch', 'model', 'version', 'display']);
+    const reservedKeys = Object.keys(values).filter(key =>
+      isOwnerReservedConfigPath(['seats', seatName, key], bound.loaded.team)
+      && !(leadIdentity && identityKeys.has(key)));
     if (reservedKeys.length > 0) {
       const fields = reservedKeys.map(key => `seats.${seatName}.${key}`).join(', ');
       return refused(io, json, `seat "${seatName}" (${fields}) is owner-reserved; only the owner may set it (use --request where applicable)`);
