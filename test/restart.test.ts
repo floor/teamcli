@@ -3469,6 +3469,10 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     }
     let agentId: string | undefined;
     if (opts.registry !== undefined) {
+      const parsed = validateTeamFile(fixture.yaml);
+      if (!parsed.ok) throw new Error('the synthetic team declaration is invalid');
+      const declared = parsed.team.seats.find(seat => seat.name === 'worker');
+      if (declared === undefined) throw new Error('the synthetic team has no worker declaration');
       agentId = registerAgent(fixture.home, {
         name: 'worker',
         signing: {
@@ -3476,7 +3480,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
           version: opts.version ?? (opts.declaredCli === 'codex' ? '6.1' : '5.5'),
           role: 'implementer',
         },
-        lab: 'anthropic',
+        lab: declared.vendor,
         cli: opts.cli ?? opts.declaredCli ?? 'claude-code',
         launcher: null,
         launch: opts.launch ?? (opts.declaredCli === 'codex' ? 'codex -m gpt-6.1-sol' : 'claude --model claude-opus-5-5'),
