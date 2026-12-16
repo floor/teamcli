@@ -19,6 +19,7 @@ import { dropMessage } from '../src/send/native.ts';
 import { signReceiptPayload, writeReceipt, signRecord } from '../src/send/record.ts';
 import { serveWakeChild } from '../src/daemon/wake/child.ts';
 import { reserveWake, wakePath } from '../src/send/wake-marker.ts';
+import { writeExplicitAck } from '../src/send/inbox-retention.ts';
 import { publishRecordRead } from '../src/send/read-receipt.ts';
 import { messageKeyOf } from '../src/store/keys.ts';
 import { deliverLeadTypedWake, deliverTypedWake, type TypedWakeHost } from '../src/send/typed-wake.ts';
@@ -348,4 +349,17 @@ test('an unconfirmed copy never closes a failed episode or cancels an unread ala
   expect(JSON.parse(readFileSync(join(dropDir, '.wake-delivery-notice.json'), 'utf8')).phase).toBe('failed');
   await noteWakeDelivery({ ...input, at: new Date(NOW.getTime() + 2000) }, deps);
   expect(notices).toHaveLength(2);
+});
+
+
+test('an explicit acknowledgement beside an earlier copy closes the matching episode immediately', async () => {
+  const w = setupWorld(), id = '11111111-2222-4333-8444-555555555566';
+  const dropDir = writeDrop(w, id, NOW);
+  await noteWakeDelivery({ home: w.home, root: w.root, session: 'alpha', seat: 'lead', id,
+    delivered: false, reason: 'no live route', at: NOW }, { deliver: async () => true, keepRemote: () => false });
+  writeFileSync(join(dropDir, `${id}.read.json`), JSON.stringify(signReceiptPayload({ kind: 'receipt', status: 'read',
+    id, to: 'lead', root: w.root, session: 'alpha', at: NOW.toISOString(), read_by: 'copy' }, w.home)));
+  expect(writeExplicitAck({ folder: dropDir, id, to: 'lead', root: w.root, session: 'alpha', home: w.home,
+    key: messageKeyOf(w.home), at: NOW.toISOString() })).toBe(true);
+  expect(JSON.parse(readFileSync(join(dropDir, '.wake-delivery-notice.json'), 'utf8')).phase).toBe('delivered');
 });
