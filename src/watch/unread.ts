@@ -586,7 +586,7 @@ async function unackedPastBusyWord(scene: RetryScene, seat: Seat, mail: MailPass
  */
 function sendLinesOf(scene: RetryScene, home: string): Map<string, HistoryEntry> {
   const lines = new Map<string, HistoryEntry>();
-  const read = readHistory(scene.team.project, scene.root, home);
+  const read = readHistory(scene.team.project, scene.root, home, { metadataOnly: true });
   if (!read.ok) return lines;
   for (const entry of read.entries) {
     if (!lines.has(entry.id)) lines.set(entry.id, entry);
@@ -601,7 +601,10 @@ const POINTER_RESENT_NOTE = 'not acknowledged; re-sent on the typed (the pointer
  *  line, or a re-send's pointer line. Read once per report, and only when a notice is due. */
 function deliveredTypedWakesOf(scene: RetryScene, home: string): Map<string, string> {
   const woken = new Map<string, string>();
-  const read = readHistory(scene.team.project, scene.root, home);
+  const read = readHistory(scene.team.project, scene.root, home, {
+    metadataOnly: true,
+    lineIncludesAny: ['delivered (typed wake)', POINTER_RESENT_NOTE],
+  });
   if (!read.ok) return woken;
   for (const entry of read.entries) {
     const typed = entry.outcome === 'delivered (typed wake)' || (entry.via === 'typed' && entry.note === POINTER_RESENT_NOTE);
@@ -2652,7 +2655,10 @@ function appendBlockedSeatEvent(scene: RetryScene, home: string, entry: HistoryE
  *  been appended. `appendEvent` deduplicates by `(kind, record_id, session)`, where `record_id` is
  *  keyed by message id (`unread-blocked:<id>`), so each history line is mirrored onto the bus once. */
 function catchUpBlockedSeatEvents(scene: RetryScene, home: string): void {
-  const historyRead = readHistory(scene.team.project, scene.root, home);
+  const historyRead = readHistory(scene.team.project, scene.root, home, {
+    metadataOnly: true,
+    lineIncludesAny: ['delivered-but-blocked'],
+  });
   if (!historyRead.ok) return;
   const seen = new Set<string>();
   for (const entry of historyRead.entries) {
@@ -2759,7 +2765,11 @@ async function reportBlockedScreenToLead(
     }
     const alreadyTold = cover !== null || activeReportId !== null || leadOutcome.existing === true;
 
-    const historyRead = readHistory(scene.team.project, scene.root, home);
+    const historyRead = readHistory(scene.team.project, scene.root, home, {
+      wanted: new Set(ids),
+      metadataOnly: true,
+      lineIncludesAny: ['delivered-but-blocked'],
+    });
     const alreadyRecorded = new Set(
       historyRead.ok
         ? historyRead.entries.filter((entry) => entry.outcome === 'delivered-but-blocked').map((entry) => entry.id)
@@ -3584,7 +3594,10 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
   let deliveredWakes: Map<string, string> | undefined;
   const hasBlockedHistory = (id: string): boolean => {
     if (blockedHistoryIds === null) {
-      const historyRead = readHistory(scene.team.project, scene.root, home);
+      const historyRead = readHistory(scene.team.project, scene.root, home, {
+        metadataOnly: true,
+        lineIncludesAny: ['delivered-but-blocked'],
+      });
       blockedHistoryIds = new Set(
         historyRead.ok
           ? historyRead.entries.filter((entry) => entry.outcome === 'delivered-but-blocked').map((entry) => entry.id)

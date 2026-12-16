@@ -554,13 +554,18 @@ describe('daemon heap census', () => {
     const postTextIo = testIo(root);
     expect(await runDaemon(['status', '--heap'], postTextIo, { home })).toBe(0);
     expect(postTextIo.out).toContain('top ');
-    expect(postTextIo.out).toContain('phase growth: fallback@team-alpha (runs=');
+    expect(postTextIo.out).toContain('phase growth:');
+    expect(postTextIo.out).toContain('fallback@team-alpha (runs=');
 
     const postJsonIo = testIo(root);
     expect(await runDaemon(['status', '--heap', '--json'], postJsonIo, { home })).toBe(0);
     const postParsed = JSON.parse(postJsonIo.out) as { heap: DaemonHeapCensus | null };
     const postAlpha = postParsed.heap?.chores.find((c) => c.teams.includes('team-alpha'));
-    expect(postAlpha?.phaseGrowth?.some((g) => g.phase === 'fallback' && g.root === 'team-alpha' && g.runs >= 1)).toBe(true);
+    expect(
+      postAlpha?.phaseGrowth?.some(
+        (g) => g.phase === 'fallback' && g.root === 'team-alpha' && (g.runs >= 1 || (g.overlappingRuns ?? 0) >= 1),
+      ),
+    ).toBe(true);
     expect(JSON.stringify(postParsed.heap)).not.toContain(root);
     expect(JSON.stringify(postParsed.heap)).not.toContain(home);
 
@@ -826,6 +831,10 @@ describe('daemon heap census', () => {
     expect(parsed).not.toBeNull();
     expect(parsed!.daemon?.mallocBytes).toBe(32 * 1024 * 1024);
     expect(parsed!.daemon?.extraNonArrayBufferBytes).toBe(synthetic!.extraNonArrayBufferBytes);
+
+    const formatted = formatHeapCensusLines(parsed!).join('\n');
+    expect(formatted).toContain('mallocCumul=32.0 MB');
+    expect(formatted).not.toContain(' malloc=32.0 MB');
 
     // Reject negative breakdown fields
     expect(readDaemonHeapCensus({

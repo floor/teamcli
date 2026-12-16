@@ -692,8 +692,8 @@ export function* listUnreadSteps(
   for (const { folder, names: folderNames } of folders) {
     const nameSet = new Set(folderNames);
     for (const name of folderNames) {
-      yield;
       if (!messageNameOk(name) || options.includes?.(name) === false) continue;
+      yield;
       if (superseded.has(name)) {
         options.unserved?.({ kind: 'retired-brief' });
         continue;

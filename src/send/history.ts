@@ -10,6 +10,7 @@ import { folderOfDrop } from './drop-folder.ts';
 import { closeSync, constants, existsSync, readSync } from 'node:fs';
 import { chmodSync, fchmodSync, openSync, renameSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
 import { dirname, join, sep } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { heldAt } from '../launch/rules-file.ts';
 import { folderProblemAt } from '../held.ts';
 import { storePath, storesFolder } from '../store/store.ts';
@@ -404,6 +405,14 @@ export function appendStoreLine(
   }
 }
 
+/** Mirrors `CHUNK = 64 * 1024` in `src/bus/offsets.ts`, replacing `readNoFollow`'s previous
+ *  8 KiB per-chunk `Buffer.alloc(8192)` + `Buffer.from` loop with one pooled chunk read size. */
+const HISTORY_SCRATCH_BYTES = 65_536;
+/** Mirrors `MAX_SCRATCH_POOLED = 4` in `src/bus/offsets.ts` and bounds peak pooled scratch to
+ *  256 KiB across the chores child's `maxConcurrent = 2` concurrent pass classes (`child.ts`). */
+const HISTORY_SCRATCH_POOL_LIMIT = 4;
+const readNoFollowScratchPool: Buffer[] = [];
+
 /** Reads a regular file with `O_RDONLY | O_NOFOLLOW`. Returns null on any fault. */
 export function readNoFollow(path: string): string | null {
   const problem = fileProblem(path);
@@ -415,28 +424,40 @@ export function readNoFollow(path: string): string | null {
   } catch {
     return null;
   }
+  const buf = readNoFollowScratchPool.pop() ?? Buffer.allocUnsafe(HISTORY_SCRATCH_BYTES);
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile()) return null;
     const fileKind = fallbackFileKind(path); fallbackRead(0, 1, fileKind);
-    const chunks: Buffer[] = [];
-    const buf = Buffer.alloc(8192);
+    const decoder = new StringDecoder('utf8');
+    const parts: string[] = [];
     for (;;) {
       const n = readSync(fd, buf, 0, buf.length, null);
       if (n === 0) break;
       fallbackRead(n, 0, fileKind);
-      chunks.push(Buffer.from(buf.subarray(0, n)));
+      const piece = decoder.write(n === buf.length ? buf : buf.subarray(0, n));
+      if (piece !== '') parts.push(piece);
     }
-    return Buffer.concat(chunks).toString('utf8');
+    const tail = decoder.end();
+    if (tail !== '') parts.push(tail);
+    return parts.length === 0 ? '' : parts.length === 1 ? parts[0]! : parts.join('');
   } catch {
     return null;
   } finally {
     closeSync(fd);
+    if (readNoFollowScratchPool.length < HISTORY_SCRATCH_POOL_LIMIT) {
+      readNoFollowScratchPool.push(buf);
+    }
   }
 }
 
+export type ParseHistoryLineOptions = {
+  /** Strip `body` to `''` after validating it is a string, so metadata-only callers retain no bodies. */
+  metadataOnly?: boolean;
+};
+
 /** Parses one JSONL line into a `HistoryEntry`, or null when malformed. */
-export function parseHistoryLine(raw: string): HistoryEntry | null {
+export function parseHistoryLine(raw: string, options?: ParseHistoryLineOptions): HistoryEntry | null {
   const trimmed = raw.trim();
   if (trimmed === '') return null;
   let parsed: unknown;
@@ -461,7 +482,7 @@ export function parseHistoryLine(raw: string): HistoryEntry | null {
     ts: obj.ts,
     from: obj.from,
     to: obj.to,
-    body: obj.body,
+    body: options?.metadataOnly === true ? '' : obj.body,
     id: obj.id,
     outcome: obj.outcome,
   };
@@ -523,11 +544,42 @@ export function historyLineSkippable(line: string, wanted: readonly string[]): b
 
 const SKIPPABLE_ID = /^[A-Za-z0-9-]{1,128}$/;
 
+export type ReadHistoryOptions = {
+  /** Only return entries whose `id` is in this set; non-matching raw lines are skipped before parsing. */
+  wanted?: ReadonlySet<string>;
+  /** Strip `body` to `''` after validating it is a string. */
+  metadataOnly?: boolean;
+  /** Optional literal substrings; lines lacking every needle (and lacking `\\u` escapes) are skipped before parsing. */
+  lineIncludesAny?: readonly string[];
+};
+
+function normalizeReadHistoryOptions(
+  wantedOrOptions?: ReadonlySet<string> | ReadHistoryOptions,
+): ReadHistoryOptions {
+  if (wantedOrOptions === undefined) return {};
+  if (wantedOrOptions instanceof Set) return { wanted: wantedOrOptions };
+  return wantedOrOptions as ReadHistoryOptions;
+}
+
+function historyLineMatchesAny(line: string, needles: readonly string[]): boolean {
+  if (line.includes('\\u')) return true;
+  for (const needle of needles) {
+    if (line.includes(needle)) return true;
+  }
+  return false;
+}
+
 /**
  * The project history's entries, oldest first. With `wanted`, only the entries whose id is one
  * of those, read the same way: a line that cannot name one of them is passed over unparsed.
  */
-export function readStoreHistory(storeDir: string, home: string, wanted?: ReadonlySet<string>): HistoryRead {
+export function readStoreHistory(
+  storeDir: string,
+  home: string,
+  wantedOrOptions?: ReadonlySet<string> | ReadHistoryOptions,
+): HistoryRead {
+  const opts = normalizeReadHistoryOptions(wantedOrOptions);
+  const { wanted, metadataOnly, lineIncludesAny } = opts;
   const stateRoot = storesFolder(home);
   const configDir = dirname(stateRoot);
   for (const level of [configDir, stateRoot, storeDir]) {
@@ -542,17 +594,21 @@ export function readStoreHistory(storeDir: string, home: string, wanted?: Readon
   }
   files.push(path);
 
+  const ids = wanted === undefined ? null : [...wanted];
+  const emptyWanted = ids !== null && ids.length === 0;
+  const parseOpts = metadataOnly === true ? { metadataOnly: true } : undefined;
   const entries: HistoryEntry[] = [];
   for (const candidate of files) {
     const problem = fileProblem(candidate);
     if (problem !== null) return { ok: false, reason: problem };
     if (heldAt(candidate).kind === 'missing') continue;
+    if (emptyWanted) continue;
     const text = readNoFollow(candidate);
     if (text === null) return { ok: false, reason: 'the history log could not be read' };
-    const ids = wanted === undefined ? null : [...wanted];
     for (const line of text.split('\n')) {
       if (ids !== null && historyLineSkippable(line, ids)) continue;
-      const entry = parseHistoryLine(line);
+      if (lineIncludesAny !== undefined && lineIncludesAny.length > 0 && !historyLineMatchesAny(line, lineIncludesAny)) continue;
+      const entry = parseHistoryLine(line, parseOpts);
       if (entry !== null && (wanted === undefined || wanted.has(entry.id))) entries.push(entry);
     }
   }
@@ -563,8 +619,13 @@ export function readStoreHistory(storeDir: string, home: string, wanted?: Readon
  * Reads the project's history log (`messages.jsonl.2`, `messages.jsonl.1`, `messages.jsonl`)
  * in chronological order without following symbolic links.
  */
-export function readHistory(project: string, root: string, home: string, wanted?: ReadonlySet<string>): HistoryRead {
-  return readStoreHistory(storePath(project, root, home), home, wanted);
+export function readHistory(
+  project: string,
+  root: string,
+  home: string,
+  wantedOrOptions?: ReadonlySet<string> | ReadHistoryOptions,
+): HistoryRead {
+  return readStoreHistory(storePath(project, root, home), home, wantedOrOptions);
 }
 
 /**
@@ -576,7 +637,11 @@ export function* readHistorySteps(
   root: string,
   home: string,
   sliceLines = 64,
+  options?: ReadHistoryOptions,
 ): Generator<void, HistoryRead, void> {
+  const wanted = options?.wanted;
+  const metadataOnly = options?.metadataOnly;
+  const lineIncludesAny = options?.lineIncludesAny;
   const storeDir = storePath(project, root, home);
   const stateRoot = storesFolder(home);
   const configDir = dirname(stateRoot);
@@ -593,25 +658,40 @@ export function* readHistorySteps(
   files.push(path);
 
   const slice = Math.max(1, Math.floor(sliceLines));
+  const scanSlice = slice * 8;
+  const ids = wanted === undefined ? null : [...wanted];
+  const emptyWanted = ids !== null && ids.length === 0;
+  const parseOpts = metadataOnly === true ? { metadataOnly: true } : undefined;
   const entries: HistoryEntry[] = [];
   for (const candidate of files) {
     const problem = fileProblem(candidate);
     if (problem !== null) return { ok: false, reason: problem };
     if (heldAt(candidate).kind === 'missing') continue;
+    if (emptyWanted) continue;
     const text = readNoFollow(candidate);
     if (text === null) return { ok: false, reason: 'the history log could not be read' };
     yield;
-    let seen = 0;
+    let parsedCount = 0;
+    let scannedCount = 0;
     let position = 0;
     while (position < text.length) {
       const newline = text.indexOf('\n', position);
       const end = newline < 0 ? text.length : newline;
       const line = text.slice(position, end);
       position = newline < 0 ? text.length : newline + 1;
-      const entry = parseHistoryLine(line);
-      if (entry !== null) entries.push(entry);
-      seen += 1;
-      if (seen % slice === 0) yield;
+      scannedCount += 1;
+      if (ids !== null && historyLineSkippable(line, ids)) {
+        if (scannedCount % scanSlice === 0) yield;
+        continue;
+      }
+      if (lineIncludesAny !== undefined && lineIncludesAny.length > 0 && !historyLineMatchesAny(line, lineIncludesAny)) {
+        if (scannedCount % scanSlice === 0) yield;
+        continue;
+      }
+      const entry = parseHistoryLine(line, parseOpts);
+      if (entry !== null && (wanted === undefined || wanted.has(entry.id))) entries.push(entry);
+      parsedCount += 1;
+      if (parsedCount % slice === 0) yield;
     }
   }
   return { ok: true, entries, path };

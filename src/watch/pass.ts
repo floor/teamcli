@@ -862,6 +862,7 @@ export function pass({
   let ring: PassResult['ring'] = null;
   let mailboxNote: string | null = null;
   const ordered = [...mailbox].sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+  const activeMailboxKeys = new Set<string>();
   for (const record of ordered) {
     const screen = record.pane ? read(record.cli, record.screen) : null;
     // The receiver's own line: its message's header and the fixed read hint, the same words the
@@ -874,15 +875,20 @@ export function pass({
     const held = nativeHeld?.has(record.to) === true;
     const free = !held && record.pane !== null && (record.status === 'idle' || record.status === 'done')
       && (screen?.kind === 'idle' || mine);
+    const toldKey = `${record.to}/${record.id}`;
+    activeMailboxKeys.add(toldKey);
     if (free && record.served && ring === null && record.pane !== null) {
       ring = { pane: record.pane, text, cli: record.cli, to: record.to, id: record.id };
       continue;
     }
-    const toldKey = `${record.to}/${record.id}`;
     if (!free && mailboxNote === null && now - record.at >= watch.nudgeWait * 1000 && !memory.mailboxTold.has(toldKey)) {
       mailboxNote = `message ${record.id} for ${record.to} has been waiting ${minutes(now - record.at)} minutes`;
       memory.mailboxTold.add(toldKey);
     }
+  }
+  // Lifecycle-prune told keys once their messages leave the unacked mailbox (read or cleared).
+  for (const key of memory.mailboxTold) {
+    if (!activeMailboxKeys.has(key)) memory.mailboxTold.delete(key);
   }
   // A paused team, or a seat paused on its own, is not working on purpose: its seats are left
   // out of the can't-work detector, so the lead is not woken for a seat the pause stopped.

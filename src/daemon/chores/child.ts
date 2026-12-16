@@ -41,6 +41,7 @@ import {
   type ChoresActivePhase,
   type ChoresPhaseGrowth,
   type ChoresPhaseName,
+  type WatchSubstep,
 } from '../heap-census.ts';
 import {
   CHORES_FRAME_LIMIT,
@@ -341,6 +342,12 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
     activePhases.delete(key);
     if (run === undefined) return;
     recordPhaseDelta(run.phase, run.teamLabel, run.beforeHeap, run.beforeRss, run.overlapped);
+  };
+  const setPhaseSubstep = (key: string, substep: WatchSubstep | null): void => {
+    const active = activePhases.get(key);
+    if (active === undefined) return;
+    if (substep === null) delete active.substep;
+    else active.substep = substep;
   };
   const withActivePhase = <T>(
     key: string,
@@ -762,7 +769,10 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
       },
       passStart: (root) => beginPhase(`watch:${root}`, 'watch', teamByRoot.get(root)),
       passEnd: (root) => endPhase(`watch:${root}`),
+      passSubstep: (root, substep) => setPhaseSubstep(`watch:${root}`, substep),
       faultResult: (root, outcome, why) => write({ type: 'watch-fault-result', root, outcome, why }),
+      maxConcurrent,
+      slowThresholdMs: config.beatMs,
       now,
       ...(input.watchBase === undefined ? {} : { base: input.watchBase }),
     });
@@ -770,6 +780,8 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
 
   const healthStates = new Map<string, WatchdogState>();
   const healthRuns = new Set<string>();
+  const healthPending = new Set<string>();
+  let healthCursor = 0;
   let health = input.watchdog ?? null;
   if (health === null && config.seatHealth === true) {
     try {
@@ -779,31 +791,57 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
       write({ type: 'note', text: `seat health could not start: ${error instanceof Error ? error.message : 'the reader failed'}` });
     }
   }
-  const runHealth = (route: ChoresChildRoute): void => {
-    if (health === null || stopping || healthRuns.has(route.root)) return;
-    const ports = health;
-    healthRuns.add(route.root);
-    void withActivePhase(`seat-health:${route.root}`, 'seat-health', route.team, async (): Promise<void> => {
-      try {
-        const seats = await ports.seats(route);
-        let state = healthStates.get(route.root);
-        if (state === undefined) {
-          state = watchdogState();
-          healthStates.set(route.root, state);
-        }
-        await runWatchdogSlice(state, {
-          seats,
-          now: now().getTime(),
-          ...(ports.limits === undefined ? {} : { limits: ports.limits(route) }),
-          restart: (seat, args) => ports.restart(route, seat, args),
-          lead: (text) => ports.lead(route, text),
-        });
-      } catch (error) {
-        write({ type: 'note', text: `seat health: ${error instanceof Error ? error.message : 'the slice failed'}` });
-      } finally {
-        healthRuns.delete(route.root);
+  const eligibleHealth = (): ChoresChildRoute | undefined => {
+    for (let step = 0; step < config.routes.length; step += 1) {
+      const index = (healthCursor + step) % config.routes.length;
+      const route = config.routes[index];
+      if (route === undefined) continue;
+      if (healthPending.has(route.root) && !healthRuns.has(route.root)) {
+        healthCursor = (index + 1) % config.routes.length;
+        return route;
       }
-    });
+    }
+    return undefined;
+  };
+  const drainHealth = (): void => {
+    if (health === null || stopping) return;
+    const ports = health;
+    while (!stopping && healthRuns.size < maxConcurrent && healthPending.size > 0) {
+      const route = eligibleHealth();
+      if (route === undefined) break;
+      healthPending.delete(route.root);
+      healthRuns.add(route.root);
+      void withActivePhase(`seat-health:${route.root}`, 'seat-health', route.team, async (): Promise<void> => {
+        try {
+          const seats = await ports.seats(route);
+          let state = healthStates.get(route.root);
+          if (state === undefined) {
+            state = watchdogState();
+            healthStates.set(route.root, state);
+          }
+          await runWatchdogSlice(state, {
+            seats,
+            now: now().getTime(),
+            ...(ports.limits === undefined ? {} : { limits: ports.limits(route) }),
+            restart: (seat, args) => ports.restart(route, seat, args),
+            lead: (text) => ports.lead(route, text),
+          });
+        } catch (error) {
+          write({ type: 'note', text: `seat health: ${error instanceof Error ? error.message : 'the slice failed'}` });
+        } finally {
+          healthRuns.delete(route.root);
+          drainHealth();
+        }
+      });
+    }
+  };
+  const enqueueHealth = (): void => {
+    if (health === null || stopping) return;
+    for (const route of config.routes) {
+      if (healthRuns.has(route.root) || healthPending.has(route.root)) continue;
+      healthPending.add(route.root);
+    }
+    drainHealth();
   };
 
   let buffer = '';
@@ -842,7 +880,7 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
           void diskHygiene?.beat();
           try {
             health?.beginTick?.();
-            for (const route of config.routes) runHealth(route);
+            enqueueHealth();
           } catch (error) {
             write({ type: 'note', text: `seat health: ${error instanceof Error ? error.message : 'the tick could not be read'}` });
           }
@@ -865,6 +903,7 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
         watch?.fault(message.root, message.why);
       } else {
         stopping = true;
+        healthPending.clear();
         break;
       }
     }

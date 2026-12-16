@@ -27,8 +27,9 @@ import { paneProcessesAsync } from '../../herdr.ts';
 import { WATCH_DIRECT_WORK, verifyWatchAuthority } from '../../watch/authority.ts';
 import { loggedWatchDirectIo, sendWatchDirect } from '../../watch/direct-send.ts';
 import type { HostedWatchState } from '../../watch/hosted.ts';
+import type { WatchSubstep } from '../heap-census.ts';
 import type { HostedRoute } from '../routes.ts';
-import { createHostedWatch, type HostedWatch } from '../watch.ts';
+import { createHostedWatch, createWatchPassGate, type HostedWatch, type WatchPassGate } from '../watch.ts';
 import { hostedWatchAuthority } from '../watch-authority.ts';
 import type { ChoresChildRoute, ChoresWatchSeatHealth } from './protocol.ts';
 
@@ -49,9 +50,16 @@ export type ChoresWatchInput = {
   passStart?: (root: string, at: Date) => void;
   /** The route's hosted watch pass finished or entered its between-pass wait. */
   passEnd?: (root: string, at: Date) => void;
+  /** The route's hosted watch pass entered or cleared an allowlisted substep. */
+  passSubstep?: (root: string, substep: WatchSubstep | null) => void;
   /** The answer to one diagnostic: `left` when a faulted run's exit has been recorded, `refused`
    *  when the child had no run to end. */
   faultResult(root: string, outcome: 'left' | 'refused', why: string): void;
+  /** Maximum concurrent active hosted watch passes across routes in this child (default 2,
+   *  mirroring `maxConcurrent` in `src/daemon/chores/child.ts`). */
+  maxConcurrent?: number;
+  /** Duration threshold above which a root is classified as slow by the pass gate (default 5 s). */
+  slowThresholdMs?: number;
   now?: () => Date;
   /** Test seam: the read sources the shared loop runs over. */
   base?: WatchSources;
@@ -77,7 +85,12 @@ type WatchedRoute = { host: HostedWatch; reading: PresenceReading };
 
 /** One route's hosted watch, built exactly as the daemon composes its own: the authority build
  *  under a host whose tick rides the beat, with this child's process as the epoch's owner. */
-function startRoute(input: ChoresWatchInput, route: ChoresChildRoute, now: () => Date): WatchedRoute {
+function startRoute(
+  input: ChoresWatchInput,
+  route: ChoresChildRoute,
+  now: () => Date,
+  passGate: WatchPassGate | undefined,
+): WatchedRoute {
   const watch = route.watch;
   if (watch === undefined) throw new Error('a watched route was started without its watch configuration');
   // The seats are read from the validated team file the daemon carried, never from the child's
@@ -145,16 +158,25 @@ function startRoute(input: ChoresWatchInput, route: ChoresChildRoute, now: () =>
     onCycle: (at) => input.cycle?.(hosted.root, at),
     onPassStart: (at) => input.passStart?.(hosted.root, at),
     onPassEnd: (at) => input.passEnd?.(hosted.root, at),
+    ...(input.passSubstep === undefined ? {} : { onSubstep: (substep) => input.passSubstep?.(hosted.root, substep) }),
+    ...(passGate === undefined ? {} : { passGate, deferPassAcquire: true }),
   });
   return { host, reading };
 }
 
 export function createChoresWatch(input: ChoresWatchInput): ChoresWatch {
   const now = input.now ?? (() => new Date());
+  const watchedRoutes = input.routes.filter((route) => route.watch !== undefined);
+  const passGate = watchedRoutes.length > 1 || input.maxConcurrent !== undefined
+    ? createWatchPassGate({
+        maxConcurrent: input.maxConcurrent ?? 2,
+        slowThresholdMs: input.slowThresholdMs ?? 5_000,
+        now,
+      })
+    : undefined;
   const watched = new Map<string, WatchedRoute>();
-  for (const route of input.routes) {
-    if (route.watch === undefined) continue;
-    const entry = startRoute(input, route, now);
+  for (const route of watchedRoutes) {
+    const entry = startRoute(input, route, now, passGate);
     watched.set(route.root, entry);
     // The daemon's record starts from this route's own first state, not from a guess: a watch
     // that is already standing down says so on the first frame.
