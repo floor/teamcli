@@ -40,6 +40,7 @@ import {
   type EventKind,
 } from './kinds.ts';
 import { eventLogSettingsFor } from './log-settings.ts';
+import { PLAIN_INDEX_SUFFIX, PLAIN_MANIFEST_SUFFIX, movePlainIndexes, plainIndexWriter, readPlainIndex, rememberPlainIndex } from './plain-index.ts';
 import { advanceOwnedEventAppend, eventOffsetsSteps, eventAt, offsetKey, scanEventRange, EventOffset, type OffsetIndex, type SealedOffsetSource, type SourceReadObserver } from './offsets.ts';
 import {
   INDEX_SUFFIX,
@@ -261,7 +262,7 @@ function fileProblem(at: string): string | null {
 /** Removes a dropped segment's sidecars with it: a seal whose segment is gone must not outlive it
  *  and be mistaken for the next segment's. */
 function unlinkSidecars(segment: string): void {
-  for (const suffix of [SEAL_SUFFIX, INDEX_SUFFIX]) {
+  for (const suffix of [SEAL_SUFFIX, INDEX_SUFFIX, PLAIN_INDEX_SUFFIX, PLAIN_MANIFEST_SUFFIX]) {
     try {
       unlinkSync(`${segment}${suffix}`);
     } catch {
@@ -410,6 +411,9 @@ function rotateSlots(path: string, kept: number, signer: SealSigner | undefined)
         // The reader's triple check refuses a file it cannot read; the move stands.
       }
     }
+    // Plain indexes bind the source inode/size/mtime and fingerprints, rather
+    // than a signed slot name. They travel with the closed file under this lock.
+    movePlainIndexes(from, to);
     predecessor = moveSeal(from, to, n, n + 1, signer, predecessor);
   }
   if (existsSync(path)) {
@@ -1033,7 +1037,7 @@ function* streamOffsetsOf(project: string, root: string, home: string, kept: num
   // The 2026-12-16 stores retain seals made before history verification was
   // disabled. A verified seal/index is still a valid metadata shortcut under
   // OFF; it never enables payload signature checks or creates new seals.
-  const sealStamp = useSeals ? closedSealStamp(project, root, home, kept) : '';
+  const sealStamp = useSeals ? closedSealStamp(project, root, home, kept, !signedHistory) : '';
   if (useSeals) {
     const summary = yield* sealSummarySteps(project, root, home, kept, signedHistory, true);
     if (!summary.ok) return summary;
@@ -1046,16 +1050,71 @@ function* streamOffsetsOf(project: string, root: string, home: string, kept: num
         entries: slot => sealedOffsetEntries(segment.path, seal, indexStamp, slot) });
     }
   }
+  if (!signedHistory && useSeals) {
+    for (const file of files.slice(0, -1)) {
+      if (sealed.has(file)) continue;
+      const plain = readPlainIndex(file, onRead);
+      if (plain === null) continue;
+      if (!plain.validated) {
+        const valid = yield* verifiedIndexEntriesSteps(file, plain.manifest, false, plain.path);
+        if (valid === null) continue;
+        rememberPlainIndex(file, plain);
+      }
+      sealed.set(file, { digest: plain.manifest.index.digest,
+        entries: slot => sealedOffsetEntries(file, plain.manifest, plain.stamp, slot, plain.path) });
+    }
+  }
   try {
     const index = yield* eventOffsetsSteps(files, parse,
       { scope: `${signedHistory ? 'signed' : 'plain'}:${keyPrintOf(home)}:${useSeals ? createHash('sha256').update(sealStamp).digest('hex') : 'raw'}`,
         verifyPrefix: signedHistory, ...(onRead === undefined ? {} : { onRead }), ...(sealed.size === 0 ? {} : { sealed }) });
-    if (useSeals && sealStamp !== closedSealStamp(project, root, home, kept)) {
+    if (useSeals && sealStamp !== closedSealStamp(project, root, home, kept, !signedHistory)) {
       return { ok: false, reason: 'the event log changed while checking its seals' };
+    }
+    if (!signedHistory && useSeals && index.complete && index.unverified === 0) {
+      yield* backfillPlainIndexesSteps(store, index, sealed, onRead);
     }
     return { ok: true, index, path, parse, checked: () => checked };
   }
   catch { return { ok: false, reason: 'the event log changed or could not be read' }; }
+}
+
+/** OFF backfill uses the already parsed disk catalog, not a second payload
+ * scan. Publication is serialized with append/rotation. A busy lock leaves the
+ * source readable and defers only this optional optimization to the next pass. */
+function* backfillPlainIndexesSteps(store: string, index: OffsetIndex, known: ReadonlyMap<string, SealedOffsetSource>, onRead?: SourceReadObserver): Generator<void, void, void> {
+  if (!index.files.slice(0, -1).some(file => !known.has(file))) return;
+  const lockDir = join(store, 'locks', 'events');
+  let release: (() => void) | undefined, writer: ReturnType<typeof plainIndexWriter> | undefined;
+  let file = -1, rows = 0;
+  const finish = () => { try { writer?.finish(); } finally { writer = undefined; if (release) { heldEventLocks.delete(lockDir); release(); release = undefined; } } };
+  try {
+    for (const entry of index.entries) {
+      if (entry.file === index.files.length - 1) break;
+      if (known.has(index.files[entry.file]!)) continue;
+      if (file !== entry.file) {
+        finish(); file = entry.file;
+        // Synchronous append may already hold this lock. A sliced read must
+        // acquire its own hold and mark every yield so nested appends refuse.
+        if (heldEventLocks.has(lockDir)) {
+          if (eventLockYielding.has(lockDir)) return;
+        } else {
+          try { release = acquireLock(lockDir, { waitMs: 0 }); }
+          catch (error) { if (error instanceof LockBusyError) return; throw error; }
+          heldEventLocks.add(lockDir);
+        }
+        const path = index.files[file]!, expected = index.stamps[file];
+        if (expected == null || !sameStamp(expected, fileStamp(path))) return;
+        writer = plainIndexWriter(path, expected, onRead);
+      }
+      writer!.add({ ...entry.brief, offset: entry.offset, ...(entry.attempt === undefined ? {} : { attempt: entry.attempt }) }, entry.length);
+      if (++rows % READ_EVENTS_SLICE_LINES === 0) yield* yieldEventLock(lockDir);
+    }
+    finish();
+  } finally {
+    writer?.abort();
+    if (release) { heldEventLocks.delete(lockDir); release(); }
+  }
 }
 
 function* streamEventsSteps(project: string, root: string, home: string, kept: number,
@@ -1260,9 +1319,8 @@ export type SealCheckResult =
 /** The companion index, read and checked against the seal's signed triple before any offset in
  *  it is trusted. Null when the file is missing, changed, or holds a line this build cannot
  *  spell — the segment is then unsealed for the read, exactly like a bad seal. */
-function* verifiedIndexEntriesSteps(segmentPath: string, seal: StoredSeal, collect: boolean):
+function* verifiedIndexEntriesSteps(segmentPath: string, seal: Pick<StoredSeal, 'bytes' | 'index'>, collect: boolean, path = indexPathOf(segmentPath)):
   Generator<void, SegmentIndexEntry[] | null, void> {
-  const path = indexPathOf(segmentPath);
   if (fileProblem(path) !== null) return null;
   let fd: number | null = null;
   try {
@@ -1324,8 +1382,7 @@ function* verifiedIndexEntriesSteps(segmentPath: string, seal: StoredSeal, colle
  * catalog can be published. Never retain a sealed index array or payload buffer.
  * Compatibility contract: the sealed-source controls in bus-log-hydrate and
  * bus-log-cursor-seal require unrelated sealed source bytes to stay unread. */
-function* sealedOffsetEntries(segmentPath: string, seal: StoredSeal, expected: LogFileStamp, slot: number): Generator<EventOffset, void, void> {
-  const path = indexPathOf(segmentPath);
+function* sealedOffsetEntries(segmentPath: string, seal: Pick<StoredSeal, 'bytes' | 'index'>, expected: LogFileStamp, slot: number, path = indexPathOf(segmentPath)): Generator<EventOffset, void, void> {
   if (fileProblem(path) !== null) throw new Error('the sealed index is unsafe');
   const fd = openSync(path, constants.O_RDONLY | NOFOLLOW | (constants.O_NONBLOCK ?? 0));
   try {
@@ -1519,12 +1576,13 @@ type SealSummary = { unsealed: number; sealedNewestSeq: number | null };
 // Match the offset reader's 64-root bound. Cache only the collect=false slot
 // descriptors and summary, never the explicit verifier's per-record entries arrays.
 const sealSummaries = new Map<string, { stamp: string; value: SealSummary; segments: SealCheck[] }>();
-function closedSealStamp(project: string, root: string, home: string, kept: number): string {
+function closedSealStamp(project: string, root: string, home: string, kept: number, includePlain = false): string {
   const path = eventLogPath(project, root, home);
   const stamps: string[] = [];
   for (let n = kept - 1; n >= 1; n--) {
     const segment = `${path}.${String(n)}`;
     for (const file of [segment, sealPathOf(segment), indexPathOf(segment)]) stamps.push(stampText(fileStamp(file)));
+    if (includePlain) for (const suffix of [PLAIN_INDEX_SUFFIX, PLAIN_MANIFEST_SUFFIX]) stamps.push(stampText(fileStamp(`${segment}${suffix}`)));
   }
   return stamps.join('|');
 }
