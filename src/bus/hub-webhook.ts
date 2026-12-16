@@ -202,7 +202,8 @@ export function makeHubEventPoster(input: HubPosterOptions): HubPoster {
       } catch { warn('replay-state', 'pending delivery state could not be read'); }
       try {
         for (let pass = 0; pass < 2; pass++) {
-          const read = await readEventsFromCursorSliced(team.project, input.root, input.home, cursor);
+          const read = await readEventsFromCursorSliced(team.project, input.root, input.home, cursor,
+            { filter: entry => isHubEventKind(entry.kind) });
           if (!read.ok) { warn('replay-log', 'the signed event log could not be read'); return; }
           if (read.kind === 'gap') { cursor = read.oldest_seq - 1; warn('gap', 'the bus retained a history gap; durable pending events are being recovered'); continue; }
           for (const record of read.events) {
