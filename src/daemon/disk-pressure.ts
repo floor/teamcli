@@ -28,7 +28,7 @@ export function ownSizeRoot(home: string, root: string): boolean {
 /** At most one bounded-depth iterator stack per scope. Rotating the stacks
  * gives the trash, temporary folders and run trees a share of the scan budget.
  * File bodies and link targets are never read. Allocated blocks match disk use. */
-export async function scanOwnedFolderSizes(input: { home: string; roots: string[]; limit?: number; depth?: number; deadline?: number }): Promise<SizeScan> {
+export async function scanOwnedFolderSizes(input: { home: string; roots: string[]; limit?: number; depth?: number; deadline?: number; excludeTopLevel?: readonly string[] }): Promise<SizeScan> {
   const result: SizeScan = { folders: [], visited: 0, partial: false, bytes: 0 };
   const deadline = input.deadline ?? Date.now() + HYGIENE_TURN_MS, limit = input.limit ?? DISK_SIZE_ENTRY_LIMIT;
   const maxDepth = input.depth ?? DISK_SIZE_DEPTH;
@@ -60,6 +60,7 @@ export async function scanOwnedFolderSizes(input: { home: string; roots: string[
         }
         const entry = frame.dir.readSync(); result.visited++;
         if (entry === null) { frame.dir.closeSync(); stack.pop(); if (frame.depth === 1 && frame.row) keep(frame.row); continue; }
+        if (frame.depth === 0 && input.excludeTopLevel?.includes(entry.name)) continue;
         const path = join(frame.path, entry.name), stat = lstatSync(path);
         if (stat.isSymbolicLink() || stat.uid !== process.getuid?.()) continue;
         const row = frame.depth === 0 && stat.isDirectory() ? { path, bytes: 0, partial: false } : frame.row;
