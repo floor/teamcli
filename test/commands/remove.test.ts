@@ -883,7 +883,7 @@ describe('team remove', () => {
     recordLead();
     const io = testIo(dir, lead);
     expect(await runRemove(['worker'], io, made.sources)).toBe(1);
-    expect(io.err).toBe('team remove: worker shows a screen the profile does not recognise; left as it is (run this again once herdr reports the seat idle or done)\n');
+    expect(io.err).toBe('team remove: worker shows a screen the profile does not recognise; left as it is (run this again once the terminal host reports the seat idle or done)\n');
     expect(made.typed).toEqual([]);
     expect(made.closed).toEqual([]);
     expect(renamed).toEqual([]);
