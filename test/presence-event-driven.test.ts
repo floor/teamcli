@@ -360,4 +360,42 @@ describe('event-driven daemon presence hosting', () => {
     const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as { expires: number };
     expect(marker.expires).toBeGreaterThan(Date.now());
   });
+
+  test('degraded/errored watcher loses event-backed health and ages out after PRESENCE_HEALTH_GRACE_MS', async () => {
+    const w = makeWorld({ createPresenceDir: true, binding: 'prs_000000000001' });
+    const fire: { fn?: () => void } = {};
+    const started = await startMachineDaemon({
+      home: w.home,
+      roots: [w.root],
+      startedBy: 'manual',
+      version: '0.5.26-test',
+      presenceHosting: true,
+      presenceEveryMs: 0,
+      presenceWatchFactory: (_dir, _cb, unavailable) => {
+        fire.fn = unavailable;
+        return { close: () => {} };
+      },
+      restoreSweep: false,
+      selfRestart: false,
+      presenceIngest: () => makeIngester(() => ({ healthy: true, pending: false })),
+      presenceActivity: () => async () => ({ failed: null, seats: [] }),
+      presencePublish: () => async () => ({ failed: null, seats: [] }),
+      presenceHeld: () => makeHeld(),
+    });
+    expect(started.kind).toBe('serving');
+    if (started.kind !== 'serving') return;
+    daemons.push(started.daemon);
+
+    expect(await waitFor(() => started.daemon.health().roots?.[0]?.presence?.healthy === true, 800)).toBe(true);
+    // While watcher is healthy and quiet, channel stays healthy past PRESENCE_HEALTH_GRACE_MS.
+    await new Promise((r) => setTimeout(r, PRESENCE_HEALTH_GRACE_MS + 200));
+    expect(started.daemon.health().roots?.[0]?.presence?.healthy).toBe(true);
+
+    // The instant the watcher errors, health is no longer event-backed and immediately ages out
+    // because no real ingest step finished inside the last 2 s (no fake timestamp was ever written).
+    fire.fn?.();
+    const afterError = started.daemon.health().roots?.[0]?.presence;
+    expect(afterError?.healthy).toBe(false);
+    expect(afterError?.why).toBe('no presence step finished inside the liveness window');
+  });
 });

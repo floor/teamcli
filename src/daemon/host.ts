@@ -83,7 +83,13 @@ import { createPresenceIngester, type PresenceIngester } from './presence/ingest
 import { createPresenceActivity, type PresenceActivityStep } from './presence/activity.ts';
 import { createPresencePublisher, type PresencePublisherStep } from './presence/publish.ts';
 import { createNativeFeed, type NativeFeed } from './presence/native-feed.ts';
-import { createPresenceHeld, type PresenceHeldStep } from './presence/held.ts';
+import {
+  createPresenceHeld,
+  HELD_FIRST_LOOK_MS,
+  HELD_LAST_LOOK_MS,
+  HELD_LOOK_EVERY_MS,
+  type PresenceHeldStep,
+} from './presence/held.ts';
 import { canonicalSeatOf, currentPresenceBinding, presenceBindingFrom } from './presence/reconcile.ts';
 import { codexPresenceFor, codexPresenceTarget } from './presence/codex-source.ts';
 import {
@@ -335,8 +341,11 @@ export type StartMachineDaemonInput = {
    * terminal-host call. A reader that cannot answer returns null, the conservative rule.
    */
   paneProcesses?: (pane: string, session: string) => PaneProcesses | null | Promise<PaneProcesses | null>;
-  /** The presence pass interval; 500 ms in production. A test shortens it. */
+  /** The presence pass interval; omitted in production (event-driven). Setting a positive interval
+   *  keeps a periodic cadence for test scenes; `0` disables all presence timers. */
   presenceEveryMs?: number;
+  /** Test seam: replaces `watchPresenceSpool` to test degraded-watcher aging and fallback. */
+  presenceWatchFactory?: typeof watchPresenceSpool;
   /**
    * The daemon-start restore sweep: after the sockets, routes, state record and
    * shutdown machinery are wired, one guarded pass per canonical route repairs the seats its
@@ -453,9 +462,19 @@ const STUCK_MS = 10_000;
  *  The pass checks the boundary before each item, so a slice is one item long at most past this
  *  mark. */
 const FALLBACK_BEAT_SLICE_MS = 10;
-/** Four passes inside the 2 s health grace (`PRESENCE_HEALTH_GRACE_MS`): one slow or skipped pass
- *  never reads as a dead channel, and the idle cost is half the old 250 ms beat. */
+/** Degraded-only fallback interval when `watchPresenceSpool` fails on a route (historically the
+ *  blanket pass interval: four passes inside the 2 s `PRESENCE_HEALTH_GRACE_MS`). */
 const PRESENCE_EVERY_MS = 500;
+/** Narrow real observation interval for managed runtime sources (`one.sources.length > 0`, e.g.
+ *  Codex app-server whose silent transport death produces no filesystem event): half of
+ *  `PRESENCE_HEALTH_GRACE_MS` (2_000 ms, `src/daemon/presence/health.ts:303`). Hook-only routes
+ *  get no timer. */
+const PRESENCE_SOURCE_OBSERVE_MS = PRESENCE_HEALTH_GRACE_MS / 2;
+/** Narrow wall-clock marker TTL refresh tick (`MARKER_REFRESH_MS = 1_500 ms`, `native-feed.ts`),
+ *  armed ONLY while at least one route has a bound seat with an active `status-feed.json` marker. */
+const PRESENCE_MARKER_REFRESH_MS = 1_500;
+/** One-shot retry delay when a presence pass reports an unhealthy/failed step or chores timeout. */
+const PRESENCE_FAULT_RETRY_MS = 2_000;
 /** How long a Codex seat whose attachment is not serving (unproven, stopped, or no managed session
  *  yet) waits before its target is resolved again. A binding change never waits for it. */
 export const PRESENCE_REBIND_RETRY_MS = 5_000;
@@ -837,6 +856,24 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     ingester: PresenceIngester;
     blocks: ReturnType<typeof createSeatBlockEvents>;
     spoolWatch?: ReturnType<typeof watchPresenceSpool>;
+    /** True while `spoolWatch` is attached and healthy; false enables degraded fallback for this route only. */
+    spoolWatchOk: boolean;
+    /** Shared box read by `health.healthy(at)` to derive event-backed liveness at read time. */
+    watcherState: { ok: boolean; inFlightSince: number | null };
+    /** Last full `runPresence` typed health verdict; quiet liveness renewal only vouches when true and !pending. */
+    lastPassHealthy: boolean;
+    lastPassPending: boolean;
+    /** Cached per-seat binding/endpoint signature so `state.json` writes from `activity` that do
+     *  not change bindings never re-trigger `runPresence`. */
+    lastBindingsKey: string;
+    /** Short-lived held-frame check timers armed ONLY on `send-history.jsonl` socket deliveries. */
+    heldFirstTimer?: ReturnType<typeof setTimeout> | null;
+    heldIntervalTimer?: ReturnType<typeof setInterval> | null;
+    heldStopTimer?: ReturnType<typeof setTimeout> | null;
+    /** One-shot retry timer for fault recovery or Codex rebind backoff on this route only. */
+    retryTimer?: ReturnType<typeof setTimeout> | null;
+    /** Suppresses re-arming held burst on our own `held` write to `send-history.jsonl`. */
+    heldWriting?: boolean;
     activity: PresenceActivityStep;
     publisher: PresencePublisherStep;
     native: NativeFeed;
@@ -857,6 +894,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   }[] = [];
   const presenceRuns = new Map<string, Promise<void>>();
   const presenceLogged = new Set<string>();
+  let startPresenceHook: ((one: (typeof presenceWork)[number]) => void) | null = null;
   /** The one-flight daemon-start restore sweep. `closeOnce` drains it beside the presence
    *  passes; the sweep reads the daemon's closing flag to stop between seat steps. */
   let restoreSweepRun: Promise<void> | null = null;
@@ -1647,7 +1685,11 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       const native = createNativeFeed({ stateDir, session: loaded.team.session,
         seats: loaded.team.seats.map((seat) => seat.name), project: loaded.team.project, root: canonical, home,
         daemonOwner: nativeFeedOwner! });
-      const health = createPresenceChannelHealth(PRESENCE_HEALTH_GRACE_MS, since);
+      const watcherState: { ok: boolean; inFlightSince: number | null } = { ok: false, inFlightSince: null };
+      const health = createPresenceChannelHealth(PRESENCE_HEALTH_GRACE_MS, since, {
+        watcherHealthy: (at) => watcherState.ok
+          && (watcherState.inFlightSince === null || at.getTime() - watcherState.inFlightSince <= PRESENCE_HEALTH_GRACE_MS),
+      });
       // Every expected seat is registered before the first pass, so an unsampled seat can never
       // inherit the route's answer. A resolution or start failure is registered as an explicit
       // unproven source; only a resolver's `skip` leaves a seat on the route's hook answer. A
@@ -1833,10 +1875,23 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
               slots: rebindSlots,
             }
           : null,
+        spoolWatchOk: false,
+        watcherState,
+        lastPassHealthy: false,
+        lastPassPending: false,
+        lastBindingsKey: '',
+        heldFirstTimer: null,
+        heldIntervalTimer: null,
+        heldStopTimer: null,
+        retryTimer: null,
+        heldWriting: false,
         health,
         proofs: new Map(),
         proofMiss: new Map(),
       });
+      if (startPresenceHook !== null) {
+        startPresenceHook(presenceWork[presenceWork.length - 1]!);
+      }
     }
     const sendHost: DaemonHost = input.sendHost ?? { ...realDaemonHost, home };
     // The route's presence work holds the same per-seat verdict the hosted watch consults: the
@@ -2585,12 +2640,15 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   };
 
   const runPresence = (one: (typeof presenceWork)[number]): Promise<void> => {
+    one.watcherState.inFlightSince = now().getTime();
     let run: Promise<void>;
     run = traceBeatWork(`presence (wall):${one.route.root}`, () => (async () => {
       // Same pass and opt-in as presence; native publication has no dispatch consumer.
       traceBeatWork(`native feed (sync):${one.route.root}`, () => one.native.step());
       let healthy = false;
+      let stepPending = false;
       let why: string | null = null;
+      let needsRetry = false;
       try {
         const step = await one.ingester.step();
         if (step.ingested.some(line => line.applied && line.event === 'session-end')) seatExits.request(one.route.root);
@@ -2599,13 +2657,24 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         // A resolved step is not a healthy channel: faults are reported in the step's own typed
         // outcome, and an absent or unconvincing answer is not known, which is not healthy.
         healthy = presenceStepHealth(step);
+        stepPending = step.pending === true;
         // Display detail for the health answer only; the verdict above never reads this text.
         why = step.errors[0]?.why
-          ?? (step.pending === true ? 'the presence channel still has a backlog' : null);
+          ?? (stepPending ? 'the presence channel still has a backlog' : null);
         logPresenceOnce(one.route, step.errors[0]?.why ?? '');
       } catch (error) {
         why = `the presence step failed: ${error instanceof Error ? error.message : String(error)}`;
         logPresenceOnce(one.route, why);
+      }
+      one.lastPassHealthy = healthy;
+      one.lastPassPending = stepPending;
+      one.lastBindingsKey = bindingsKeyOf(one);
+      syncNarrowPresenceTimers();
+      if (stepPending) {
+        // Immediate continuation until backlog drains, with no timer wait.
+        presenceDirty.add(one.route.root);
+      } else if (!healthy) {
+        needsRetry = true;
       }
       // The channel's fixed liveness is that typed outcome: only a step that finished with no
       // persistent fault and no known backlog vouches for the grace window.
@@ -2645,7 +2714,10 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
           applyPresenceProofs(one, answer.proofs);
         } else {
           holdPresenceSeats(one, answer.why);
+          needsRetry = true;
         }
+        if (needsRetry) schedulePresenceRetry(one, PRESENCE_FAULT_RETRY_MS);
+        else scheduleRebindRetryIfNeeded(one, now().getTime());
         return;
       }
       // Serialize inline fallback passes across routes so many hosted checkouts starting before
@@ -2656,11 +2728,15 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
           // The transitions are consumed under the state lock only after the step that appended
           // them resolved, so the projection is at least as new as the lines read.
           const applied = await one.activity(now());
-          if (applied.failed !== null) logPresenceOnce(one.route, `the activity step failed: ${applied.failed}`);
+          if (applied.failed !== null) {
+            logPresenceOnce(one.route, `the activity step failed: ${applied.failed}`);
+            needsRetry = true;
+          }
           const bad = applied.seats.find((seat) => seat.bad !== null)?.bad;
           if (typeof bad === 'string') logPresenceOnce(one.route, bad);
         } catch (error) {
           logPresenceOnce(one.route, `the activity step failed: ${error instanceof Error ? error.message : String(error)}`);
+          needsRetry = true;
         }
         // Only after the activity step may a source's staged identity be proven applied: the
         // ingester wrote the projection and the activity reconciler fenced it in this pass.
@@ -2669,28 +2745,45 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
           // Publication is a separate concern from the native channel's health: a bus append that
           // fails is reported and retried by a later pass, and never marks presence unhealthy.
           const published = await one.publisher(now());
-          if (published.failed !== null) logPresenceOnce(one.route, `the publish step failed: ${published.failed}`);
+          if (published.failed !== null) {
+            logPresenceOnce(one.route, `the publish step failed: ${published.failed}`);
+            needsRetry = true;
+          }
           const failed = published.seats.find((seat) => seat.failure !== null)
             ?? published.seats.find((seat) => seat.bad !== null);
           if (failed !== undefined) {
             logPresenceOnce(one.route, `the publish step failed: ${failed.failure ?? failed.bad ?? ''}`);
+            needsRetry = true;
           }
         } catch (error) {
           logPresenceOnce(one.route, `the publish step failed: ${error instanceof Error ? error.message : String(error)}`);
+          needsRetry = true;
         }
         try {
           // The held-frame step runs last and belongs to the receiver, never to the sender: it looks
           // at a seat's pane only after a socket delivery of this route's history, and raises `held`
           // when the frame sat at its dialog. A look that cannot answer is retried by a later pass.
+          one.heldWriting = true;
           const held = await one.held(now());
-          if (held.failed !== null) logPresenceOnce(one.route, `the held step failed: ${held.failed}`);
+          if (held.failed !== null) {
+            logPresenceOnce(one.route, `the held step failed: ${held.failed}`);
+            needsRetry = true;
+          }
           for (const id of held.raised) logPresenceOnce(one.route, `a socket frame was held at its seat's dialog: ${id}`);
         } catch (error) {
           logPresenceOnce(one.route, `the held step failed: ${error instanceof Error ? error.message : String(error)}`);
+          needsRetry = true;
+        } finally {
+          one.heldWriting = false;
         }
+        if (needsRetry) schedulePresenceRetry(one, PRESENCE_FAULT_RETRY_MS);
+        else scheduleRebindRetryIfNeeded(one, now().getTime());
       });
     })()).finally(() => {
-      if (presenceRuns.get(one.route.root) === run) presenceRuns.delete(one.route.root);
+      if (presenceRuns.get(one.route.root) === run) {
+        presenceRuns.delete(one.route.root);
+        one.watcherState.inFlightSince = null;
+      }
       if (presenceDirty.delete(one.route.root) && !closed && !one.detaching) {
         setImmediate(() => requestPresence(one));
       }
@@ -2705,23 +2798,257 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     presenceRuns.set(one.route.root, runPresence(one));
   };
 
-  // One presence timer for every hosted route, beside the 5 s heartbeat and never merged with it.
-  // A beat starts each idle route's pass without awaiting any: independent routes run together,
-  // and a route whose previous pass is still in flight is skipped, never queued.
-  let presenceTimer: ReturnType<typeof setInterval> | null = null;
-  if (input.presenceHosting === true && presenceWork.length > 0) {
-    for (const one of presenceWork) {
-      one.spoolWatch = watchPresenceSpool(one.stateDir, () => requestPresence(one),
-        () => logPresenceOnce(one.route, 'the presence file-change feed is unavailable; the ingest backstop remains active')) ?? undefined;
+  const bindingsKeyOf = (one: (typeof presenceWork)[number]): string => {
+    try {
+      const seats = readStateShared(one.stateDir).sessions[one.route.session]?.seats;
+      if (seats === undefined) return '';
+      return one.route.seats.map((seat) => {
+        const rec = seats[seat];
+        const binding = rec?.presence_binding ?? '';
+        const ep = rec?.codex_endpoint?.url ?? '';
+        return `${seat}=${binding}@${ep}`;
+      }).join('|');
+    } catch {
+      return '';
     }
-    presenceTimer = setInterval(() => {
-      if (closed) return;
-      for (const one of presenceWork) {
-        if (one.detaching || presenceRuns.has(one.route.root)) continue;
+  };
+
+  const clearPresenceRouteTimers = (one: (typeof presenceWork)[number]): void => {
+    if (one.heldFirstTimer !== null && one.heldFirstTimer !== undefined) {
+      clearTimeout(one.heldFirstTimer);
+      one.heldFirstTimer = null;
+    }
+    if (one.heldIntervalTimer !== null && one.heldIntervalTimer !== undefined) {
+      clearInterval(one.heldIntervalTimer);
+      one.heldIntervalTimer = null;
+    }
+    if (one.heldStopTimer !== null && one.heldStopTimer !== undefined) {
+      clearTimeout(one.heldStopTimer);
+      one.heldStopTimer = null;
+    }
+    if (one.retryTimer !== null && one.retryTimer !== undefined) {
+      clearTimeout(one.retryTimer);
+      one.retryTimer = null;
+    }
+  };
+
+  const schedulePresenceRetry = (one: (typeof presenceWork)[number], delayMs: number): void => {
+    if (closed || one.detaching || input.presenceEveryMs === 0) return;
+    if (one.retryTimer !== null && one.retryTimer !== undefined) return;
+    const timer = setTimeout(() => {
+      one.retryTimer = null;
+      if (!closed && !one.detaching) requestPresence(one);
+    }, Math.max(50, delayMs));
+    timer.unref?.();
+    one.retryTimer = timer;
+  };
+
+  const scheduleRebindRetryIfNeeded = (one: (typeof presenceWork)[number], nowMs: number): void => {
+    if (closed || one.detaching || one.rebind === null || input.presenceEveryMs === 0) return;
+    let earliest: number | null = null;
+    for (const slot of one.rebind.slots.values()) {
+      if (slot.retryAt === 0) continue;
+      const rem = Math.max(100, slot.retryAt - nowMs);
+      if (earliest === null || rem < earliest) earliest = rem;
+    }
+    if (earliest !== null) schedulePresenceRetry(one, earliest);
+  };
+
+  const armHeldBurst = (one: (typeof presenceWork)[number]): void => {
+    if (closed || one.detaching || one.heldWriting === true) return;
+    // Bounded held-frame look burst after a `send-history.jsonl` update: first look at
+    // `HELD_FIRST_LOOK_MS` (150 ms), then every `HELD_LOOK_EVERY_MS` (300 ms) up to
+    // `HELD_LAST_LOOK_MS` (1_500 ms), then cleared with zero steady-state timer.
+    if (one.heldFirstTimer !== null && one.heldFirstTimer !== undefined) {
+      clearTimeout(one.heldFirstTimer);
+      one.heldFirstTimer = null;
+    }
+    if (one.heldIntervalTimer !== null && one.heldIntervalTimer !== undefined) {
+      clearInterval(one.heldIntervalTimer);
+      one.heldIntervalTimer = null;
+    }
+    if (one.heldStopTimer !== null && one.heldStopTimer !== undefined) {
+      clearTimeout(one.heldStopTimer);
+      one.heldStopTimer = null;
+    }
+    one.heldFirstTimer = setTimeout(() => {
+      one.heldFirstTimer = null;
+      if (closed || one.detaching) return;
+      requestPresence(one);
+      one.heldIntervalTimer = setInterval(() => {
+        if (closed || one.detaching) return;
         requestPresence(one);
+      }, HELD_LOOK_EVERY_MS);
+      one.heldIntervalTimer.unref?.();
+    }, HELD_FIRST_LOOK_MS);
+    one.heldFirstTimer.unref?.();
+    one.heldStopTimer = setTimeout(() => {
+      one.heldStopTimer = null;
+      if (one.heldFirstTimer !== null && one.heldFirstTimer !== undefined) {
+        clearTimeout(one.heldFirstTimer);
+        one.heldFirstTimer = null;
       }
-    }, input.presenceEveryMs ?? PRESENCE_EVERY_MS);
-    presenceTimer.unref();
+      if (one.heldIntervalTimer !== null && one.heldIntervalTimer !== undefined) {
+        clearInterval(one.heldIntervalTimer);
+        one.heldIntervalTimer = null;
+      }
+    }, HELD_LAST_LOOK_MS + HELD_LOOK_EVERY_MS);
+    one.heldStopTimer.unref?.();
+  };
+
+  const watchPresenceImpl = input.presenceWatchFactory ?? watchPresenceSpool;
+  let presenceTimer: ReturnType<typeof setInterval> | null = null;
+  let markerRefreshTimer: ReturnType<typeof setInterval> | null = null;
+  let sourceObserveTimer: ReturnType<typeof setInterval> | null = null;
+  let degradedPresenceTimer: ReturnType<typeof setInterval> | null = null;
+
+  const setRouteWatcherOk = (one: (typeof presenceWork)[number], ok: boolean): void => {
+    one.spoolWatchOk = ok;
+    one.watcherState.ok = ok;
+  };
+
+  const syncNarrowPresenceTimers = (): void => {
+    if (closed || input.presenceHosting !== true || input.presenceEveryMs === 0) return;
+
+    // 1. Narrow wall-clock marker TTL refresh ONLY while at least one route has bound seats
+    //    (cit: MARKER_VALID_MS / nativeHookEnabled in src/daemon/presence/native-feed.ts:83,161).
+    const needMarkers = presenceWork.some((one) => !one.detaching && one.native.hasBoundSeats());
+    if (needMarkers && markerRefreshTimer === null) {
+      markerRefreshTimer = setInterval(() => {
+        if (closed) return;
+        const nowMs = now().getTime();
+        let anyBound = false;
+        for (const one of presenceWork) {
+          if (one.detaching) continue;
+          if (one.native.refreshMarkers(nowMs)) anyBound = true;
+        }
+        if (!anyBound && markerRefreshTimer !== null) {
+          clearInterval(markerRefreshTimer);
+          markerRefreshTimer = null;
+        }
+      }, PRESENCE_MARKER_REFRESH_MS);
+      markerRefreshTimer.unref();
+    } else if (!needMarkers && markerRefreshTimer !== null) {
+      clearInterval(markerRefreshTimer);
+      markerRefreshTimer = null;
+    }
+
+    // In explicit-cadence test mode (`presenceEveryMs > 0`), the explicit timer handles periodic
+    // passes; do not layer additional source/degraded timers on top.
+    if (input.presenceEveryMs !== undefined) return;
+
+    // 2. Narrow real observation ONLY for routes with managed runtime sources (`one.sources.length > 0`,
+    //    e.g. Codex app-server whose transport death produces no filesystem event). Hook-only routes
+    //    have `sources.length === 0` and get zero timer.
+    const needSources = presenceWork.some((one) => !one.detaching && one.sources.length > 0);
+    if (needSources && sourceObserveTimer === null) {
+      sourceObserveTimer = setInterval(() => {
+        if (closed) return;
+        const at = now();
+        let anySources = false;
+        for (const one of presenceWork) {
+          if (one.detaching || one.sources.length === 0) continue;
+          anySources = true;
+          for (let index = 0; index < one.sources.length; index += 1) {
+            pumpSource(one, index);
+            const source = one.sources[index];
+            if (source === undefined) continue;
+            try {
+              const reading = source.status(at);
+              sampleSource(one, source, reading, at);
+            } catch { /* pumpSource handles faults */ }
+          }
+        }
+        if (!anySources && sourceObserveTimer !== null) {
+          clearInterval(sourceObserveTimer);
+          sourceObserveTimer = null;
+        }
+      }, PRESENCE_SOURCE_OBSERVE_MS);
+      sourceObserveTimer.unref();
+    } else if (!needSources && sourceObserveTimer !== null) {
+      clearInterval(sourceObserveTimer);
+      sourceObserveTimer = null;
+    }
+
+    // 3. Narrow degraded fallback ONLY for routes whose filesystem watcher failed or errored.
+    const needDegraded = presenceWork.some((one) => !one.detaching && !one.spoolWatchOk);
+    if (needDegraded && degradedPresenceTimer === null) {
+      degradedPresenceTimer = setInterval(() => {
+        if (closed) return;
+        let anyDegraded = false;
+        for (const one of presenceWork) {
+          if (one.detaching || one.spoolWatchOk) continue;
+          anyDegraded = true;
+          if (!presenceRuns.has(one.route.root)) {
+            startPresenceForRoute(one);
+          }
+        }
+        if (!anyDegraded && degradedPresenceTimer !== null) {
+          clearInterval(degradedPresenceTimer);
+          degradedPresenceTimer = null;
+        }
+      }, PRESENCE_EVERY_MS);
+      degradedPresenceTimer.unref();
+    } else if (!needDegraded && degradedPresenceTimer !== null) {
+      clearInterval(degradedPresenceTimer);
+      degradedPresenceTimer = null;
+    }
+  };
+
+  const startPresenceForRoute = (one: (typeof presenceWork)[number]): void => {
+    if (closed || one.detaching) return;
+    one.spoolWatch?.close();
+    setRouteWatcherOk(one, false);
+    let kicked = false;
+    one.spoolWatch = watchPresenceImpl(
+      one.stateDir,
+      {
+        onSpool: () => {
+          kicked = true;
+          requestPresence(one);
+        },
+        onState: () => {
+          if (closed || one.detaching) return;
+          const nextKey = bindingsKeyOf(one);
+          if (nextKey === one.lastBindingsKey) return;
+          one.lastBindingsKey = nextKey;
+          requestPresence(one);
+        },
+        onHistory: () => armHeldBurst(one),
+      },
+      () => {
+        setRouteWatcherOk(one, false);
+        logPresenceOnce(one.route, 'the presence file-change feed is unavailable; the ingest backstop remains active');
+        syncNarrowPresenceTimers();
+      },
+    ) ?? undefined;
+    setRouteWatcherOk(one, one.spoolWatch !== undefined);
+    syncNarrowPresenceTimers();
+    // Run one immediate startup/attach pass if `attachPresence` did not already kick one
+    // (e.g. when `presence/` does not exist yet or the watcher failed to attach).
+    if (!kicked) requestPresence(one);
+  };
+
+  // Event-driven presence hosting: spool arrivals, status-spool arrivals, `team.state.json`
+  // binding changes, `send-history.jsonl` socket deliveries, and `step.pending` backlogs drive
+  // `requestPresence` directly. Channel liveness for watched hook routes is derived at read time
+  // from `(watcherHealthy && lastStepOk)` — never by faking `health.stepped()` timestamps.
+  if (input.presenceHosting === true) {
+    startPresenceHook = startPresenceForRoute;
+    for (const one of presenceWork) {
+      startPresenceForRoute(one);
+    }
+    if (input.presenceEveryMs !== undefined && input.presenceEveryMs > 0) {
+      presenceTimer = setInterval(() => {
+        if (closed) return;
+        for (const one of presenceWork) {
+          if (one.detaching || presenceRuns.has(one.route.root)) continue;
+          requestPresence(one);
+        }
+      }, input.presenceEveryMs);
+      presenceTimer.unref();
+    }
+    syncNarrowPresenceTimers();
   }
 
   // A socket file that stays behind after a crash, or a listener that stops answering, is not a
@@ -3545,9 +3872,12 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       const presence = presenceWork[presenceIndex];
       if (presence !== undefined) {
         presence.detaching = true;
+        setRouteWatcherOk(presence, false);
+        clearPresenceRouteTimers(presence);
         presence.spoolWatch?.close();
         presence.blocks.close();
         presence.native.close();
+        syncNarrowPresenceTimers();
       }
       const stop = Promise.allSettled([
         ...watches.map(async (one) => {
@@ -3621,7 +3951,15 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       restoreAbort.abort();
       clearInterval(timer);
       if (presenceTimer !== null) clearInterval(presenceTimer);
-      for (const one of presenceWork) { one.spoolWatch?.close(); one.blocks.close(); }
+      if (markerRefreshTimer !== null) clearInterval(markerRefreshTimer);
+      if (sourceObserveTimer !== null) clearInterval(sourceObserveTimer);
+      if (degradedPresenceTimer !== null) clearInterval(degradedPresenceTimer);
+      for (const one of presenceWork) {
+        setRouteWatcherOk(one, false);
+        clearPresenceRouteTimers(one);
+        one.spoolWatch?.close();
+        one.blocks.close();
+      }
       // Admission first, and every stop is started before the first await: a watch pass that is
       // slow to drain must not leave send or bus admitting beside it. The machine endpoint stops
       // answering at once through the `closed` guard; its listener stays bound until release,

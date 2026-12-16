@@ -296,13 +296,20 @@ describe('the existing health answer carries fresh per-route presence', () => {
     expect(current.value.seq).toBe(70);
   }, 20_000);
 
-  test('a quiet channel ages out of the fixed grace and the next pass renews it', async () => {
+  test('a quiet event-backed channel stays serving, while an unwatched channel ages out of the fixed grace and renews on the next pass', async () => {
     const world = makeWorld();
     const recordTs = iso(Date.now() - 60_000);
     stage(world, 'turn-end', recordTs);
-    // Two passes five seconds apart with a two-second grace: the serving window closes between
-    // them, so the aging is the daemon's fixed liveness, not a producer fault.
-    const running = await start(world, { presenceEveryMs: 5_000 });
+    // Without a live filesystem watcher, liveness is not event-backed: two passes five seconds
+    // apart with a two-second grace must close the serving window between them and renew on the
+    // next real pass, proving the aging is fixed liveness rather than a fake renewal.
+    const running = await start(world, {
+      presenceEveryMs: 5_000,
+      presenceWatchFactory: (_dir, _cb, unavailable) => {
+        unavailable();
+        return null;
+      },
+    });
     const firstServing = await waitFor(async () => {
       const root = onlyPresence(await probe(running.daemon.socketPath));
       return root.presence?.state === 'serving' ? root : null;

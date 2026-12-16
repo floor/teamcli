@@ -361,6 +361,12 @@ export const NO_PRESENCE_STEP = 'no presence step finished inside the liveness w
 export function createPresenceChannelHealth(
   graceMs = PRESENCE_HEALTH_GRACE_MS,
   epoch = '',
+  options?: {
+    /** True while an error-free filesystem watcher covers this route's presence spool AND no
+     *  ingest pass is hung past `graceMs`. When true, channel liveness is derived at read time
+     *  from `(watcherHealthy(at) && lastStepOk)` without fabricating synthetic `stepped()` calls. */
+    watcherHealthy?: (at: Date) => boolean;
+  },
 ): PresenceChannelHealth {
   let lastOkAt: number | null = null;
   let lastStepOk = false;
@@ -375,7 +381,9 @@ export function createPresenceChannelHealth(
     if (unresolvedState !== null) return false;
     if (!lastStepOk || lastOkAt === null) return false;
     const age = at.getTime() - lastOkAt;
-    return age >= 0 && age <= graceMs;
+    if (age < 0) return false;
+    if (options?.watcherHealthy?.(at) === true) return true;
+    return age <= graceMs;
   };
   const reason = (at: Date): string | null => {
     if (unresolvedState !== null) return unresolvedState;

@@ -151,15 +151,25 @@ function receiptOf(value: unknown, identity: Identity, name: string): Receipt | 
   return value as Receipt;
 }
 
-export type NativeFeed = { step(): void; codexFrame(identity: Identity, text: string): void; close(): void };
+export type NativeFeed = {
+  step(): void;
+  /** Lightweight wall-clock marker TTL renewal solely for currently bound seats (zero `state.json`
+   *  reads or `status-spool` directory scans). Returns true when at least one seat is bound. */
+  refreshMarkers(nowMs?: number): boolean;
+  /** Whether at least one seat currently has a bound status-feed marker needing TTL renewal. */
+  hasBoundSeats(): boolean;
+  codexFrame(identity: Identity, text: string): void;
+  close(): void;
+};
 
 /** The rejected set-aside keeps as many files as one spool pass reads. */
 export const STATUS_REJECTED_CAP = 64;
 const STATUS_SPOOL_SWEEP_CAP = 1_024;
 const STATUS_STAGING_KEEP_MS = 5 * 60_000;
-/** How long a written marker vouches, and the time left at which a pass writes it again. */
-const MARKER_VALID_MS = 3_000;
-const MARKER_REFRESH_MS = 2_000;
+/** How long a written marker vouches (`<= 5_000 ms` accepted by `nativeHookEnabled` at :83),
+ *  and the remaining margin at which a refresh rewrites it (1 rewrite per 3 s per bound seat). */
+const MARKER_VALID_MS = 4_500;
+const MARKER_REFRESH_MS = 1_500;
 const spoolSweepResume = new Map<string, string>();
 
 function rejectedDroppedPath(root: string): string {
@@ -271,10 +281,19 @@ export function createNativeFeed(input: {
   let closed = false;
   const owner = randomBytes(16).toString('hex');
   const owned = new Map<string, string>();
+  const ownedMarkers = new Map<string, { binding: string; epoch: string | null; expires: number; root: string; marker: string }>();
+  const seatPaths = new Map<string, ReturnType<typeof paths>>();
+  const pathsForSeat = (seat: string) => {
+    const cached = seatPaths.get(seat);
+    if (cached !== undefined) return cached;
+    const computed = paths({ stateDir: input.stateDir, session: input.session, seat });
+    seatPaths.set(seat, computed);
+    return computed;
+  };
   const candidates = new Map<string, { binding: string; epoch: string | null; state: NativeCandidateState; lastReason: string | null }>();
-  const candidateOf = (identity: Identity) => {
+  const candidateOf = (identity: Identity, preReadEpoch?: string | null) => {
     const previous = candidates.get(identity.seat);
-    const epoch = launch(identity)?.epoch ?? null;
+    const epoch = preReadEpoch !== undefined ? preReadEpoch : (launch(identity)?.epoch ?? null);
     if (previous?.binding === identity.binding) {
       if (previous.epoch !== epoch) { previous.epoch = epoch; previous.lastReason = null; }
       return previous;
@@ -285,18 +304,13 @@ export function createNativeFeed(input: {
   };
   const append = input.append ?? ((event) => appendEvent(input.project, input.root, input.home, event, { deduplicate: true, lockWaitMs: 0 }).ok);
   const removeMarker = (seat: string, onlyOwned = false): void => {
-    const one = paths({ ...input, seat });
+    ownedMarkers.delete(seat);
+    const one = pathsForSeat(seat);
     if (one === null) return;
     try {
       if (onlyOwned && (boundedJson(one.marker) as Partial<Marker>)?.owner !== owner) return;
       unlinkSync(one.marker);
     } catch { /* absent/unreadable stays disabled */ }
-  };
-  const current = (seat: string): Identity | null => {
-    try {
-      const binding = readStateShared(input.stateDir).sessions[input.session]?.seats[seat]?.presence_binding;
-      return isPresenceBinding(binding) ? { stateDir: input.stateDir, session: input.session, seat, binding } : null;
-    } catch { return null; }
   };
   const discard = (root: string, path: string, name: string): void => {
     const rejected = join(root, 'status-rejected');
@@ -326,35 +340,67 @@ export function createNativeFeed(input: {
       if (candidate.lastReason === reason) return;
       if (stage(identity, 'codex-frame', reason, candidate.epoch)) candidate.lastReason = reason;
     },
+    hasBoundSeats() {
+      return !closed && ownedMarkers.size > 0;
+    },
+    refreshMarkers(nowMs = Date.now()) {
+      if (closed || ownedMarkers.size === 0) return false;
+      for (const entry of ownedMarkers.values()) {
+        if (entry.expires - nowMs >= MARKER_REFRESH_MS) continue;
+        try {
+          mkdirSync(entry.root, { recursive: true, mode: 0o700 });
+          const nextExpires = nowMs + MARKER_VALID_MS;
+          const marker: Marker = { v: 1, binding: entry.binding, epoch: entry.epoch, owner, daemon: input.daemonOwner, expires: nextExpires };
+          atomicJson(entry.marker, marker);
+          entry.expires = nextExpires;
+        } catch { /* best-effort; full step will repair on next event */ }
+      }
+      return ownedMarkers.size > 0;
+    },
     step() {
       if (closed) return;
+      // Read canonical state ONCE per pass instead of re-reading per seat.
+      let sessionState: ReturnType<typeof readStateShared>['sessions'][string] | undefined;
+      try {
+        sessionState = readStateShared(input.stateDir).sessions[input.session];
+      } catch {
+        sessionState = undefined;
+      }
+      const nowMs = Date.now();
       for (const seat of input.seats) {
-        const identity = current(seat);
+        const seatRecord = sessionState?.seats[seat];
+        const binding = seatRecord?.presence_binding;
+        const identity: Identity | null = isPresenceBinding(binding)
+          ? { stateDir: input.stateDir, session: input.session, seat, binding }
+          : null;
         if (identity === null) {
           removeMarker(seat);
           owned.delete(seat); candidates.delete(seat);
-          const stale = paths({ ...input, seat });
+          const stale = pathsForSeat(seat);
           if (stale !== null) spoolSweepResume.delete(stale.spool);
           continue;
         }
-        candidateOf(identity);
-        const one = paths(identity);
-        const held = launch(identity);
-        if (one === null || held === null) { removeMarker(seat); continue; }
+        const held = { binding: identity.binding, epoch: currentBriefClaim(sessionState?.briefs?.[seat])?.epoch ?? null };
+        candidateOf(identity, held.epoch);
+        const one = pathsForSeat(seat);
+        if (one === null) { removeMarker(seat); continue; }
         try {
-          // The marker is rewritten only when it would say something else or nears its 3 s
-          // expiry; the rename replaces any predecessor's marker whole.
+          // The marker is rewritten only when it would say something else or nears expiry;
+          // the rename replaces any predecessor's marker whole.
           let standing: Partial<Marker> | null = null;
           try { standing = boundedJson(one.marker) as Partial<Marker>; } catch { /* absent: written below */ }
+          let expires = typeof standing?.expires === 'number' ? standing.expires : 0;
           if (standing?.v !== 1 || standing.binding !== held.binding || standing.epoch !== held.epoch
             || standing.owner !== owner || standing.daemon !== input.daemonOwner
-            || typeof standing.expires !== 'number' || standing.expires - Date.now() < MARKER_REFRESH_MS
-            || standing.expires - Date.now() > MARKER_VALID_MS) {
+            || expires - nowMs < MARKER_REFRESH_MS
+            || expires - nowMs > MARKER_VALID_MS) {
             mkdirSync(one.root, { recursive: true, mode: 0o700 });
-            const marker: Marker = { v: 1, ...held, owner, daemon: input.daemonOwner, expires: Date.now() + MARKER_VALID_MS };
+            expires = nowMs + MARKER_VALID_MS;
+            const marker: Marker = { v: 1, ...held, owner, daemon: input.daemonOwner, expires };
             atomicJson(one.marker, marker);
           }
           owned.set(seat, identity.binding);
+          ownedMarkers.set(seat, { binding: held.binding, epoch: held.epoch, expires, root: one.root, marker: one.marker });
           const cursorPath = join(one.root, `status-cursor-${identity.binding}.json`);
           let cursor: Cursor = { seq: 0, last: null, pending: null };
           try {
@@ -412,10 +458,12 @@ export function createNativeFeed(input: {
       closed = true;
       for (const seat of owned.keys()) removeMarker(seat, true);
       for (const seat of input.seats) {
-        const one = paths({ ...input, seat });
+        const one = pathsForSeat(seat);
         if (one !== null) spoolSweepResume.delete(one.spool);
       }
       owned.clear();
+      ownedMarkers.clear();
+      seatPaths.clear();
       candidates.clear();
     },
   };
