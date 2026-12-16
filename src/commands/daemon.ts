@@ -1815,6 +1815,7 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
       // hosted root on its own event loop and built no fleet, while the policy page already
       // promised the per-root default.
       choresHosting: true,
+        diskHygiene: true,
       // One mailbox router for every root. The beat nudges it; the start does not wait on it.
       mailboxHosting: true,
       mailboxFactory: sources.mailboxFactory ?? spawnMailboxChild,

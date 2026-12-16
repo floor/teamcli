@@ -2,6 +2,7 @@ import { lstatSync, opendirSync, type Dir, type Stats } from 'node:fs';
 import { join } from 'node:path';
 import { readStateFile } from '../file-write.ts';
 import { CleanupRoot, CleanupTree } from './cleanup-tree.ts';
+import { userTrashRoot } from './disk-platform.ts';
 
 // Source: the owner's 2026-12-16 disk-hygiene instruction: keep user trash 24h.
 export const TRASH_KEEP_MS = 24 * 60 * 60 * 1000;
@@ -32,7 +33,8 @@ function unchanged(a: Stats, b: Stats): boolean {
   return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 }
 export function createTrashPurge(input: PurgeOptions) {
-  const trash = join(input.home, '.local', 'share', 'Trash'), files = join(trash, 'files'), info = join(trash, 'info');
+  const selected = userTrashRoot(input.home, input.platform);
+  const trash = selected ?? join(input.home, '.local', 'share', 'Trash'), files = join(trash, 'files'), info = join(trash, 'info');
   let listing: Dir | null = null;
   let active: { tree: CleanupTree; info: CleanupRoot; name: string; stamp: Stats } | null = null;
   let running = false;
@@ -40,7 +42,7 @@ export function createTrashPurge(input: PurgeOptions) {
   const close = (): void => { closeActive(); try { listing?.closeSync(); } catch {} listing = null; };
   return { close, async pass(): Promise<PurgeReport> {
     const report: PurgeReport = { visited: 0, removed: 0, entries: 0, pending: active !== null, refused: [] };
-    if ((input.platform ?? process.platform) !== 'linux' || running) return report;
+    if (selected === null || running) return report;
     running = true;
     const budget = { left: input.limit ?? HYGIENE_ENTRY_LIMIT, deadline: Date.now() + (input.budgetMs ?? HYGIENE_TURN_MS), beforeRemove: input.beforeRemove };
     try {

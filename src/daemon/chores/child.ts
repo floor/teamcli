@@ -415,7 +415,12 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
   /** The machine's CI-wait delivery (src/ci/wait.ts), on the same beat and the same send as the
    *  reminders: one notice per ended wait. One tick at a time; a beat that lands mid-tick skips. */
   let ciBeat: (() => void) | null = null;
-  if (config.machine !== undefined) {
+  let diskHygiene: ReturnType<typeof import('./disk.ts')['createMachineDiskHygiene']> | null = null;
+  if (config.machine?.diskHygiene === true) {
+    const { createMachineDiskHygiene } = await import('./disk.ts');
+    diskHygiene = createMachineDiskHygiene({ home: config.home, now, note: text => write({ type: 'reminder-note', text }) });
+  }
+  if (config.machine !== undefined && config.machine.reminders.enabled !== false) {
     // The reminder modules load only for a token that carries machine work: a per-root child's
     // cold start is unchanged, and the send command's own module is not paid for by children
     // that never send.
@@ -830,6 +835,7 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
         if (!stopping) {
           reminderBeat?.();
           ciBeat?.();
+          void diskHygiene?.beat();
           try {
             health?.beginTick?.();
             for (const route of config.routes) runHealth(route);
@@ -897,6 +903,7 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
   const inFlight = [...running.values(), ...presenceRuns.values(), ...presencePublications.values()];
   if (inFlight.length > 0) await Promise.allSettled(inFlight);
   await stoppingWatch;
+  await diskHygiene?.close();
   write({ type: 'stopped', why: 'the daemon asked this child to stop' });
   releaseGitRoots();
   // exit: daemon.chores-ended

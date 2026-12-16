@@ -57,7 +57,9 @@ import type {
  *  so no route's policy speaks for it. Its child is one more supervised process, started,
  *  watched and replaced on the same beat; it serves no root, so it has no status row. */
 export type ChoresMachineInput = {
+  diskHygiene?: true;
   reminders: {
+    enabled?: boolean;
     /** The canonical checkouts the daemon hosts, carried to the child's reader. */
     hosted: readonly string[];
   };
@@ -692,7 +694,7 @@ function startGroup(input: ChoresFleetInput, group: Group, at: Date): void {
     // Only the machine group carries the machine chores; a route's child never does, because
     // its policy word is about that route's work and these subjects span roots.
     ...(group.mode === 'machine' && input.machine !== undefined
-      ? { machine: { reminders: { hosted: [...input.machine.reminders.hosted] } } }
+      ? { machine: { ...(input.machine.diskHygiene ? { diskHygiene: true as const } : {}), reminders: { ...input.machine.reminders, hosted: [...input.machine.reminders.hosted] } } }
       : {}),
   };
   let child: ChoresChild;
