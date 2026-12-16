@@ -902,7 +902,8 @@ describe('wakeUnreadDrops', () => {
       // open ones are the profile-gated typed wake and the one clear of its own line. Codex's
       // rate-limit model chooser is its lead's to answer: no source answers it.
       const writers = Object.keys(hosted)
-        .filter((name) => /key|type|press|enter|wake|clear|choice/i.test(name) && typeof (hosted as Record<string, unknown>)[name] === 'function')
+        // Ownership proof factories return readers; they cannot emit a key.
+        .filter((name) => name !== 'keyOwnerAsync' && /key|type|press|enter|wake|clear|choice/i.test(name) && typeof (hosted as Record<string, unknown>)[name] === 'function')
         .sort();
       expect(writers).toEqual(['clearWakeLine', 'pressEnter', 'sendKey', 'typeText', 'typedWake']);
       expect(hosted.typeText('p', 'x', 's')).toBe(false);
