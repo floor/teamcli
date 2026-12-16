@@ -290,7 +290,12 @@ describe('one machine daemon hosts the existing send and bus endpoints in one pr
       // checkout and the reason rather than counting them as merely not hosted.
       expect(status.out).toContain(`2 endpoints failed (send for ${absent}: `);
       expect(status.out).toContain(`bus for ${absent}: `);
-      expect(status.out.trim().split('\n').length).toBe(1);
+      // Alarm-stream health has its own line since 4f30f30269; endpoint failures stay
+      // on the daemon summary rather than becoming an extra endpoint-only line.
+      expect(status.out.trim().split('\n')).toEqual([
+        expect.stringContaining(`2 endpoints failed (send for ${absent}: `),
+        'alarm streams: not reported by this daemon',
+      ]);
 
       const json = testIo(home, owner);
       expect(await runDaemon(['status', '--json'], json, sourcesOf(home))).toBe(0);
