@@ -51,6 +51,7 @@ export type GuardRule =
   | 'git-branch-force-delete'
   | 'npm-publish'
   | 'github-actions'
+  | 'github-api-write'
   | 'github-comment-delete'
   | 'unparseable-substitution'
   | 'unparseable-zsh-flags'
@@ -79,6 +80,7 @@ const GUIDANCE: Record<GuardRule, string> = {
   'git-branch-force-delete': 'refused in team seats: delete a merged branch with `git branch -d`',
   'npm-publish': 'refused in team seats: the release moves only on the owner\'s word',
   'github-actions': 'refused in team seats: the actions-commands policy does not allow that Actions command',
+  'github-api-write': 'refused in team seats: the lead-github-writes policy does not allow that GitHub API write',
   'github-comment-delete': 'refused in team seats: post a superseding comment instead',
   'unparseable-substitution': `refused in team seats: process substitution (\`<(…)\` or \`>(…)\`) makes Claude Code stop for a person; ${UNPARSEABLE}`,
   'unparseable-zsh-flags': `refused in team seats: a zsh parameter flag (\`\${(…)…}\`) makes Claude Code stop for a person; ${UNPARSEABLE}`,
@@ -843,10 +845,10 @@ function leadGithubWriteAllowed(
   return true;
 }
 
-/** True when this `gh` line is an Actions read, or one of the three writes the policy still holds.
- *  A read is `run list|view|watch`, `workflow list|view`, `pr checks`, or `gh api` with GET,
- *  including a path under `/actions`. `/dispatches` is a write on every verb. */
-function actionsAllowed(
+/** Preserve the existing Actions allowlist and separate GitHub API write restrictions.
+ * Reads include `run list|view|watch`, `workflow list|view`, `pr checks` and API GETs;
+ * dispatch endpoints and GraphQL mutations keep their existing write checks. */
+function githubOperationAllowed(
   args: readonly string[],
   actions: readonly ActionsCommand[],
   leadWrites?: LeadGithubWriteContext | null,
@@ -889,6 +891,19 @@ function actionsAllowed(
   }
   if (call.group === 'run' || call.group === 'workflow') return false;
   return true;
+}
+
+/** Classify the endpoint, not field/header/title values. Other API writes retain their
+ * existing lead-github-writes checks; they never borrow the Actions refusal class. */
+function githubRefusalRule(args: readonly string[]): 'github-actions' | 'github-api-write' {
+  const call = ghCall(args);
+  if (call?.group !== 'api') return 'github-actions';
+  let endpoint = call.sub ?? '';
+  if (/^https?:\/\//i.test(endpoint)) {
+    try { endpoint = new URL(endpoint).pathname; } catch { return 'github-api-write'; }
+  }
+  const path = endpoint.replace(/^\//, '').split(/[?#]/, 1)[0]!;
+  return /^repos\/[^/]+\/[^/]+\/actions(?:\/|$)/.test(path) ? 'github-actions' : 'github-api-write';
 }
 
 function matchSegment(
@@ -951,8 +966,9 @@ function matchSegment(
   if (word === 'gh' && githubCommentDelete(args)) {
     return { rule: 'github-comment-delete', guidance: GUIDANCE['github-comment-delete'] };
   }
-  if (word === 'gh' && !actionsAllowed(args, actions, leadWrites)) {
-    return { rule: 'github-actions', guidance: GUIDANCE['github-actions'] };
+  if (word === 'gh' && !githubOperationAllowed(args, actions, leadWrites)) {
+    const rule = githubRefusalRule(args);
+    return { rule, guidance: GUIDANCE[rule] };
   }
   if (word === 'xargs') {
     // `find … | xargs chmod +x`: the command xargs runs is the first word that is not its option.

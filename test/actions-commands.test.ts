@@ -25,6 +25,19 @@ test('the policy defaults to the three commands and a caller may only narrow the
 
 const none: readonly ActionsCommand[] = [];
 
+for (const [endpoint, field] of [['milestones', 'title=next'], ['issues', 'title=next'], ['labels', 'name=next']]) {
+  test(`a ${endpoint} POST uses the GitHub API policy, not the Actions policy`, () => {
+    expect(refusedByGuard(`gh api repos/acme/demo/${endpoint} -f ${field}`, none)?.rule).toBe('github-api-write');
+  });
+}
+
+test('only the API endpoint classifies Actions; title text is data', () => {
+  const command = 'gh api repos/acme/demo/milestones -f title=repos/acme/demo/actions/runs/123/rerun';
+  expect(refusedByGuard(command, none)?.rule).toBe('github-api-write');
+  expect(refusedByGuard(command, none, { ownRepo: 'acme/demo', writes: ['milestones'] })).toBeNull();
+  expect(refusedByGuard('gh api repos/acme/demo/actions/runs/123/rerun -X POST', none)?.rule).toBe('github-actions');
+});
+
 test('descriptor duplication beside a failed-jobs rerun belongs to the shell', () => {
   const command = 'gh run rerun 47030319764 --failed 2>&1 | tail -3';
   expect(refusedByGuard(command, ['rerun-failed'])).toBeNull();
@@ -53,23 +66,23 @@ test('the default allowlist permits the three commands and nothing else on Actio
   expect(refusedByGuard('gh workflow enable ci.yml')?.rule).toBe('github-actions');
   expect(refusedByGuard('gh api repos/floor/teamcli/actions/runs/1')).toBeNull();
   expect(refusedByGuard('gh api -X POST repos/floor/teamcli/actions/runs')?.rule).toBe('github-actions');
-  expect(refusedByGuard('gh api -X POST repos/floor/teamcli/dispatches')?.rule).toBe('github-actions');
-  expect(refusedByGuard('gh api -X POST repos/floor/teamcli/deployments')?.rule).toBe('github-actions');
-  expect(refusedByGuard('gh api --method=PATCH repos/acme/demo')?.rule).toBe('github-actions');
-  expect(refusedByGuard('gh api -XPUT repos/acme/demo')?.rule).toBe('github-actions');
+  expect(refusedByGuard('gh api -X POST repos/floor/teamcli/dispatches')?.rule).toBe('github-api-write');
+  expect(refusedByGuard('gh api -X POST repos/floor/teamcli/deployments')?.rule).toBe('github-api-write');
+  expect(refusedByGuard('gh api --method=PATCH repos/acme/demo')?.rule).toBe('github-api-write');
+  expect(refusedByGuard('gh api -XPUT repos/acme/demo')?.rule).toBe('github-api-write');
   expect(refusedByGuard('gh api --method DELETE repos/acme/demo')?.rule).toBe('github-comment-delete');
   expect(refusedByGuard('gh api repos/acme/demo/deployments')).toBeNull();
-  expect(refusedByGuard('gh api repos/floor/teamcli/releases -f tag_name=v0.6.1')?.rule).toBe('github-actions');
-  expect(refusedByGuard('gh api repos/floor/teamcli/releases --field tag_name=v0.6.1')?.rule).toBe('github-actions');
+  expect(refusedByGuard('gh api repos/floor/teamcli/releases -f tag_name=v0.6.1')?.rule).toBe('github-api-write');
+  expect(refusedByGuard('gh api repos/floor/teamcli/releases --field tag_name=v0.6.1')?.rule).toBe('github-api-write');
   expect(refusedByGuard('gh api repos/floor/teamcli/releases -f tag_name=v0.6.1 --method GET')).toBeNull();
   expect(refusedByGuard('gh api repos/floor/teamcli/releases -X GET -f tag_name=v0.6.1')).toBeNull();
-  expect(refusedByGuard('gh api repos/floor/teamcli/releases --method GET -X POST -f tag_name=v0.6.1')?.rule).toBe('github-actions');
-  expect(refusedByGuard("gh api graphql -f query='query { viewer { login } }' -fquery='mutation { hidden }'")?.rule).toBe('github-actions');
-  expect(refusedByGuard('gh api repos/acme/demo --input body.json')?.rule).toBe('github-actions');
-  expect(refusedByGuard("gh api https://api.github.com/graphql -f query='mutation { anythingElse }'")?.rule).toBe('github-actions');
+  expect(refusedByGuard('gh api repos/floor/teamcli/releases --method GET -X POST -f tag_name=v0.6.1')?.rule).toBe('github-api-write');
+  expect(refusedByGuard("gh api graphql -f query='query { viewer { login } }' -fquery='mutation { hidden }'")?.rule).toBe('github-api-write');
+  expect(refusedByGuard('gh api repos/acme/demo --input body.json')?.rule).toBe('github-api-write');
+  expect(refusedByGuard("gh api https://api.github.com/graphql -f query='mutation { anythingElse }'")?.rule).toBe('github-api-write');
   expect(refusedByGuard("gh api /graphql -f query='query { viewer { login } }'")).toBeNull();
-  expect(refusedByGuard("gh api graphql -f query='mutation { anythingElse }'")?.rule).toBe('github-actions');
-  expect(refusedByGuard("gh api graphql -f query='MUTATION { anythingElse }'")?.rule).toBe('github-actions');
+  expect(refusedByGuard("gh api graphql -f query='mutation { anythingElse }'")?.rule).toBe('github-api-write');
+  expect(refusedByGuard("gh api graphql -f query='MUTATION { anythingElse }'")?.rule).toBe('github-api-write');
   expect(refusedByGuard("gh api graphql -f query='query { viewer { login } }'")).toBeNull();
   expect(refusedByGuard('gh run cancel 12345')?.guidance).toBe(
     'refused in team seats: the actions-commands policy does not allow that Actions command',
@@ -118,9 +131,9 @@ test('a graphql query in a file is read, and a mutation there is refused', () =>
     writeFileSync(mutation, 'mutation { anythingElse }\n');
     writeFileSync(body, '{"query":"mutation { anythingElse }"}\n');
     expect(refusedByGuard(`gh api graphql -f query=@${query}`)).toBeNull();
-    expect(refusedByGuard(`gh api graphql -f query=@${mutation}`)?.rule).toBe('github-actions');
-    expect(refusedByGuard(`gh api graphql --input ${body}`)?.rule).toBe('github-actions');
-    expect(refusedByGuard(`gh api graphql -f query=@${join(dir, 'missing.graphql')}`)?.rule).toBe('github-actions');
+    expect(refusedByGuard(`gh api graphql -f query=@${mutation}`)?.rule).toBe('github-api-write');
+    expect(refusedByGuard(`gh api graphql --input ${body}`)?.rule).toBe('github-api-write');
+    expect(refusedByGuard(`gh api graphql -f query=@${join(dir, 'missing.graphql')}`)?.rule).toBe('github-api-write');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -207,16 +220,8 @@ test('independent adversarial checks: all Actions reads pass (even under empty p
     'gh api repos/acme/demo/actions/runs --input payload.json',
     'gh api repos/acme/demo/actions/runs --input=payload.json',
     // /dispatches refused on every verb, even explicit GET
-    'gh api repos/acme/demo/dispatches',
-    'gh api -X GET repos/acme/demo/dispatches',
     'gh api --method=GET repos/acme/demo/actions/workflows/ci.yml/dispatches',
-    'gh api actions/workflows/deploy.yml/dispatches',
     // graphql mutations & missing queries
-    'gh api graphql',
-    "gh api graphql -f query='mutation { cancelWorkflowRun(input: {id: \"1\"}) { clientMutationId } }'",
-    "gh api /graphql -F query='MUTATION { deleteWorkflowRun(input: {id: \"1\"}) { clientMutationId } }'",
-    "gh api https://api.github.com/graphql --field=query='mutation { rerunWorkflow }'",
-    "gh api graphql -fquery='mutation { rerunWorkflow }'",
     // quoted, backslash-escaped, path-qualified, and wrapper-prefixed gh invocations
     '"gh" run cancel 12345',
     "'gh' run delete 12345",
@@ -225,7 +230,6 @@ test('independent adversarial checks: all Actions reads pass (even under empty p
     '"gh" run rerun 12345',
     '\\gh api repos/acme/demo/actions/runs -f name=x',
     '"gh" api -X GET repos/acme/demo/actions/workflows/ci.yml/dispatches',
-    "\\gh api graphql -f query='mutation { x }'",
     '/usr/local/bin/gh run cancel 12345',
     'env gh workflow disable ci.yml',
     'command gh run delete 12345',
@@ -233,6 +237,20 @@ test('independent adversarial checks: all Actions reads pass (even under empty p
   ];
   for (const cmd of refusedWrites) {
     expect(refusedByGuard(cmd)?.rule, cmd).toBe('github-actions');
+  }
+  const refusedApiWrites = [
+    'gh api repos/acme/demo/dispatches',
+    'gh api -X GET repos/acme/demo/dispatches',
+    'gh api actions/workflows/deploy.yml/dispatches',
+    'gh api graphql',
+    "gh api graphql -f query='mutation { cancelWorkflowRun(input: {id: \"1\"}) { clientMutationId } }'",
+    "gh api /graphql -F query='MUTATION { deleteWorkflowRun(input: {id: \"1\"}) { clientMutationId } }'",
+    "gh api https://api.github.com/graphql --field=query='mutation { rerunWorkflow }'",
+    "gh api graphql -fquery='mutation { rerunWorkflow }'",
+    "\\gh api graphql -f query='mutation { x }'",
+  ];
+  for (const cmd of refusedApiWrites) {
+    expect(refusedByGuard(cmd)?.rule, cmd).toBe('github-api-write');
   }
   expect(lineRunsGh('"gh" run cancel 12345')).toBe(true);
   expect(lineRunsGh("'gh' workflow disable ci.yml")).toBe(true);
@@ -251,7 +269,7 @@ test('gh api -X DELETE is refused on any path', () => {
   expectSupersede('gh api -X DELETE repos/acme/demo');
   expectSupersede('gh api -X DELETE repos/acme/demo/issues/comments/1');
   expectSupersede('gh api -X delete repos/acme/demo/actions/runs/12345');
-  expect(refusedByGuard('gh api -X DELETE -X POST repos/acme/demo')?.rule).toBe('github-actions');
+  expect(refusedByGuard('gh api -X DELETE -X POST repos/acme/demo')?.rule).toBe('github-api-write');
 });
 
 test('gh api --method DELETE is refused on any path', () => {
@@ -311,48 +329,48 @@ test('gh pr comment --edit-last is allowed', () => {
 
 test('gh api -X VERB reads the next word in any case', () => {
   expectSupersede('gh api -X DeLeTe repos/acme/demo');
-  expect(refusedByGuard('gh api -X PuT repos/acme/demo')?.rule).toBe('github-actions');
+  expect(refusedByGuard('gh api -X PuT repos/acme/demo')?.rule).toBe('github-api-write');
 });
 
 test('gh api -X=VERB is the shorthand equals form', () => {
   expectSupersede('gh api -X=DeLeTe repos/acme/demo');
-  expect(refusedByGuard('gh api -X=PuT repos/acme/demo')?.rule).toBe('github-actions');
+  expect(refusedByGuard('gh api -X=PuT repos/acme/demo')?.rule).toBe('github-api-write');
 });
 
 test('gh api -XVERB is the glued form in any case', () => {
   expectSupersede('gh api -XDeLeTe repos/acme/demo');
-  expect(refusedByGuard('gh api -XPuT repos/acme/demo')?.rule).toBe('github-actions');
+  expect(refusedByGuard('gh api -XPuT repos/acme/demo')?.rule).toBe('github-api-write');
 });
 
 test('gh api --method VERB reads the next word in any case', () => {
   expectSupersede('gh api --method DeLeTe repos/acme/demo');
-  expect(refusedByGuard('gh api --method PuT repos/acme/demo')?.rule).toBe('github-actions');
+  expect(refusedByGuard('gh api --method PuT repos/acme/demo')?.rule).toBe('github-api-write');
 });
 
 test('gh api --method=VERB is the long equals form in any case', () => {
   expectSupersede('gh api --method=DeLeTe repos/acme/demo');
-  expect(refusedByGuard('gh api --method=PuT repos/acme/demo')?.rule).toBe('github-actions');
+  expect(refusedByGuard('gh api --method=PuT repos/acme/demo')?.rule).toBe('github-api-write');
 });
 
 test('the last gh api verb wins', () => {
   expectSupersede('gh api -X GET -X=DeLeTe repos/acme/demo');
   expect(refusedByGuard('gh api -X=DELETE --method=GET repos/acme/demo')).toBeNull();
-  expect(refusedByGuard('gh api --method GET -X=PUT repos/acme/demo')?.rule).toBe('github-actions');
+  expect(refusedByGuard('gh api --method GET -X=PUT repos/acme/demo')?.rule).toBe('github-api-write');
 });
 
 test('a field or --input with no explicit GET is POST', () => {
-  expect(refusedByGuard('gh api repos/acme/demo -f name=x')?.rule).toBe('github-actions');
-  expect(refusedByGuard('gh api repos/acme/demo -F name=x')?.rule).toBe('github-actions');
-  expect(refusedByGuard('gh api repos/acme/demo --field name=x')?.rule).toBe('github-actions');
-  expect(refusedByGuard('gh api repos/acme/demo --raw-field name=x')?.rule).toBe('github-actions');
-  expect(refusedByGuard('gh api repos/acme/demo --input body.json')?.rule).toBe('github-actions');
+  expect(refusedByGuard('gh api repos/acme/demo -f name=x')?.rule).toBe('github-api-write');
+  expect(refusedByGuard('gh api repos/acme/demo -F name=x')?.rule).toBe('github-api-write');
+  expect(refusedByGuard('gh api repos/acme/demo --field name=x')?.rule).toBe('github-api-write');
+  expect(refusedByGuard('gh api repos/acme/demo --raw-field name=x')?.rule).toBe('github-api-write');
+  expect(refusedByGuard('gh api repos/acme/demo --input body.json')?.rule).toBe('github-api-write');
   expect(refusedByGuard('gh api repos/acme/demo -X GET -f name=x')).toBeNull();
 });
 
 test('independent adversarial matrix: five gh api verb spellings, last-wins transitions, implied POST forms, comment delete/dismiss, and allowed neighbours', () => {
   // 1. All five explicit verb spellings (-X V, -X=V, -XV, --method V, --method=V) in mixed case:
   //    DELETE -> github-comment-delete ('refused in team seats: post a superseding comment instead')
-  //    POST / PUT / PATCH -> github-actions
+  //    POST / PUT / PATCH -> github-api-write
   //    GET -> null (allowed)
   const deleteSpellings = [
     'gh api -X delete repos/acme/demo/issues/comments/101',
@@ -379,7 +397,7 @@ test('independent adversarial matrix: five gh api verb spellings, last-wins tran
   for (const verb of ['PoSt', 'pUt', 'PaTcH']) {
     for (const flag of [`-X ${verb}`, `-X=${verb}`, `-X${verb}`, `--method ${verb}`, `--method=${verb}`]) {
       const cmd = `gh api ${flag} repos/acme/demo/issues/comments/101`;
-      expect(refusedByGuard(cmd)?.rule, cmd).toBe('github-actions');
+      expect(refusedByGuard(cmd)?.rule, cmd).toBe('github-api-write');
     }
   }
 
@@ -394,11 +412,11 @@ test('independent adversarial matrix: five gh api verb spellings, last-wins tran
   expectSupersede('gh api --method=GET -Xpost -X=DELETE -f body=note repos/acme/demo/issues/comments/1');
   expectSupersede('gh api -f body=note --input payload.json --method delete repos/acme/demo/issues/comments/1');
 
-  //    ending in POST / PUT / PATCH after DELETE or GET -> github-actions
-  expect(refusedByGuard('gh api -X=DELETE --method=pOsT repos/acme/demo')?.rule).toBe('github-actions');
-  expect(refusedByGuard('gh api --method DELETE -XpUt repos/acme/demo')?.rule).toBe('github-actions');
-  expect(refusedByGuard('gh api -XDELETE -X=pAtCh repos/acme/demo')?.rule).toBe('github-actions');
-  expect(refusedByGuard('gh api -X=GET --method=PUT -f q=1 repos/acme/demo')?.rule).toBe('github-actions');
+  //    ending in POST / PUT / PATCH after DELETE or GET -> github-api-write
+  expect(refusedByGuard('gh api -X=DELETE --method=pOsT repos/acme/demo')?.rule).toBe('github-api-write');
+  expect(refusedByGuard('gh api --method DELETE -XpUt repos/acme/demo')?.rule).toBe('github-api-write');
+  expect(refusedByGuard('gh api -XDELETE -X=pAtCh repos/acme/demo')?.rule).toBe('github-api-write');
+  expect(refusedByGuard('gh api -X=GET --method=PUT -f q=1 repos/acme/demo')?.rule).toBe('github-api-write');
 
   //    ending in GET after DELETE or write verbs (even with -f/-F/--field/--raw-field/--input) -> allowed
   expect(refusedByGuard('gh api -X=DELETE -X gEt repos/acme/demo')).toBeNull();
@@ -423,7 +441,7 @@ test('independent adversarial matrix: five gh api verb spellings, last-wins tran
     'gh api repos/acme/demo/issues/1/comments --input=comment.json',
   ];
   for (const cmd of impliedPostCmds) {
-    expect(refusedByGuard(cmd)?.rule, cmd).toBe('github-actions');
+    expect(refusedByGuard(cmd)?.rule, cmd).toBe('github-api-write');
   }
 
   //    And explicit GET in all 5 spellings overrides the implied POST from fields/--input:

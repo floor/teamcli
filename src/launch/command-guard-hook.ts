@@ -135,14 +135,14 @@ function resolveLeadGithubWriteContext(
 function decideActions(input: unknown, policy: GuardPolicies, context: RefusalContext | null): GuardDecision {
   if (policy.ok) {
     const base = guardDecision(input, policy.actions);
-    if (base.decision === 'deny' && base.rule === 'github-actions' && policy.leadWrites.length > 0) {
+    if (base.decision === 'deny' && base.rule === 'github-api-write' && policy.leadWrites.length > 0) {
       const leadCtx = resolveLeadGithubWriteContext(context, policy.leadWrites, hookCwd(input));
       if (leadCtx !== null) return guardDecision(input, policy.actions, leadCtx);
     }
     return base;
   }
   const decision = guardDecision(input, []);
-  if (decision.decision === 'deny' && decision.rule === 'github-actions') {
+  if (decision.decision === 'deny' && (decision.rule === 'github-actions' || decision.rule === 'github-api-write')) {
     const allowedByDefaultActions = guardDecision(input).decision === 'allow';
     const allowedByDefaultLead = !allowedByDefaultActions
       && guardDecision(
