@@ -518,7 +518,7 @@ describe('team send: the Codex typed wake', () => {
     // unread in the inbox and the sender is told it was not delivered, exit 1.
     expect(await runSend(['native', 'hello'], io, host)).toBe(1);
     expect(io.out).toBe('');
-    expect(io.err).toContain("team send: native: not delivered: no live route; kept in native's inbox (id ");
+    expect(io.err).toContain("team send: native: not delivered: seat blocked (permission dialog); kept in native's inbox (id ");
     expect(pane.typed).toEqual([]);
     expect(pane.enters).toBe(0);
     const drops = join(made.dir, 'send-drops', 'acme', 'native');
@@ -529,10 +529,10 @@ describe('team send: the Codex typed wake', () => {
     expect(history.ok).toBe(true);
     if (history.ok) {
       expect(history.entries).toHaveLength(1);
-      expect(history.entries[0]).toMatchObject({ to: 'native', outcome: 'not delivered', via: 'drop' });
+      expect(history.entries[0]).toMatchObject({ to: 'native', outcome: 'queued, not woken', via: 'drop' });
       expect(history.entries[0]?.failed).toEqual([
         NATIVE_MISSED,
-        'typed: the first read showed permission, not an empty idle prompt; nothing was typed',
+        'typed: seat blocked (permission dialog)',
       ]);
     }
   });

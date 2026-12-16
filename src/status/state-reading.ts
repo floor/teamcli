@@ -2,11 +2,33 @@
 // refusal, the watch's wake guard and `team restart` all take their cause from `readSeatCause`, so
 // the four can never read the same screen differently: a screen that says `blocked: model error`
 // in the table is the one restart closes, and a wall the table calls past is one a send may cross.
-import { limitStateOf, type LimitContext, type LimitState } from '../quota/limit-reset.ts';
+import type { LimitContext } from '../quota/limit-reset.ts';
 import { herdrUnreliable } from '../profiles/index.ts';
 import { readScreenHost } from '../launch/screen-host.ts';
 import { ownBoxText } from '../watch/own-box.ts';
-import { boxUnderError, hasBackgroundWork, readScreen, screenWord, type Screen, type ScreenOptions } from '../watch/screen.ts';
+import { hasBackgroundWork, screenWord, type Screen } from '../watch/screen.ts';
+import {
+  endedOnError,
+  formatSeatBlocked,
+  readSeatBlock,
+  readSeatCause,
+  seatCauseOf,
+  type SeatBlock,
+  type SeatBlockCategory,
+  type SeatBlockInput,
+  type SeatCause,
+} from '../watch/seat-block.ts';
+export {
+  endedOnError,
+  formatSeatBlocked,
+  readSeatBlock,
+  readSeatCause,
+  seatCauseOf,
+  type SeatBlock,
+  type SeatBlockCategory,
+  type SeatBlockInput,
+  type SeatCause,
+};
 import { reconcileStatusWithScreen } from '../watch/status-events.ts';
 import { UNREAD_TEXT, type ConditionReason, type SeatCondition } from './seat-condition.ts';
 import { plainLine } from '../launch/plain.ts';
@@ -49,55 +71,6 @@ export function stateWordOf(state: string): StateWord | 'stopped' | null {
 export function rowGone(state: string): boolean {
   const word = stateWordOf(state);
   return word === 'stopped' || word === 'not running' || word === 'exited';
-}
-
-/** The screens that wait on a person or a key: the reason a blocked row names. */
-const DIALOG_KINDS: ReadonlySet<Screen['kind']> = new Set<Screen['kind']>([
-  'permission', 'plan approval', 'confirmation', 'login', 'resume picker', 'trust', 'question', 'exit question', 'vendor notice', 'feedback survey',
-]);
-
-/**
- * What a screen says about its seat, before any word of the terminal host.
- *
- * - `cause`: `quota` while a usage wall or a full context holds (`limit` says which way), an
- *   `error` when the last turn ended in a provider or model error, a `dialog` for a screen that
- *   waits on a person or a key, else null. A wall whose reset is past is no cause: `limit` then
- *   reads `unproven`.
- * - `box`: what the CLI's own input box holds under whatever the screen shows: `empty` (the CLI's
- *   own placeholder included), `text`, or `unread` where no box can be read.
- */
-export type SeatCause = {
-  screen: Screen;
-  cause: 'quota' | 'error' | 'dialog' | null;
-  limit: LimitState;
-  /** The conversation is full. Waiting for a reset alone does not clear it. */
-  contextFull: boolean;
-  box: 'empty' | 'text' | 'unread';
-};
-
-export function readSeatCause(cli: string, text: string | null | undefined, limits?: LimitContext, options?: ScreenOptions): SeatCause {
-  return seatCauseOf(cli, text, readScreen(cli, text ?? undefined, options), limits, options);
-}
-
-/** The same, of a screen the caller has already read. */
-export function seatCauseOf(cli: string, text: string | null | undefined, screen: Screen, limits?: LimitContext, options?: ScreenOptions): SeatCause {
-  const limit = limitStateOf(cli, text, screen, limits);
-  const composer = typeof text === 'string' ? boxUnderError(cli, text, options) : 'unknown';
-  return {
-    screen,
-    cause: limit === 'holds' || limit === 'raised' ? 'quota'
-      : screen.kind === 'provider error' ? 'error'
-        : DIALOG_KINDS.has(screen.kind) ? 'dialog' : null,
-    limit,
-    contextFull: screen.kind === 'rate limit' && screen.reason?.startsWith('context full') === true,
-    box: composer === 'idle' ? 'empty' : composer === 'unsent' ? 'text' : 'unread',
-  };
-}
-
-/** Whether the seat's last turn ended in a model, provider or quota error and left the CLI at its
- *  own empty prompt: nothing waits for an answer, and nothing typed would be lost by a restart. */
-export function endedOnError(reading: SeatCause): boolean {
-  return (reading.screen.kind === 'rate limit' || reading.cause === 'error') && reading.box === 'empty';
 }
 
 /**

@@ -328,7 +328,7 @@ export function readScreen(cli: string | ScreenData, screen: string | undefined,
   if (read.kind === 'rate limit' && read.reason === 'vendor limit' && read.line === undefined) {
     const matched = lines
       .map((row) => stripSgr(row).replace(/^[│┃\s]+|[│┃\s]+$/g, '').trim())
-      .find((row) => /You hit your weekly limit/i.test(row));
+      .find((row) => /You hit your weekly limit|You['’]re out of usage/i.test(row));
     if (matched !== undefined) return { ...read, line: matched };
   }
   const resolved = typeof cli === 'string' ? withOutOfTokens(cli, screen, read, options) : read;

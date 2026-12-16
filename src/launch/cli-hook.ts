@@ -36,10 +36,11 @@ import { isLite } from '../lite.ts';
 import { launchAccountFor } from '../launchers/accounts.ts';
 import { claudeDesktopDeny, claudeDesktopSettings } from './desktop-control.ts';
 import { closeSync, constants, lstatSync, readFileSync, readSync, realpathSync, type Stats } from 'node:fs';
-import { fchmodSync, lutimesSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
+import { fchmodSync, lutimesSync, openSync, renameSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
+import { OWN_FOLDER_MODE, makeOneFolder, makeOwnFolder, octalMode, systemFolderOps, type FolderOps } from '../own-folder.ts';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SEAT_NAME } from '../file/sections/seats.ts';
 import { inboundPolicyOf, wrapperInboundOf, type CrossSessionInbound } from './declaration.ts';
@@ -526,28 +527,125 @@ function mine(held: Stats): boolean {
   return process.getuid === undefined || held.uid === process.getuid();
 }
 
-function ensureFolderReason(path: string, label: string): string | null {
-  const held = lstatOrNull(path);
-  if (held === null) {
+/** A folder the writer keeps: made at `0700` when absent (one `mkdir`, never wider than asked),
+ *  and otherwise a real directory of this account at `0700`.
+ *  When a pre-existing generated folder is a real directory owned by this account (`lstat`, no
+ *  symlink, `uid === euid`, matching `dev` and `ino` on an `O_NOFOLLOW` descriptor) but has a
+ *  mode other than `0700`, its contents are never reused and no `chmod` is ever called: it is
+ *  atomically renamed aside in the same parent to `<name>.too-open-<UTC stamp>` (with collision
+ *  suffixes if needed) and recreated clean at `0700` via `makeOneFolder`.
+ *  Symlinks, non-directories, foreign owners, and unverified swaps refuse with the folder and
+ *  cause, with no shell command. */
+export function ensureCliHookFolder(
+  path: string,
+  ops: FolderOps = systemFolderOps,
+  label = 'folder',
+  options: { allowSetAside?: boolean } = {},
+): { ok: true; aside?: string; note?: string } | { ok: false; why: string } {
+  const allowSetAside = options.allowSetAside ?? true;
+  const euid = ops === systemFolderOps ? (process.geteuid?.() ?? ops.uid()) : ops.uid();
+  const owned = (st: Stats): boolean => euid === undefined || st.uid === euid;
+  let held = ops.lstat(path);
+  let made = false;
+  if (held === undefined) {
     try {
-      mkdirSync(path, { mode: 0o700 });
-      return null;
+      made = makeOneFolder(path, OWN_FOLDER_MODE, ops);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      return `${label} could not be created${code ? ` (${code})` : ''}`;
+      return { ok: false, why: `${label} ${path} could not be created${code ? ` (${code})` : ''}` };
+    }
+    held = ops.lstat(path);
+    if (held === undefined) return { ok: false, why: `${label} ${path} disappeared immediately after creation` };
+  }
+  if (!held.isDirectory()) {
+    return {
+      ok: false,
+      why: `${label} ${path} is ${held.isSymbolicLink() ? 'a symbolic link' : 'not a directory'}`,
+    };
+  }
+  if (!owned(held)) {
+    return { ok: false, why: `${label} ${path} is not owned by this user` };
+  }
+  if (made) {
+    if ((held.mode & 0o7777 & ~OWN_FOLDER_MODE) !== 0) {
+      return { ok: false, why: `${label} ${path} was made with mode 0700 but has mode ${octalMode(held.mode)}` };
+    }
+    if ((held.mode & 0o777) !== OWN_FOLDER_MODE) {
+      return { ok: false, why: `${label} ${path} mode is ${octalMode(held.mode)}, expected 0700` };
+    }
+    return { ok: true };
+  }
+  const mode = held.mode & 0o777;
+  if (mode === OWN_FOLDER_MODE) return { ok: true };
+  if (!allowSetAside) {
+    return { ok: false, why: `${label} ${path} mode is ${octalMode(mode)}, expected 0700` };
+  }
+
+  // Verify the pre-existing directory via an O_NOFOLLOW descriptor before renaming aside.
+  let fd: number;
+  try {
+    fd = ops.open(path);
+  } catch {
+    return { ok: false, why: `${label} ${path} changed or could not be opened without following links` };
+  }
+  try {
+    const opened = ops.fstat(fd);
+    if (!opened.isDirectory() || opened.dev !== held.dev || opened.ino !== held.ino || !owned(opened)) {
+      return { ok: false, why: `${label} ${path} changed or could not be verified as an owned directory` };
+    }
+  } finally {
+    ops.close(fd);
+  }
+
+  // Atomically rename aside in the same parent without modifying mode or reusing contents.
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const baseAside = join(dirname(path), `${basename(path)}.too-open-${stamp}`);
+  let aside: string | null = null;
+  for (let n = 0; n < 100; n += 1) {
+    const candidate = n === 0 ? baseAside : `${baseAside}-${n}`;
+    if (ops.lstat(candidate) !== undefined) continue;
+    try {
+      renameSync(path, candidate);
+      aside = candidate;
+      break;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST' || code === 'ENOTEMPTY' || code === 'ENOTDIR' || code === 'EISDIR') continue;
+      return { ok: false, why: `${label} ${path} mode is ${octalMode(mode)}, expected 0700, and could not be set aside${code ? ` (${code})` : ''}` };
     }
   }
-  if (!held.isDirectory()) return `${label} is not a directory`;
-  if (!mine(held)) return `${label} is not owned by this user`;
-  const mode = held.mode & 0o777;
-  if (mode !== 0o700) return `${label} mode is ${mode.toString(8).padStart(4, '0')}, expected 0700`;
-  return null;
-}
+  if (aside === null) {
+    return { ok: false, why: `${label} ${path} mode is ${octalMode(mode)}, expected 0700, and no free aside path was available` };
+  }
 
-/** A folder the writer keeps: made at `0700` when absent, and otherwise a real directory of this
- *  user's at that exact mode — a link, a file, another owner or a wider mode refuses the install. */
-function ensureFolder(path: string): boolean {
-  return ensureFolderReason(path, 'folder') === null;
+  let recreated: boolean;
+  try {
+    recreated = makeOneFolder(path, OWN_FOLDER_MODE, ops);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return { ok: false, why: `${label} ${path} was set aside to ${aside} but could not be recreated${code ? ` (${code})` : ''}` };
+  }
+  const fresh = ops.lstat(path);
+  if (fresh === undefined) {
+    return { ok: false, why: `${label} ${path} disappeared immediately after recreation` };
+  }
+  if (!fresh.isDirectory()) {
+    return { ok: false, why: `${label} ${path} is ${fresh.isSymbolicLink() ? 'a symbolic link' : 'not a directory'}` };
+  }
+  if (!owned(fresh)) {
+    return { ok: false, why: `${label} ${path} is not owned by this user` };
+  }
+  if (recreated && (fresh.mode & 0o7777 & ~OWN_FOLDER_MODE) !== 0) {
+    return { ok: false, why: `${label} ${path} was made with mode 0700 but has mode ${octalMode(fresh.mode)}` };
+  }
+  if ((fresh.mode & 0o777) !== OWN_FOLDER_MODE) {
+    return { ok: false, why: `${label} ${path} mode is ${octalMode(fresh.mode)}, expected 0700` };
+  }
+  return {
+    ok: true,
+    aside,
+    note: `${label} ${path} had mode ${octalMode(mode)} (expected 0700); set aside to ${aside} and recreated at 0700`,
+  };
 }
 
 /** Whether the file already holds exactly this text, read without following a link. False on
@@ -880,15 +978,34 @@ function writeCliHooks(
   const folder = sessionFolderName(session);
   if (folder === null) return failAll('the session name cannot form a settings folder');
   // The settings files go under TeamCLI's machine folder, each level the owner's alone (0700);
-  // the hooks' own state files stay in the project state folder, which the seat's sandbox grants.
+  // create missing parents above cliHooksHome() (e.g. ~/.config/team on a fresh account) at 0700
+  // before ensuring each hooks folder. The hooks' own state files stay in the project state folder,
+  // which the seat's sandbox grants.
+  if (!hooksInProject()) {
+    const parent = dirname(cliHooksHome());
+    if (lstatOrNull(parent) === null) {
+      try {
+        makeOwnFolder(parent, OWN_FOLDER_MODE);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return failAll(`hooks parent folder ${parent} could not be prepared (${message})`);
+      }
+    }
+  }
+  const ensureAndLog = (path: string, label: string): string | null => {
+    const result = ensureCliHookFolder(path, systemFolderOps, label);
+    if (!result.ok) return result.why;
+    if (result.note !== undefined) logLine(dir, 'launch', 'team', result.note);
+    return null;
+  };
   for (const each of hooksFoldersFor(dir, folder)) {
-    const problem = ensureFolderReason(each, 'hooks folder');
+    const problem = ensureAndLog(each, 'hooks folder');
     if (problem !== null) return failAll(problem);
   }
-  const seatStateParentProblem = ensureFolderReason(join(dir, 'seat-state'), 'seat-state folder');
+  const seatStateParentProblem = ensureAndLog(join(dir, 'seat-state'), 'seat-state folder');
   if (seatStateParentProblem !== null) return failAll(seatStateParentProblem);
   const states = join(dir, 'seat-state', folder);
-  const statesProblem = ensureFolderReason(states, 'session seat-state folder');
+  const statesProblem = ensureAndLog(states, 'session seat-state folder');
   if (statesProblem !== null) return failAll(statesProblem);
   const guarded = guard !== undefined && commandGuardAvailable();
   const home = guard?.home ?? homedir();
@@ -903,7 +1020,7 @@ function writeCliHooks(
       if (refusals !== undefined) refusals[seat] = 'the seat-state path could not be formed';
       continue;
     }
-    const seatDirProblem = ensureFolderReason(dirname(statePath), 'seat-state folder');
+    const seatDirProblem = ensureAndLog(dirname(statePath), 'seat-state folder');
     if (seatDirProblem !== null) {
       if (refusals !== undefined) refusals[seat] = seatDirProblem;
       continue;
@@ -1353,8 +1470,13 @@ function readHookFile(path: string): CliHookReading | null {
  *  effort: a folder that cannot be made or a move that fails leaves the file where it was, and
  *  the reading stands either way. */
 function claimLegacyState(older: string, path: string): void {
+  const seatDir = dirname(path);
+  const sessionDir = dirname(seatDir);
+  const seatStateDir = dirname(sessionDir);
   try {
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    for (const folder of [seatStateDir, sessionDir, seatDir]) {
+      if (!ensureCliHookFolder(folder, systemFolderOps, 'seat-state folder', { allowSetAside: false }).ok) return;
+    }
     renameSync(older, path);
   } catch {
     // The reading has already happened; the file is left for the next reader.

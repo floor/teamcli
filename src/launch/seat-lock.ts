@@ -1,7 +1,7 @@
 import { hostedCommit } from '../host/request-scope.ts';
 import { randomBytes } from 'node:crypto';
-import { accessSync, readFileSync } from 'node:fs';
-import { linkSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
+import { accessSync, closeSync, constants, readFileSync } from 'node:fs';
+import { fchmodSync, linkSync, openSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
 import { makeOwnFolder } from '../own-folder.ts';
 import { join } from 'node:path';
 import { processStartOf } from '../watch/pane.ts';
@@ -87,7 +87,16 @@ export const lockSteps: LockSteps = {
   },
   stage: (target, token) => {
     const path = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-    writeFileSync(path, `${token}\n`, { flag: 'wx' });
+    const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+    try {
+      fchmodSync(fd, 0o600);
+      const buffer = Buffer.from(`${token}\n`, 'utf8');
+      for (let wrote = 0; wrote < buffer.length;) {
+        wrote += writeSync(fd, buffer, wrote, buffer.length - wrote);
+      }
+    } finally {
+      closeSync(fd);
+    }
     return path;
   },
   publish: (from, to) => {

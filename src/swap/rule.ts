@@ -16,6 +16,7 @@ import type { Seat, TeamFile } from '../file/types.ts';
 import { readEntityModelRule } from '../policy/entity-rule.ts';
 import { labOfModel, modelRuleAllows, type ModelRuleEntry } from '../policy/model-rule.ts';
 import { canonicalProviderModel } from '../profiles/provider-model.ts';
+import { isShippedLauncher } from '../launchers/shipped.ts';
 import { profileFor, resolveModelOverride } from '../profiles/profile.ts';
 import { readTeams, type TeamRecord } from '../registry/teams.ts';
 
@@ -27,6 +28,7 @@ export type ModelRecipe = {
   version: string;
   display: string;
   launch: string;
+  launcher?: string;
   modelFrom?: 'launcher';
   effort?: string;
   /** The target's own account, kept only when it names the recipe's vendor. */
@@ -187,20 +189,24 @@ export function findRecipe(
   const resolved = parsed?.id.toLowerCase() === want.model.trim().toLowerCase() ? parsed : null;
   const model = (resolved?.model ?? want.model).trim().toLowerCase();
   const vendor = resolved ? resolved.vendor ?? labOfModel(resolved.model) : undefined;
-  type Candidate = { donor: RuleDonor; seat: Seat; rank: number };
+  type Candidate = { donor: RuleDonor; seat: Seat; rank: number; sameTeam: boolean };
   const candidates: Candidate[] = [];
   const self = listing.teams[0];
   for (const team of listing.teams) {
     if (self && team.visibility !== self.visibility) continue;
+    const sameTeam = team.root === self?.root;
     for (const seat of team.file.seats) {
-      if (team.root === self?.root && seat.name === target.name) continue;
+      if (sameTeam && seat.name === target.name) continue;
+      // A cross-team custom (non-shipped) launcher lives in the donor's own team folder and
+      // cannot resolve in another team's root; never copy its bare launch line without it.
+      if (!sameTeam && seat.launcher !== undefined && !isShippedLauncher(seat.launcher)) continue;
       const declared = canonicalProviderModel(seat) ?? seat;
       if (seat.cli.toLowerCase() !== cli || declared.model.trim().toLowerCase() !== model) continue;
       if (resolved && declared.version.trim().toLowerCase() !== resolved.version.trim().toLowerCase()) continue;
       if (vendor !== undefined && seat.vendor.trim().toLowerCase() !== vendor.toLowerCase()) continue;
       if (!modelRuleAllows(listing.entries, { name: target.name, role: target.role, vendor: seat.vendor })) continue;
-      const rank = (team.root === self?.root ? 0 : 2) + (seat.cli === target.cli ? 0 : 1);
-      candidates.push({ donor: { team: team.name, root: team.root, seat: seat.name }, seat, rank });
+      const rank = (sameTeam ? 0 : 2) + (seat.cli === target.cli ? 0 : 1);
+      candidates.push({ donor: { team: team.name, root: team.root, seat: seat.name }, seat, rank, sameTeam });
     }
   }
   if (candidates.length === 0) {
@@ -214,7 +220,7 @@ export function findRecipe(
   return {
     ok: true,
     donor: winner.donor,
-    recipe: recipeOf(winner.seat, target),
+    recipe: recipeOf(winner.seat, target, winner.sameTeam),
   };
 }
 
@@ -225,15 +231,17 @@ function propose(
   targetTeam: RuleTeam,
   target: Seat,
 ): { proposal: RuleBreach['proposal']; reason?: string } {
-  type Candidate = { donor: RuleDonor; seat: Seat; rank: number };
+  type Candidate = { donor: RuleDonor; seat: Seat; rank: number; sameTeam: boolean };
   const candidates: Candidate[] = [];
   for (const team of teams) {
     if (team.visibility !== targetTeam.visibility) continue;
+    const sameTeam = team.root === targetTeam.root;
     for (const seat of team.file.seats) {
-      if (team.root === targetTeam.root && seat.name === target.name) continue;
+      if (sameTeam && seat.name === target.name) continue;
+      if (!sameTeam && seat.launcher !== undefined && !isShippedLauncher(seat.launcher)) continue;
       if (!modelRuleAllows(entries, { name: target.name, role: target.role, vendor: seat.vendor })) continue;
-      const rank = (team.root === targetTeam.root ? 0 : 2) + (seat.cli === target.cli ? 0 : 1);
-      candidates.push({ donor: { team: team.name, root: team.root, seat: seat.name }, seat, rank });
+      const rank = (sameTeam ? 0 : 2) + (seat.cli === target.cli ? 0 : 1);
+      candidates.push({ donor: { team: team.name, root: team.root, seat: seat.name }, seat, rank, sameTeam });
     }
   }
   if (candidates.length === 0) {
@@ -250,12 +258,12 @@ function propose(
   );
   const winner = candidates[0]!;
   return {
-    proposal: { donor: winner.donor, recipe: recipeOf(winner.seat, target) },
+    proposal: { donor: winner.donor, recipe: recipeOf(winner.seat, target, winner.sameTeam) },
   };
 }
 
 /** The target's model fields, taken from the donor; the account never widens. */
-function recipeOf(donor: Seat, target: { account?: string }): ModelRecipe {
+function recipeOf(donor: Seat, target: { account?: string }, sameTeam: boolean): ModelRecipe {
   const declared = canonicalProviderModel(donor) ?? donor;
   return {
     cli: donor.cli,
@@ -264,6 +272,7 @@ function recipeOf(donor: Seat, target: { account?: string }): ModelRecipe {
     version: declared.version,
     display: donor.display,
     launch: donor.launch,
+    ...(donor.launcher !== undefined && (isShippedLauncher(donor.launcher) || sameTeam) ? { launcher: donor.launcher } : {}),
     ...(donor.modelFrom ? { modelFrom: donor.modelFrom } : {}),
     ...(donor.effort ? { effort: donor.effort } : {}),
     ...(target.account === donor.vendor ? { account: target.account } : {}),

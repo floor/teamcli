@@ -27,6 +27,7 @@ import { claimBindingIn, receiptHeld } from '../mcp/inbox.ts';
 import type { PaneProcesses } from '../herdr.ts';
 import { seatProcessVerdict } from '../launch/identity.ts';
 import { acquireSeatLock } from '../launch/seat-lock.ts';
+import { readSeatBlock } from './seat-block.ts';
 import { isBareShellPane } from '../send/daemon.ts';
 import { deliverTrigger, TRIGGER_TAKEN_NOTE, type DeliverHost } from '../send/deliver.ts';
 import { appendHistory } from '../send/history.ts';
@@ -307,14 +308,14 @@ async function expireOne(
         if (pane !== undefined && line !== null) {
           const status = scene.sources.status(pane, record.session);
           const screen = scene.sources.screen(pane, record.session);
-          const kind = screen === null ? null : readScreen(record.cli, screen).kind;
+          const block = readSeatBlock({ cli: record.cli, screenText: screen });
           // Unsent text goes to the delivery below, which copies it beside the drop, clears the
           // box, delivers and pastes it back — or holds where this CLI has no measured way into
-          // its box. A dialog is never typed into.
+          // its box. A blocked or unreadable screen is never typed into.
           const free =
-            screen !== null &&
+            !block.blocked &&
             (status === 'idle' || status === 'done') &&
-            (kind === 'idle' || kind === 'unsent');
+            (block.screen.kind === 'idle' || block.screen.kind === 'unsent');
           if (free) {
             const receipt = (): boolean => receiptHeld(dropDir, record.id, { to: record.to, root: record.root, session: record.session }, home, claimBindingIn(record.root, record.session, record.to, record.id));
             const result = await deliverTrigger(hostOf(scene, record.session), pane, line, record.cli, { receipt, dropPath: recordPath });

@@ -9,7 +9,7 @@ import { stripSgr } from '../ansi.ts';
 import { decodedWordsOf } from '../launch/cli-scope.ts';
 import { launchProgram } from '../launch/line.ts';
 import { shellWords } from '../launch/shell-words.ts';
-import { profileFor, statusModelRules, statusOnLine } from '../profiles/profile.ts';
+import { leadingAssignments, profileFor, statusModelRules, statusOnLine } from '../profiles/profile.ts';
 import { screenData, statusRow } from '../watch/screen.ts';
 
 export type Running = { model: string; version: string };
@@ -148,18 +148,49 @@ export function wrapperSeat(seat: { cli: string; model: string; launch?: string;
  *  scrollback — is not this pane's current model. */
 const BANNER_HEADER = /^\s*▐▛███▛█\s+Claude Code v[0-9]+(?:\.[0-9]+)*\s*$/;
 const BANNER_MODEL = /^\s*▝▜██████▀\s+([A-Za-z0-9][A-Za-z0-9._-]*)\s*·\s*API Usage Billing\s*$/;
+const BANNER_ANY_MODEL = /^\s*▝▜██████▀\s+(.+?)\s*·\s*(.+?)\s*$/;
+
+/** The model line directly under the pane's single welcome header, or null when absent or
+ *  ambiguous (more than one header in the scrollback). */
+function bannerModelLine(screen: string | undefined): string | null {
+  if (screen === undefined) return null;
+  const lines = stripSgr(screen).split('\n');
+  const headers = lines.flatMap((line, at) => (BANNER_HEADER.test(line) ? [at] : []));
+  if (headers.length !== 1) return null;
+  return lines[headers[0]! + 1] ?? null;
+}
 
 /** The id on the launch wrapper's model line, under the pane's welcome header. This is a reading
  *  for a CLI the profile cannot show a model for. A pane holding no header, or more than one — a
  *  restarted CLI that did not clear its scrollback — names no current model: the reading is
  *  ambiguous, and unread is never a mismatch. */
 export function bannerModel(screen: string | undefined): string | null {
-  if (screen === undefined) return null;
-  const lines = stripSgr(screen).split('\n');
-  const headers = lines.flatMap((line, at) => (BANNER_HEADER.test(line) ? [at] : []));
-  if (headers.length !== 1) return null;
-  const match = BANNER_MODEL.exec(lines[headers[0]! + 1] ?? '');
+  const line = bannerModelLine(screen);
+  if (line === null) return null;
+  const match = BANNER_MODEL.exec(line);
   return match?.[1] ?? null;
+}
+
+/** A native Claude family shown on the single welcome header's model line (e.g. `Opus 5.5 with
+ *  high effort · Claude Max` or `Haiku 5.5 · Claude Ultra`), for stock screens without a custom
+ *  status line in the bottom six rows. Provider ids (`deepseek-flash · API Usage Billing`) do
+ *  not match Claude's native status rules and return null. */
+export function nativeBannerModel(screen: string | undefined): Running | null {
+  const line = bannerModelLine(screen);
+  if (line === null) return null;
+  const match = BANNER_ANY_MODEL.exec(line);
+  if (match === null) return null;
+  const hit = statusOnLine('claude-code', match[1]!);
+  return hit === null || hit === 'unreadable' ? null : hit;
+}
+
+/** Whether a direct Claude Code launch line sets a non-empty provider endpoint in its leading
+ *  environment assignments (`ANTHROPIC_BASE_URL=...`). */
+function hasProviderBaseUrl(launch: string | undefined): boolean {
+  if (launch === undefined || launch.trim() === '') return false;
+  const leading = leadingAssignments(launch);
+  if (leading === null) return false;
+  return leading.some((word) => word.name === 'ANTHROPIC_BASE_URL' && word.source.length > 'ANTHROPIC_BASE_URL='.length);
 }
 
 /** An id or a declaration as its tokens: lowercased, split where the id uses its own separators,
@@ -263,7 +294,7 @@ function findVersion(tokens: string[], version: string[], family: boolean): { at
  *  version words are compared as the order they are written in: `glm-3.5` names 3.5, not 5.3.
  *  An id with no version part names the family alone (`deepseek-flash`), and is compared with
  *  the model's tokens. */
-function bannerNames(id: string, declared: Running): boolean {
+export function bannerNames(id: string, declared: Running): boolean {
   const tokens = idTokens(id);
   const version = versionWords(declared.version);
   const name = nameTokens(declared.model, version, true);
@@ -435,6 +466,8 @@ export function seatModel(
   const declared: Running = { model: seat.model, version: seat.version };
   const banner = bannerModel(screen);
   if (banner === null) {
+    const nativeBanner = nativeBannerModel(screen);
+    if (nativeBanner !== null) return nativeBanner;
     const footer = statusLineReading({ ...seat, version: seat.version }, screen);
     if (footer.kind === 'family') return null;
     if (footer.kind === 'drift') return footer.running;
@@ -458,11 +491,20 @@ export function signedSeatModel(
   screen: string | undefined,
 ): Running | null {
   if (screen === undefined) return null;
-  if (!foreignModelOnClaudeCode(seat)) return runningModel(seat.cli, screen);
+  if (!foreignModelOnClaudeCode(seat)) {
+    return runningModel(seat.cli, screen) ?? (seat.cli === 'claude-code' ? nativeBannerModel(screen) : null);
+  }
   const proof = launchProof(seat);
   if (proof === 'wrapper') return seatModel(seat, screen);
   if (proof === 'cli') {
-    const native = runningModel(seat.cli, screen);
+    if (hasProviderBaseUrl(seat.launch)) {
+      const banner = bannerModel(screen);
+      if (banner !== null) {
+        const declared: Running = { model: seat.model, version: seat.version };
+        return bannerNames(banner, declared) ? declared : bannerRunning(banner, declared);
+      }
+    }
+    const native = runningModel(seat.cli, screen) ?? nativeBannerModel(screen);
     if (native !== null) return native;
     const footer = statusLineReading(seat, screen);
     if (footer.kind === 'match') return { model: seat.model, version: seat.version };

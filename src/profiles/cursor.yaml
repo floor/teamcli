@@ -357,6 +357,18 @@ screen:
           - 'Question [0-9]+ of [0-9]+'
           - '› \[ \]'
           - 'Space select'
+  # Usage-limit modal with action choices ("Switch to Auto" / "Try Again"):
+  # synthetic capture of Cursor's out-of-usage screen. Model/plan switching
+  # belongs to the owner/policy: TeamCLI never selects a choice.
+  rate_limit:
+    - all:
+        - 'You(?:''|’)re out of usage'
+        - 'Switch to Auto'
+        - 'Try Again'
+      reason: 'vendor limit'
+    - any:
+        - 'You(?:''|’)re out of usage\.'
+        - 'You(?:''|’)ve reached your usage limit'
   working:
     # The running turn is the braille spinner (whatever verb it paints), the
     # prompt line ending in "ctrl+c to stop", or the follow-up queue: the box's

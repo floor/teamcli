@@ -42,6 +42,7 @@ import {
 import { findSeatAgent, isBareShellPane, type SeatAgents } from '../seat-live.ts';
 import type { WakeChildRequest } from './token.ts';
 import { seatMailDirIn } from '../../queue/mail-tree.ts';
+import { formatSeatBlocked } from '../../watch/seat-block.ts';
 
 /** What the child may read and run. The real entry binds herdr and the typed walk; a scene
  *  hands in its own answers, so no pane is typed into and no session is touched. */
@@ -49,7 +50,7 @@ export type WakeChildDeps = {
   agents: SeatAgents;
   processes(session: string, pane: string): PaneProcesses | null;
   /** The pane walk the child exists to run (`deliverTypedWake` in the real entry). */
-  walk(host: TypedWakeHost, pane: string, line: string, cli: string, options?: { receipt?: () => boolean }): Promise<TypedWakeResult>;
+  walk(host: TypedWakeHost, pane: string, line: string, cli: string, options?: { receipt?: () => boolean; reportBlocked?: true }): Promise<TypedWakeResult>;
   wakeHost(session: string): TypedWakeHost;
   now(): Date;
 };
@@ -216,18 +217,22 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
   try {
     const host = deps.wakeHost(request.session);
     if (receipt()) return await read();
-    const walk = await deps.walk(host, found.pane, request.line, request.cli, { receipt });
+    const walk = await deps.walk(host, found.pane, request.line, request.cli, { receipt, reportBlocked: true });
     if (!walk.typed && receipt()) return await read();
     const ms = Math.max(0, deps.now().getTime() - request.stagedAt);
     const seatDrops = seatMailDirIn(request.dir, request.session, request.seat);
     if (!walk.delivered) {
+      const reason = walk.blocked !== undefined ? formatSeatBlocked(walk.blocked) : walk.reason;
+      const at = deps.now().toISOString();
       if (walk.deferred === true && !walk.typed) {
-        const at = deps.now().toISOString();
-        writeWakeResult(resultPath, { id: request.id, at, outcome: 'queued', reason: walk.reason });
-        recordWakeHold(seatDrops, { kind: 'deferred', reason: `background task running (${walk.reason})`, at });
+        writeWakeResult(resultPath, { id: request.id, at, outcome: 'queued', reason });
+        recordWakeHold(seatDrops, { kind: 'deferred', reason: `background task running (${reason})`, at });
         releaseWake(marker);
-        await record(walk.reason, false, ms, walk);
-        return { outcome: 'queued', reason: walk.reason };
+        await record(reason, false, ms, walk);
+        return { outcome: 'queued', reason };
+      }
+      if (walk.blocked !== undefined && !walk.typed) {
+        recordWakeHold(seatDrops, { kind: 'screen', reason, at });
       }
       // Recognition can fail before or after paste. The existing episode notice reaches the
       // lead, or the entity main when the affected seat is the lead itself.
@@ -237,14 +242,14 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
       // A key that went out, with no proof the line is still unsent, may already have been
       // submitted. The reservation stays, and a second request for this id cannot reserve it.
       if (submissionUnproven(walk)) {
-        writeWakeResult(resultPath, { id: request.id, at: deps.now().toISOString(), outcome: 'failed', reason: walk.reason });
-        await record(walk.reason, false, ms, walk);
-        return { outcome: 'failed', reason: walk.reason };
+        writeWakeResult(resultPath, { id: request.id, at, outcome: 'failed', reason });
+        await record(reason, false, ms, walk);
+        return { outcome: 'failed', reason };
       }
-      writeWakeResult(resultPath, { id: request.id, at: deps.now().toISOString(), outcome: 'failed', reason: walk.reason });
+      writeWakeResult(resultPath, { id: request.id, at, outcome: 'failed', reason });
       releaseWake(marker);
-      await record(walk.reason, false, ms, walk);
-      return { outcome: 'failed', reason: walk.reason };
+      await record(reason, false, ms, walk);
+      return { outcome: 'failed', reason };
     }
     clearUnrecognisedScreen(seatDrops);
     clearWakeHold(seatDrops);

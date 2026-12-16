@@ -456,6 +456,7 @@ export type Op =
       do: 'answer';
       seat: string;
       pane: string;
+      cli?: string;
       keys: readonly string[];
       saveTo?: string;
       text?: string;
@@ -1904,34 +1905,37 @@ export function upPlan(input: UpInput): Step[] {
       // the machine's secret store's own lookup of the account's entry; a store that has none on
       // this machine refuses the seat here, before any workspace is created, rather than starting
       // it against the provider with an empty key.
-      if (seat.launcher === 'claude-code' && input.home !== undefined && vendor !== undefined && vendor !== 'anthropic') {
-        const account = launchAccountFor(input.home, input.team?.entity, seat.account, vendor);
-        const defaultAccount = defaultLaunchAccountName(vendor);
-        if (account === null && defaultAccount !== undefined) {
-          const why = `its provider launch account ${JSON.stringify(seat.account ?? defaultAccount)} is missing or invalid for entity ${JSON.stringify(input.team?.entity ?? '(none)')}`;
+      if (seat.launcher === 'claude-code' && vendor !== undefined && vendor !== 'anthropic') {
+        if (input.home === undefined) {
+          const why = `its provider launch account for vendor ${JSON.stringify(vendor)} cannot be resolved without a home folder`;
           steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
           continue;
         }
-        if (account !== null) {
-          if (claudeProviderEnv(account, seat.model) === undefined) {
-            const why = `its provider launch account ${JSON.stringify(account.name)} has no usable wire model`;
-            steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
-            continue;
-          }
-          const entity = input.team?.entity;
-          const store = input.secretStore !== undefined
-            ? input.secretStore
-            : systemSecretStore({ home: input.home, ...(typeof entity === 'string' && entity !== '' ? { entity } : {}) });
-          const key = accountKeyCommand(account, store);
-          if (!key.ok) {
-            const why = `its provider key cannot be read: ${key.reason}`;
-            steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
-            continue;
-          }
-          const provider = shippedOptions as { account?: LaunchAccount; keyCommand?: string };
-          provider.account = account;
-          provider.keyCommand = key.command;
+        const account = launchAccountFor(input.home, input.team?.entity, seat.account, vendor);
+        const defaultAccount = defaultLaunchAccountName(vendor);
+        if (account === null) {
+          const why = `its provider launch account ${JSON.stringify(seat.account ?? defaultAccount ?? vendor)} is missing or invalid for entity ${JSON.stringify(input.team?.entity ?? '(none)')}`;
+          steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+          continue;
         }
+        if (claudeProviderEnv(account, seat.model) === undefined) {
+          const why = `its provider launch account ${JSON.stringify(account.name)} has no usable wire model`;
+          steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+          continue;
+        }
+        const entity = input.team?.entity;
+        const store = input.secretStore !== undefined
+          ? input.secretStore
+          : systemSecretStore({ home: input.home, ...(typeof entity === 'string' && entity !== '' ? { entity } : {}) });
+        const key = accountKeyCommand(account, store);
+        if (!key.ok) {
+          const why = `its provider key cannot be read: ${key.reason}`;
+          steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+          continue;
+        }
+        const provider = shippedOptions as { account?: LaunchAccount; keyCommand?: string };
+        provider.account = account;
+        provider.keyCommand = key.command;
       }
       const shipped = shippedLauncher(seat.launcher, shippedOptions);
       const decided = resolvedCommand({
@@ -2854,7 +2858,7 @@ function answerStep(session: string, seat: DownSeat): Step {
     kind: 'run',
     argv: herdr(session, 'pane', 'send-keys', seat.pane, ...keys),
     note: seat.saveTo !== undefined ? `abandoned: its unsent text is saved to ${seat.saveTo}, then cleared (${keys.join(' ')})` : `abandoned: its prompt is answered with ${keys.join(' then ')}`,
-    do: { do: 'answer', seat: seat.name, pane: seat.pane, keys, ...(seat.saveTo !== undefined && seat.unsentText !== undefined ? { saveTo: seat.saveTo, text: seat.unsentText } : {}) },
+    do: { do: 'answer', seat: seat.name, pane: seat.pane, cli: seat.cli, keys, ...(seat.saveTo !== undefined && seat.unsentText !== undefined ? { saveTo: seat.saveTo, text: seat.unsentText } : {}) },
   };
 }
 

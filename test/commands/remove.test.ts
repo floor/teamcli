@@ -1057,7 +1057,7 @@ describe('team remove', () => {
     made.agents.push({ name: 'lead', agent: 'claude', pane: 'w0:p1', workspace: 'w0', status: 'idle', cwd: null });
     const seat = testIo(dir, lead);
     expect(await runRemove(['lead'], seat, made.sources)).toBe(1);
-    expect(seat.err).toContain('only the owner');
+    expect(seat.err).toContain("the owner or the entity coordinator changes the orchestrator's seat");
     expect(readFileSync(file, 'utf8')).toContain('name: lead');
     const abandon = testIo(dir, lead);
     expect(await runRemove(['lead', '--abandon'], abandon, world({ kind: 'permission' }, 'idle').sources)).toBe(1);
@@ -1244,7 +1244,7 @@ describe('team remove', () => {
     made.agents.push({ name: 'lead', agent: 'claude', pane: 'w0:p1', workspace: 'w0', status: 'idle', cwd: null });
     const io = testIo(dir, lead);
     expect(await runRemove(['lead'], io, made.sources)).toBe(1);
-    expect(io.err).toBe('team remove: only the owner changes the orchestrator\'s seat; this call is lead\n');
+    expect(io.err).toBe('team remove: the owner or the entity coordinator changes the orchestrator\'s seat; this call is lead\n');
     expect(made.typed).toEqual([]);
     expect(readFileSync(file, 'utf8')).toContain('name: lead');
   });
@@ -1473,7 +1473,7 @@ describe('team remove delegated', () => {
     const io = testIo(dir, pilot);
     const code = await runRemove(['lead'], io, { ...made.sources, delegateGate: () => passed });
     expect(code).toBe(1);
-    expect(io.err).toBe('team remove: only the owner removes the orchestrator\'s or the operator\'s seat; this call is pilot\n');
+    expect(io.err).toBe('team remove: the owner or the entity coordinator removes the orchestrator\'s or the operator\'s seat; this call is pilot\n');
     expect(made.typed).toEqual([]);
     expect(made.closed).toEqual([]);
     expect(readFileSync(file, 'utf8')).toContain('name: lead');

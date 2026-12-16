@@ -189,19 +189,37 @@ describe('what a run plans and what it installs', () => {
     expect(readFileSync(target, 'utf8')).toBe('{"keep":true}\n');
   });
 
-  test('a wider settings folder refuses the install rather than widening or writing into it', () => {
+  test('a wider owned settings folder is set aside untouched and recreated at 0700', () => {
     mkdirSync(join(dir, 'hooks'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, 'hooks', 'stale.json'), '{"old":true}\n');
     chmodSync(join(dir, 'hooks'), 0o755);
-    expect(installCliHooks(dir, SESSION, [seat('worker')])).toEqual({});
-    expect(existsSync(join(dir, 'hooks', SESSION, 'worker.json'))).toBe(false);
+    const landed = installCliHooks(dir, SESSION, [seat('worker')]);
+    expect(landed.worker).toBe(join(dir, 'hooks', SESSION, 'worker.json'));
+    expect(lstatSync(join(dir, 'hooks')).mode & 0o777).toBe(0o700);
+    expect(existsSync(join(dir, 'hooks', 'stale.json'))).toBe(false);
+    const asides = readdirSync(dir).filter((name) => name.startsWith('hooks.too-open-'));
+    expect(asides.length).toBe(1);
+    expect(lstatSync(join(dir, asides[0]!)).mode & 0o777).toBe(0o755);
+    expect(existsSync(join(dir, asides[0]!, 'stale.json'))).toBe(true);
   });
 
-  test('a wider session folder refuses the install rather than widening or writing into it', () => {
+  test('a wider owned session folder is set aside untouched and recreated at 0700, while a symlinked session folder refuses', () => {
     mkdirSync(join(dir, 'hooks'), { recursive: true, mode: 0o700 });
     mkdirSync(join(dir, 'hooks', SESSION), { recursive: true, mode: 0o700 });
     chmodSync(join(dir, 'hooks', SESSION), 0o755);
-    expect(installCliHooks(dir, SESSION, [seat('worker')])).toEqual({});
-    expect(existsSync(join(dir, 'hooks', SESSION, 'worker.json'))).toBe(false);
+    const landed = installCliHooks(dir, SESSION, [seat('worker')]);
+    expect(landed.worker).toBe(join(dir, 'hooks', SESSION, 'worker.json'));
+    expect(lstatSync(join(dir, 'hooks', SESSION)).mode & 0o777).toBe(0o700);
+    const asides = readdirSync(join(dir, 'hooks')).filter((name) => name.startsWith(`${SESSION}.too-open-`));
+    expect(asides.length).toBe(1);
+    expect(lstatSync(join(dir, 'hooks', asides[0]!)).mode & 0o777).toBe(0o755);
+
+    const linkedSession = 'linked-session';
+    const outside = join(base, 'outside-session');
+    mkdirSync(outside, { mode: 0o700 });
+    symlinkSync(outside, join(dir, 'hooks', linkedSession));
+    expect(installCliHooks(dir, linkedSession, [seat('worker')])).toEqual({});
+    expect(existsSync(join(outside, 'worker.json'))).toBe(false);
   });
 
   test('the install is silent when no seat is served', () => {

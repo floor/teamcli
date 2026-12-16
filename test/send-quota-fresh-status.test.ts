@@ -183,7 +183,7 @@ describe('send availability with a synthetic recipient', () => {
       const pane = paneHost(made, frame(row));
       const io = owner(made.root);
       expect(await runSend(['native', 'held note'], io, pane.host)).toBe(1);
-      expect(io.err).toContain('not delivered: out of tokens');
+      expect(io.err).toContain('not delivered: seat blocked (out of quota until 3:05 PM)');
       expect(io.err).toContain("kept in native's inbox");
       expect(io.out).toBe('');
       expect(existsSync(dropDir(made.dir))).toBe(true);
@@ -251,7 +251,7 @@ describe('a stored out-of-tokens mark and the send\'s own reading', () => {
       if (screen === null) pane.host.native = { ...pane.host.native, paneText: () => null };
       const io = owner(made.root);
       expect(await runSend(['native', 'held note'], io, pane.host), name).toBe(1);
-      expect(io.err, name).toContain('not delivered: out of tokens');
+      expect(io.err, name).toContain('not delivered: seat blocked (out of tokens)');
       expect(pane.typed, name).toEqual([]);
     }
   });
@@ -301,7 +301,7 @@ describe('the daemon quota preflight', () => {
         v: 1, op: 'send', from: 'owner', to: 'native', body: 'daemon note',
       });
       expect(answer && 'outcome' in answer ? answer.outcome : null).toBe('refused');
-      expect(answer && 'detail' in answer ? answer.detail : '').toContain('quota out');
+      expect(answer && 'detail' in answer ? answer.detail : '').toContain('seat blocked (out of quota');
       expect(existsSync(join(storePath(daemon.team.project, made.root, daemon.home), 'drops'))).toBe(false);
       expect(pane.writes).toEqual([]);
       expect(pane.host.frames).toEqual([]);

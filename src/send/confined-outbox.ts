@@ -22,7 +22,8 @@ import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, read
 import { readNoFollow } from './history.ts';
 import { readStateFile } from '../file-write.ts';
 import { readOwn, writeAll } from '../queue/append.ts';
-import { mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
+import { openSync, renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
+import { OWN_FOLDER_MODE, makeOwnFolder } from '../own-folder.ts';
 import { hostedFallbackPoint } from '../host/request-scope.ts';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
@@ -326,7 +327,7 @@ export async function relayThroughOutbox(input: {
     return 1;
   }
   try {
-    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    makeOwnFolder(folder, OWN_FOLDER_MODE);
     const temp = join(folder, `.${id}.tmp`);
     writeFileSync(temp, text, { mode: 0o600, flag: 'wx' });
     renameSync(temp, join(folder, `${id}.request.json`));

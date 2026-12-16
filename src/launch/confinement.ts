@@ -1,10 +1,11 @@
-import { chmodSync, mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
+import { fchmodSync, openSync, writeSync } from '../host/guarded-fs.ts';
 // Per-CLI worktree confinement launch writer (active only under lite + confinement switch).
 // Replaces bypass/YOLO flags with vendor-native non-bypass confinement for Codex, Claude (plus
 // DeepSeek/Kimi wrappers), Grok, agy, cursor-agent, and vibe (paired with the OS sandbox layer).
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, lstatSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { OWN_FOLDER_MODE, makeOwnFolder } from '../own-folder.ts';
 import { isLite, type LiteContext } from '../lite.ts';
 import { shellQuote } from '../profiles/profile.ts';
 import { setsSettings } from './cli-hook.ts';
@@ -99,10 +100,25 @@ export function grokConfinementSandboxPath(root: string, session: string, seat: 
   return join(root, '.agents', 'confinement', safeSegment(session), `${safeSegment(seat)}.grok-sandbox.toml`);
 }
 
+const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+
 function writeMode0600(path: string, content: string): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileSync(path, content, { mode: 0o600 });
-  try { chmodSync(path, 0o600); } catch { /* best effort */ }
+  const parent = dirname(path);
+  makeOwnFolder(parent, OWN_FOLDER_MODE);
+  const parentStat = lstatSync(parent);
+  if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) {
+    throw new Error(`${parent} is not a real folder`);
+  }
+  const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | NOFOLLOW, 0o600);
+  try {
+    const buffer = Buffer.from(content, 'utf8');
+    for (let wrote = 0; wrote < buffer.length;) {
+      wrote += writeSync(fd, buffer, wrote, buffer.length - wrote);
+    }
+    fchmodSync(fd, 0o600);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Single source of truth for the Claude Code `team` Bash allow rule shared by confinement and lite. */

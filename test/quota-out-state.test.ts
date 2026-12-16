@@ -316,7 +316,7 @@ describe('a walled seat keeps the note without a wake', () => {
     const code = await runSend(['lead', 'hello'], io, host);
 
     expect(code).toBe(1);
-    expect(io.err).toContain('lead: not delivered: out of tokens');
+    expect(io.err).toContain('lead: not delivered: seat blocked (out of quota until 11:00)');
     expect(io.err).toContain("kept in lead's inbox");
     expect(io.out).toBe('');
     expect(host.typed).toEqual([]);
@@ -336,7 +336,7 @@ describe('a walled seat keeps the note without a wake', () => {
     const code = await runSend(['lead', 'hello'], io, host);
 
     expect(code).toBe(1);
-    expect(io.err).toContain('lead: not delivered: out of tokens');
+    expect(io.err).toContain('lead: not delivered: seat blocked (out of quota until 11:00)');
     expect(io.err).toContain("kept in lead's inbox");
     expectQueuedMessage(w, 'hello');
     expect(host.typed).toEqual([]);
@@ -360,7 +360,7 @@ describe('a walled seat keeps the note without a wake', () => {
     });
 
     expect(answer && 'outcome' in answer ? answer.outcome : null).toBe('refused');
-    expect(answer && 'detail' in answer ? answer.detail : '').toBe('lead: quota out on deepseek, resets at 11:00; nothing was sent');
+    expect(answer && 'detail' in answer ? answer.detail : '').toBe('lead: seat blocked (out of quota until 11:00); nothing was sent');
     expect(host.typed).toEqual([]);
     const store = storePath(w.team.project, w.root, w.home);
     expect(existsSync(join(store, 'drops'))).toBe(false);

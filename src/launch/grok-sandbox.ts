@@ -17,7 +17,7 @@
 // inside a repository, and the user-level file is read when the project has none.
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, realpathSync, type Stats } from 'node:fs';
-import { chmodSync, mkdirSync } from '../host/guarded-fs.ts';
+import { OWN_FOLDER_MODE, makeOwnFolder } from '../own-folder.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { syncChildTimeout } from '../child.ts';
 import { cliHookStatePath } from './cli-hook.ts';
@@ -283,8 +283,7 @@ export function settleGrokSandbox(sandbox: GrokSandbox): { ok: true; sandbox: Gr
 
 function prepareGrant(path: string): { ok: true } | { ok: false; why: string } {
   try {
-    mkdirSync(path, { recursive: true, mode: 0o700 });
-    chmodSync(path, 0o700);
+    makeOwnFolder(path, OWN_FOLDER_MODE);
     return { ok: true };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

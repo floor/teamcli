@@ -273,7 +273,7 @@ describe('the swap across its two halves', () => {
     const io = testIo(dir, op);
     expect(await runRemove(['lead', '--keep'], io, made.sources)).toBe(1);
     // The operator now reaches the swap gate, whose grant still names lead alone.
-    expect(io.err).toBe("team remove: only the owner, the granted seat or an approved delegate swaps the orchestrator's or the operator's seat: only the seat the grant names runs this: this call is op\n");
+    expect(io.err).toBe("team remove: the owner, the entity coordinator, the granted seat or an approved delegate swaps the orchestrator's or the operator's seat: only the seat the grant names runs this: this call is op\n");
     expect(made.typed).toEqual([]);
     expect(made.closed).toEqual([]);
     expect(session()?.swapping).toBeUndefined();

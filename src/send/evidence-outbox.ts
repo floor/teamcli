@@ -8,7 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { SEAT_NAME } from '../file/sections/seats.ts';
-import { mkdirSync, renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
+import { renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
+import { OWN_FOLDER_MODE, makeOwnFolder } from '../own-folder.ts';
 import { plainLine } from '../launch/plain.ts';
 import { readStateShared } from '../state.ts';
 
@@ -145,7 +146,7 @@ export function stageConfinedEvidence(
     if (realpathSync(seatDir) !== join(realDir, 'seat-state', sessionFolder, seat)) return false;
 
     const folder = join(seatDir, 'outbox-v2');
-    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    makeOwnFolder(folder, OWN_FOLDER_MODE);
     if (!lstatSync(folder).isDirectory()) return false;
     if (realpathSync(folder) !== join(realDir, 'seat-state', sessionFolder, seat, 'outbox-v2')) return false;
 

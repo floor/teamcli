@@ -44,6 +44,20 @@ function ensureClaudeSettingsSymlink(linkPath: string, targetPath: string, root:
   }
 }
 
+function hasBlockingWallAbove(cli: string, text: string | null, marker: RegExp): boolean {
+  if (text === null) return false;
+  const rows = text.split('\n');
+  let at = -1;
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    if (marker.test(rows[i]!)) { at = i; break; }
+  }
+  if (at <= 0) return false;
+  const above = rows.slice(0, at).join('\n');
+  if (above.trim() === '') return false;
+  const block = readSeatBlock({ cli, screenText: above });
+  return block.blocked && (block.category === 'quota' || block.category === 'login' || block.category === 'dead-connection');
+}
+
 function saveTextFile(path: string, text: string): boolean {
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -55,7 +69,8 @@ function saveTextFile(path: string, text: string): boolean {
 }
 import { reportedAgentIsCli, reportedLiveAgent } from './agent.ts';
 import { boxHoldsText, refusalReport, type Refusal } from './deliver.ts';
-import { profileFor, shellQuote, versionVerdict, withLaunchSession, namedResumeTarget, directConversationLaunch, withResume, withoutResume, conversationMissingOnScreen, herdrUnreliable } from '../profiles/profile.ts';
+import { abandonAnswerKeys, profileFor, shellQuote, versionVerdict, withLaunchSession, namedResumeTarget, directConversationLaunch, withResume, withoutResume, conversationMissingOnScreen, herdrUnreliable } from '../profiles/profile.ts';
+import { formatSeatBlocked, readSeatBlock } from '../watch/seat-block.ts';
 import { launchContainment, type LaunchContainment } from './containment-preview.ts';
 import { canShowModel, modelDiffers, runningModel, signedSeatModel, type Running } from '../status/statusline.ts';
 import { ownStartFolderProblem } from '../worktree/place.ts';
@@ -455,6 +470,8 @@ export type Report = {
   failureReasons?: Readonly<Record<string, string>>;
   /** Seat names whose relaunched CLI exited back to the shell without reaching a ready prompt. */
   exitedToShell?: readonly string[];
+  /** Seat names refused at startup because the launched screen showed a different model than declared. */
+  modelMismatches?: readonly string[];
   /** The restore sweep's outcome per seat, in the plan's order. Empty when the caller passed
    *  no `restoreSeats` (`down`, `restart`, `reload`, `add`, `remove`). */
   restoreBuckets: readonly SeatRestoreBucket[];
@@ -841,6 +858,9 @@ export type ExecuteOptions = {
   /** TalkyAI carrier registration target. When set, registers each launched seat with the hub
    *  and ensures TALKYAI_CARRIER=1, TALKY_SEAT, and TALKY_TOKEN_FILE are present on launch. */
   talkyCarrier?: { sockPath?: string; root: string; team: string; lite?: boolean; env?: Record<string, string | undefined> };
+  /** Stop the mismatched CLI (and close a workspace created by this run) when the startup screen
+   *  shows a different model than declared, leaving the seat stopped rather than running unnamed. */
+  stopOnModelMismatch?: true;
 };
 
 /** Runs a plan. Steps carry the operation beside the command the dry run prints. */
@@ -1016,6 +1036,7 @@ export async function executePlan(
   const leftOutReasons = new Map<string, string>();
   const namingFailures = new Map<string, string>();
   const exitedToShell = new Set<string>();
+  const modelMismatches = new Set<string>();
   const skippedWorking = new Set<string>();
   const provedRestored = new Set<string>();
   /** The seats this run is restoring, when the caller named them. A plan-time refusal is held
@@ -1577,7 +1598,11 @@ export async function executePlan(
     const launched = launchedCommands.get(seat);
     if (launched === undefined || !channelLaunchEnabled(launched)) return false;
     const channel = teamInboxChannel();
-    if (!channelDialogFor(host.paneText(session, pane), channel)) return false;
+    const text = host.paneText(session, pane);
+    const block = readSeatBlock({ cli, screenText: text });
+    if (!block.blocked || block.category !== 'dialog' || block.screen.kind !== 'question') return false;
+    if (hasBlockingWallAbove(cli, text, /Loading development channels/i)) return false;
+    if (!channelDialogFor(text, channel)) return false;
     const agents = host.agentList?.(session) ?? null;
     if (agents === null || agents.some((agent) => agent.pane === pane && agent.name !== null && agent.name !== seat)) return false;
     if (!reportedLiveAgent(host.foreground?.(session, pane) ?? null, processNames)) return false;
@@ -1610,7 +1635,11 @@ export async function executePlan(
     if (current?.shell !== shell.shell || bornOf(shell.shell) !== shell.born || current.cli_start === undefined
       || current.cli_start.some((started) => started < shell.born!) || !reportedLiveAgent(host.foreground?.(session, pane) ?? null, processNames)) return false;
     const proof = JSON.stringify(current.cli.map((pid, at) => [pid, current.cli_start![at]]).sort((a, b) => a[0]! - b[0]!));
-    const choice = freshFolderTrustChoice(host.paneText?.(session, pane) ?? null, folder.path, host.home, cli);
+    const text = host.paneText?.(session, pane) ?? null;
+    const block = readSeatBlock({ cli, screenText: text });
+    if (!block.blocked || block.screen.kind !== 'trust') return false;
+    if (hasBlockingWallAbove(cli, text, codex ? /^\s*Folder access\s*$/ : /^\s*Accessing workspace:\s*$/)) return false;
+    const choice = freshFolderTrustChoice(text, folder.path, host.home, cli);
     if (codex) {
       if (choice !== 'trust') return false;
       const previous = codexTrustWait.get(seat);
@@ -2989,6 +3018,37 @@ export async function executePlan(
               && (version === '0' ? running.model !== model : modelDiffers(running, declared));
             if (differs) {
               dropped.add(op.seat);
+              modelMismatches.add(op.seat);
+              if (options?.stopOnModelMismatch === true) {
+                const workspace = here.workspace ?? places.get(op.seat)?.workspace;
+                let stoppedCleanly = false;
+                if (workspace !== undefined && created.has(op.seat)) {
+                  stoppedCleanly = host.closeWorkspace(session, workspace);
+                  if (stoppedCleanly) closed.add(op.seat);
+                } else if (identity !== null && identity.cli.length > 0) {
+                  stoppedCleanly = identity.cli.every((pid) => host.kill(pid));
+                  if (stoppedCleanly && workspace !== undefined && !reusedPanes.has(op.seat)) {
+                    stoppedCleanly = host.closeWorkspace(session, workspace);
+                    if (stoppedCleanly) closed.add(op.seat);
+                  }
+                } else if (workspace !== undefined && !reusedPanes.has(op.seat)) {
+                  stoppedCleanly = host.closeWorkspace(session, workspace);
+                  if (stoppedCleanly) closed.add(op.seat);
+                }
+                if (stoppedCleanly) {
+                  dropRecord(op.seat);
+                } else {
+                  held = true;
+                }
+                const reason =
+                  `runs ${running.model} ${running.version}; the recipe declares ${declared.model} ${declared.version}; ` +
+                  (stoppedCleanly ? 'seat stopped' : 'its workspace did not close; left unnamed');
+                const detail = stoppedCleanly
+                  ? '  its workspace was closed and the seat left stopped\n'
+                  : `  pane ${here.pane}; ${op.repairLine}, clears it\n`;
+                final(op.seat, { kind: 'left out', reason }, detail);
+                return;
+              }
               final(
                 op.seat,
                 { kind: 'left out', reason: modelLeft(running, declared, op.cli) },
@@ -4618,6 +4678,21 @@ export async function executePlan(
         break;
       }
       case 'answer': {
+        if (host.paneText !== undefined) {
+          const cli = op.cli ?? launches.get(op.seat)?.cli ?? '';
+          const liveText = host.paneText(session, op.pane);
+          const block = readSeatBlock({ cli, screenText: liveText });
+          if (block.blocked) {
+            const provenAbandon = op.saveTo === undefined
+              && block.category === 'dialog'
+              && liveText !== null
+              && abandonAnswerKeys(profileFor(cli), liveText) !== null;
+            if (!provenAbandon) {
+              host.log(op.seat, `answer skipped: ${formatSeatBlocked(block)}`);
+              break;
+            }
+          }
+        }
         if (op.saveTo !== undefined && op.text !== undefined) {
           const saved = host.saveText ? host.saveText(op.saveTo, op.text) : saveTextFile(op.saveTo, op.text);
           host.say(saved ? `${op.seat}: its unsent text was saved to ${op.saveTo}\n` : `${op.seat}: its unsent text could not be saved to ${op.saveTo}; it was not cleared\n`);
@@ -5205,6 +5280,7 @@ export async function executePlan(
     ...(namingFailures.size === 0 ? {} : { namingFailures: Object.fromEntries(namingFailures) }),
     ...(leftOutReasons.size === 0 ? {} : { failureReasons: Object.fromEntries(leftOutReasons) }),
     ...(exitedToShell.size === 0 ? {} : { exitedToShell: [...exitedToShell] }),
+    ...(modelMismatches.size === 0 ? {} : { modelMismatches: [...modelMismatches] }),
   };
 }
 

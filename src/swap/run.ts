@@ -442,6 +442,7 @@ export function recipeOf(swap: QueuedSwap): SeatModelFields {
     version: swap.to.version,
     display: swap.to.display,
     launch: swap.to.launch,
+    ...(swap.to.launcher === undefined ? {} : { launcher: swap.to.launcher }),
     ...(swap.to.modelFrom === undefined ? {} : { modelFrom: swap.to.modelFrom }),
     ...(swap.to.effort === undefined ? {} : { effort: swap.to.effort }),
     ...(swap.to.account === undefined ? {} : { account: swap.to.account }),
@@ -460,10 +461,12 @@ export function seatOf(declared: Seat, swap: QueuedSwap): Seat {
     version: swap.to.version,
     display: swap.to.display,
     launch: swap.to.launch,
+    ...(swap.to.launcher === undefined ? {} : { launcher: swap.to.launcher }),
     ...(swap.to.account === undefined ? {} : { account: swap.to.account }),
     ...(swap.to.modelFrom === undefined ? {} : { modelFrom: swap.to.modelFrom }),
     ...(swap.to.effort === undefined ? {} : { effort: swap.to.effort }),
   };
+  if (swap.to.launcher === undefined) delete next.launcher;
   if (swap.to.account === undefined) delete next.account;
   if (swap.to.modelFrom === undefined) delete next.modelFrom;
   if (swap.to.effort === undefined) delete next.effort;
