@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { cliHookSettingsPath, installCliHooks } from '../src/launch/cli-hook.ts';
 import { seatTempOf } from '../src/launch/seat-temp.ts';
 import { parseToml } from '../src/launch/toml.ts';
+import { writeCursorCommandDeny } from '../src/launch/grok-command-deny.ts';
 let base:string,home:string,root:string,dir:string;
 let prior:string|undefined;
 beforeEach(()=>{
@@ -77,4 +78,19 @@ test('permission refresh preserves unrelated provider-named environment entries 
   writeFileSync(file,JSON.stringify({env:{ANTHROPIC_SYNTHETIC_KEEP:'yes',ANTHROPIC_BASE_URL:'https://synthetic.invalid',ANTHROPIC_MODEL:'old'}}),{mode:0o600});
   expect(setup().worker).toBe(file);
   expect(read().env).toEqual({ANTHROPIC_SYNTHETIC_KEEP:'yes'});
+});
+
+test('Cursor setup merges the four exact tool rules into only the guarded own project file',()=>{
+  const cwd=join(root,'worker');mkdirSync(join(cwd,'.cursor'),{recursive:true});
+  const config=join(cwd,'.cursor/cli.json');
+  const before={theme:'synthetic',permissions:{allow:['Shell(synthetic)'],deny:['Read(.env*)']}};
+  writeFileSync(config,JSON.stringify(before));
+  const place={cli:'cursor',seat:'worker',cwd,root,home,lobby:join(base,'lobby'),peers:[]};
+  const scratch=seatTempOf(home,root,'synthetic','worker').path;
+  expect(writeCursorCommandDeny('off',place,undefined,{scratch})).toEqual({ok:true});
+  const once=JSON.parse(readFileSync(config,'utf8'));
+  expect(writeCursorCommandDeny('off',place,undefined,{scratch})).toEqual({ok:true});
+  expect(JSON.parse(readFileSync(config,'utf8'))).toEqual(once);
+  expect(once.theme).toBe(before.theme);expect(once.permissions.deny).toEqual(before.permissions.deny);
+  expect(once.permissions.allow).toEqual(['Shell(synthetic)',...['ack','inbox_ack','inbox_check','inbox_read'].map(tool=>`Mcp(team-inbox:${tool})`),`Read(${scratch}/**)`,`Write(${scratch}/**)`]);
 });

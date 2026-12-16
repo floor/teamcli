@@ -55,6 +55,10 @@ test('Codex launch overrides approval for only its own four MCP tools', () => {
   const words = cliWordList('codex', result.command)!;
   const config = words.flatMap((word, at) => word === '-c' ? [words[at + 1]!] : []);
   expect(config.filter(word => word.startsWith('mcp_servers.team_inbox.tools.'))).toEqual(tools.map(tool => `mcp_servers.team_inbox.tools.${tool}.approval_mode="auto"`));
+  const custom = launchCommandOrRefusal(profileFor('codex')!, `codex -c 'mcp_servers.team_inbox.tools.inbox_ack.approval_mode="prompt"'`, 'Rules.', undefined, place);
+  const customWords = cliWordList('codex', custom.command)!;
+  expect(customWords).toContain('mcp_servers.team_inbox.tools.inbox_ack.approval_mode="prompt"');
+  expect(customWords).not.toContain('mcp_servers.team_inbox.tools.inbox_ack.approval_mode="auto"');
 });
 
 test('Gemini receives its exact own directory and a dedicated four-tool policy without replacing existing policy paths', () => {
