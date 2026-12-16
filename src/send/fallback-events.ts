@@ -1,3 +1,5 @@
+import { fallbackParse } from '../diagnostics/fallback-stats.ts';
+import { fallbackLstatSync as lstatSync, fallbackReaddirSync as readdirSync, fallbackOpendirSync as opendirSync } from '../diagnostics/fallback-stats.ts';
 import { fallbackSteps, fallbackSync, fallbackEntries, fallbackCheck } from '../diagnostics/fallback-stats.ts';
 import { readPackedFallback } from './fallback-archive.ts';
 import { directoryEntriesSteps } from '../file/directory-snapshot.ts';
@@ -75,7 +77,7 @@ import { directoryEntriesSteps } from '../file/directory-snapshot.ts';
 // receives neither.
 import { createHash } from 'node:crypto';
 import { writeStateFile } from '../file-write.ts';
-import { existsSync, lstatSync, readdirSync, opendirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { mkdirSync, renameSync, rmdirSync, unlinkSync } from '../host/guarded-fs.ts';
 import { basename, dirname, join, sep } from 'node:path';
 import { logTag, type Caller } from '../caller.ts';
@@ -873,7 +875,7 @@ function* notesUnderSteps(root: string, limit = Number.POSITIVE_INFINITY): Gener
 function deferredNoteOf(text: string): { sender: string; fact: TransportFact } | null {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = fallbackParse(text);
   } catch {
     return null;
   }
@@ -1762,7 +1764,7 @@ function publicationAt(path: string, recordId: string, home: string): Publicatio
     if (line === '') continue;
     let parsed: unknown;
     try {
-      parsed = JSON.parse(line);
+      parsed = fallbackParse(line);
     } catch {
       return { kind: 'unreadable', reason: `${path}: the publication ledger is not JSON lines` };
     }
@@ -1845,7 +1847,7 @@ function markerAt(path: string, packed?: () => string | null): MarkerRead {
   if (text === '') return { kind: 'none', marker: null };
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = fallbackParse(text, 'markers');
   } catch {
     return { kind: 'unreadable', reason: `${path}: the fallback marker is not JSON` };
   }
@@ -1972,7 +1974,7 @@ function* markersUnderSteps(root: string): Generator<FoundMarker | void, void, v
         for (;;) {
           const entry = reader.readSync();
           if (entry === null) break;
-          fallbackEntries();
+          fallbackEntries(1, 0, entry.name.endsWith('.fallback.json') ? 'markers' : entry.name.startsWith('fallback-attempts-') ? 'attempts' : 'other');
           if (++scanned % DIR_SCAN_CHUNK === 0) yield;
           if (!entry.isFile() || !entry.name.endsWith('.fallback.json')) continue;
           const path = join(folder, entry.name), read = markerAtCached(root, path);

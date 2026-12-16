@@ -1,3 +1,5 @@
+import { fallbackParse } from '../diagnostics/fallback-stats.ts';
+import { fallbackLstatSync as lstatSync } from '../diagnostics/fallback-stats.ts';
 import { fallbackSync } from '../diagnostics/fallback-stats.ts';
 // The signed message record: the one file a send writes for a message, and the receipts beside
 // it that give the message its status.
@@ -23,7 +25,7 @@ import { fallbackSync } from '../diagnostics/fallback-stats.ts';
 // the side that closed it, and `team reply` reads it before a reply is admitted.
 import { hostedCommit } from '../host/request-scope.ts';
 import { type KeyObject } from 'node:crypto';
-import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { realpathSync, statSync  } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isBriefEpoch, isBriefIncarnation, type BriefBinding } from '../launch/brief-id.ts';
 import { heldAt } from '../launch/rules-file.ts';
@@ -217,7 +219,7 @@ export function recordStampAt(dropDir: string, id: string): boolean | 'unknown' 
   // record this build signs can carry the stamp. Only a file that cannot be read is unknown.
   let value: boolean;
   try {
-    const parsed = JSON.parse(text) as { payload?: { lvl?: unknown } } | null;
+    const parsed = fallbackParse(text) as { payload?: { lvl?: unknown } } | null;
     value = parsed !== null && typeof parsed === 'object' && parsed.payload?.lvl === DELIVERY_LEVEL;
   } catch {
     value = false;
@@ -934,7 +936,7 @@ export function carriedRecordOf(
 ): { ok: true; record: SignedRecord } | { ok: false; reason: string } {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(frame);
+    parsed = fallbackParse(frame);
   } catch {
     return { ok: false, reason: 'the frame is not a JSON frame' };
   }
@@ -947,7 +949,7 @@ export function carriedRecordOf(
   }
   let value: unknown;
   try {
-    value = JSON.parse(carried);
+    value = fallbackParse(carried);
   } catch {
     return { ok: false, reason: 'the carried record is not JSON text' };
   }
@@ -1110,7 +1112,7 @@ export function ensureRecord(dropDir: string, record: SignedRecord): RecordWrite
   if (text === null) return { ok: false, reason: 'a file that is not a record already holds that id' };
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = fallbackParse(text);
   } catch {
     return { ok: false, reason: 'a file that is not a record already holds that id' };
   }
@@ -1209,7 +1211,7 @@ export function readSealedRecord(path: string): SealedRead {
   if (text === null) return { ok: false, reason: 'the record could not be read' };
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = fallbackParse(text);
   } catch {
     return { ok: false, reason: 'the record is not JSON' };
   }
@@ -1276,7 +1278,7 @@ export function readClose(path: string, expectedId?: string): CloseRead {
   if (text === null) return { ok: false, reason: 'the close could not be read' };
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = fallbackParse(text);
   } catch {
     return { ok: false, reason: 'the close is not JSON' };
   }
@@ -1378,7 +1380,7 @@ export function receiptHolds(
   if (text === null) return false;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = fallbackParse(text);
   } catch {
     return false;
   }
@@ -1495,7 +1497,7 @@ function readVerifiedReceiptInner(
   if (text === null) return null;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = fallbackParse(text);
   } catch {
     return null;
   }

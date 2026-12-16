@@ -1,4 +1,5 @@
-import { lstatSync } from 'node:fs';
+import { fallbackLstatSync as lstatSync } from './diagnostics/fallback-stats.ts';
+
 
 /** What one path holds, read with `lstat` so a link is a link and never followed: `missing` when
  *  nothing is there, else the kind with its mode and owner. One reading shared by the writer, the

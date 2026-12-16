@@ -1,5 +1,6 @@
 // Numeric diagnostics for the 2026-12-16 live fallback-pass incident. Never retain a filename,
 // message, marker, receipt or buffer. The fixed phase/check vocabulary bounds each pass record.
+import { lstatSync, fstatSync, readdirSync, opendirSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 export const FALLBACK_PHASES = ['other', 'sweep', 'deferred-notes', 'marker-scan', 'retirement-plan',
@@ -11,6 +12,9 @@ export const FALLBACK_CHECKS = ['slice', 'stop', 'compaction-deadline', 'retirem
 export type FallbackCheck = typeof FALLBACK_CHECKS[number];
 export type FallbackPhaseRow = { phase: FallbackPhase; calls: number; wallMs: number; activeMs: number;
   entriesVisited: number; filesRead: number; bytesRead: number; cacheHits: number;
+  readdirCalls: number; directoryOpens: number; statCalls: number; parseCalls: number;
+  markerEntries: number; attemptEntries: number; markerFilesRead: number; attemptFilesRead: number;
+  markerBytesRead: number; attemptBytesRead: number; markerParses: number; attemptParses: number;
   heapDeltaBytes: number; rssDeltaBytes: number; memorySamples: number };
 export type FallbackCheckRow = { check: FallbackCheck; checks: number; hits: number;
   firstAtMs: number | null; lastAtMs: number | null; limit: number | null };
@@ -30,7 +34,9 @@ export function createFallbackStats(at: string, turnBudgetMs: number) {
     row(phase) {
       let row = rows.get(phase);
       if (row === undefined) { row = { phase, calls: 0, wallMs: 0, activeMs: 0, entriesVisited: 0,
-        filesRead: 0, bytesRead: 0, cacheHits: 0, heapDeltaBytes: 0, rssDeltaBytes: 0, memorySamples: 0 }; rows.set(phase, row); }
+        filesRead: 0, bytesRead: 0, cacheHits: 0, readdirCalls: 0, directoryOpens: 0, statCalls: 0, parseCalls: 0,
+        markerEntries: 0, attemptEntries: 0, markerFilesRead: 0, attemptFilesRead: 0,
+        markerBytesRead: 0, attemptBytesRead: 0, markerParses: 0, attemptParses: 0, heapDeltaBytes: 0, rssDeltaBytes: 0, memorySamples: 0 }; rows.set(phase, row); }
       return row;
     } };
   return {
@@ -90,20 +96,51 @@ export function* fallbackSteps<T, Y = void>(phase: FallbackPhase, steps: Generat
   } finally { try { scope.run(one.context, () => steps.return(undefined as T)); } finally { one.end(); } }
 }
 /** Count actual returned directory entries, or entries exposed by a cached directory snapshot. */
-export function fallbackEntries(count = 1, cacheHits = 0): void {
+export type FallbackFileKind = 'markers' | 'attempts' | 'other';
+export function fallbackEntries(count = 1, cacheHits = 0, kind: FallbackFileKind = 'other'): void {
   const current = scope.getStore(); if (!current || !current.collector.active) return;
   const row = current.collector.row(current.phase); row.entriesVisited += count; row.cacheHits += cacheHits;
+  if (kind === 'markers') row.markerEntries += count; else if (kind === 'attempts') row.attemptEntries += count;
 }
 /** Bytes actually read, including a partial read that is later refused; no extra stat/read. */
-export function fallbackRead(bytes: number, files = 0): void {
+export function fallbackRead(bytes: number, files = 0, kind: FallbackFileKind = 'other'): void {
   const current = scope.getStore(); if (!current || !current.collector.active) return;
   const row = current.collector.row(current.phase); row.bytesRead += bytes; row.filesRead += files;
+  if (kind === 'markers') { row.markerBytesRead += bytes; row.markerFilesRead += files; }
+  else if (kind === 'attempts') { row.attemptBytesRead += bytes; row.attemptFilesRead += files; }
 }
 export function fallbackCheck(check: FallbackCheck, hit: boolean, limit: number | null = null): void {
   const current = scope.getStore(); if (!current || !current.collector.active) return;
   const row = current.collector.result.checks[FALLBACK_CHECKS.indexOf(check)]!;
   const at = Math.max(0, performance.now() - current.collector.started);
   row.checks++; if (hit) row.hits++; row.firstAtMs ??= at; row.lastAtMs = at; row.limit = check === 'compaction-deadline' ? current.collector.result.turnBudgetMs : limit;
+}
+
+export function fallbackFileKind(path: string): FallbackFileKind {
+  if (path.endsWith('.fallback.json') || /[/\\]markers[/\\][0-9a-f]{16}\.json$/.test(path)) return 'markers';
+  if (/(?:^|[/\\])fallback-attempts-[0-9a-f]{16}\.jsonl$/.test(path)) return 'attempts';
+  return 'other';
+}
+function operationCount(field: 'statCalls' | 'readdirCalls' | 'directoryOpens' | 'parseCalls', kind: FallbackFileKind = 'other'): void {
+  const current = scope.getStore(); if (!current || !current.collector.active) return;
+  const row = current.collector.row(current.phase); row[field]++;
+  if (field === 'parseCalls') { if (kind === 'markers') row.markerParses++; else if (kind === 'attempts') row.attemptParses++; }
+}
+// These aliases observe calls only. They neither replace global functions nor change file guards.
+export const fallbackLstatSync = ((path: Parameters<typeof lstatSync>[0], options?: Parameters<typeof lstatSync>[1]) => {
+  operationCount('statCalls'); return lstatSync(path, options);
+}) as typeof lstatSync;
+export const fallbackFstatSync = ((fd: number, options?: Parameters<typeof fstatSync>[1]) => {
+  operationCount('statCalls'); return fstatSync(fd, options);
+}) as typeof fstatSync;
+export const fallbackReaddirSync = ((path: Parameters<typeof readdirSync>[0], options?: Parameters<typeof readdirSync>[1]) => {
+  operationCount('readdirCalls'); return readdirSync(path, options);
+}) as typeof readdirSync;
+export const fallbackOpendirSync = ((path: Parameters<typeof opendirSync>[0], options?: Parameters<typeof opendirSync>[1]) => {
+  operationCount('directoryOpens'); return opendirSync(path, options);
+}) as typeof opendirSync;
+export function fallbackParse(text: string, kind: FallbackFileKind = 'other'): ReturnType<typeof JSON.parse> {
+  operationCount('parseCalls', kind); return JSON.parse(text);
 }
 
 /** Accept only fixed-vocabulary numeric records from a child or a saved daemon state. */
@@ -122,10 +159,11 @@ export function readFallbackStats(raw: unknown): FallbackPassStats | null {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
     const p = item as Record<string, unknown>;
     if (!FALLBACK_PHASES.includes(p.phase as FallbackPhase) || phases.some(row => row.phase === p.phase)
-      || !['calls','wallMs','activeMs','entriesVisited','filesRead','bytesRead','cacheHits','memorySamples'].every(k => positive(p[k]))
+      || !['calls','wallMs','activeMs','entriesVisited','filesRead','bytesRead','cacheHits','memorySamples','readdirCalls','directoryOpens','statCalls','parseCalls','markerEntries','attemptEntries','markerFilesRead','attemptFilesRead','markerBytesRead','attemptBytesRead','markerParses','attemptParses'].every(k => positive(p[k]))
       || !number(p.heapDeltaBytes) || !number(p.rssDeltaBytes)) return null;
     phases.push({ phase: p.phase as FallbackPhase, calls: p.calls as number, wallMs: p.wallMs as number, activeMs: p.activeMs as number,
       entriesVisited: p.entriesVisited as number, filesRead: p.filesRead as number, bytesRead: p.bytesRead as number,
+      readdirCalls: p.readdirCalls as number, directoryOpens: p.directoryOpens as number, statCalls: p.statCalls as number, parseCalls: p.parseCalls as number, markerEntries: p.markerEntries as number, attemptEntries: p.attemptEntries as number, markerFilesRead: p.markerFilesRead as number, attemptFilesRead: p.attemptFilesRead as number, markerBytesRead: p.markerBytesRead as number, attemptBytesRead: p.attemptBytesRead as number, markerParses: p.markerParses as number, attemptParses: p.attemptParses as number,
       cacheHits: p.cacheHits as number, memorySamples: p.memorySamples as number, heapDeltaBytes: p.heapDeltaBytes as number, rssDeltaBytes: p.rssDeltaBytes as number });
   }
   for (const item of r.checks) {

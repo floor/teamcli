@@ -1,9 +1,12 @@
+import { fallbackFileKind } from '../diagnostics/fallback-stats.ts';
+import { fallbackParse } from '../diagnostics/fallback-stats.ts';
+import { fallbackFstatSync as fstatSync, fallbackLstatSync as lstatSync, fallbackOpendirSync as opendirSync } from '../diagnostics/fallback-stats.ts';
 import { fallbackSync, fallbackEntries, fallbackRead, fallbackCheck } from '../diagnostics/fallback-stats.ts';
 // Compact retired episode files without dropping their replay-lifetime proofs.
 // Publication ledgers stay separate and unchanged. Each pack is bounded; no
 // process retains its contents between lookups or housekeeping turns.
 import type { Stats } from 'node:fs';
-import { closeSync, constants, fstatSync, lstatSync, readSync, opendirSync, type Dir } from 'node:fs';
+import { closeSync, constants, readSync, type Dir  } from 'node:fs';
 import { openSync, rmdirSync, unlinkSync } from '../host/guarded-fs.ts';
 import { join, dirname, basename } from 'node:path';
 import { ensureFoldersBelow } from './history.ts';
@@ -68,13 +71,13 @@ function textAt(path: string, maximum: number): string {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     if (!same(before, fstatSync(fd))) throw new Error('the archived file changed while opening it');
-    fallbackRead(0, 1);
+    const fileKind = fallbackFileKind(path); fallbackRead(0, 1, fileKind);
     const bytes = Buffer.alloc(before.size);
     let at = 0;
     while (at < bytes.length) {
       const n = readSync(fd, bytes, at, bytes.length - at, at);
       if (n === 0) throw new Error('the archived file ended during its read');
-      fallbackRead(n);
+      fallbackRead(n, 0, fileKind);
       at += n;
     }
     if (!same(before, fstatSync(fd)) || !same(before, lstatSync(path))) throw new Error('the archived file changed during its read');
@@ -90,7 +93,7 @@ function readPack(path: string): Pack {
   let text: string;
   try { text = textAt(path, MAX_PACK_BYTES); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { format: 1, files: Object.create(null) as Record<string, string> }; throw error; }
-  const value = JSON.parse(text) as Partial<Pack>;
+  const value = fallbackParse(text) as Partial<Pack>;
   if (value?.format !== 1 || value.files === null || typeof value.files !== 'object' || Array.isArray(value.files)) throw new Error('the fallback archive pack has an unknown shape');
   for (const [name, text] of Object.entries(value.files)) if (hashOf(name) === null || typeof text !== 'string') throw new Error('the fallback archive pack has an unknown entry');
   return value as Pack;
@@ -125,7 +128,7 @@ type CompactReport = { compacted: number; reason: string | null };
 function progressAt(path: string, store: string, archive: string): {done: string | null; pending: Candidates} {
   const pending: Candidates = new Map();
   try {
-    const text = readStateFile(path, MAX_PROGRESS_BYTES, store), state = text === null ? null : JSON.parse(text);
+    const text = readStateFile(path, MAX_PROGRESS_BYTES, store), state = text === null ? null : fallbackParse(text);
     if (state?.format !== 1) return {done: null, pending};
     if (state.pending !== undefined) {
       if (!Array.isArray(state.pending) || state.pending.length > SCAN_PER_PASS) throw new Error('invalid progress');
@@ -210,7 +213,7 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
       scan.readers[phase] ??= opendirSync(folder);
       const entry = scan.readers[phase]!.readSync();
       if (entry === null) { closeReader(scan, phase); scan.ended[phase] = true; count--; continue; }
-      totals.scanned++; scannedThisTurn++; fallbackEntries();
+      totals.scanned++; scannedThisTurn++; fallbackEntries(1, 0, phase === 0 ? 'markers' : 'attempts');
       const hash = phase === 0 ? markerHash(entry.name) : attemptsHash(entry.name);
       if (hash !== null && entry.isFile()) {
         const prefix = hash.slice(0, 2), group = candidates.get(prefix) ?? new Map<string, string[]>();

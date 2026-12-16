@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createFallbackStats, fallbackAsync, fallbackSync, fallbackSteps, fallbackEntries,
-  fallbackRead, fallbackCheck, readFallbackStats, FALLBACK_PHASES, FALLBACK_CHECKS } from '../src/diagnostics/fallback-stats.ts';
+  fallbackRead, fallbackCheck, fallbackParse, readFallbackStats, FALLBACK_PHASES, FALLBACK_CHECKS } from '../src/diagnostics/fallback-stats.ts';
 import { readNoFollow } from '../src/send/history.ts';
 import { readStateFile } from '../src/file-write.ts';
 import { directoryEntriesSteps } from '../src/file/directory-snapshot.ts';
@@ -60,10 +60,26 @@ test('real bounded file reads and directory visits count bytes without retaining
   expect(row.filesRead).toBe(2); expect(row.bytesRead).toBe(2 * Buffer.byteLength(payload));
   expect(row.entriesVisited).toBeGreaterThanOrEqual(2);
   expect(row.memorySamples).toBe(1);
+  expect(row.statCalls).toBeGreaterThan(0); expect(row.directoryOpens).toBeGreaterThan(0);
   expect(row.wallMs).toBeGreaterThanOrEqual(0); expect(row.activeMs).toBeGreaterThanOrEqual(0);
   const text = JSON.stringify(stats.reading());
   expect(text).not.toContain(payload); expect(text).not.toContain(w.root); expect(text).not.toContain('private-filename');
   expect(readFallbackStats(JSON.parse(text))).toEqual(stats.reading());
+});
+test('marker and attempt reads/entries/parses stay separate without retaining names', async () => {
+  const w = fixture(), marker = join(w.root, 'episode.fallback.json'), attempts = join(w.root, 'fallback-attempts-0123456789abcdef.jsonl');
+  writeFileSync(marker, '{"marker":1}'); writeFileSync(attempts, '{"attempt":1}\n');
+  const stats = createFallbackStats(AT, 2000);
+  await stats.run(async () => { fallbackSync('marker-scan', () => {
+    readNoFollow(marker); readNoFollow(attempts); fallbackEntries(3, 0, 'markers'); fallbackEntries(5, 0, 'attempts');
+    fallbackParse('{}', 'markers'); fallbackParse('{}', 'attempts');
+  }); });
+  const row = stats.reading().phases[0]!;
+  expect(row.markerFilesRead).toBe(1); expect(row.attemptFilesRead).toBe(1);
+  expect(row.markerBytesRead).toBe(Buffer.byteLength('{"marker":1}'));
+  expect(row.attemptBytesRead).toBe(Buffer.byteLength('{"attempt":1}\n'));
+  expect(row.markerEntries).toBe(3); expect(row.attemptEntries).toBe(5);
+  expect(row.parseCalls).toBe(2); expect(row.markerParses).toBe(1); expect(row.attemptParses).toBe(1);
 });
 test('many visits keep one fixed row and explicitly report an unreached deadline', async () => {
   const stats = createFallbackStats(AT, 2000);
@@ -119,7 +135,7 @@ test('throws and generator cancellation preserve failures and cleanup', async ()
 test('child frames and persisted status preserve last/slowest per root and reject nonnumeric or arbitrary phase labels', async () => {
   const w = fixture(), stats = createFallbackStats(AT, 2000);
   await stats.run(async () => { fallbackSync('marker-scan', () => { fallbackRead(17, 1); fallbackCheck('slice', true, 50); }); });
-  const sample = stats.reading(), frame = { type: 'pass', passes: [{ root: w.root, at: AT, notes: [], chore: 'fallback', ms: 1, fallback: sample }] };
+  const sample = stats.reading(), frame = { type: 'pass' as const, passes: [{ root: w.root, at: AT, notes: [], chore: 'fallback', ms: 1, fallback: sample }] };
   expect(readChildMessage(frame)).toEqual(frame);
   expect(readChildMessage({ ...frame, passes: [{ ...frame.passes[0], fallback: { ...sample, phases: [{ ...sample.phases[0], phase: '../private-name' }] } }] })).toBeNull();
   expect(readFallbackStats({ ...sample, wallMs: Infinity })).toBeNull();
@@ -143,5 +159,5 @@ test('child frames and persisted status preserve last/slowest per root and rejec
       roots: [{ root: w.root, team: 'synthetic', send: 'serving', bus: 'serving', why: null, chores }] });
     const read = readDaemonState(w.home); expect(read.kind).toBe('ok');
     if (read.kind === 'ok') expect(read.state.roots[0]!.chores?.fallback).toEqual(chores.fallback);
-  } finally { await fleet.stop(); }
+  } finally { await fleet.stop('synthetic completion'); }
 });

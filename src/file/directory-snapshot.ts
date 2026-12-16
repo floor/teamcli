@@ -1,8 +1,9 @@
+import { fallbackLstatSync as lstatSync, fallbackOpendirSync as opendirSync } from '../diagnostics/fallback-stats.ts';
 import { fallbackEntries } from '../diagnostics/fallback-stats.ts';
 // Cache names and dirent types, never record/receipt/marker contents. A file changed in place
 // must still reach its normal reader. Directory mtime alone is insufficient: ctime and inode
 // identity also invalidate a listing, including replacement and a restored mtime.
-import { lstatSync, opendirSync, type Dirent } from 'node:fs';
+import { type Dirent  } from 'node:fs';
 
 // Decision: cap retained directory entries at 65,536 across all roots. This bounds memory
 // independently of store growth. Oversized folders are always scanned normally.

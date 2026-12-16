@@ -1,3 +1,5 @@
+import { fallbackParse } from '../diagnostics/fallback-stats.ts';
+import { fallbackFstatSync as fstatSync, fallbackLstatSync as lstatSync, fallbackOpendirSync as opendirSync, fallbackReaddirSync as readdirSync } from '../diagnostics/fallback-stats.ts';
 import { fallbackRead, fallbackEntries, fallbackCheck, fallbackSync } from '../diagnostics/fallback-stats.ts';
 // Automatic transport-drop archive and reclamation pass for the chores child.
 //
@@ -29,7 +31,7 @@ import { fallbackRead, fallbackEntries, fallbackCheck, fallbackSync } from '../d
 //    receipts move last. If the pass stops at a slice boundary or fails on a later family, every
 //    family that left the live folder is recorded in a signed manifest and named in the report.
 import { createHash, type KeyObject } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, opendirSync, readdirSync, readFileSync } from 'node:fs';
+import { closeSync, constants, readFileSync  } from 'node:fs';
 import { fchmodSync, openSync, writeSync } from '../host/guarded-fs.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { openWrites } from '../host/guarded-fs.ts';
@@ -1087,7 +1089,7 @@ function verifiedReceiptAtMs(
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(data.toString('utf8')) as unknown;
+    parsed = fallbackParse(data.toString('utf8')) as unknown;
   } catch {
     return null;
   }
@@ -1120,7 +1122,7 @@ function verifiedCloseAtMs(
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(data.toString('utf8')) as unknown;
+    parsed = fallbackParse(data.toString('utf8')) as unknown;
   } catch {
     return null;
   }
@@ -1567,7 +1569,7 @@ export function* dropRetirementSteps(
           }
           let parsed: unknown;
           try {
-            parsed = JSON.parse(recordData.toString('utf8')) as unknown;
+            parsed = fallbackParse(recordData.toString('utf8')) as unknown;
           } catch {
             stayed += 1;
             continue;
@@ -1898,7 +1900,7 @@ export function* dropRetirementSteps(
         }
         let parsedManifest: unknown;
         try {
-          parsedManifest = JSON.parse(manifestBytes.toString('utf8')) as unknown;
+          parsedManifest = fallbackParse(manifestBytes.toString('utf8')) as unknown;
         } catch {
           return fail(`${manifestFullPath}: archive manifest is not valid JSON`);
         }
@@ -2090,7 +2092,7 @@ export function* dropRetirementSteps(
           }
           let parsedRecord: unknown;
           try {
-            parsedRecord = JSON.parse(recBytes.toString('utf8')) as unknown;
+            parsedRecord = fallbackParse(recBytes.toString('utf8')) as unknown;
           } catch {
             return fail(`${join(seatHeld.path, family.id)}: archived record is not valid JSON`);
           }
