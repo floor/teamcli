@@ -195,7 +195,7 @@ describe('team trace reads one message story out of the receiving team log', () 
     const eventsFile = join(store, 'events.jsonl');
     const messagesFile = join(store, 'messages.jsonl');
     const snapshot = () => ({
-      storeEntries: readdirSync(store).filter((name) => name !== 'verify-checkpoint.json').sort(),
+      storeEntries: readdirSync(store).sort(),
       dirEntries: readdirSync(at.dir).sort(),
       // A first-leg delivery writes no step: the log may not exist yet, and must not after.
       eventsBytes: existsSync(eventsFile) ? readFileSync(eventsFile, 'utf8') : null,

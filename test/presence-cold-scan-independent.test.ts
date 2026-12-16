@@ -413,10 +413,6 @@ describe('fix/presence-cold-scan independent verification', () => {
     expect(cold.events).toHaveLength(TOTAL - 1);
     expect(cold.events.some((e) => e.payload.seq === BAD_SEQ)).toBe(false);
 
-    // Because unverified > 0, no verify-checkpoint.json may be written to disk.
-    const checkpointFile = join(storePath(PROJECT, root, world.home), 'verify-checkpoint.json');
-    expect(existsSync(checkpointFile)).toBe(false);
-
     // 2. Sliced async read and cursor read also refuse the planted mid-log line.
     const sliced = unwrapRead(await readEventsSliced(PROJECT, root, world.home));
     expect(sliced.unverified).toBe(1);
@@ -438,14 +434,17 @@ describe('fix/presence-cold-scan independent verification', () => {
     const root = world.roots[0]!.root;
     const logPath = eventLogPath(PROJECT, root, world.home);
 
-    // First read builds both in-memory and on-disk checkpoints.
+    // First read builds the in-memory offset/prefix-digest cache; second clean read proves it is warm.
     const initial = unwrapRead(readEvents(PROJECT, root, world.home));
     expect(initial.full).toBe(true);
     expect(initial.checked).toBe(TOTAL * 2);
     expect(initial.unverified).toBe(0);
     expect(initial.events).toHaveLength(TOTAL);
-    const checkpointFile = join(storePath(PROJECT, root, world.home), 'verify-checkpoint.json');
-    expect(existsSync(checkpointFile)).toBe(true);
+    const warm = unwrapRead(readEvents(PROJECT, root, world.home));
+    expect(warm.full).toBe(false);
+    expect(warm.checked).toBe(TOTAL);
+    expect(warm.unverified).toBe(0);
+    expect(warm.events).toHaveLength(TOTAL);
 
     // 3a. In-place mid-log byte tamper with mtime/atime restored: checkpoint must invalidate and refuse the line.
     const cleanBytes = readFileSync(logPath, 'utf8');
