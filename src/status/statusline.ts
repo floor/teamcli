@@ -83,8 +83,8 @@ export function runningModel(cli: string, screen: string): Running | null {
   return found;
 }
 
-/** A Claude Code seat declaring a model from another maker. The CLI's own status line names its
- *  own families only, so no reading of it is ever this seat's model. The family test ignores
+/** A Claude Code seat declaring a model from another maker. Native model rules name Claude's
+ *  families; provider footer ids have their own reading below. The family test ignores
  *  case: the file's spelling is not its model's identity, and the version comparisons here
  *  already read case as spelling. */
 export function foreignModelOnClaudeCode(seat: { cli: string; model: string }): boolean {
@@ -417,10 +417,9 @@ export function statusLineReading(
   return fieldNamesMatch(tokens, name, cut, cut) ? { kind: 'family', seen: field } : drift();
 }
 
-// The model a seat runs, as far as its screen can say. Claude Code names Claude's families only:
-// for a seat that runs another maker's model through a provider wrapper, its status line prints
-// the CLI's own default whatever the launcher selected, so the launcher's declared model is the
-// live one — or the provider's own id where the wrapper prints one on its banner. Another
+// The model a seat runs, as far as its screen can say. A provider wrapper can still print a
+// native Claude default: that line keeps the launcher's declaration. A provider id on the
+// banner, or on a proved footer when the banner is absent, supplies separate evidence. Another
 // maker's model on the CLI's own launch line is unread — the line never names it — and so is one
 // whose launch line this reader cannot follow: only a proven wrapper is shown by its declaration.
 // A seat whose version the caller does not know keeps the unread answer, and every other seat is
@@ -451,7 +450,8 @@ export function seatModel(
  *  watch's signed observation, `team check`, an `up` registry comparison. A wrapper is read from
  *  the declaration it signs or launches (or the provider id on its banner); a plain Claude Code
  *  launch of another maker's model is read off its screen, whose Claude family is then the
- *  contradiction the declared model needs; and a launch line this reader cannot follow leaves
+ *  contradiction the declared model needs, or whose provider footer supplies its own evidence;
+ *  a launch line this reader cannot follow leaves
  *  the model unread, never a measured match. */
 export function signedSeatModel(
   seat: { cli: string; model: string; version: string; launch?: string; modelFrom?: 'launcher' },

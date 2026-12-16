@@ -1336,10 +1336,12 @@ function modelOf(
   // Claude Code launch against the Claude family its screen names — with the record's own cli
   // and launch as the provenance, never the file's. An unregistered seat has only the file's
   // declaration, so the display read stands.
-  const running = record ? recordSignedModel(seat, record, screen) : seatModel(seat, screen);
+  let running = record ? recordSignedModel(seat, record, screen) : seatModel(seat, screen);
+  const footer = !running && seat.version ? (record ? recordStatusLineReading({ ...seat, version: seat.version }, record, screen)
+    : statusLineReading({ ...seat, version: seat.version }, screen)) : null;
+  if (footer?.kind === 'match' && seat.version !== undefined) running = { model: seat.model, version: seat.version };
+  else if (footer?.kind === 'drift') running = footer.running;
   if (!running) {
-    const footer = seat.version ? (record ? recordStatusLineReading({ ...seat, version: seat.version }, record, screen)
-      : statusLineReading({ ...seat, version: seat.version }, screen)) : null;
     if (footer?.kind === 'family') {
       notes.push(`${seat.name}: its screen shows ${footer.seen}; version unread`);
       return `${seat.display} (declared; screen shows ${footer.seen}; version unread)`;

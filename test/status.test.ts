@@ -1950,7 +1950,19 @@ describe('the status line of Claude Code', () => {
     const rule = '─'.repeat(48);
     live = { ...shown, screens: { ...shown.screens, [pane]: `${rule}\n❯ \n${rule}\n  main · /synthetic/project · deepseek-v4.2-flash\n` } };
     const { code, out } = await status();
-    expect(out).toContain('difference: deepseek-acme: running deepseek 4.2.flash');
+    expect(out).toContain('difference: deepseek-acme: running deepseek v4.2.flash');
+    expect(code).toBe(1);
+  });
+
+  test('a direct CLI provider footer is read even without a registry record', async () => {
+    writeFileSync(file, example.replace('launch: team-deepseek', 'launch: claude'));
+    approveOnDisk();
+    const shown = built();
+    const pane = paneOf(shown, 'deepseek-acme');
+    const rule = '─'.repeat(48);
+    live = { ...shown, screens: { ...shown.screens, [pane]: `${rule}\n❯ \n${rule}\n  main · /synthetic/project · deepseek-v4.2-flash\n` } };
+    const { code, out } = await status();
+    expect(out).toContain('difference: deepseek-acme: running deepseek v4.2.flash');
     expect(code).toBe(1);
   });
 
