@@ -334,6 +334,7 @@ export type Host = {
       pane?: string;
       workspace?: string;
       rules?: 'option' | 'message' | 'prepend';
+      launch_rules_sha256?: string;
       createdWorkspace?: boolean;
       /** The actual scoped start folder, written only after a channel workspace was created. */
       start_cwd?: string;
@@ -2742,6 +2743,14 @@ export async function executePlan(
           break;
         }
         ranLines.add(op.seat);
+        const managedLaunch = options?.restoreConversation?.(op.seat) !== undefined;
+        if (managedLaunch || host.seatStates?.(session)?.[op.seat]?.launch_rules_sha256 !== undefined) {
+          // Bind carried-rules proof to this submitted launch. A later ordinary
+          // restart clears an older handoff's digest instead of inheriting it.
+          recordSeat(op.seat, { stage: 'launched', pane: here.pane,
+            launch_rules_sha256: managedLaunch && rulesAtLaunch.has(op.seat) && rulesOp !== undefined
+              ? createHash('sha256').update(rulesOp.rules).digest('hex') : undefined });
+        }
         if (turnUrl !== undefined) turnAttachments.set(op.seat, { pane: here.pane, url: turnUrl });
         // The line attached to a thread holding the general brief: no wake is owed for it, and the
         // signed read says so. A launch that fell back to a first turn owes the ordinary read.
@@ -2916,12 +2925,10 @@ export async function executePlan(
             : launchedIdentity(process, bornOf, reader);
           const born = live === null ? null : bornOf(live.shell);
           if (live === null || born === null || live.cli_start?.length !== live.cli.length) return;
-          const rules = steps.map(step => step.do).find((step): step is Extract<Op, { do: 'deliver' }> => step?.do === 'deliver' && step.seat === op.seat);
           identities.set(op.seat, live);
           pendingManagedRecorded = recordSeat(op.seat, { stage: 'launched', pane: here.pane,
             ...(here.workspace ? { workspace: here.workspace } : {}), launched: live,
-            pane_shell: live.shell, pane_shell_start: born, agent_session: expected,
-            launch_rules_sha256: rulesAtLaunch.has(op.seat) && rules !== undefined ? createHash('sha256').update(rules.rules).digest('hex') : undefined });
+            pane_shell: live.shell, pane_shell_start: born, agent_session: expected });
         };
         // Only a managed endpoint readback needs to yield. Ordinary launches keep their
         // existing ordering relative to the other seats in the parallel launch window.

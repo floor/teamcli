@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { runApprove } from '../../src/approve/command.ts';
 import { saveReadings, type Seen } from '../../src/budgets/readings.ts';
 import type { DoctorSources } from '../../src/commands/doctor.ts';
@@ -623,7 +623,7 @@ test.each([
     ? join(resolveLobby(home, { entity: ownerPane ? 'sweep' : null }), 'worker') : root;
   if (cli === 'claude-code') {
     mkdirSync(startCwd, { recursive: true });
-    writeFileSync(teamFile, readFileSync(teamFile, 'utf8').replace('    launch: claude', `    launch: claude\n    cwd: ${startCwd}`));
+    writeFileSync(teamFile, readFileSync(teamFile, 'utf8').replace('    launch: claude', `    launch: claude\n    cwd: ${relative(root, startCwd)}`));
   }
   recordSeat();
   await approve();
