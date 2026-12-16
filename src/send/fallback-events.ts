@@ -1,8 +1,7 @@
 import { fallbackParse } from '../diagnostics/fallback-stats.ts';
-import { fallbackLstatSync as lstatSync, fallbackReaddirSync as readdirSync, fallbackOpendirSync as opendirSync } from '../diagnostics/fallback-stats.ts';
+import { fallbackLstatSync as lstatSync, fallbackOpendirSync as opendirSync } from '../diagnostics/fallback-stats.ts';
 import { fallbackSteps, fallbackSync, fallbackEntries, fallbackCheck } from '../diagnostics/fallback-stats.ts';
 import { readPackedFallback } from './fallback-archive.ts';
-import { directoryEntriesSteps } from '../file/directory-snapshot.ts';
 // The fallback episode: what TeamCLI records when the delivery order is exhausted.
 //
 // A send walks its delivery legs in order and appends one transport fact per attempt. This
@@ -1748,8 +1747,7 @@ function legacyPublicationCandidates(recipient: CanonicalRecipient, messageId: s
   if (suffix === null) return [];
   const fileName = publicationLedgerFileName(recipient, messageId);
   const candidates: string[] = [];
-  for (const name of folderNames(dirname(canonicalDir))) {
-    if (!name.endsWith(`-${suffix[0]}`) || name === basename(canonicalDir)) continue;
+  for (const name of folderNames(dirname(canonicalDir), (name) => name.endsWith(`-${suffix[0]}`) && name !== basename(canonicalDir))) {
     const candidate = join(dirname(canonicalDir), name, fileName);
     if (existsSync(candidate)) candidates.push(candidate);
   }
@@ -1992,31 +1990,41 @@ function* markersUnderSteps(root: string): Generator<FoundMarker | void, void, v
   }
 }
 
-function* folderNamesSteps(dir: string, predicate?: (name: string) => boolean): Generator<void, string[]> {
+/** Keep matching names for the existing deterministic order, never whole-directory Dirents.
+ * A proof-heavy folder may hold tens of thousands of irrelevant files. The directory handle
+ * keeps only a 64-entry native buffer, and sliced callers regain control after each 64 reads.
+ * No snapshot cache retains the listing after this caller finishes. */
+function* selectedNamesSteps(dir: string, select: (entry: import('node:fs').Dirent) => boolean): Generator<void, string[]> {
+  const names: string[] = [];
   try {
-    const entries = yield* directoryEntriesSteps(dir);
-    return entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && (predicate === undefined || predicate(entry.name))).map((entry) => entry.name).sort();
+    const reader = opendirSync(dir, { bufferSize: DIR_SCAN_CHUNK });
+    let scanned = 0;
+    try {
+      for (;;) {
+        const entry = reader.readSync();
+        if (entry === null) break;
+        fallbackEntries();
+        if (select(entry)) names.push(entry.name);
+        if (++scanned % DIR_SCAN_CHUNK === 0) yield;
+      }
+    } finally { reader.closeSync(); }
+    return names.sort();
   } catch { return []; }
+}
+
+function* folderNamesSteps(dir: string, predicate?: (name: string) => boolean): Generator<void, string[]> {
+  return yield* selectedNamesSteps(dir, (entry) => entry.isDirectory() && !entry.name.startsWith('.') && (predicate === undefined || predicate(entry.name)));
 }
 
 function* fileNamesSteps(dir: string, predicate?: (name: string) => boolean): Generator<void, string[]> {
-  try {
-    const entries = yield* directoryEntriesSteps(dir);
-    return entries.filter((entry) => entry.isFile() && (predicate === undefined || predicate(entry.name))).map((entry) => entry.name).sort();
-  } catch { return []; }
+  return yield* selectedNamesSteps(dir, (entry) => entry.isFile() && (predicate === undefined || predicate(entry.name)));
 }
 
-function folderNames(dir: string): string[] {
-  try {
-    const entries = readdirSync(dir, { withFileTypes: true });
-    fallbackEntries(entries.length);
-    return entries
-      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
-      .map((entry) => entry.name)
-      .sort();
-  } catch {
-    return [];
-  }
+function folderNames(dir: string, predicate?: (name: string) => boolean): string[] {
+  const steps = folderNamesSteps(dir, predicate);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
 }
 
 function sameRecipient(a: CanonicalRecipient, b: CanonicalRecipient): boolean {
