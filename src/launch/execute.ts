@@ -103,7 +103,7 @@ import { featureDialog, featureDialogClose } from './reboot.ts';
 import type { SeatState, WaitingRecord } from '../state.ts';
 import { continuitySessionOf } from '../registry/resume.ts';
 import { processStartOf } from '../watch/pane.ts';
-import { classifyComposer, GROK_PRIVACY_REPAIR, isGrokPrivacyNotice, readScreen, stopReading, vendorNoticeRange, type Screen } from '../watch/screen.ts';
+import { classifyComposer, GROK_PRIVACY_REPAIR, isGrokPrivacyNotice, readScreen, statusRow, stopReading, vendorNoticeRange, type Screen } from '../watch/screen.ts';
 import { codexThreadLockedScreen } from './codex-thread-release.ts';
 
 /** The conversation id a Codex line resumes (`codex … resume <id>`). */
@@ -683,6 +683,28 @@ export function paneExcerpt(text: string | null, command: string, limit = 6): st
   const tail = Math.max(0, lines.length - limit);
   const start = echo >= tail ? echo : tail;
   return lines.slice(start).map((line) => `  | ${line}\n`).join('');
+}
+
+/** A timeout snapshot, separate from the last poll: preserve the blank composer frame and
+ * the reader's structural boundary. Diagnostic only; it never authorises a launch or wake.
+ * Twenty rows match the data reader's window; 512 characters retain wide warning footers
+ * while bounding output, with control sequences removed before the rows enter JSON. */
+export function idleWaitDiagnostic(cli: string, text: string | null, lastDuringWait: ScreenKind): string {
+  const reading = readScreen(cli, text ?? undefined);
+  const composer = text === null ? { kind: 'unknown' as const } : classifyComposer(cli, text.split('\n'));
+  let reason: string;
+  if (text === null) reason = 'the timeout screen could not be read';
+  else if ('reason' in reading && typeof reading.reason === 'string') reason = reading.reason;
+  else if (reading.kind === 'unknown' && reading.matched !== undefined) reason = `matched ${reading.matched}`;
+  else if (reading.kind === 'unknown' && reading.provenance !== undefined) reason = `${reading.provenance} rule reported unknown`;
+  else if (reading.kind === 'unknown' && composer.kind === 'unknown') {
+    reason = statusRow(cli, text) === null
+      ? 'no status row with accepted trailing chrome'
+      : 'status row found; a complete composer frame was not proven';
+  } else reason = `the timeout snapshot reads ${reading.kind}; an idle prompt was required`;
+  return `  idle-wait diagnostic: ${JSON.stringify({ cli, lastDuringWait, reading: reading.kind,
+    composer: composer.kind, reason: plainPaneText(reason, 512),
+    rows: text === null ? [] : plainPaneText(text, 512).split('\n').slice(-20) })}\n`;
 }
 
 /** How often, and how far apart, a reused pane's shell is read for its empty prompt. */
@@ -3477,6 +3499,7 @@ export async function executePlan(
           op.seat,
           { kind: 'left out', reason: 'timeout' },
           `  timed out after ${waited} s waiting for its idle prompt; the screen last read ${last}; left at launched\n`
+            + idleWaitDiagnostic(op.cli, read, last)
             + `${paneExcerpt(read, op.command)}  run \`team up\` again to resume it\n`,
         );
         break;
