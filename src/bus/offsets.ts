@@ -46,7 +46,7 @@ type SegmentSpan = {
 export type OffsetIndex = {
   files: string[];
   stamps: (Stamp | null)[];
-  entries: OffsetEntries;
+  entries: OffsetEntries | EmptyOffsetEntries;
   drops: EventOffset[];
   unverified: number;
   full: boolean;
@@ -359,6 +359,20 @@ export class OffsetEntries implements Iterable<EventOffset> {
   }
 }
 
+/** An absent source needs no writable directory or anonymous catalog. Keep the same read
+ * collection operations, with no descriptors, so a first append builds a real catalog later. */
+class EmptyOffsetEntries implements Iterable<EventOffset> {
+  readonly length = 0;
+  readonly rawEnd = 0;
+  get(_at: number): EventOffset | undefined { return undefined; }
+  at(_at: number): EventOffset | undefined { return undefined; }
+  *[Symbol.iterator](): Generator<EventOffset> {}
+  *briefs(): Generator<EventBrief, void, void> {}
+  *matching(_key: string): Generator<EventOffset> {}
+  map<T>(_fn: (entry: EventOffset) => T): T[] { return []; }
+  filter(_fn: (entry: EventOffset) => boolean): EventOffset[] { return []; }
+}
+
 /** A rebuild streams small pages to a new catalog; an append or rotation writes only the
  * new tail. Unchanged source segments never rewrite or re-parse the catalog. No whole-history
  * stringify, payload array or process-wide entry budget is involved. */
@@ -379,7 +393,8 @@ class CatalogWriter {
   lookupMutated = false;
   private offset: number;
   private closed = false;
-  constructor(path: string, previous?: OffsetEntries, sourceBytes = 0, rawStart = 0) {
+  constructor(path: string, previous?: OffsetEntries | EmptyOffsetEntries, sourceBytes = 0, rawStart = 0) {
+    if (previous instanceof EmptyOffsetEntries) previous = undefined;
     this.path = path;
     if (previous) {
       this.file = previous.file;
@@ -535,6 +550,16 @@ export function* eventOffsetsSteps(
     && previous.files.every((f, at) => f === files[at])
     && stamps.every((value, at) => same(value, previous.stamps[at]))) {
     return { ...previous, full: false };
+  }
+
+  // Missing history is an empty source, not a request to create storage. This follows the
+  // source/path checks above and the caller's ownership/symlink guards. Never treat a read
+  // failure or an existing malformed source as absence (2026-12-16 empty-feed regression).
+  if (stamps.every(value => value === null)) {
+    const index: OffsetIndex = { files, stamps, entries: new EmptyOffsetEntries(), drops: [],
+      unverified: 0, full: true, digest: null, complete: true, ordered: true, segments: [] };
+    if (options.cache !== false) remember(key, index);
+    return index;
   }
 
   let match = previous ? matchReusablePrefix(previous, stamps) : null;
