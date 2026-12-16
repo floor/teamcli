@@ -45,7 +45,7 @@ export type DaemonRemoteCheckInput = {
 export type DaemonRemoteCheckOutcome =
   | { kind: 'answer'; answer: RemoteCheckAnswer }
   | { kind: 'refused'; code: string; message: string }
-  | { kind: 'unavailable' }
+  | { kind: 'unavailable'; code?: string; message?: string }
   | { kind: 'wrong' }
   | { kind: 'deadline' };
 
@@ -188,7 +188,11 @@ export function askDaemonRemoteCheck(
         socket.write(`${JSON.stringify(request)}\n`);
       },
       text: read,
-      close: () => finish(connected ? { kind: 'wrong' } : { kind: 'unavailable' }),
+      close: (error) => finish(connected ? { kind: 'wrong' } : {
+        kind: 'unavailable',
+        ...(typeof error?.code === 'string' ? { code: error.code } : {}),
+        ...(error?.message === undefined ? {} : { message: error.message }),
+      }),
     });
     timer = setTimeout(() => finish({ kind: 'deadline' }), deadlineMs);
     timer.unref();

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -651,8 +651,42 @@ describe('end-to-end daemon remote-check verb, queueing, and CLI', () => {
     });
     expect(rc).toBe(2);
     expect(directCalled).toBe(false);
-    expect(run.err()).toContain('the machine daemon is not running');
+    expect(run.err()).toContain('the machine daemon is not listening');
+    expect(run.err()).toContain('ENOENT');
+    expect(run.err()).toContain(daemonSocketPath(fx.home));
     expect(run.err()).toContain('the check server');
+  });
+
+  test.each(['EPERM', 'EACCES', 'ENOENT', 'ECONNREFUSED', 'ENOTSUP'])('the socket client preserves pre-open %s', async (code) => {
+    const error = Object.assign(new Error('synthetic connect refused'), { code });
+    const connect = spyOn(Bun, 'connect').mockRejectedValue(error);
+    try {
+      const answer = await askDaemonRemoteCheck('/synthetic/daemon.sock', daemonRemoteCheckRequest({
+        root: '/synthetic/project', seat: 'worker', pane: 'synthetic-pane', worktree: '/synthetic/project', check: 'typecheck',
+      }));
+      expect(answer).toEqual({ kind: 'unavailable', code, message: error.message });
+    } finally { connect.mockRestore(); }
+  });
+
+  test.each(['EPERM', 'EACCES', 'ENOENT', 'ECONNREFUSED', 'ENOTSUP'])('dispatch names %s without claiming every refused socket means a stopped daemon', async (code) => {
+    const fx = makeFixture();
+    const denied = code === 'EPERM' || code === 'EACCES';
+    for (const json of [false, true]) {
+      let direct = false;
+      const run = makeIo(fx.root, { caller: { kind: 'seat', name: 'worker-1', pane: 'pane-1', session: 'acme' } });
+      expect(await runRemoteCheckCommand(['typecheck', ...(json ? ['--json'] : [])], run.io, {
+        home: fx.home,
+        askDaemon: async () => ({ kind: 'unavailable', code, message: 'synthetic connect refused' }),
+        runOwnerDirect: async () => { direct = true; throw new Error('no direct network fallback'); },
+      })).toBe(2);
+      const text = run.err() + run.out();
+      expect(text).toContain(code);
+      expect(text).toContain(daemonSocketPath(fx.home));
+      expect(text).toContain(code === 'ENOENT' || code === 'ECONNREFUSED' ? 'not listening' : 'cannot connect');
+      if (denied) expect(text).toContain('sandbox or socket permissions');
+      expect(text).not.toContain('the machine daemon is not running');
+      expect(direct).toBe(false);
+    }
   });
 
   test('CLI dispatch prints remote-check usage for `team check remote --help` and `-h`', async () => {
