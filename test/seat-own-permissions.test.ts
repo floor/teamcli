@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { cliHookSettingsPath, installCliHooks } from '../src/launch/cli-hook.ts';
 import { seatTempOf } from '../src/launch/seat-temp.ts';
+import { parseToml } from '../src/launch/toml.ts';
 let base:string,home:string,root:string,dir:string;
 let prior:string|undefined;
 beforeEach(()=>{
@@ -58,4 +59,22 @@ test('different seats and sessions never acquire each other’s scratch or the s
 test('malformed existing permission lists are refused rather than replaced',()=>{
   const file=path();mkdirSync(dirname(file),{recursive:true,mode:0o700});const text='{"permissions":{"allow":"not a list"}}\n';writeFileSync(file,text,{mode:0o600});
   expect(setup().worker).toBeUndefined();expect(readFileSync(file,'utf8')).toBe(text);
+});
+
+test('Gemini receives a four-tool policy outside its writable scratch, with no server trust or path write bypass',()=>{
+  const landed=installCliHooks(dir,'synthetic',[{name:'worker',cli:'gemini',launch:'gemini',role:'builder'}],
+    {project:'synthetic',root,home,entity:'synthetic'},root,null);
+  expect(landed.worker).toBe(path());
+  const policyPath=`${landed.worker}.inbox-policy.toml`;
+  const text=readFileSync(policyPath,'utf8');const parsed=parseToml(text);
+  expect(parsed.rule).toEqual([{mcpName:'team-inbox',toolName:['ack','inbox_ack','inbox_check','inbox_read'],decision:'allow',priority:200}]);
+  expect(policyPath.startsWith(seatTempOf(home,root,'synthetic','worker').path)).toBe(false);
+  expect(text).not.toContain('write_file');expect(text).not.toContain('trust');
+});
+
+test('permission refresh preserves unrelated provider-named environment entries but clears managed routes',()=>{
+  const file=path();mkdirSync(dirname(file),{recursive:true,mode:0o700});
+  writeFileSync(file,JSON.stringify({env:{ANTHROPIC_SYNTHETIC_KEEP:'yes',ANTHROPIC_BASE_URL:'https://synthetic.invalid',ANTHROPIC_MODEL:'old'}}),{mode:0o600});
+  expect(setup().worker).toBe(file);
+  expect(read().env).toEqual({ANTHROPIC_SYNTHETIC_KEEP:'yes'});
 });

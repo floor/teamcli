@@ -21,7 +21,7 @@
 // is one this run names on the seat's launch line, and the hooks take nothing from the CLI's
 // stdin — no session id, no transcript path, no environment.
 import { guardHookProblem, guardProblemWords } from './guard-check.ts';
-import { claudeAbsoluteRule, claudeOwnPermissions, GEMINI_OWN_INBOX_POLICY, mergeClaudeSeatSettings, readSeatSettings } from './seat-permissions.ts';
+import { claudeOwnPermissions, GEMINI_OWN_INBOX_POLICY, mergeClaudeSeatSettings, readSeatSettings } from './seat-permissions.ts';
 import { seatTempOf } from './seat-temp.ts';
 import { claudeDirectorySettings, type LaunchDirectories } from './allowed-dirs.ts';
 import { logLine } from '../log.ts';
@@ -874,8 +874,9 @@ function writeCliHooks(
     const withBriefs = claude && declaration?.briefsDir !== undefined && claudeUsesPermissionRules(declaration)
       ? withAdditionalDirectories(
         withAllow(withLiteAllow, [
-          claudeAbsoluteRule('Read', declaration.briefsDir),
-          claudeAbsoluteRule('Edit', declaration.briefsDir),
+          `Read(${declaration.briefsDir}/**)`,
+          `Edit(${declaration.briefsDir}/**)`,
+          `Write(${declaration.briefsDir}/**)`,
         ]),
         [declaration.briefsDir],
       )

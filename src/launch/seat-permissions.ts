@@ -52,9 +52,9 @@ export function readSeatSettings(text: string): Record<string, unknown> {
 export function mergeClaudeSeatSettings(before: Record<string, unknown>, generated: Record<string, unknown>): Record<string, unknown> {
   const merged = mergeSeatPermissionSettings(before, generated);
   const env = before.env === undefined ? {} : { ...object(before.env) };
-  for (const name of Object.keys(env)) {
-    if (name.startsWith('ANTHROPIC_') || name === 'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST' || (PROVIDER_SWITCHES as readonly string[]).includes(name)) delete env[name];
-  }
+  for (const name of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_MODEL',
+    'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_FABLE_MODEL',
+    'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST', ...PROVIDER_SWITCHES]) delete env[name];
   Object.assign(env, generated.env === undefined ? {} : object(generated.env));
   if (Object.keys(env).length > 0) merged.env = env;
   else delete merged.env;

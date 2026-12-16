@@ -55,7 +55,7 @@ test('Claude settings allow vault reads and deny edits while preserving hooks an
   const before = { hooks: { Stop: [{ matcher: '', hooks: [] }] }, permissions: { defaultMode: 'dontAsk', allow: ['Bash(team *)'], deny: ['Edit(/private/**)'] } };
   const next = claudeDirectorySettings(before, { readOnly: [w.vault], readWrite: [] });
   expect(next.hooks).toEqual(before.hooks);
-  expect(next.permissions).toMatchObject({ defaultMode: 'dontAsk', allow: ['Bash(team *)', `Read(${w.vault}/**)`], deny: ['Edit(/private/**)', `Edit(${w.vault}/**)`] });
+  expect(next.permissions).toMatchObject({ defaultMode: 'dontAsk', allow: ['Bash(team *)', `Read(/${w.vault}/**)`], deny: ['Edit(/private/**)', `Edit(/${w.vault}/**)`] });
   expect(JSON.stringify(next)).not.toContain(`Write(${w.vault}`);
   expect(JSON.stringify(before)).not.toContain(w.vault);
 });
@@ -77,7 +77,7 @@ test('only a private, unlinked generated Claude settings file can be extended', 
   expect(grantCliHookDirectories(settings, { readOnly: [w.vault], readWrite: [] })).toBe(true);
   const after = JSON.parse(readFileSync(settings, 'utf8'));
   expect(after.hooks).toEqual({ Stop: [] });
-  expect(after.permissions.allow).toContain(`Read(${w.vault}/**)`);
+  expect(after.permissions.allow).toContain(`Read(/${w.vault}/**)`);
   const alias = join(w.base, 'alias'); symlinkSync(settings, alias);
   expect(grantCliHookDirectories(alias, { readOnly: [], readWrite: [w.root] })).toBe(false);
   linkSync(settings, join(w.base, 'hardlink'));
@@ -111,7 +111,10 @@ test('Claude adds the own scratch root through native writable roots and permiss
   const w = world(); const own = prepareSeatTemp(seatTempOf(w.home, w.root, 'demo', 'worker'));
   const next = claudeDirectorySettings({ sandbox: { enabled: true, filesystem: { allowWrite: [w.root] } }, permissions: { deny: ['Bash(git *)'] } }, { readOnly: [w.vault], readWrite: [own] });
   expect(next.sandbox).toEqual({ enabled: true, filesystem: { allowWrite: [w.root, own] } });
-  expect(next.permissions).toMatchObject({ additionalDirectories: [own], deny: ['Bash(git *)', `Edit(${w.vault}/**)`] });
+  expect(next.permissions).toMatchObject({ additionalDirectories: [own], deny: ['Bash(git *)', `Edit(/${w.vault}/**)`] });
+  expect(next.permissions.allow).toContain(`Read(/${own}/**)`);
+  expect(next.permissions.allow).toContain(`Edit(/${own}/**)`);
+  expect(next.permissions.allow.some(rule => rule.startsWith('Write('))).toBe(false);
 });
 
 test('execution prepares and grants only the own scratch folder before the native launch', async () => {
