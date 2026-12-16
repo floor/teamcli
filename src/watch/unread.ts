@@ -144,7 +144,7 @@ import { endHold, firstHold, firstHoldOfPause, heldScreenKey, wakePauseOf, wakeP
 import { grokWakePaneProof, grokWakePaneProofAsync, seatProcessVerdict, typedPaneProof, typedPaneProofAsync, type AsyncTypedPaneSources, type TypedPaneSources } from '../launch/identity.ts';
 import { READ_LIMITS_DEFAULT_MS } from './read-limits.ts';
 import { hasBackgroundWork, readScreen } from './screen.ts';
-import { seatDropDir, seatMailDirIn } from '../queue/mail-tree.ts';
+import { seatDropDir, seatListingDirs, seatMailDirIn } from '../queue/mail-tree.ts';
 import { backoffMs } from '../queue/handover.ts';
 import { claimLineClear, settleLineClear, wakeHoldOf, wakeLimitOf, wakeLimitWords, wakeLinesPath, type WakeLimit } from './wake-limit.ts';
 import { liveRecordPath, seatFolderOf } from '../send/drop-folder.ts';
@@ -3144,8 +3144,9 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
     // the hourly cap held back is said too.
     deliveredWakes ??= deliveredTypedWakesOf(scene, home);
     const woken = newestWakeOf(deliveredWakes, unreadIds);
-    const retry = wakeTryOf(dropDir, oldest.id);
-    const wakeResult = readWakeResult(wakeResultPath(dropDir, oldest.id), oldest.id);
+    const sidecarDirs = seatListingDirs(dropDir);
+    const retry = sidecarDirs.map((one) => wakeTryOf(one, oldest.id)).find((one) => one !== null) ?? null;
+    const wakeResult = sidecarDirs.map((one) => readWakeResult(wakeResultPath(one, oldest.id), oldest.id)).find((one) => one !== null) ?? null;
     const refusal = retry !== null && retry.tries > 0
       ? (retry.reason ? `; last wake retry: ${retry.reason}` : (!retry.typed ? '; the last recorded wake retry sent no keys' : ''))
       : wakeResult !== null

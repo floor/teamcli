@@ -30,7 +30,7 @@ import { hostedWatchNotes, hostedWatchRunning, watchRepairOf } from '../daemon/w
 import { pendingGreenSlices } from '../tasks/green-slices.ts';
 import { idleWorkReport } from '../watch/idle-work.ts';
 import { MailPass } from '../watch/mail-pass.ts';
-import { seatMailDirIn } from '../queue/mail-tree.ts';
+import { seatListingDirs, seatMailDirIn } from '../queue/mail-tree.ts';
 import { wakeHoldOf } from '../watch/wake-limit.ts';
 import { readCiWaits, realProbe, seatCiWait } from '../ci/wait-record.ts';
 import { heldSendNotes } from '../send/held-reports.ts';
@@ -107,11 +107,14 @@ import { readBacklogDepth, readQueueDepths, type QueueDepths } from '../queues.t
 import { expiryPhrase } from '../client/duration-policy.ts';
 import { waitOrStop } from '../wait.ts';
 import { readWakeHold, readWakeResult, readWakeTry, wakeMarkAt, wakePath, wakeResultPath } from '../send/wake-marker.ts';
+import { isIdleByDesignSeat, skipsAllTypedWakes } from '../send/idle-by-design.ts';
 
-function typedWakeStatusReason(dropDir: string, oldestId: string | undefined): string {
+function typedWakeStatusReason(dropDir: string, oldestId: string | undefined, declared?: Seat): string {
+  const dirs = seatListingDirs(dropDir);
   if (oldestId !== undefined) {
-    const mark = wakeMarkAt(wakePath(dropDir, oldestId));
-    if (mark !== null) {
+    for (const one of dirs) {
+      const mark = wakeMarkAt(wakePath(one, oldestId));
+      if (mark === null) continue;
       if (mark.state === 'sent') {
         return mark.evidence === 'typed-wake' || mark.evidence === 'typed' || mark.evidence === undefined
           ? `a typed wake was delivered at ${mark.at}, not yet read`
@@ -130,16 +133,25 @@ function typedWakeStatusReason(dropDir: string, oldestId: string | undefined): s
     return `held: ${hold.reason} since ${hold.since}`;
   }
   if (oldestId !== undefined) {
-    const retry = readWakeTry(dropDir, oldestId);
-    if (retry !== null) {
-      return retry.reason ?? 'last wake retry did not deliver';
+    for (const one of dirs) {
+      const retry = readWakeTry(one, oldestId);
+      if (retry !== null) {
+        return retry.reason ?? 'last wake retry did not deliver';
+      }
     }
-    const result = readWakeResult(wakeResultPath(dropDir, oldestId), oldestId);
-    if (result !== null) {
-      return result.outcome === 'queued'
-        ? `held: ${result.reason} since ${result.at}`
-        : result.reason;
+    for (const one of dirs) {
+      const result = readWakeResult(wakeResultPath(one, oldestId), oldestId);
+      if (result !== null) {
+        return result.outcome === 'queued'
+          ? `held: ${result.reason} since ${result.at}`
+          : result.reason;
+      }
     }
+  }
+  if (isIdleByDesignSeat(declared)) {
+    return skipsAllTypedWakes(declared)
+      ? 'watch and typed wakes are skipped (idle-by-design seat)'
+      : `watch wakes are skipped (idle-by-design role: ${declared?.role ?? 'unknown'}); explicit team send wakes on demand`;
   }
   return 'no wake attempt recorded';
 }
@@ -1077,7 +1089,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
       const typed = reading.wake.class === 'typed-wake';
       const oldestId = reading.wake.unread_messages?.[0]?.id;
       const waits = typed
-        ? typedWakeStatusReason(seatMailDirIn(dir, session, name), oldestId)
+        ? typedWakeStatusReason(seatMailDirIn(dir, session, name), oldestId, row)
         : reading.words.replace(/^queued; /, '');
       const retry = reading.watchWake && !typed ? " the watch's typed retry has not delivered for it;" : '';
       const count = reading.wake.unread === null ? '' : `${String(reading.wake.unread)} unread; `;

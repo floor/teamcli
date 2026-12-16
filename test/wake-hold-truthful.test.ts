@@ -16,7 +16,7 @@ import { runStatus, type StatusSources } from '../src/commands/status.ts';
 import { readTeamConfigForMail } from '../src/file/team-config.ts';
 import { writeTeamText } from '../src/file/team-text.ts';
 import { writeListener } from '../src/mcp/inbox.ts';
-import { seatDropDir } from '../src/queue/mail-tree.ts';
+import { seatDropDir, seatMailDirIn } from '../src/queue/mail-tree.ts';
 import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { dropMessage } from '../src/send/native.ts';
@@ -48,7 +48,7 @@ afterEach(() => {
   while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
-function setupWorld() {
+function setupWorld(seatRole: 'builder' | 'reviewer' = 'builder') {
   const base = mkdtempSync(join(tmpdir(), 'wake-hold-truthful-'));
   dirs.push(base);
   const home = join(base, 'home');
@@ -83,7 +83,7 @@ function setupWorld() {
     '    version: "5.5"',
     '    launch: claude',
     '  - name: reviewer',
-    '    role: reviewer',
+    `    role: ${seatRole}`,
     '    cli: antigravity',
     '    vendor: google',
     '    model: Gemini Hydrogen',
@@ -111,7 +111,7 @@ function setupWorld() {
   });
   const revAgent = registerAgent(home, {
     name: 'reviewer',
-    signing: { model: 'Gemini Hydrogen', version: '4', role: 'reviewer' },
+    signing: { model: 'Gemini Hydrogen', version: '4', role: seatRole },
     lab: 'fixture',
     cli: 'antigravity',
     launcher: null,
@@ -130,7 +130,7 @@ function setupWorld() {
     root,
     roster: [
       { agent: leadAgent.id, seat: 'lead', role: 'coordinator', leads: true },
-      { agent: revAgent.id, seat: 'reviewer', role: 'reviewer' },
+      { agent: revAgent.id, seat: 'reviewer', role: seatRole },
     ],
     lifecycle: 'running',
     at: NOW.toISOString(),
@@ -160,8 +160,10 @@ function setupWorld() {
     ts: NOW.toISOString(),
   });
 
-  const addDrop = (id: string, ageMs: number) => {
+  const addDrop = (id: string, ageMs: number, tree: 'legacy' | 'stamped' = 'legacy') => {
     const sentAt = new Date(NOW.getTime() - ageMs);
+    const targetDir = tree === 'stamped' ? seatMailDirIn(dir, SESSION, 'reviewer', 'stamped') : dropDir;
+    mkdirSync(targetDir, { recursive: true });
     const rec = signRecord({
       kind: 'message',
       id,
@@ -176,7 +178,7 @@ function setupWorld() {
       rule: 'same team',
       thread: id,
     }, home);
-    dropMessage(dropDir, id, `${JSON.stringify(rec)}\n`);
+    dropMessage(targetDir, id, `${JSON.stringify(rec)}\n`);
     return sentAt;
   };
 
@@ -206,7 +208,17 @@ function setupWorld() {
     if (!existsSync(dirLead)) return [];
     return readdirSync(dirLead)
       .filter((name) => /^[0-9a-f-]{36}$/.test(name))
-      .map((name) => JSON.parse(readFileSync(join(dirLead, name), 'utf8')) as { body: string; id: string });
+      .map((name) => {
+        const parsed = JSON.parse(readFileSync(join(dirLead, name), 'utf8')) as {
+          body?: string;
+          id?: string;
+          payload?: { body: string; id: string };
+        };
+        return {
+          id: parsed.payload?.id ?? parsed.id ?? name,
+          body: parsed.payload?.body ?? parsed.body ?? '',
+        };
+      });
   };
 
   return { base, home, root, dir, file, dropDir, addDrop, statusNote, leadDrops };
@@ -438,5 +450,31 @@ describe('truthful wake-hold reporting and escalation', () => {
     const drops = w.leadDrops();
     expect(drops).toHaveLength(1);
     expect(drops[0]!.body).toContain('the box held a draft; it was kept in a file and no Enter was pressed');
+  });
+
+  test('stamped-tree drop sidecars (.wake and .wake-result in send-stamped) are read by team status', async () => {
+    const w = setupWorld('builder');
+    const id = '019a0000-0000-7000-8000-000000000006';
+    w.addDrop(id, 15 * 60_000, 'stamped');
+    const stampedDir = seatMailDirIn(w.dir, SESSION, 'reviewer', 'stamped');
+    writeWakeResult(wakeResultPath(stampedDir, id), {
+      id,
+      at: new Date(NOW.getTime() - 2 * 60_000).toISOString(),
+      outcome: 'queued',
+      reason: 'the screen stayed working until the bound; nothing was typed',
+    });
+
+    const out = await w.statusNote();
+    expect(out).toContain('held: the screen stayed working until the bound; nothing was typed');
+    expect(out).not.toContain('no wake attempt recorded');
+  });
+
+  test('idle-by-design seat (role: reviewer) with no wake sidecars reports that periodic watch wakes are skipped', async () => {
+    const w = setupWorld('reviewer');
+    w.addDrop('019a0000-0000-7000-8000-000000000007', 15 * 60_000);
+
+    const out = await w.statusNote();
+    expect(out).toContain('watch wakes are skipped (idle-by-design role: reviewer); explicit team send wakes on demand');
+    expect(out).not.toContain('busy or drafted composer');
   });
 });
