@@ -21,7 +21,7 @@ function world() {
   const root = join(base, 'team'), home = join(base, 'home'), dir = join(root, '.agents');
   mkdirSync(dir, { recursive: true }); mkdirSync(home);
   // Explicit file source in the synthetic home; reads and writes both use this choice.
-  mkdirSync(join(home, '.config/team'), { recursive: true });
+  mkdirSync(join(home, '.config/team/lobbies/example-lab'), { recursive: true, mode: 0o700 });
   writeFileSync(join(home, '.config/team/settings.yaml'), 'team-config.source: file\n');
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root, env: gitEnv() });
   execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture'], { cwd: root, env: gitEnv() });

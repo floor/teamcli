@@ -885,11 +885,18 @@ describe('team swap to another vendor of the same CLI', () => {
 });
 
 describe('team swap now and --run', () => {
+  // A bare Claude Code screen without a native Anthropic family on the banner or status row:
+  // represents a non-Anthropic model launch whose model id is not shown on the status line
+  // (unread rather than falsely claiming Opus 5.5).
+  const CLAUDE_UNREAD_IDLE = CLAUDE_IDLE
+    .replace('Opus 5.5 · Acme billing', 'API Usage Billing')
+    .replace(' · Opus 5.5 · ', ' · ');
+
   test('the swapped seat\'s record keeps an absolute start folder', async () => {
     place();
     setRule('*=!anthropic');
     await swap(['queue', 'lead']);
-    const world = fakeHerdr();
+    const world = fakeHerdr({ newScreen: CLAUDE_UNREAD_IDLE });
     const forced = await swap(['now', 'lead'], OWNER, { sources: world.sources });
     expect(forced.code, `${forced.err}${forced.out}`).toBe(0);
     const recorded = readState(join(root, '.agents')).sessions.acme?.seats.lead?.start_cwd;
@@ -907,7 +914,7 @@ describe('team swap now and --run', () => {
     writeFileSync(path, readFileSync(path, 'utf8').replace('launch: claude --model deepseek-flash', 'launch: claude --model deepseek-flash --add-dir {root}/docs'));
     setRule('*=!anthropic');
     await swap(['queue', 'lead']);
-    const world = fakeHerdr();
+    const world = fakeHerdr({ newScreen: CLAUDE_UNREAD_IDLE });
     const forced = await swap(['now', 'lead'], OWNER, { sources: world.sources });
     expect(forced.code, `${forced.err}${forced.out}`).toBe(0);
     const yaml = readFileSync(path, 'utf8');
@@ -921,7 +928,7 @@ describe('team swap now and --run', () => {
     place();
     setRule('*=!anthropic');
     await swap(['queue', 'lead']);
-    const world = fakeHerdr();
+    const world = fakeHerdr({ newScreen: CLAUDE_UNREAD_IDLE });
     const forced = await swap(['now', 'lead'], OWNER, { sources: world.sources });
     expect(forced.code).toBe(0);
     expect(forced.out).toContain('forced by owner');
@@ -962,7 +969,7 @@ describe('team swap now and --run', () => {
   test('the owner forces a swap that was not queued by taking the rule recipe', async () => {
     place();
     setRule('*=!anthropic');
-    const world = fakeHerdr();
+    const world = fakeHerdr({ newScreen: CLAUDE_UNREAD_IDLE });
     const forced = await swap(['now', 'lead'], OWNER, { sources: world.sources });
     expect(forced.code).toBe(0);
     expect(forced.out).toContain('swapped: lead');
@@ -982,7 +989,7 @@ describe('team swap now and --run', () => {
     place();
     setRule('*=!anthropic');
     await swap(['queue', 'lead']);
-    const world = fakeHerdr();
+    const world = fakeHerdr({ newScreen: CLAUDE_UNREAD_IDLE });
     const ran = await swap(['--run'], OWNER, { sources: world.sources });
     expect(ran.code).toBe(0);
     expect(ran.out).toContain('swapped: lead in pane-new-1 (read-back unread)');
@@ -996,7 +1003,7 @@ describe('team swap now and --run', () => {
     place();
     setRule('*=!anthropic');
     await swap(['queue', 'lead']);
-    const world = fakeHerdr();
+    const world = fakeHerdr({ newScreen: CLAUDE_UNREAD_IDLE });
     const ran = await swap(['--run'], OWNER, { sources: world.sources });
     expect(ran.code).toBe(0);
     expect(ran.out).toContain('swapped: lead');
@@ -1044,7 +1051,7 @@ describe('team swap now and --run', () => {
     setRule('*=!anthropic');
     await swap(['queue', 'lead']);
     writePresence('idle');
-    const world = fakeHerdr();
+    const world = fakeHerdr({ newScreen: CLAUDE_UNREAD_IDLE });
     const later = new Date(NOW.getTime() + 31 * 60_000);
     const ran = await swap(['--run'], OWNER, {
       sources: world.sources,
@@ -1090,7 +1097,7 @@ describe('team swap now and --run', () => {
     setRule('*=!anthropic');
     await swap(['queue', 'lead']);
     writePresence('working');
-    const world = fakeHerdr();
+    const world = fakeHerdr({ newScreen: CLAUDE_UNREAD_IDLE });
     const forced = await swap(['now', 'lead'], OWNER, { sources: world.sources });
     expect(forced.code).toBe(0);
     expect(forced.out).toContain('swapped: lead in pane-new-1');
@@ -1127,7 +1134,7 @@ describe('team swap now and --run', () => {
     place();
     setRule('*=!anthropic');
     await swap(['queue', 'lead']);
-    const world = fakeHerdr();
+    const world = fakeHerdr({ newScreen: CLAUDE_UNREAD_IDLE });
     const ran = await swap(['--run', '--json'], OWNER, { sources: world.sources });
     expect(ran.code).toBe(0);
     const doc = assertMatchesOutputSchema<{ status: string; results: Array<{ seat: string; result: string }> }>(
@@ -1153,7 +1160,7 @@ describe('team swap now and --run', () => {
     setRule('*=!anthropic');
     plantSession();
     await swap(['queue', 'lead']);
-    const world = fakeHerdr();
+    const world = fakeHerdr({ newScreen: CLAUDE_UNREAD_IDLE });
     const ran = await swap(['--run'], OWNER, { sources: world.sources });
     expect(ran.code).toBe(0);
     expect(world.did.runs.join('\n')).toContain('claude --model deepseek-flash --resume ses_0123456789ab');
@@ -1210,8 +1217,9 @@ describe('team swap now and --run', () => {
     const own = join(dirname(root), 'own-grok');
     mkdirSync(own, { recursive: true });
     const file = join(root, '.agents', 'team.yaml');
+    const lobby = join(home, '.config', 'team', 'lobbies', 'lab');
     writeFileSync(file, readFileSync(file, 'utf8')
-      .replace(/trust:\n(?:  - .*\n)+/, 'trust:\n  - .\n  - ../own-grok\n')
+      .replace(/trust:\n(?:  - .*\n)+/, `trust:\n  - ${lobby}\n  - ${root}\n  - ${own}\n`)
       .replace('    launch: grok\n', '    launch: grok\n    cwd: ../own-grok\n'));
     setRule('*=!anthropic');
     plantSession('grok', GROK_SESSION);
@@ -1262,7 +1270,7 @@ describe('team swap now and --run', () => {
     place();
     setRule('*=!anthropic');
     await swap(['queue', 'lead']);
-    const world = fakeHerdr();
+    const world = fakeHerdr({ newScreen: CLAUDE_UNREAD_IDLE });
     const ran = await swap(['--run'], OWNER, { sources: world.sources });
     expect(ran.code).toBe(0);
     const yaml = readFileSync(join(root, '.agents', 'team.yaml'), 'utf8');
@@ -1285,7 +1293,7 @@ describe('team swap now and --run', () => {
     await swap(['queue', 'lead']);
     // The wrapper's banner names a model id the file's launch line does not: the swap ran, and
     // the read-back says it did not land on the declared model.
-    const world = fakeHerdr({ newScreen: CLAUDE_IDLE.replace('Opus 5.5 · Acme billing', 'deepseek-v4 · API Usage Billing') });
+    const world = fakeHerdr({ newScreen: CLAUDE_UNREAD_IDLE.replace('API Usage Billing', 'deepseek-v4 · API Usage Billing') });
     const ran = await swap(['--run'], OWNER, { sources: world.sources });
     expect(ran.code).toBe(1);
     expect(ran.err).toContain('read-back: mismatch');
@@ -1301,7 +1309,7 @@ describe('team swap now and --run', () => {
     place();
     setRule('*=!anthropic');
     await swap(['queue', 'lead']);
-    const world = fakeHerdr({ screen: 'provider error' });
+    const world = fakeHerdr({ screen: 'provider error', newScreen: CLAUDE_UNREAD_IDLE });
     const ran = await swap(['--run'], OWNER, { sources: world.sources });
     expect(ran.code, `${ran.err}${ran.out}`).toBe(0);
     const log = readFileSync(join(root, '.agents', 'team.log'), 'utf8');
@@ -1451,7 +1459,7 @@ describe.skipIf(managedClaudeSettings() !== null)('a swap decides the Claude sig
     place();
     storeAuth();
     const world = withStore(fakeHerdr({ seat: 'helper', ...codexPane, newScreen: HAIKU_IDLE }));
-    const ran = await swap(['helper', 'claude-code', '--model', 'Claude Haiku', '--version', '4.5'], OWNER, { sources: world.sources });
+    const ran = await swap(['helper', 'claude-code', '--model', 'Claude Haiku', '--version', '4.5', '--plain-launch'], OWNER, { sources: world.sources });
     expect(ran.code, `${ran.err}${ran.out}`).toBe(0);
     expect(routedSettingsFile(settingsOf('helper'))).toBe(true);
     expect(world.did.runs.join('\n')).toContain(TOKEN_WORD);
@@ -1495,7 +1503,10 @@ describe.skipIf(managedClaudeSettings() !== null)('a swap decides the Claude sig
     setRule('*=!anthropic');
     const queued = await swap(['queue', 'lead', '--to', 'claude-code:deepseek flash']);
     expect(queued.code, queued.err).toBe(0);
-    const world = withStore(fakeHerdr({ newScreen: CLAUDE_IDLE.replace('Opus 5.5 · Acme billing', 'deepseek-flash · API Usage Billing') }));
+    const deepseekIdle = CLAUDE_IDLE
+      .replace('Opus 5.5 · Acme billing', 'deepseek-flash · API Usage Billing')
+      .replace(' · Opus 5.5 · ', ' · ');
+    const world = withStore(fakeHerdr({ newScreen: deepseekIdle }));
     const ran = await swap(['--run'], OWNER, { sources: world.sources });
     expect(ran.code, `${ran.err}${ran.out}`).toBe(0);
     expect(world.did.runs.join('\n')).toContain('claude --model deepseek-flash');
@@ -1534,7 +1545,7 @@ describe.skipIf(managedClaudeSettings() !== null)('a swap whose launch does not 
   const TRUST = readFileSync(new URL('./fixtures/claude-code/2.1.302/trust.txt', import.meta.url), 'utf8');
   const SIGN_IN = 'Session expired. Please sign in to authenticate your account.\n';
   const HAIKU_IDLE = CLAUDE_IDLE.replaceAll('Opus 5.5', 'Haiku 4.5');
-  const toClaude = ['helper', 'claude-code', '--model', 'Claude Haiku', '--version', '4.5'];
+  const toClaude = ['helper', 'claude-code', '--model', 'Claude Haiku', '--version', '4.5', '--plain-launch'];
   const codexPane = { seat: 'helper', argv0: 'codex', oldScreen: CODEX_IDLE, closeProofs: true };
   const teamText = () => readFileSync(join(root, '.agents', 'team.yaml'), 'utf8');
   const settingsOf = (seat: string): string => cliHookSettingsPath(join(root, '.agents'), 'acme', seat)!;
@@ -1566,11 +1577,11 @@ describe.skipIf(managedClaudeSettings() !== null)('a swap whose launch does not 
     const world = withStore(fakeHerdr({ ...codexPane, newScreens: [TRUST, CODEX_IDLE] }));
     const ran = await swap(toClaude, OWNER, { sources: world.sources });
     expect(ran.code).toBe(1);
-    expect(ran.err).toContain("Claude Code's folder trust dialog");
+    expect(ran.err).toContain('folder trust for <workspace>');
     const lobby = join(home, '.config', 'team', 'lobbies', 'lab', 'helper');
     expect(ran.err).toContain(`in ${lobby}.`);
-    expect(ran.err).toContain(`\`cd ${lobby} && claude\``);
-    expect(ran.err).toContain('TeamCLI never answers it');
+    expect(ran.err).toContain("Review the folder under the team's trust rule");
+    expect(ran.err).toContain('Nothing was typed into it.');
     expect(ran.err).toContain('Its declaration and launch settings are back as they were.');
     expect(ran.err).toContain('runs again in pane-new-2');
     expect(teamText()).toBe(before);
@@ -1814,7 +1825,7 @@ describe.skipIf(managedClaudeSettings() !== null)('a swap whose launch does not 
     const before = teamText();
     const world = withStore(fakeHerdr({ closeProofs: true, newScreens: [TRUST, CLAUDE_IDLE], doctorVersion: '0.161.0' }));
     // The swap is refused at the dialog of the CLI it moves to; a Claude seat keeps its route.
-    const ran = await swap(['lead', 'claude-code', '--model', 'Claude Haiku', '--version', '4.5'], OWNER, { sources: world.sources });
+    const ran = await swap(['lead', 'claude-code', '--model', 'Claude Haiku', '--version', '4.5', '--plain-launch'], OWNER, { sources: world.sources });
     expect(ran.code).toBe(1);
     expect(teamText()).toBe(before);
     expect(world.did.runs.at(-1)).toContain('claude');
@@ -1832,10 +1843,10 @@ describe.skipIf(managedClaudeSettings() !== null)('a swap whose launch does not 
     const world = withStore(fakeHerdr({ ...codexPane, newScreens: [TRUST, CODEX_IDLE, TRUST, CODEX_IDLE] }));
     const first = await swap(['--run'], OWNER, { sources: world.sources });
     expect(first.code).toBe(1);
-    expect(first.err).toContain('folder trust dialog');
+    expect(first.err).toContain('folder trust for <workspace>');
     expect(first.err).toContain('`team swap now helper`');
     expect(teamText()).toBe(before);
-    expect(queue().helper?.halted?.why).toContain('folder trust dialog');
+    expect(queue().helper?.halted?.why).toContain('folder trust for <workspace>');
     expect(queue().helper?.forced).toBeUndefined();
     const launches = world.did.runs.length;
     const second = await swap(['--run'], OWNER, { sources: world.sources });
