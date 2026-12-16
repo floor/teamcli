@@ -20,6 +20,16 @@ import { orphanReapers } from './orphan-reaper.ts';
 // `sessionDelete`, `typeText` and `pressEnter`. `team` deletes a session in one case only:
 // `down` clears the session it has itself just stopped, in the same run; `up` never deletes one.
 
+/** A child outside its starter's pane must receive only its target's resolved hook metadata. */
+export function stripTerminalHostEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(environment).filter(([key]) => !key.startsWith('HERDR_')));
+}
+
+/** Process metadata classification only; this name alone never proves a caller's placement. */
+export function isTerminalHostProcessName(name: string): boolean {
+  return basename(name) === 'herdr';
+}
+
 export type HerdrAgent = {
   name: string | null;
   agent: string | null;

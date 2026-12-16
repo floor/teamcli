@@ -75,7 +75,7 @@ import { accountQuotaHold, accountQuotaProbeDue, claimAccountQuotaProbe, quotaRe
 import { acquireSeatLock } from '../launch/seat-lock.ts';
 import { wakePauseOf } from '../watch/wake-pause.ts';
 import { buildIdentity, installIdentity, version } from '../version.ts';
-import { herdrRecoveryReadBudget, withHerdrReadBudget, agentList, paneProcesses, paneRootPid } from '../herdr.ts';
+import { herdrRecoveryReadBudget, withHerdrReadBudget, agentList, paneProcesses, paneRootPid, isTerminalHostProcessName } from '../herdr.ts';
 import { profileFor } from '../profiles/profile.ts';
 import type { BuildIdentity, InstallIdentity } from '../version.ts';
 import { admitChannelDelivery } from './channel-admit.ts';
@@ -2266,7 +2266,7 @@ export async function runMcpServe(
             const name = parent.name.split(/[\\/]/).at(-1)!.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 128);
             parents.push({ pid: parent.pid, ppid: chain[at + 1]?.pid ?? null, name,
               birth: sources.processStartOf?.(parent.pid) ?? null });
-            if (name === 'herdr') break;
+            if (isTerminalHostProcessName(name)) break;
           }
           return parents;
         });
