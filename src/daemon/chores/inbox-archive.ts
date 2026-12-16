@@ -1,3 +1,6 @@
+import { fallbackParse } from '../../diagnostics/fallback-stats.ts';
+import { fallbackFstatSync as fstatSync, fallbackLstatSync as lstatSync, fallbackReaddirSync as readdirSync } from '../../diagnostics/fallback-stats.ts';
+import { fallbackRead } from '../../diagnostics/fallback-stats.ts';
 // The daemon's daily inbox archive: `team drops archive`'s moves, run by the chores child that
 // hosts the root, once a day, off-peak, bounded per pass and never under load.
 //
@@ -28,7 +31,7 @@ import { isStampedPayload, readRecord, recordAuthOf, recordFile, sameFolder, sta
 import { DROP_ARCHIVE_UNREAD, DROP_MONTH_ARCHIVE } from '../../send/drop-folder.ts';
 import { createExclusive, fsyncFolder, removeDurable } from '../../queue/durable.ts';
 import { messageKeyOf, signDomain, verifyDomain, type Json } from '../../store/keys.ts';
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, readdirSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, constants, fsyncSync, readFileSync, readSync  } from 'node:fs';
 import { openSync } from '../../host/guarded-fs.ts';
 import type { KeyObject } from 'node:crypto';
 import { archiveLegacySeat, legacySeatFolders } from '../../send/legacy-inbox-retention.ts';
@@ -122,7 +125,7 @@ function readRun(root: string): InboxArchiveRun | null {
   if (heldAt(runPath(root)).kind !== 'file') return null;
   try {
     return readParsed(runPath(root), (text) => {
-      const value = JSON.parse(text) as Partial<InboxArchiveRun> | null;
+      const value = fallbackParse(text) as Partial<InboxArchiveRun> | null;
       if (value === null || typeof value !== 'object' || value.format !== 1 || typeof value.day !== 'string') return null;
       return {
         format: 1,
@@ -239,7 +242,7 @@ export function noticeBeforeMove(input: {
     if (!opened.isFile()) return false;
     const bytes = readAt(fd);
     const digest = createHash('sha256').update(bytes).digest('hex');
-    const read = recordAuthOf(JSON.parse(bytes.toString('utf8')) as unknown, input.key);
+    const read = recordAuthOf(fallbackParse(bytes.toString('utf8')) as unknown, input.key);
     if (read.kind !== 'ok' || !noticeIsObligation(read.value.payload, { archived: input.item.id, notice: noticeId, to, session, root: input.root })) return false;
     if (input.fsync === undefined) fsyncSync(fd);
     else input.fsync(path, false);
@@ -266,12 +269,14 @@ export function noticeBeforeMove(input: {
 
 /** The whole file behind `fd`, read from its start (never from the descriptor's position). */
 function readAt(fd: number): Buffer {
+  fallbackRead(0, 1);
   const chunks: Buffer[] = [];
   let position = 0;
   for (;;) {
     const chunk = Buffer.alloc(65536);
     const got = readSync(fd, chunk, 0, chunk.length, position);
     if (got <= 0) break;
+    fallbackRead(got);
     chunks.push(chunk.subarray(0, got));
     position += got;
   }

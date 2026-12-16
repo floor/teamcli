@@ -1,3 +1,4 @@
+import { fallbackSteps, fallbackCheck } from '../diagnostics/fallback-stats.ts';
 // The daemon's fallback sweep: one pass over every checkout the machine daemon hosts, firing the
 // main escalation for episodes whose durable `dueAt` has passed. It adds no timer, process or
 // socket of its own — the existing heartbeat calls it — and keeps no state: the marker's
@@ -202,7 +203,9 @@ export async function sweepFallbackEscalationsSliced(
     let sliceStart = clock();
     let step = steps.next();
     while (!step.done) {
-      if (clock() - sliceStart >= budgetMs) {
+      const due = clock() - sliceStart >= budgetMs;
+      fallbackCheck('slice', due, budgetMs);
+      if (due) {
         const more = await input.slices.yield();
         if (!more || input.slices.stopping()) {
           steps.return(null);
@@ -259,8 +262,8 @@ function* sweepRootSteps(
     // Notes first: a fact a send deferred is recorded before this pass judges the episode, so an
     // exhaustion it carries schedules its escalation in the same tick rather than the next. The
     // drain is bounded and takes every lock with `waitMs: 0`, so it defers rather than waits.
-    const notes = yield* measuredSweep('fallback deferred-note drain', drainDeferredNotesSteps(ctx, { at, lockWaitMs: 0 }));
-    const report = yield* measuredSweep('fallback escalation scan', escalationSteps(ctx, { at, lockWaitMs: 0 }));
+    const notes = yield* measuredSweep('fallback deferred-note drain', fallbackSteps('deferred-notes', drainDeferredNotesSteps(ctx, { at, lockWaitMs: 0 })));
+    const report = yield* measuredSweep('fallback escalation scan', fallbackSteps('marker-scan', escalationSteps(ctx, { at, lockWaitMs: 0 })));
     // Escalation first: a pending intent is flushed before retirement may archive its episode,
     // and an intent written during the pass keeps the marker out of the retired set.
     let retirement: RetirementReport | null = null;
@@ -270,17 +273,17 @@ function* sweepRootSteps(
       const policy = input.retire.backlogLimitsFor?.(entry);
       const backlogAbove = policy?.above ?? input.retire.backlogAbove;
       const backlogLimit = policy?.limit ?? input.retire.backlogLimit;
-      retirement = yield* retirementSteps(ctx, {
+      retirement = yield* fallbackSteps('retirement', retirementSteps(ctx, {
         at,
         lockWaitMs: input.retire.lockWaitMs ?? 0,
         ...(input.retire.limit !== undefined ? { limit: input.retire.limit } : {}),
         ...(backlogAbove !== undefined ? { backlogAbove } : {}),
         ...(backlogLimit !== undefined ? { backlogLimit } : {}),
-      });
-      reclaim = yield* reclaimSteps(ctx, {
+      }));
+      reclaim = yield* fallbackSteps('lock-reclaim', reclaimSteps(ctx, {
         ...(input.retire.limit !== undefined ? { limit: input.retire.limit } : {}),
         ...(input.retire.youngMs !== undefined ? { youngMs: input.retire.youngMs } : {}),
-      });
+      }));
       if (policy?.unknown !== undefined) {
         note = `the store backlog word could not be read (${policy.unknown}); the release defaults apply`;
       }

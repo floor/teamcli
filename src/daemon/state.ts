@@ -1,3 +1,4 @@
+import { readFallbackStats, type FallbackPassStats } from '../diagnostics/fallback-stats.ts';
 import { alarmStreamsStatusOf, type AlarmStreamsStatus } from './alarm-stream-status.ts';
 // The one machine daemon's state record (`<home>/.config/team/daemon.state.json`, mode 0600).
 // The daemon writes it at start and refreshes `heartbeatAt` while it serves; `team status`,
@@ -168,6 +169,8 @@ export type DaemonRootRestore = {
  * missed. This is display evidence for an operator, never a hosting fact.
  */
 export type DaemonChoresState = {
+  /** Fixed-size per-root fallback diagnostics, retained across child replacement until the supervisor ends. */
+  fallback?: { last: FallbackPassStats; slowest: FallbackPassStats } | null;
   mode: 'per-root' | 'shared' | 'inline';
   state: 'starting' | 'ok' | 'late' | 'restarting' | 'inline' | 'stopped';
   pid: number | null;
@@ -597,6 +600,14 @@ function choresOf(raw: unknown): DaemonChoresState | null {
   if (!(entry.why === null || typeof entry.why === 'string')) return null;
   // The step-5 readings are absent from a record written before them, which reads as "none
   // reported"; a present field in a form this reader cannot trust drops the row.
+  let fallback: DaemonChoresState['fallback'] = null;
+  if (entry.fallback !== undefined && entry.fallback !== null) {
+    if (typeof entry.fallback !== 'object' || Array.isArray(entry.fallback)) return null;
+    const raw = entry.fallback as Record<string, unknown>;
+    const last = readFallbackStats(raw.last), slowest = readFallbackStats(raw.slowest);
+    if (last === null || slowest === null) return null;
+    fallback = { last, slowest };
+  }
   const lastChore = choreOf(entry.lastChore);
   const presence = chorePresenceOf(entry.presence);
   const markerCache = choreCacheOf(entry.markerCache);
@@ -618,6 +629,7 @@ function choresOf(raw: unknown): DaemonChoresState | null {
     lastChore,
     presence,
     markerCache,
+    ...(fallback === null ? {} : { fallback }),
     nextStartAt: entry.nextStartAt as string | null,
     why: entry.why as string | null,
   };

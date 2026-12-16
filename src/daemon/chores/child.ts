@@ -1,3 +1,5 @@
+import { createFallbackStats, fallbackCheck } from '../../diagnostics/fallback-stats.ts';
+import { FALLBACK_HOUSEKEEPING_TURN_MS } from './fallback.ts';
 import { setPriority } from 'node:os';
 import { childPool, withChildPool } from '../../child-pool.ts';
 import { paceStoreScan } from '../../file/scan-pacing.ts';
@@ -392,8 +394,12 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
     const instant = new Date(at);
     let notes: string[];
     let failed = false;
+    const fallbackStats = createFallbackStats(at, FALLBACK_HOUSEKEEPING_TURN_MS);
+    const measuredSlices: ChoresSlices = { ...slices, stopping: () => {
+      const stopped = slices.stopping(); fallbackCheck('stop', stopped); return stopped;
+    } };
     try {
-      notes = [...(await traceChildStep('fallback pass', () => pass({ route, at: instant, slices })))];
+      notes = [...(await traceChildStep('fallback pass', () => fallbackStats.run(() => pass({ route, at: instant, slices: measuredSlices }))))];
       // Lead decision 2026-11-11 05:53Z: display labels are optional and must not spend the
       // hosted watch's first-cycle/start budget. The display pass itself is awaited/bounded.
       if (sidebar !== null && !slices.stopping() && !firstCycles.has(route.root)) {
@@ -410,6 +416,9 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
     const ms = Math.max(0, now().getTime() - startedAt);
     recordBackoff(route.root, failed || ms >= config.beatMs, passSlowStreak, passNextAllowedAt);
     if (!stopping) {
+      // Numeric diagnostics have their own bounded frame: a large refusal-note list must not
+      // make the measurements disappear with an oversized pass frame.
+      write({ type: 'fallback-stats', root: route.root, stats: fallbackStats.reading() });
       write({ type: 'pass', passes: [{ root: route.root, at, notes, chore: PASS_CHORE, ms }] });
       if (firstPasses.delete(route.root)) {
         diagnostics.complete(route.root);

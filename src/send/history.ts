@@ -1,9 +1,13 @@
+import { fallbackFileKind } from '../diagnostics/fallback-stats.ts';
+import { fallbackParse } from '../diagnostics/fallback-stats.ts';
+import { fallbackStatSync as statSync, fallbackFstatSync as fstatSync, fallbackReaddirSync as readdirSync } from '../diagnostics/fallback-stats.ts';
+import { fallbackRead, fallbackEntries } from '../diagnostics/fallback-stats.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { createHash } from 'node:crypto';
 import { floorState } from '../queue/floor.ts';
 import { mailTreeOf, nativePendingDir, seatMailDirs, stampedHereId } from '../queue/mail-tree.ts';
 import { folderOfDrop } from './drop-folder.ts';
-import { closeSync, constants, existsSync, fstatSync, readdirSync, readSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, readSync } from 'node:fs';
 import { chmodSync, fchmodSync, openSync, renameSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
 import { dirname, join, sep } from 'node:path';
 import { heldAt } from '../launch/rules-file.ts';
@@ -414,11 +418,13 @@ export function readNoFollow(path: string): string | null {
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile()) return null;
+    const fileKind = fallbackFileKind(path); fallbackRead(0, 1, fileKind);
     const chunks: Buffer[] = [];
     const buf = Buffer.alloc(8192);
     for (;;) {
       const n = readSync(fd, buf, 0, buf.length, null);
       if (n === 0) break;
+      fallbackRead(n, 0, fileKind);
       chunks.push(Buffer.from(buf.subarray(0, n)));
     }
     return Buffer.concat(chunks).toString('utf8');
@@ -435,7 +441,7 @@ export function parseHistoryLine(raw: string): HistoryEntry | null {
   if (trimmed === '') return null;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(trimmed);
+    parsed = fallbackParse(trimmed);
   } catch {
     return null;
   }
@@ -658,6 +664,7 @@ export function listStoreDirs(home: string): { ok: true; dirs: string[] } | { ok
   let names: string[];
   try {
     names = readdirSync(stateRoot).sort();
+    fallbackEntries(names.length);
   } catch {
     return { ok: false, reason: 'the state folder could not be read' };
   }
@@ -691,6 +698,7 @@ export function readAllHistories(home: string): { ok: true; entries: HistoryEntr
   let names: string[];
   try {
     names = readdirSync(stateRoot).sort();
+    fallbackEntries(names.length);
   } catch {
     return { ok: false, reason: 'the state folder could not be read' };
   }

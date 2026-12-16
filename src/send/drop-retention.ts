@@ -1,3 +1,6 @@
+import { fallbackParse } from '../diagnostics/fallback-stats.ts';
+import { fallbackFstatSync as fstatSync, fallbackLstatSync as lstatSync, fallbackOpendirSync as opendirSync, fallbackReaddirSync as readdirSync } from '../diagnostics/fallback-stats.ts';
+import { fallbackRead, fallbackEntries, fallbackCheck, fallbackSync } from '../diagnostics/fallback-stats.ts';
 // Automatic transport-drop archive and reclamation pass for the chores child.
 //
 // Slice 1 moves retired drops and their companion sidecars from `<root>/.agents/send-drops/<session>/<seat>/`
@@ -28,7 +31,7 @@
 //    receipts move last. If the pass stops at a slice boundary or fails on a later family, every
 //    family that left the live folder is recorded in a signed manifest and named in the report.
 import { createHash, type KeyObject } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, opendirSync, readdirSync, readFileSync } from 'node:fs';
+import { closeSync, constants, readFileSync  } from 'node:fs';
 import { fchmodSync, openSync, writeSync } from '../host/guarded-fs.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { openWrites } from '../host/guarded-fs.ts';
@@ -770,6 +773,7 @@ function restoreUnlinkedInHeldDir(
       const stat = fstatSync(existing.fd);
       if (stat.isFile()) {
         const current = readFileSync(existing.fd);
+        fallbackRead(current.length, 1);
         matches = current.byteLength === bytes.byteLength && current.equals(bytes);
       }
     } catch {}
@@ -1011,7 +1015,9 @@ function readRegularNoFollowInDir(atFfi: RelativeDirOps, dirHeld: HeldDir, name:
     if (process.getuid !== undefined && stat.uid !== process.getuid()) {
       throw new Error(`${path}: another user's file`);
     }
-    return readFileSync(fd);
+    const bytes = readFileSync(fd);
+    fallbackRead(bytes.length, 1);
+    return bytes;
   } finally {
     closeSync(fd);
   }
@@ -1077,13 +1083,13 @@ function verifiedReceiptAtMs(
 ): number | null {
   let data: Buffer;
   try {
-    data = readRegularNoFollowInDir(atFfi, seatHeld, `${id}.${status}.json`);
+    data = fallbackSync('receipts', () => readRegularNoFollowInDir(atFfi, seatHeld, `${id}.${status}.json`));
   } catch {
     return null;
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(data.toString('utf8')) as unknown;
+    parsed = fallbackParse(data.toString('utf8')) as unknown;
   } catch {
     return null;
   }
@@ -1110,13 +1116,13 @@ function verifiedCloseAtMs(
 ): number | null {
   let data: Buffer;
   try {
-    data = readRegularNoFollowInDir(atFfi, seatHeld, `${id}.closed.json`);
+    data = fallbackSync('receipts', () => readRegularNoFollowInDir(atFfi, seatHeld, `${id}.closed.json`));
   } catch {
     return null;
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(data.toString('utf8')) as unknown;
+    parsed = fallbackParse(data.toString('utf8')) as unknown;
   } catch {
     return null;
   }
@@ -1194,6 +1200,7 @@ function* sortedDirEntriesSteps(dirPath: string): Generator<void, string[]> {
     for (;;) {
       const entry = opened.readSync();
       if (entry === null) break;
+      fallbackEntries();
       names.push(entry.name);
       scanned += 1;
       if (scanned % DIR_SCAN_CHUNK === 0) yield;
@@ -1562,7 +1569,7 @@ export function* dropRetirementSteps(
           }
           let parsed: unknown;
           try {
-            parsed = JSON.parse(recordData.toString('utf8')) as unknown;
+            parsed = fallbackParse(recordData.toString('utf8')) as unknown;
           } catch {
             stayed += 1;
             continue;
@@ -1668,6 +1675,7 @@ export function* dropRetirementSteps(
       );
 
       const passLimit = candidates.length > backlogAbove ? Math.max(steadyLimit, backlogLimit) : steadyLimit;
+      fallbackCheck('drop-retirement-limit', candidates.length > passLimit, passLimit);
       const selected = candidates.slice(0, passLimit);
 
       // Phase 2: Open and hold destination archive directories (`O_RDONLY | O_DIRECTORY | O_NOFOLLOW`)
@@ -1892,7 +1900,7 @@ export function* dropRetirementSteps(
         }
         let parsedManifest: unknown;
         try {
-          parsedManifest = JSON.parse(manifestBytes.toString('utf8')) as unknown;
+          parsedManifest = fallbackParse(manifestBytes.toString('utf8')) as unknown;
         } catch {
           return fail(`${manifestFullPath}: archive manifest is not valid JSON`);
         }
@@ -2084,7 +2092,7 @@ export function* dropRetirementSteps(
           }
           let parsedRecord: unknown;
           try {
-            parsedRecord = JSON.parse(recBytes.toString('utf8')) as unknown;
+            parsedRecord = fallbackParse(recBytes.toString('utf8')) as unknown;
           } catch {
             return fail(`${join(seatHeld.path, family.id)}: archived record is not valid JSON`);
           }
