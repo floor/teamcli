@@ -565,12 +565,17 @@ export function parseBusRequest(line: string): BusRequest | null {
  * Incoming message admission remains in verifiedArrival. A codec-only call without context can
  * read control answers, but cannot accept an event without a policy and verification home. */
 export function parseBusAnswer(line: string, context?: { root: string; home?: string }): BusAnswer | null {
+  let history: { home: string; signed: boolean } | undefined;
   const parseRecord = (value: unknown): SignedEventRecord | null => {
-    if (context === undefined) return null;
-    const home = context.home ?? homedir();
-    const signed = eventLogSettingsFor(context.root, home).signedHistory;
-    const record = signed ? parseSignedEventLine(JSON.stringify(value)) : parsePlainEventLine(JSON.stringify(value));
-    return record !== null && (!signed || verifySignedEvent(record, home)) ? record : null;
+    if (context === undefined || value === undefined) return null;
+    // One policy resolution per answer, including a backlog batch, rather than one filesystem
+    // stamp check per historical row. The next answer resolves again to see an owner policy edit.
+    if (history === undefined) {
+      const home = context.home ?? homedir();
+      history = { home, signed: eventLogSettingsFor(context.root, home).signedHistory };
+    }
+    const record = history.signed ? parseSignedEventLine(JSON.stringify(value)) : parsePlainEventLine(JSON.stringify(value));
+    return record !== null && (!history.signed || verifySignedEvent(record, history.home)) ? record : null;
   };
   let raw: unknown;
   try {
