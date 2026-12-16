@@ -24,6 +24,7 @@ import { writePolicySet } from '../src/policy/index.ts';
 import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { declaredInboundOf, heldSocketPath, recordHeldSocket } from '../src/send/inbound.ts';
+import type { DeliveryReach } from '../src/send/reach.ts';
 import { emptySession, updateState } from '../src/state.ts';
 import { approvalStanding } from '../src/store/store.ts';
 import { deliverBriefs, duringAddressWrite, fixtureLaunchPlace, testIo } from './helpers.ts';
@@ -187,7 +188,7 @@ function check(made: World, names: readonly string[]): { code: number; out: stri
 }
 
 /** The status report over the same fixture: the seat's row, read from the plain table. */
-async function statusReach(made: World, seat: string, names: readonly string[]): Promise<{ reach: 'socket' | 'typed'; line: string }> {
+async function statusReach(made: World, seat: string, names: readonly string[]): Promise<{ reach: DeliveryReach; line: string }> {
   const sources: StatusSources = {
     live: () => ({ running: true, agents: agentsOf(names), workspaces: [], screens: {}, processes: processesOf(names) }),
     branch: () => 'main',
@@ -204,8 +205,9 @@ async function statusReach(made: World, seat: string, names: readonly string[]):
   if (line === undefined) throw new Error(`no status row for ${seat} in:\n${io.out}`);
   const trimmed = line.trimEnd();
   const reach = trimmed.trim().split(/\s{2,}/)[heads.indexOf('REACH')];
-  if (reach !== 'socket' && reach !== 'typed') throw new Error(`the ${seat} row carries no reach word: ${line}`);
-  return { reach, line: trimmed };
+  const allowed: readonly DeliveryReach[] = ['socket', 'typed', 'drop', 'channel', 'native', 'session', 'headless-resume', 'webhook', 'unknown'];
+  if (!allowed.some(word => word === reach)) throw new Error(`the ${seat} row carries no reach word: ${line}`);
+  return { reach: reach as DeliveryReach, line: trimmed };
 }
 
 /** The real send to the same fixture: what its walk actually did with the socket leg. */
@@ -222,7 +224,7 @@ async function sendTo(made: World, seat: string) {
 
 /** One scene's agreement: the row and the real send land on the socket only together, and the
  *  check's finding (or its absence) is read from the same walk. */
-async function agree(made: World, seat: string, names: readonly string[], expected: 'socket' | 'typed') {
+async function agree(made: World, seat: string, names: readonly string[], expected: DeliveryReach) {
   const status = await statusReach(made, seat, names);
   const sent = await sendTo(made, seat);
   expect(status.reach).toBe(expected);
@@ -268,12 +270,12 @@ test("a wrapper launch's own accept with no team-file word is a difference namin
   const { made, names } = fixture([{ name: 'wrapped', role: 'implementer', launch: wrapper('accept') }]);
   settle(made, names);
   placeSocket(made);
-  const { status, sent } = await agree(made, 'wrapped', names, 'typed');
+  const { status, sent } = await agree(made, 'wrapped', names, 'drop');
   const checked = check(made, names);
   expect(checked.out).toContain(`difference: wrapped: ${SKIP} the receiving seat's team file does not declare inbound accept`);
   expect(checked.out).toContain('  repair: team config set seats.wrapped.inbound accept');
   expect(checked.code).toBe(1);
-  expect(status.reach).toBe('typed');
+  expect(status.reach).toBe('drop');
   expect(sent.frames).toEqual([]);
 });
 
@@ -284,12 +286,12 @@ test('a frame the box held is a difference repaired by a restart', async () => {
   const declaration = declaredInboundOf({ dir: made.dir, root: made.root, session: 'acme', seat: 'lead', launch: 'claude' });
   recordHeldSocket(heldSocketPath(made.dir, 'acme', 'lead'), declaration, NOW);
   placeSocket(made);
-  const { status, sent } = await agree(made, 'lead', names, 'typed');
+  const { status, sent } = await agree(made, 'lead', names, 'drop');
   const checked = check(made, names);
   expect(checked.out).toContain(`difference: lead: ${SKIP} its last socket frame was held at its box, and its declaration has not been re-confirmed since; restart its CLI host so it accepts`);
   expect(checked.out).toContain('  repair: team restart lead');
   expect(checked.code).toBe(1);
-  expect(status.reach).toBe('typed');
+  expect(status.reach).toBe('drop');
   expect(sent.frames).toEqual([]);
 });
 
@@ -298,12 +300,12 @@ test('a socket older than the declaration is a difference repaired by a restart'
   settle(made, names);
   generated(made, 'lead', 'accept', false);
   placeSocket(made);
-  const { status, sent } = await agree(made, 'lead', names, 'typed');
+  const { status, sent } = await agree(made, 'lead', names, 'drop');
   const checked = check(made, names);
   expect(checked.out).toContain(`difference: lead: ${SKIP} the socket predates the settings that declare it accepts`);
   expect(checked.out).toContain('  repair: team restart lead');
   expect(checked.code).toBe(1);
-  expect(status.reach).toBe('typed');
+  expect(status.reach).toBe('drop');
   expect(sent.frames).toEqual([]);
 });
 
@@ -311,12 +313,12 @@ test('a seat with no socket is a note naming its class, and the exit stays clear
   const { made, names } = fixture();
   settle(made, names);
   generated(made, 'lead', 'accept');
-  const { status, sent } = await agree(made, 'lead', names, 'typed');
+  const { status, sent } = await agree(made, 'lead', names, 'drop');
   const checked = check(made, names);
   expect(checked.out).toContain('note: lead: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — lead reads it at its next turn, and nothing here gives it one (pull-only)');
   expect(checked.out).not.toContain(SKIP);
   expect(checked.code).toBe(0);
-  expect(status.reach).toBe('typed');
+  expect(status.reach).toBe('drop');
   expect(sent.frames).toEqual([]);
 });
 
@@ -341,11 +343,11 @@ test('a declared delivery order that names neither socket nor typed is a choice,
   orderOnWorker(made);
   settle(made, names);
   placeSocket(made);
-  const { status, sent } = await agree(made, 'wrapped', names, 'typed');
+  const { status, sent } = await agree(made, 'wrapped', names, 'drop');
   const checked = check(made, names);
   expect(checked.out).not.toContain('wrapped: sends go to its drop folder');
   expect(checked.code).toBe(0);
-  expect(status.reach).toBe('typed');
+  expect(status.reach).toBe('drop');
   expect(sent.frames).toEqual([]);
 });
 
@@ -355,11 +357,11 @@ test('an explicit inbound opt-out is not a finding', async () => {
   optOut(made);
   generated(made, 'lead', 'accept');
   placeSocket(made);
-  const { status, sent } = await agree(made, 'lead', names, 'typed');
+  const { status, sent } = await agree(made, 'lead', names, 'drop');
   const checked = check(made, names);
   expect(checked.out).not.toContain(SKIP);
   expect(checked.code).toBe(0);
-  expect(status.reach).toBe('typed');
+  expect(status.reach).toBe('drop');
   expect(sent.frames).toEqual([]);
 });
 
@@ -367,11 +369,11 @@ test('a Codex seat is never flagged for a socket skip', async () => {
   const { made, names } = fixture();
   settle(made, names);
   placeSocket(made);
-  const { status, sent } = await agree(made, 'native', names, 'typed');
+  const { status, sent } = await agree(made, 'native', names, 'native');
   const checked = check(made, names);
   expect(checked.out).not.toContain(SKIP);
   expect(checked.code).toBe(0);
-  expect(status.reach).toBe('typed');
+  expect(status.reach).toBe('native');
   expect(sent.frames).toEqual([]);
 });
 
@@ -407,24 +409,24 @@ test('a held frame is a difference even when the registry records the seat a liv
     { name: 'helper', cli: 'claude-code', address: socket },
     { name: 'native', cli: 'codex', address: socket },
   ]);
-  const { status, sent } = await agree(made, 'lead', names, 'typed');
+  const { status, sent } = await agree(made, 'lead', names, 'drop');
   const checked = check(made, names);
   expect(checked.out).toContain(`difference: lead: ${SKIP} its last socket frame was held at its box, and its declaration has not been re-confirmed since; restart its CLI host so it accepts`);
   expect(checked.out).toContain('  repair: team restart lead');
   expect(checked.code).toBe(1);
-  expect(status.reach).toBe('typed');
+  expect(status.reach).toBe('drop');
   expect(sent.frames).toEqual([]);
 });
 
 test('missing consent with no socket at all is a note, not a difference', async () => {
   const { made, names } = fixture([{ name: 'wrapped', role: 'implementer', launch: wrapper('accept') }]);
   settle(made, names);
-  const { status, sent } = await agree(made, 'wrapped', names, 'typed');
+  const { status, sent } = await agree(made, 'wrapped', names, 'drop');
   const checked = check(made, names);
   expect(checked.out).toContain('note: wrapped: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — wrapped reads it at its next turn, and nothing here gives it one (pull-only)');
   expect(checked.out).not.toContain('wrapped: sends go to its drop folder');
   expect(checked.code).toBe(0);
-  expect(status.reach).toBe('typed');
+  expect(status.reach).toBe('drop');
   expect(sent.frames).toEqual([]);
 });
 
@@ -453,7 +455,7 @@ test('a retained pane whose CLI ended is named once, by its pane reading', async
   expect(out).not.toContain('lead: sends go to its drop folder');
   expect(out).not.toContain('note: lead: no cross-session socket is live');
   expect(code).toBe(1);
-  const { status, sent } = await agree(made, 'lead', names, 'typed');
-  expect(status.reach).toBe('typed');
+  const { status, sent } = await agree(made, 'lead', names, 'drop');
+  expect(status.reach).toBe('drop');
   expect(sent.frames).toEqual([]);
 });
