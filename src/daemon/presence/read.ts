@@ -137,9 +137,19 @@ export async function readPresenceTransitions(input: PresenceTransitionInput): P
         const line = readPresenceLogLine(text);
         if ('why' in line) return { kind: 'bad', why: `the presence log holds an unreadable line: ${line.why}` };
         if (line.seq <= afterSeq) {
+          if (nextOffset > afterOffset && lineEnd - afterOffset > maxBytes) {
+            more = true;
+            stopped = true;
+            break;
+          }
           nextOffset = lineEnd;
           nextSeq = Math.max(nextSeq, line.seq);
           from = newline + 1;
+          if (nextOffset - afterOffset >= maxBytes && nextOffset < size) {
+            more = true;
+            stopped = true;
+            break;
+          }
           continue;
         }
         if (transitions.length >= maxRecords || lineEnd - afterOffset > maxBytes) {
