@@ -2410,6 +2410,7 @@ export async function executePlan(
             leftOut(op.seat, `its command-deny file was not written and verified: ${written.why}; nothing was launched`);
             break;
           }
+          if (written.note !== undefined) { host.say(`${op.seat}: ${written.note}\n`); host.log(op.seat, written.note); }
           if (!guardStart(op)) break;
         }
         let tempDir: string | undefined;

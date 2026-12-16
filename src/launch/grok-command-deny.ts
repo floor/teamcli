@@ -15,11 +15,13 @@ import { appendOnLaunchLine } from './cli-scope.ts';
 import { cursorOwnPermissions, readSeatSettings } from './seat-permissions.ts';
 
 /** Merge in the seat's held directory, never through a mutable path to another folder. */
-export function writeCursorCommandDeny(mode: GrokCommandDeny, place: OwnStartFolderInput, supplied?: RelativeDirOps | null, options: { scratch?: string } = {}): { ok: true } | { ok: false; why: string } {
+export function writeCursorCommandDeny(mode: GrokCommandDeny, place: OwnStartFolderInput, supplied?: RelativeDirOps | null, options: { scratch?: string } = {}): { ok: true; note?: string } | { ok: false; why: string } {
   if (mode === 'off' && options.scratch === undefined) return { ok: true };
   const problem = ownStartFolderProblem(place);
   if (problem !== null) return { ok: false, why: problem };
   const ops = supplied === undefined ? getRelativeDirOps() : supplied;
+  if (ops === null && mode === 'off' && options.scratch !== undefined) return { ok: true,
+    note: 'scoped inbox and scratch permissions were not installed: safe relative file operations are unavailable; existing CLI permissions still apply' };
   if (ops === null) return { ok: false, why: 'relative file operations are unavailable; run team on Bun or Node with --experimental-ffi' };
   let rootFd: number | undefined, folderFd: number | undefined, tempFd: number | undefined;
   let temp: string | undefined;
