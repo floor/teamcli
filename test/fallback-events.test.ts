@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { appendEvent, eventLogPath, readEvents, verifySignedEvent, type SignedEventRecord } from '../src/bus/log.ts';
 import { recipientsForEvent } from '../src/bus/kinds.ts';
+import { eventLogSettingsFor } from '../src/bus/log-settings.ts';
 import type { Caller } from '../src/caller.ts';
 import { messageFile } from '../src/commands/messages.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
@@ -1156,8 +1157,11 @@ seats:
     const foreignHome = realpathSync(mkdtempSync(join(tmpdir(), 'team-fallback-foreign-home-')));
     dirs.push(foreignHome);
     mkdirSync(join(foreignHome, '.config', 'team'), { recursive: true });
-    enableSignedHistory(world.cross.root, foreignHome);
-    const foreignAppended = appendEvent('foreign', world.cross.root, foreignHome, {
+    // A foreign policy must live in its own root: writing it to the receiving root would
+    // replace that root's owner signature and silently change this into an unsigned scene.
+    const foreignRoot = join(foreignHome, 'repo');
+    enableSignedHistory(foreignRoot, foreignHome);
+    const foreignAppended = appendEvent('foreign', foreignRoot, foreignHome, {
       ts: new Date(due).toISOString(),
       kind: 'message.held',
       session: world.cross.session,
@@ -1170,6 +1174,7 @@ seats:
       reason: 'forged foreign escalation',
     });
     if (!foreignAppended.ok) throw new Error(foreignAppended.reason);
+    expect(eventLogSettingsFor(world.cross.root, world.home).signedHistory).toBe(true);
     expect(verifySignedEvent(foreignAppended.record, foreignHome)).toBe(true);
     expect(verifySignedEvent(foreignAppended.record, world.home)).toBe(false);
 
@@ -1251,8 +1256,11 @@ seats:
     const foreignHome = realpathSync(mkdtempSync(join(tmpdir(), 'team-fallback-foreign-order-')));
     dirs.push(foreignHome);
     mkdirSync(join(foreignHome, '.config', 'team'), { recursive: true });
-    enableSignedHistory(world.cross.root, foreignHome);
-    const foreignAppended = appendEvent('foreign', world.cross.root, foreignHome, {
+    // A foreign policy must live in its own root: writing it to the receiving root would
+    // replace that root's owner signature and silently change this into an unsigned scene.
+    const foreignRoot = join(foreignHome, 'repo');
+    enableSignedHistory(foreignRoot, foreignHome);
+    const foreignAppended = appendEvent('foreign', foreignRoot, foreignHome, {
       ts: new Date(due).toISOString(),
       kind: 'message.held',
       session: world.cross.session,
@@ -1265,6 +1273,7 @@ seats:
       reason: 'foreign-signed escalation',
     });
     if (!foreignAppended.ok) throw new Error(foreignAppended.reason);
+    expect(eventLogSettingsFor(world.cross.root, world.home).signedHistory).toBe(true);
     const foreignLedgerBytes = `${JSON.stringify({
       ts: new Date(due).toISOString(),
       recordId: recId,
