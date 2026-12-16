@@ -54,10 +54,12 @@ import { getTeam } from '../registry/teams.ts';
 import { withRegistryLock } from '../registry/locks.ts';
 import { currentRunMemo } from '../run-memo.ts';
 import { captureCycleTeams, emitCycleTransitions } from '../policy/cycle-events.ts';
+import { eventLogSettingsFor } from '../bus/log-settings.ts';
 import type { Policy } from '../policy/types.ts';
 
 export const USAGE = `Usage: team policy [--seat <name>] [--file <path>] [--json]
        team policy keys [--json]
+       team policy history [--file <path>] [--json]
        team policy set <level> <name> <value> [--until <iso>] [--kind <enforced|advised>] [--entity <id>] [--project <id>] [--seat <name>] [--file <path>] [--dry-run] [--json]
        team policy unset <level> <name> [--entity <id>] [--project <id>] [--seat <name>] [--file <path>] [--dry-run] [--json]
 
@@ -153,12 +155,14 @@ export async function runPolicy(
       outcome = executePolicyView(args.values, args.flags, rawIo, io, json, options);
     } else if (sub === 'keys') {
       outcome = executePolicyKeys(rawIo, io, json);
+    } else if (sub === 'history' && args.rest.length === 1) {
+      outcome = executePolicyView(args.values, args.flags, rawIo, io, json, options, true);
     } else if (sub === 'set') {
       outcome = executePolicySet(args.rest.slice(1), args.values, args.flags, rawIo, io, json, options);
     } else if (sub === 'unset') {
       outcome = executePolicyUnset(args.rest.slice(1), args.values, args.flags, rawIo, io, json, options);
     } else {
-      const why = `unexpected "${sub}"; expected "keys", "set", "unset", or no subcommand`;
+      const why = `unexpected "${sub}"; expected "keys", "history", "set", "unset", or no subcommand`;
       if (json) {
         writeJsonError(rawIo, 'policy.invocation', plainText(why), null);
       } else {
@@ -275,13 +279,14 @@ function executePolicyView(
   io: Io,
   json: boolean,
   options: PolicyCommandOptions,
+  historyOnly = false,
 ): PolicyOutcome {
   if (
     values.until !== undefined ||
     values.kind !== undefined ||
     values.entity !== undefined ||
     values.project !== undefined ||
-    flags.has('dry-run')
+    flags.has('dry-run') || (historyOnly && values.seat !== undefined)
   ) {
     const why = '--until, --kind, --entity, --project, and --dry-run belong to `team policy set` or `team policy unset`';
     if (json) {
@@ -341,6 +346,17 @@ function executePolicyView(
   }
 
   const { team, root } = current;
+  if (historyOnly) {
+    const settings = eventLogSettingsFor(root, home, now);
+    const reading = { root, signedHistory: settings.signedHistory,
+      unknown: settings.unknown ?? null, level: settings.signedHistoryLevel };
+    if (json) writeJson(rawIo, 'team.policy.history', { format: 1 as const, status: 'ok' as const, ...reading });
+    else {
+      io.stdout(`signedHistory: ${String(reading.signedHistory)} (level: ${reading.level})\n`);
+      io.stdout(`unknown: ${reading.unknown ?? 'none'}\n`);
+    }
+    return 'ok';
+  }
   let seat: Seat | null = null;
   let agentId: string | null = null;
   if (values.seat !== undefined) {

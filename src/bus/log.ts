@@ -17,7 +17,7 @@ import { dialogPayloadAllowed } from './dialog-payload.ts';
 // drop record covers also carries `reason: 'retention'`.
 import { closeSync, constants, existsSync, fstatSync, readSync, statSync } from 'node:fs';
 import { chmodSync, fchmodSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
-import { createHash, type Hash, type KeyObject } from 'node:crypto';
+import { createHash, type KeyObject } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { heldAt } from '../launch/rules-file.ts';
 import { logLine } from '../log.ts';
@@ -769,8 +769,7 @@ function declareDrop(
   const byAge = drops.some((drop) => drop.bounds.includes('age'));
   const bySize = drops.some((drop) => drop.bounds.includes('rotation') || drop.bounds.includes('total'));
   const reason = byAge && bySize ? 'age or size' : byAge ? 'age' : 'size';
-  const indexed = eventLogSettingsFor(root, home).signedHistory
-    ? appendIndexOf(project, root, home, kept, 'all') : plainAppendIndexOf(project, root, home, kept, 'all');
+  const indexed = streamAppendIndexOf(project, root, home, kept, 'all', eventLogSettingsFor(root, home).signedHistory);
   const retainedNewest = indexed.ok ? indexed.index.newestSeq : null;
   // The declared floor is the oldest sequence retention has dropped, carried forward from the
   // declaration records still retained and from those inside the segments this pass removes.
@@ -1018,13 +1017,9 @@ export function parsePlainEventLine(raw: string): SignedEventRecord | null {
   } catch { return null; }
 }
 
-function* plainOffsetsOf(project: string, root: string, home: string, kept: number): Generator<void,
-  { ok: true; index: OffsetIndex; path: string } | { ok: false; reason: string }, void> {
+function* streamOffsetsOf(project: string, root: string, home: string, kept: number, signedHistory = false): Generator<void,
+  { ok: true; index: OffsetIndex; path: string; parse: (line: string) => SignedEventRecord | null; checked: () => number } | { ok: false; reason: string }, void> {
   const store = storePath(project, root, home);
-  // A policy change must release histories an earlier signed read retained.
-  for (const cache of [readCheckpoints, readIndexes, hydratedStores, appendIndexes, sealSetChecks, sealAppendChecks]) {
-    for (const key of cache.keys()) if (key.startsWith(`${store}\u0000`)) cache.delete(key);
-  }
   for (const level of [dirname(storesFolder(home)), storesFolder(home), store]) {
     const problem = ladderProblem(level);
     if (problem !== null) return { ok: false, reason: problem };
@@ -1035,44 +1030,78 @@ function* plainOffsetsOf(project: string, root: string, home: string, kept: numb
     const problem = fileProblem(file);
     if (problem !== null) return { ok: false, reason: problem };
   }
-  try { return { ok: true, index: yield* eventOffsetsSteps(files, parsePlainEventLine), path }; }
+  let checked = 0;
+  const keyState = signedHistory ? messageKeyState(home) : null;
+  const parse = signedHistory ? (line: string): SignedEventRecord | null => {
+    const record = parseSignedEventLine(line);
+    if (record === null) return null;
+    checked++;
+    return keyState?.kind === 'key' && verifyDomain(EVENT_DOMAIN, record.payload as unknown as Json, record.signature, keyState.key) ? record : null;
+  } : parsePlainEventLine;
+  try { return { ok: true, index: yield* eventOffsetsSteps(files, parse,
+    { scope: signedHistory ? `signed:${keyPrintOf(home)}` : 'plain', verifyPrefix: signedHistory }),
+    path, parse, checked: () => checked }; }
   catch { return { ok: false, reason: 'the event log changed or could not be read' }; }
 }
 
-function* plainEventsSteps(project: string, root: string, home: string, kept: number,
-  wanted: (entry: EventBrief) => boolean = () => true): Generator<void, EventReadResult, void> {
-  const opened = yield* plainOffsetsOf(project, root, home, kept);
+function* streamEventsSteps(project: string, root: string, home: string, kept: number,
+  wanted: (entry: EventBrief) => boolean = () => true, signedHistory = false, after?: number): Generator<void, EventReadResult, void> {
+  const opened = yield* streamOffsetsOf(project, root, home, kept, signedHistory);
   if (!opened.ok) return opened;
   const events: SignedEventRecord[] = [];
   let unverified = opened.index.unverified;
   let count = 0;
+  let start = 0;
+  const end = opened.index.entries.length;
+  const oldestSeq = opened.index.entries[0]?.seq ?? null;
+  const newestSeq = opened.index.entries[end - 1]?.seq ?? null;
+  if (after !== undefined && opened.index.ordered) {
+    let high = end;
+    while (start < high) {
+      const middle = Math.floor((start + high) / 2);
+      if (opened.index.entries[middle]!.seq <= after) start = middle + 1; else high = middle;
+    }
+  }
   try {
-    for (const entry of opened.index.entries) {
+    for (let at = start; at < end; at++) {
+      const entry = opened.index.entries[at]!;
       if (wanted(entry)) {
-        const record = eventAt(opened.index, entry, parsePlainEventLine);
+        const record = eventAt(opened.index, entry, opened.parse);
         if (record === null) throw new Error('the event log changed while reading a record');
         events.push(record);
       }
       if (++count % READ_EVENTS_SLICE_LINES === 0) yield;
     }
   } catch { return { ok: false, reason: 'the event log changed or could not be read' }; }
-  return { ok: true, events, unverified, checked: 0, full: opened.index.full, path: opened.path,
-    oldestSeq: opened.index.entries[0]?.seq ?? null,
-    newestSeq: opened.index.entries.at(-1)?.seq ?? null };
+  return { ok: true, events, unverified, checked: opened.checked(), full: opened.index.full, path: opened.path,
+    oldestSeq, newestSeq };
 }
 
-function plainAppendIndexOf(project: string, root: string, home: string, kept: number, wanted: WantedKey | 'all' | null) {
-  const opened = drainSteps(plainOffsetsOf(project, root, home, kept));
+function streamAppendIndexOf(project: string, root: string, home: string, kept: number, wanted: WantedKey | 'all' | null, signedHistory = false) {
+  const opened = drainSteps(streamOffsetsOf(project, root, home, kept, signedHistory));
   if (!opened.ok) return opened;
   const duplicates = new Map<string, SignedEventRecord>();
+  const held = wanted !== null && wanted !== 'all' ? opened.index.byId.get(wanted.recordId) : undefined;
+  const candidates = held === undefined ? [] : Array.isArray(held) ? held : [held];
   const entries = wanted === 'all' ? opened.index.entries.filter(entry => entry.kind === 'team.event-log-dropped')
-    : wanted === null ? [] : [opened.index.byKey.get(wanted.key)].filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
+    : wanted === null ? [] : candidates.filter(entry => offsetKey(entry) === wanted.key);
   for (const entry of entries) {
-    const record = eventAt(opened.index, entry, parsePlainEventLine);
+    const record = eventAt(opened.index, entry, opened.parse);
     if (record === null) return { ok: false as const, reason: 'the event log changed while reading a duplicate' };
-    duplicates.set(offsetKey(record.payload), record);
+    if ((!signedHistory || verifySignedEvent(record, home)) && !duplicates.has(offsetKey(record.payload))) duplicates.set(offsetKey(record.payload), record);
   }
-  return { ok: true as const, index: { duplicates, newestSeq: opened.index.entries.at(-1)?.seq ?? null,
+  let newestSeq = opened.index.entries.at(-1)?.seq ?? null;
+  // Enabling signatures after a plain period must not reset the sequence. A
+  // legacy plain tail sets a counter floor only; it authenticates no event.
+  const last = opened.index.entries.at(-1);
+  const end = last === undefined ? 0 : last.offset + last.length + 1;
+  if (signedHistory && (last?.file !== opened.index.files.length - 1 || end < (opened.index.stamps.at(-1)?.size ?? 0))) {
+    const plain = drainSteps(streamOffsetsOf(project, root, home, kept));
+    if (!plain.ok) return plain;
+    const tail = plain.index.entries.at(-1);
+    if (tail !== undefined && eventAt(plain.index, tail, parsePlainEventLine)?.signature === '') newestSeq = Math.max(newestSeq ?? 0, tail.seq);
+  }
+  return { ok: true as const, index: { duplicates, newestSeq,
     path: opened.path, files: opened.index.stamps } };
 }
 
@@ -1082,331 +1111,11 @@ export function verifySignedEvent(record: SignedEventRecord, home: string): bool
   return verifyDomain(EVENT_DOMAIN, record.payload as unknown as Json, record.signature, state.key);
 }
 
-/** The verification checkpoint kept for one retained log: the highest sequence this process
- *  verified, a SHA-256 over the raw lines of every retained record at or below it, and the verified
- *  records themselves. Reconcile passes and subscriptions reuse it instead of checking signatures
- *  they have already checked. The digest is what makes that safe: the bytes it covers are the ones
- *  the checkpoint was built from, so a trim, a rewrite, a deleted record, or one altered in place
- *  changes it, and the read that sees the change verifies the whole log again. */
-type ReadCheckpoint = {
-  keyPrint: string;
-  seq: number;
-  digest: string;
-  events: SignedEventRecord[];
-  /** Where the digested bytes end, when they are one contiguous run from the start of the
-   *  retained log (`null` otherwise): the caught-up read hashes just those bytes instead of
-   *  parsing every retained line to rebuild the digest. */
-  prefix: PrefixMark | null;
-};
-
-type PrefixMark = { file: number; end: number; parsed: number };
-
-const readCheckpoints = new Map<string, ReadCheckpoint>();
-
-type RetainedLine = { file: number; end: number; raw: string; parsed: SignedEventRecord | null };
-
-/** SHA-256 over the raw lines of every record at or below `upTo`, in retained order, yielding a
- *  slice at a time. File boundaries are not part of the digest: a rotation that keeps every byte
- *  keeps the digest, while a segment dropped or a file rewritten changes it. */
-function* prefixDigestSteps(lines: RetainedLine[], upTo: number): Generator<void, string, void> {
-  const hash = createHash('sha256');
-  let seen = 0;
-  for (const line of lines) {
-    seen += 1;
-    if (seen % READ_EVENTS_SLICE_LINES === 0) yield;
-    if (line.parsed === null || line.parsed.payload.seq > upTo) continue;
-    hash.update(line.raw, 'utf8');
-    hash.update('\n', 'utf8');
-  }
-  return hash.digest('hex');
-}
-
-/** The checkpoint's digest, and the byte run it covers when that run is contiguous from the start
- *  of the retained log. Only a record that parsed and sits at or below `upTo` is digested, so a
- *  run containing an unparsable or higher line is not a byte range and carries no mark; the next
- *  read then parses in full, exactly as before. */
-function* prefixDigestAndMarkSteps(
-  lines: RetainedLine[],
-  upTo: number,
-): Generator<void, { digest: string; prefix: PrefixMark | null }, void> {
-  const hash = createHash('sha256');
-  let parsed = 0;
-  let last: { file: number; end: number } | null = null;
-  let gap = false;
-  let contiguous = true;
-  let seen = 0;
-  for (const line of lines) {
-    seen += 1;
-    if (seen % READ_EVENTS_SLICE_LINES === 0) yield;
-    if (line.parsed === null || line.parsed.payload.seq > upTo) {
-      gap = true;
-      continue;
-    }
-    // An excluded line anywhere before a digested one means the digested bytes are not the run
-    // from the file's start, so no byte range can stand in for them.
-    if (gap) contiguous = false;
-    gap = false;
-    hash.update(line.raw, 'utf8');
-    hash.update('\n', 'utf8');
-    parsed += 1;
-    last = { file: line.file, end: line.end };
-  }
-  const digest = hash.digest('hex');
-  return {
-    digest,
-    prefix: contiguous && last !== null ? { file: last.file, end: last.end, parsed } : null,
-  };
-}
-
-const PREFIX_HASH_CHUNK = 64 * 1024;
-
-/** Hashes the byte run a checkpoint's mark covers, reproducing the per-line digest exactly: each
- *  covered line's raw bytes and the newline the digest appends after it. Returns the un-finalized
- *  hash beside its digest, so a read can continue it with the appended lines and learn the next
- *  checkpoint's digest without hashing the prefix twice. Null when the run cannot be read. */
-function* prefixHashSteps(
-  texts: (string | null)[],
-  prefix: PrefixMark,
-): Generator<void, { hash: Hash; digest: string } | null, void> {
-  if (prefix.file >= texts.length) return null;
-  const hash = createHash('sha256');
-  for (let file = 0; file <= prefix.file; file += 1) {
-    const text = texts[file];
-    if (text === undefined || text === null) return null;
-    const end = file === prefix.file ? prefix.end : text.length;
-    if (end > text.length) return null;
-    let at = 0;
-    while (at < end) {
-      const stop = Math.min(end, at + PREFIX_HASH_CHUNK);
-      hash.update(text.slice(at, stop), 'utf8');
-      at = stop;
-      yield;
-    }
-    // The digest appends a newline after every line including the last of a file, so a file
-    // whose last line has no newline contributes one more byte.
-    if (end > 0 && text[end - 1] !== '\n') hash.update('\n', 'utf8');
-  }
-  try {
-    return { hash, digest: hash.copy().digest('hex') };
-  } catch {
-    // No copy in this runtime: the caller reads in full rather than hashing twice.
-    return null;
-  }
-}
-
-/** The caught-up read: the in-memory checkpoint's digest still covers the retained bytes it was
- *  built from, so only the lines after its mark are parsed and checked, and only those over its
- *  sequence are checked against the key. Null when the bytes no longer hash to the checkpoint
- *  (an append that is really a rewrite, a trim, a rotation), and the caller verifies in full. */
-type IncrementalRead = {
-  events: SignedEventRecord[];
-  unverified: number;
-  checked: number;
-  digest: string;
-  prefix: PrefixMark | null;
-};
-
-function* incrementalReadSteps(
-  texts: (string | null)[],
-  checkpoint: ReadCheckpoint & { prefix: PrefixMark },
-  keyState: ReturnType<typeof messageKeyState>,
-): Generator<void, IncrementalRead | null, void> {
-  const hashed = yield* prefixHashSteps(texts, checkpoint.prefix);
-  if (hashed === null || hashed.digest !== checkpoint.digest) return null;
-  const events = checkpoint.events.slice();
-  let unverified = 0;
-  let checked = 0;
-  let prefixParsed = checkpoint.prefix.parsed;
-  let tailBroken = 0;
-  const tail: RetainedLine[] = [];
-  for (let file = checkpoint.prefix.file; file < texts.length; file += 1) {
-    const text = texts[file];
-    if (text === null || text === undefined) continue;
-    let position = file === checkpoint.prefix.file ? checkpoint.prefix.end : 0;
-    if (position > text.length) return null;
-    let seen = 0;
-    while (position < text.length) {
-      const newline = text.indexOf('\n', position);
-      const end = newline < 0 ? text.length : newline;
-      const raw = text.slice(position, end);
-      position = newline < 0 ? text.length : newline + 1;
-      if (raw.trim() === '') continue;
-      tail.push({ file, end: position, raw, parsed: parseSignedEventLine(raw) });
-      seen += 1;
-      if (seen % READ_EVENTS_SLICE_LINES === 0) yield;
-    }
-  }
-  let verifiedSeen = 0;
-  for (const line of tail) {
-    verifiedSeen += 1;
-    if (verifiedSeen % READ_EVENTS_SLICE_LINES === 0) yield;
-    if (line.parsed === null) {
-      tailBroken += 1;
-      continue;
-    }
-    if (line.parsed.payload.seq <= checkpoint.seq) {
-      prefixParsed += 1;
-      continue;
-    }
-    checked += 1;
-    if (
-      keyState.kind !== 'key' ||
-      !verifyDomain(EVENT_DOMAIN, line.parsed.payload as unknown as Json, line.parsed.signature, keyState.key)
-    ) {
-      unverified += 1;
-      continue;
-    }
-    events.push(line.parsed);
-  }
-  // A parsed record at or below the checkpoint's sequence that the checkpoint does not hold was
-  // unverified when it was built, and its bytes have not changed since, so it still is.
-  unverified += prefixParsed - checkpoint.events.length;
-  unverified += tailBroken;
-  const highest = events.reduce((max, event) => Math.max(max, event.payload.seq), 0);
-  if (tail.length === 0) {
-    return { events, unverified, checked, digest: checkpoint.digest, prefix: checkpoint.prefix };
-  }
-  let digest = checkpoint.digest;
-  let prefix: PrefixMark | null = checkpoint.prefix;
-  let qualifying = 0;
-  let gap = false;
-  let contiguous = true;
-  let last: { file: number; end: number } | null = null;
-  let hashedSeen = 0;
-  for (const line of tail) {
-    hashedSeen += 1;
-    if (hashedSeen % READ_EVENTS_SLICE_LINES === 0) yield;
-    if (line.parsed === null || line.parsed.payload.seq > highest) {
-      gap = true;
-      continue;
-    }
-    if (gap) contiguous = false;
-    gap = false;
-    hashed.hash.update(line.raw, 'utf8');
-    hashed.hash.update('\n', 'utf8');
-    qualifying += 1;
-    last = { file: line.file, end: line.end };
-  }
-  digest = hashed.hash.digest('hex');
-  prefix =
-    qualifying === 0
-      ? checkpoint.prefix
-      : contiguous && last !== null
-        ? { file: last.file, end: last.end, parsed: checkpoint.prefix.parsed + qualifying }
-        : null;
-  return { events, unverified, checked, digest, prefix };
-}
-
-/** The verification checkpoint as it survives its process: the same key print and prefix digest
- *  for a fixed retained-file count and one store, signed under the message key, written beside the
- *  log by a read that verified every retained record. A later process verifies only the records
- *  past `seq`; the signature over every field and the digest over the retained bytes are both
- *  checked first, so a recomputed digest, a rewritten field, a trim, a dropped segment, another
- *  key, or another store is a miss and that read verifies in full.
- *
- *  It is trusted local state: the signature is an integrity control against a mistaken agent, not
- *  containment against a hostile same-user process — a reader of the message key is outside that
- *  model (docs/internal/events.md §6). A stale or mismatching checkpoint is only ever a miss, and
- *  the record is never trusted for anything a full verify would decide. */
-const VERIFY_CHECKPOINT_FILE = 'verify-checkpoint.json';
-const VERIFY_CHECKPOINT_FORMAT = 1;
-/** Its own domain, so a checkpoint signature can never be read as an event signature or the
- *  reverse, even though both use the message key. */
-const CHECKPOINT_DOMAIN = 'teamcli bus verify-checkpoint v1\n';
-
-type CheckpointFields = {
-  format: number;
-  keyPrint: string;
-  kept: number;
-  seq: number;
-  digest: string;
-  store: string;
-};
-
-type StoredCheckpoint = CheckpointFields & { signature: string };
-
-/** The fields the signature covers, built the same way when the file is written and when it is
- *  read, so no field — not the key print, the retained count, the sequence, the digest, or the
- *  store the checkpoint describes — can be changed without the message key. */
-function checkpointPayload(fields: CheckpointFields): Json {
-  return {
-    format: fields.format,
-    keyPrint: fields.keyPrint,
-    kept: fields.kept,
-    seq: fields.seq,
-    digest: fields.digest,
-    store: fields.store,
-  };
-}
-
-/** The stored checkpoint, or null when there is none, it is not the shape this build wrote, or its
- *  signature does not verify under the message key. Read without following a link; with no key
- *  there is no trust to extend. A partial, unparsable, foreign, or altered file is a miss, never a
- *  guess: the caller still compares the key print, the retained count, and the store the file
- *  names against the read it is serving. */
-function readStoredCheckpoint(storeDir: string, keyState: ReturnType<typeof messageKeyState>): StoredCheckpoint | null {
-  if (keyState.kind !== 'key') return null;
-  const text = readNoFollow(join(storeDir, VERIFY_CHECKPOINT_FILE));
-  if (text === null || text === '') return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
-  const record = parsed as Partial<StoredCheckpoint>;
-  if (record.format !== VERIFY_CHECKPOINT_FORMAT) return null;
-  if (typeof record.keyPrint !== 'string') return null;
-  if (typeof record.digest !== 'string' || !/^[0-9a-f]{64}$/.test(record.digest)) return null;
-  if (typeof record.kept !== 'number' || !Number.isInteger(record.kept) || record.kept < 1) return null;
-  if (typeof record.seq !== 'number' || !Number.isInteger(record.seq) || record.seq < 1) return null;
-  if (typeof record.store !== 'string' || record.store === '') return null;
-  if (typeof record.signature !== 'string') return null;
-  const fields: CheckpointFields = {
-    format: VERIFY_CHECKPOINT_FORMAT,
-    keyPrint: record.keyPrint,
-    kept: record.kept,
-    seq: record.seq,
-    digest: record.digest,
-    store: record.store,
-  };
-  if (!verifyDomain(CHECKPOINT_DOMAIN, checkpointPayload(fields), record.signature, keyState.key)) return null;
-  return { ...fields, signature: record.signature };
-}
-
-/** Writes the checkpoint beside the log, signed under the message key, atomically and best
- *  effort: it only saves work on the next read, so a store that cannot take it keeps verifying in
- *  full instead of failing. */
-function writeStoredCheckpoint(storeDir: string, fields: CheckpointFields, key: KeyObject): void {
-  try {
-    const signature = signDomain(CHECKPOINT_DOMAIN, checkpointPayload(fields), key);
-    writeAtomic(join(storeDir, VERIFY_CHECKPOINT_FILE), `${JSON.stringify({ ...fields, signature })}\n`);
-  } catch {
-    // The log is intact without it.
-  }
-}
-
 /** The retained lines one slice of a read parses, verifies or hashes before yielding, and the
  *  budget a sliced read may hold the loop before it gives a turn back. A slice stays in the tens
  *  of milliseconds on a retained log at the size cap. */
 const READ_EVENTS_SLICE_LINES = 64;
 const READ_EVENTS_SLICE_MS = 2;
-
-/** What this process last read from one retained store: the files it read, their stamps, and the
- *  verified result. A read whose files are all unchanged answers from memory. Anything else — a
- *  rotation, an append, a dropped segment, a rewritten file, a key change — falls back to the
- *  retained-line read: an append is not distinguishable from an in-place rewrite by stamp alone
- *  (both change size and time, and a rewrite keeps the inode), and only re-reading the retained
- *  lines re-checks the bytes the verified digest covers. */
-type ReadIndex = {
-  keyPrint: string;
-  kept: number;
-  files: { path: string; stamp: LogFileStamp | null }[];
-  result: Extract<EventReadResult, { ok: true }>;
-};
-
-const readIndexes = new Map<string, ReadIndex>();
 
 function drainSteps<T>(steps: Generator<void, T, void>): T {
   for (;;) {
@@ -1519,6 +1228,16 @@ export function verifyEventLogSeals(
   }
   const openProblem = fileProblem(path);
   if (openProblem !== null) return { ok: false, reason: openProblem };
+
+  if (!eventLogSettingsFor(root, home).signedHistory) {
+    const segments: SealCheck[] = [];
+    for (let n = kept - 1; n >= 1; n--) {
+      const segment = `${path}.${String(n)}`;
+      if (heldAt(segment).kind === 'file') segments.push({ name: `${EVENT_LOG_FILE}.${String(n)}`,
+        slot: n, path: segment, state: 'unsealed', why: 'no-seal' });
+    }
+    return { ok: true, segments, open: heldAt(path).kind === 'file' ? { path, size: sizeOfFile(path) } : null, problems: [] };
+  }
 
   const keyState = messageKeyState(home);
   const key = keyState.kind === 'key' ? keyState.key : null;
@@ -2186,67 +1905,6 @@ function briefOfRecord(record: SignedEventRecord): EventBrief {
   return brief;
 }
 
-type HydratedStore = {
-  keyPrint: string;
-  kept: number;
-  seals: string;
-  openStamp: LogFileStamp | null;
-  result: Extract<EventIndexReadResult, { ok: true }>;
-  /** The sealed segments' briefs alone, kept so an append to the open segment re-reads only it. */
-  sealedEntries: EventBrief[];
-  sealedNewestSeq: number | null;
-  /** The verified open records behind this hydration, for a caller that needs whole records. */
-  openRecords: SignedEventRecord[];
-};
-
-const hydratedStores = new Map<string, HydratedStore>();
-
-type OpenRecords = { records: SignedEventRecord[]; checked: number; unverified: number };
-
-/** The open segment parsed and verified line by line, sliced: the one segment of a sealed store
- *  whose bytes a reader still reads. A line whose signature does not verify is counted, never
- *  returned. A missing or empty file contributes nothing; a file that exists and cannot be read
- *  answers null. */
-function* openRecordsSteps(
-  path: string,
-  keyState: ReturnType<typeof messageKeyState>,
-  sliceLines: number,
-): Generator<void, OpenRecords | null, void> {
-  if (heldAt(path).kind !== 'file' || sizeOfFile(path) === 0) {
-    return { records: [], checked: 0, unverified: 0 };
-  }
-  const text = readNoFollow(path);
-  if (text === null) return null;
-  yield;
-  const slice = Math.max(1, Math.floor(sliceLines));
-  const records: SignedEventRecord[] = [];
-  let checked = 0;
-  let unverified = 0;
-  let position = 0;
-  let seen = 0;
-  while (position < text.length) {
-    const newline = text.indexOf('\n', position);
-    const end = newline < 0 ? text.length : newline;
-    const raw = text.slice(position, end);
-    position = newline < 0 ? text.length : newline + 1;
-    if (raw.trim() === '') continue;
-    seen += 1;
-    if (seen % slice === 0) yield;
-    const parsed = parseSignedEventLine(raw);
-    checked += 1;
-    if (
-      parsed === null ||
-      keyState.kind !== 'key' ||
-      !verifyDomain(EVENT_DOMAIN, parsed.payload as unknown as Json, parsed.signature, keyState.key)
-    ) {
-      unverified += 1;
-      continue;
-    }
-    records.push(parsed);
-  }
-  return { records, checked, unverified };
-}
-
 /**
  * The dedupe view of the retained log for the reconcile pass: every sealed segment contributes
  * its signed index, and only the open segment's bytes are read and checked line by line. The
@@ -2266,136 +1924,25 @@ export function hydrateEventLog(
 }
 
 export function* hydrateEventLogSteps(
-  project: string,
-  root: string,
-  home: string,
-  options: { kept?: number } = {},
+  project: string, root: string, home: string, options: { kept?: number } = {},
 ): Generator<void, EventIndexReadResult, void> {
-  const kept = options.kept ?? eventLogSettingsFor(root, home).kept;
-  if (!eventLogSettingsFor(root, home).signedHistory) {
-    const opened = yield* plainOffsetsOf(project, root, home, kept);
-    if (!opened.ok) return opened;
-    return { ok: true, entries: opened.index.entries.map(({ file: _file, offset: _offset, length: _length, attempt: _attempt, ...entry }) => entry), checked: 0, full: opened.index.full,
-      path: opened.path, oldestSeq: opened.index.entries[0]?.seq ?? null,
-      newestSeq: opened.index.entries.at(-1)?.seq ?? null, unverified: opened.index.unverified,
-      unsealed: 0, sealedNewestSeq: null };
-  }
-  const checked = verifyEventLogSealsCached(project, root, home, { kept });
-  if (!checked.ok) return checked;
-
-  const keyState = messageKeyState(home);
-  const keyPrint = keyPrintOf(home);
-  const path = checked.open?.path ?? eventLogPath(project, root, home);
-  const openStamp = fileStamp(path);
-  const sealKey = checked.segments
-    .map((segment) => `${segment.name}:${segment.state}:${segment.seal?.sealDigest ?? ''}`)
-    .join('|');
-  const cacheKey = `${storePath(project, root, home)}\u0000${String(kept)}`;
-  const cached = hydratedStores.get(cacheKey);
-  const sameSeals =
-    cached !== undefined &&
-    cached.keyPrint === keyPrint &&
-    cached.kept === kept &&
-    cached.seals === sealKey;
-  if (sameSeals && sameStamp(cached.openStamp, openStamp)) {
-    // No seal and no retained byte moved since this process hydrated them.
-    return { ...cached.result, checked: 0, full: false };
-  }
-
-  // With no sealed segment there is nothing to hydrate, and a present segment without a trusted
-  // seal carries records this index cannot vouch for: read the retained log the ordinary way,
-  // which verifies every record it returns and keeps the checkpoint rules it always had.
-  const unsealed = checked.segments.filter((segment) => segment.state === 'unsealed').length;
-  if (checked.segments.length === 0 || unsealed > 0) {
-    const read = yield* readEventsSteps(project, root, home, { kept });
-    if (!read.ok) return read;
-    const entries: EventBrief[] = [];
-    let mapped = 0;
-    for (const event of read.events) {
-      entries.push(briefOfRecord(event));
-      mapped += 1;
-      if (mapped % READ_EVENTS_SLICE_LINES === 0) yield;
-    }
-    return {
-      ok: true,
-      entries,
-      checked: read.checked,
-      full: read.full,
-      path: read.path,
-      oldestSeq: read.oldestSeq,
-      newestSeq: read.newestSeq,
-      unverified: read.unverified,
-      unsealed,
-      sealedNewestSeq: null,
-    };
-  }
-
-  let sealedEntries: EventBrief[];
-  let sealedNewestSeq: number | null;
-  if (sameSeals) {
-    sealedEntries = cached.sealedEntries;
-    sealedNewestSeq = cached.sealedNewestSeq;
-  } else {
-    sealedEntries = [];
-    sealedNewestSeq = null;
-    let seenSealed = 0;
-    for (const segment of checked.segments) {
-      if (segment.state !== 'sealed' || segment.entries === undefined) continue;
-      for (const entry of segment.entries) {
-        sealedEntries.push(briefOfEntry(entry));
-        seenSealed += 1;
-        if (seenSealed % READ_EVENTS_SLICE_LINES === 0) yield;
-      }
-      sealedNewestSeq = segment.seal?.lastSeq ?? sealedNewestSeq;
-      yield;
-    }
-  }
-
-  const open = yield* openRecordsSteps(path, keyState, READ_EVENTS_SLICE_LINES);
-  if (open === null) return { ok: false, reason: 'the event log could not be read' };
-  const entries = sealedEntries.slice();
-  let seenOpen = 0;
-  for (const record of open.records) {
-    entries.push(briefOfRecord(record));
-    seenOpen += 1;
-    if (seenOpen % READ_EVENTS_SLICE_LINES === 0) yield;
-  }
-
-  const result: Extract<EventIndexReadResult, { ok: true }> = {
-    ok: true,
-    entries,
-    checked: open.checked,
-    full: false,
-    path,
-    oldestSeq: entries.length > 0 ? entries[0]!.seq : null,
-    newestSeq: entries.length > 0 ? entries[entries.length - 1]!.seq : null,
-    unverified: open.unverified,
-    unsealed: 0,
-    sealedNewestSeq,
-  };
-  if (keyState.kind === 'key' && open.unverified === 0) {
-    hydratedStores.set(cacheKey, {
-      keyPrint,
-      kept,
-      seals: sealKey,
-      openStamp,
-      result,
-      sealedEntries,
-      sealedNewestSeq,
-      openRecords: open.records,
-    });
-  } else {
-    hydratedStores.delete(cacheKey);
-  }
-  return result;
+  const settings = eventLogSettingsFor(root, home);
+  const opened = yield* streamOffsetsOf(project, root, home, options.kept ?? settings.kept, settings.signedHistory);
+  if (!opened.ok) return opened;
+  // Every indexed record was checked directly when signing is enabled. Serving
+  // the offset index needs no legacy bulk seal migration or full payload cache.
+  return { ok: true, entries: opened.index.entries.map(entry => entry.brief),
+    checked: opened.checked(), full: opened.index.full, path: opened.path,
+    oldestSeq: opened.index.entries[0]?.seq ?? null, newestSeq: opened.index.entries.at(-1)?.seq ?? null,
+    unverified: opened.index.unverified, unsealed: 0, sealedNewestSeq: null };
 }
 
 /** Reads all retained event log files (`events.jsonl.2`, `.1`, `events.jsonl`) in sequence order,
  *  verifying each record's signature against the checkout's message key. Unverified or malformed
  *  lines are counted in `unverified` and never returned as events.
  *
- *  Verification is incremental: the retained lines at or below a checkpoint's last verified
- *  sequence are pinned by its digest, and only the records after it are checked against the key.
+ *  Readers retain offsets and brief metadata, never old payloads. Signed history
+ *  checks its unchanged prefix in fixed chunks and verifies newly indexed records.
  *  The process keeps its checkpoint in memory; a process that has none reads the one written
  *  beside the log, signed under the message key, and only a read that verified every retained
  *  record writes that file. When the log has no checkpoint, the key changed, the signature does
@@ -2422,274 +1969,10 @@ export async function readEventsSliced(
 }
 
 export function* readEventsSteps(
-  project: string,
-  root: string,
-  home: string,
-  options: { kept?: number } = {},
+  project: string, root: string, home: string, options: { kept?: number } = {},
 ): Generator<void, EventReadResult, void> {
-  // A reader that was not told the set's bound reads the team's segment-size word the way an
-  // append does; the count follows the same segment size, so both sides see the same files.
-  const kept = options.kept ?? eventLogSettingsFor(root, home).kept;
-  if (!eventLogSettingsFor(root, home).signedHistory) return yield* plainEventsSteps(project, root, home, kept);
-  const storeDir = storePath(project, root, home);
-  const stateRoot = storesFolder(home);
-  const configDir = dirname(stateRoot);
-  for (const level of [configDir, stateRoot, storeDir]) {
-    const problem = ladderProblem(level);
-    if (problem !== null) return { ok: false, reason: problem };
-  }
-
-  const path = join(storeDir, EVENT_LOG_FILE);
-  const files: string[] = [];
-  for (let n = kept - 1; n >= 1; n--) {
-    files.push(`${path}.${String(n)}`);
-  }
-  files.push(path);
-
-  for (const candidate of files) {
-    const problem = fileProblem(candidate);
-    if (problem !== null) return { ok: false, reason: problem };
-  }
-
-  const keyState = messageKeyState(home);
-  const keyPrint = keyPrintOf(home);
-  const cacheKey = `${storeDir}\u0000${String(kept)}`;
-  const stamps = files.map((candidate) => fileStamp(candidate));
-  const remember = (result: Extract<EventReadResult, { ok: true }>): void => {
-    readIndexes.set(cacheKey, {
-      keyPrint,
-      kept,
-      files: files.map((candidate, at) => ({ path: candidate, stamp: stamps[at] ?? null })),
-      result,
-    });
-  };
-
-  const cached = readIndexes.get(cacheKey);
-  const sameShape =
-    cached !== undefined &&
-    keyState.kind === 'key' &&
-    cached.keyPrint === keyPrint &&
-    cached.kept === kept &&
-    cached.files.length === files.length &&
-    cached.files.every((file, at) => file.path === files[at]);
-  if (
-    sameShape &&
-    cached !== undefined &&
-    cached.files.every((file, at) => sameStamp(file.stamp, stamps[at] ?? null))
-  ) {
-    // No retained byte moved since this process read and verified them: the answer is the one
-    // read then, and nothing was checked by this call.
-    return { ...cached.result, checked: 0, full: false };
-  }
-
-  // Snapshot first: every retained file's bytes are read before the first yield, so a rotation
-  // between two files cannot drop a middle segment and leave a silent hole in this read.
-  const texts: (string | null)[] = [];
-  for (const candidate of files) {
-    if (heldAt(candidate).kind === 'missing') {
-      texts.push(null);
-      continue;
-    }
-    const text = readNoFollow(candidate);
-    if (text === null) return { ok: false, reason: 'the event log could not be read' };
-    texts.push(text);
-  }
-
-  const checkpoint = readCheckpoints.get(cacheKey);
-
-  let incremental: IncrementalRead | null = null;
-  if (checkpoint !== undefined && checkpoint.keyPrint === keyPrint && checkpoint.prefix !== null) {
-    incremental = yield* incrementalReadSteps(texts, { ...checkpoint, prefix: checkpoint.prefix }, keyState);
-  }
-
-  const lines: RetainedLine[] = [];
-  if (incremental === null) {
-    for (const [file, text] of texts.entries()) {
-      if (text === null) continue;
-      let position = 0;
-      let seen = 0;
-      while (position < text.length) {
-        const newline = text.indexOf('\n', position);
-        const end = newline < 0 ? text.length : newline;
-        const rawLine = text.slice(position, end);
-        position = newline < 0 ? text.length : newline + 1;
-        if (rawLine.trim() === '') continue;
-        lines.push({ file, end: position, raw: rawLine, parsed: parseSignedEventLine(rawLine) });
-        seen += 1;
-        if (seen % READ_EVENTS_SLICE_LINES === 0) yield;
-      }
-    }
-  }
-
-  const verifyAll = function* (): Generator<
-    void,
-    { events: SignedEventRecord[]; unverified: number; checked: number },
-    void
-  > {
-    const verified: SignedEventRecord[] = [];
-    let unverified = 0;
-    let checked = 0;
-    let seen = 0;
-    for (const line of lines) {
-      seen += 1;
-      if (seen % READ_EVENTS_SLICE_LINES === 0) yield;
-      if (line.parsed === null) {
-        unverified += 1;
-        continue;
-      }
-      checked += 1;
-      if (keyState.kind !== 'key' || !verifyDomain(EVENT_DOMAIN, line.parsed.payload as unknown as Json, line.parsed.signature, keyState.key)) {
-        unverified += 1;
-        continue;
-      }
-      verified.push(line.parsed);
-    }
-    return { events: verified, unverified, checked };
-  };
-
-  let events: SignedEventRecord[];
-  let unverified: number;
-  let checked: number;
-  let full = true;
-  const stored = readStoredCheckpoint(storeDir, keyState);
-  let matched = false;
-  if (incremental === null && checkpoint !== undefined && checkpoint.keyPrint === keyPrint) {
-    matched = (yield* prefixDigestSteps(lines, checkpoint.seq)) === checkpoint.digest;
-  }
-  let storedMatched = false;
-  if (
-    incremental === null &&
-    stored !== null &&
-    keyState.kind === 'key' &&
-    stored.keyPrint === keyPrint &&
-    stored.kept === kept &&
-    stored.store === storeDir
-  ) {
-    storedMatched = (yield* prefixDigestSteps(lines, stored.seq)) === stored.digest;
-  }
-  if (incremental !== null) {
-    // The checkpoint's bytes still hash to its digest: only the lines after its mark were parsed,
-    // and only the records over its sequence were checked against the key.
-    events = incremental.events;
-    unverified = incremental.unverified;
-    checked = incremental.checked;
-    full = false;
-  } else if (matched && checkpoint !== undefined) {
-    // Every retained record at or below the checkpoint's sequence is byte for byte the one it was
-    // verified as; only the records past it are checked now. A parsed record at or below the
-    // sequence that the checkpoint does not hold was unverified when it was built, and the bytes
-    // have not changed since, so it is still unverified.
-    full = false;
-    events = checkpoint.events.slice();
-    unverified = 0;
-    checked = 0;
-    let prefixParsed = 0;
-    let seen = 0;
-    for (const line of lines) {
-      seen += 1;
-      if (seen % READ_EVENTS_SLICE_LINES === 0) yield;
-      if (line.parsed === null) {
-        unverified += 1;
-        continue;
-      }
-      if (line.parsed.payload.seq <= checkpoint.seq) {
-        prefixParsed += 1;
-        continue;
-      }
-      checked += 1;
-      if (keyState.kind !== 'key' || !verifyDomain(EVENT_DOMAIN, line.parsed.payload as unknown as Json, line.parsed.signature, keyState.key)) {
-        unverified += 1;
-        continue;
-      }
-      events.push(line.parsed);
-    }
-    unverified += prefixParsed - checkpoint.events.length;
-  } else if (storedMatched && stored !== null && keyState.kind === 'key') {
-    // Another process verified every retained record at or below this sequence on bytes that
-    // still hash to its digest, and it writes the file only when that read left nothing
-    // unverified, so the whole prefix is one verified block. The file's signature verified under
-    // the same key print this read holds, so no field and no byte it covers was altered by a
-    // writer without the key. Only the records past it are checked against the key now; a parsed
-    // record inside the prefix is returned, because none of them were unverified when the file
-    // was written.
-    full = false;
-    events = [];
-    unverified = 0;
-    checked = 0;
-    let seen = 0;
-    for (const line of lines) {
-      seen += 1;
-      if (seen % READ_EVENTS_SLICE_LINES === 0) yield;
-      if (line.parsed === null) {
-        unverified += 1;
-        continue;
-      }
-      if (line.parsed.payload.seq <= stored.seq) {
-        events.push(line.parsed);
-        continue;
-      }
-      checked += 1;
-      if (!verifyDomain(EVENT_DOMAIN, line.parsed.payload as unknown as Json, line.parsed.signature, keyState.key)) {
-        unverified += 1;
-        continue;
-      }
-      events.push(line.parsed);
-    }
-  } else {
-    ({ events, unverified, checked } = yield* verifyAll());
-  }
-
-  const highest = events.reduce((max, event) => Math.max(max, event.payload.seq), 0);
-  let digested: { digest: string; prefix: PrefixMark | null } | null =
-    incremental === null ? null : { digest: incremental.digest, prefix: incremental.prefix };
-  if (digested === null) {
-    digested = yield* prefixDigestAndMarkSteps(lines, highest);
-  }
-  readCheckpoints.set(cacheKey, {
-    keyPrint,
-    seq: highest,
-    digest: digested.digest,
-    events: events.slice(),
-    prefix: digested.prefix,
-  });
-
-  // What this read verified is what the next process may lean on. A checkpoint cannot record which
-  // prefix records were unverified, so the file is written only when this read left none; a real
-  // key is required for any of it to mean anything; and an empty log has nothing to cover. An
-  // unchanged checkpoint is left as it is, so a quiet read does not rewrite the file.
-  if (
-    unverified === 0 &&
-    keyState.kind === 'key' &&
-    highest >= 1 &&
-    (stored === null || stored.seq !== highest || stored.digest !== digested.digest)
-  ) {
-    writeStoredCheckpoint(
-      storeDir,
-      { format: VERIFY_CHECKPOINT_FORMAT, keyPrint, kept, seq: highest, digest: digested.digest, store: storeDir },
-      keyState.key,
-    );
-  }
-
-  const oldestSeq = events.length > 0 ? events[0]!.payload.seq : null;
-  const newestSeq = events.length > 0 ? events[events.length - 1]!.payload.seq : null;
-  const result: Extract<EventReadResult, { ok: true }> = {
-    ok: true,
-    events,
-    unverified,
-    checked,
-    full,
-    oldestSeq,
-    newestSeq,
-    path,
-  };
-  if (keyState.kind === 'key' && unverified === 0) {
-    // The next read of this store, if no retained byte moved, may answer from this result. A read
-    // that left a line unverified is not kept, so that line is checked again on the next read.
-    remember(result);
-  } else {
-    readIndexes.delete(cacheKey);
-  }
-  return result;
+  const settings = eventLogSettingsFor(root, home);
+  return yield* streamEventsSteps(project, root, home, options.kept ?? settings.kept, () => true, settings.signedHistory);
 }
 
 /** What a matching read may ask of one record before any sealed byte is read: the kind and the
@@ -2719,82 +2002,12 @@ export function readEventsMatching(
 }
 
 function* readEventsMatchingSteps(
-  project: string,
-  root: string,
-  home: string,
-  filter: EventBriefFilter,
-  options: { kept?: number },
+  project: string, root: string, home: string, filter: EventBriefFilter, options: { kept?: number },
 ): Generator<void, EventReadResult, void> {
-  const kept = options.kept ?? eventLogSettingsFor(root, home).kept;
-  if (!eventLogSettingsFor(root, home).signedHistory) return yield* plainEventsSteps(project, root, home, kept, filter);
-  const checked = verifyEventLogSealsCached(project, root, home, { kept });
-  if (!checked.ok) return checked;
-
-  const keyState = messageKeyState(home);
-  // Every present segment must be trusted, seal and index both: a hole in the chain leaves a
-  // stretch of the retained history no index accounts for, so the whole read stays ordinary.
-  const trusted =
-    checked.segments.length > 0
-    && checked.segments.every((segment) => segment.state === 'sealed' && segment.entries !== undefined);
-  if (!trusted || keyState.kind !== 'key') {
-    const read = yield* readEventsSteps(project, root, home, { kept });
-    if (!read.ok) return read;
-    return { ...read, events: read.events.filter((record) => filter(record.payload)) };
-  }
-
-  const events: SignedEventRecord[] = [];
-  let checkedLines = 0;
-  let disagree = false;
-  for (const segment of checked.segments) {
-    if (segment.state !== 'sealed' || segment.entries === undefined) continue;
-    for (const entry of segment.entries) {
-      if (!filter(entry)) continue;
-      checkedLines += 1;
-      const raw = readLineAt(segment.path, entry.offset);
-      const parsed = raw === null ? null : parseSignedEventLine(raw);
-      if (
-        parsed === null
-        || parsed.payload.seq !== entry.seq
-        || parsed.payload.kind !== entry.kind
-        || parsed.payload.record_id !== entry.record_id
-        || !verifyDomain(EVENT_DOMAIN, parsed.payload as unknown as Json, parsed.signature, keyState.key)
-      ) {
-        // The index named a line this segment no longer holds as that signed record: the sealed
-        // bytes and the index disagree, so the answer comes from the whole retained log instead.
-        disagree = true;
-        break;
-      }
-      events.push(parsed);
-    }
-    if (disagree) break;
-    yield;
-  }
-  if (disagree) {
-    const read = yield* readEventsSteps(project, root, home, { kept });
-    if (!read.ok) return read;
-    return { ...read, events: read.events.filter((record) => filter(record.payload)) };
-  }
-
-  const path = checked.open?.path ?? eventLogPath(project, root, home);
-  const open = yield* openRecordsSteps(path, keyState, READ_EVENTS_SLICE_LINES);
-  if (open === null) return { ok: false, reason: 'the event log could not be read' };
-  for (const record of open.records) {
-    if (filter(record.payload)) events.push(record);
-  }
-  return {
-    ok: true,
-    events,
-    unverified: open.unverified,
-    checked: checkedLines + open.checked,
-    full: false,
-    oldestSeq: events.length > 0 ? events[0]!.payload.seq : null,
-    newestSeq: events.length > 0 ? events[events.length - 1]!.payload.seq : null,
-    path,
-  };
+  const settings = eventLogSettingsFor(root, home);
+  return yield* streamEventsSteps(project, root, home, options.kept ?? settings.kept, filter, settings.signedHistory);
 }
 
-/** Whether the retained `team.event-log-dropped` records cover every sequence in `from`..`to`.
- *  Ranges may abut and overlap; together they must reach the whole missing window. */
 function declaredDropCovers(events: SignedEventRecord[], from: number, to: number): boolean {
   const ranges: [number, number][] = [];
   for (const { payload } of events) {
@@ -2822,7 +2035,7 @@ export function readEventsFromCursor(
   root: string,
   home: string,
   cursor: number,
-  options: { kept?: number } = {},
+  options: { kept?: number; filter?: EventBriefFilter } = {},
 ): CursorReadResult {
   return drainSteps(readEventsFromCursorSteps(project, root, home, cursor, options));
 }
@@ -2834,7 +2047,7 @@ export async function readEventsFromCursorSliced(
   root: string,
   home: string,
   cursor: number,
-  options: { kept?: number } = {},
+  options: { kept?: number; filter?: EventBriefFilter } = {},
 ): Promise<CursorReadResult> {
   return driveSteps(readEventsFromCursorSteps(project, root, home, cursor, options));
 }
@@ -2870,98 +2083,20 @@ function tailCursorResult(
 }
 
 export function* readEventsFromCursorSteps(
-  project: string,
-  root: string,
-  home: string,
-  cursor: number,
-  options: { kept?: number } = {},
+  project: string, root: string, home: string, cursor: number, options: { kept?: number; filter?: EventBriefFilter } = {},
 ): Generator<void, CursorReadResult, void> {
-  const kept = options.kept ?? eventLogSettingsFor(root, home).kept;
-  if (!eventLogSettingsFor(root, home).signedHistory) {
-    const read = yield* plainEventsSteps(project, root, home, kept, entry => entry.seq > cursor);
-    if (!read.ok) return read;
-    if (cursor > 0 && read.oldestSeq !== null && cursor + 1 < read.oldestSeq) {
-      return { ok: true, kind: 'gap', oldest_seq: read.oldestSeq, newest_seq: read.newestSeq ?? read.oldestSeq,
-        ...(declaredDropCovers(read.events, cursor + 1, read.oldestSeq - 1)
-          ? { reason: 'retention' as const, dropped_oldest_seq: cursor + 1, dropped_newest_seq: read.oldestSeq - 1 } : {}) };
-    }
-    const { path: _path, ...result } = read;
-    return { ...result, kind: 'events', cursor: Math.max(cursor, read.newestSeq ?? cursor) };
-  }
-  const path = eventLogPath(project, root, home);
-  let anySeal = false;
-  for (let n = kept - 1; n >= 1; n--) {
-    if (heldAt(sealPathOf(`${path}.${String(n)}`)).kind === 'file') {
-      anySeal = true;
-      break;
-    }
-  }
-  // A cursor at or past the sealed set's newest record needs no sealed byte: the seals vouch for
-  // that history, and only the open segment can hold what the cursor has not seen. A cursor
-  // inside the history, an unsealed segment or a store with no seal takes the ordinary verified
-  // read below, with its gap and retention rules unchanged.
-  if (cursor > 0 && anySeal) {
-    const hydrated = yield* hydrateEventLogSteps(project, root, home, { kept });
-    if (!hydrated.ok) return hydrated;
-    if (
-      hydrated.unsealed === 0 &&
-      hydrated.sealedNewestSeq !== null &&
-      hydrated.oldestSeq !== null &&
-      cursor >= hydrated.sealedNewestSeq
-    ) {
-      // The hydration just parsed the open segment (or answered from its cache while that file
-      // was unchanged): those verified records answer this cursor without a second read.
-      const cacheKey = `${storePath(project, root, home)}\u0000${String(kept)}`;
-      const entry = hydratedStores.get(cacheKey);
-      if (
-        entry !== undefined &&
-        entry.keyPrint === keyPrintOf(home) &&
-        entry.sealedNewestSeq === hydrated.sealedNewestSeq &&
-        entry.result.oldestSeq === hydrated.oldestSeq &&
-        sameStamp(entry.openStamp, fileStamp(path))
-      ) {
-        return tailCursorResult(entry.openRecords, hydrated, cursor, hydrated.checked, hydrated.unverified);
-      }
-      const open = yield* openRecordsSteps(path, messageKeyState(home), READ_EVENTS_SLICE_LINES);
-      if (open === null) return { ok: false, reason: 'the event log could not be read' };
-      return tailCursorResult(open.records, hydrated, cursor, open.checked, open.unverified);
-    }
-  }
-  const read = yield* readEventsSteps(project, root, home, { kept });
+  const settings = eventLogSettingsFor(root, home);
+  const read = yield* streamEventsSteps(project, root, home, options.kept ?? settings.kept,
+    entry => entry.seq > cursor && (options.filter === undefined || options.filter(entry) || entry.kind === 'team.event-log-dropped'), settings.signedHistory, cursor);
   if (!read.ok) return read;
-  const { events, oldestSeq, newestSeq } = read;
-  if (cursor > 0 && oldestSeq !== null && cursor + 1 < oldestSeq) {
-    const droppedOldest = cursor + 1;
-    const droppedNewest = oldestSeq - 1;
-    return {
-      ok: true,
-      kind: 'gap',
-      oldest_seq: oldestSeq,
-      newest_seq: newestSeq ?? oldestSeq,
-      ...(declaredDropCovers(events, droppedOldest, droppedNewest)
-        ? { reason: 'retention' as const, dropped_oldest_seq: droppedOldest, dropped_newest_seq: droppedNewest }
-        : {}),
-    };
+  if (cursor > 0 && read.oldestSeq !== null && cursor + 1 < read.oldestSeq) {
+    return { ok: true, kind: 'gap', oldest_seq: read.oldestSeq, newest_seq: read.newestSeq ?? read.oldestSeq,
+      ...(declaredDropCovers(read.events, cursor + 1, read.oldestSeq - 1)
+        ? { reason: 'retention' as const, dropped_oldest_seq: cursor + 1, dropped_newest_seq: read.oldestSeq - 1 } : {}) };
   }
-  const unseen: SignedEventRecord[] = [];
-  let seen = 0;
-  for (const entry of events) {
-    seen += 1;
-    if (seen % READ_EVENTS_SLICE_LINES === 0) yield;
-    if (entry.payload.seq > cursor) unseen.push(entry);
-  }
-  const nextCursor = unseen.length > 0 ? unseen[unseen.length - 1]!.payload.seq : (newestSeq !== null && newestSeq > cursor ? newestSeq : cursor);
-  return {
-    ok: true,
-    kind: 'events',
-    events: unseen,
-    cursor: nextCursor,
-    oldestSeq,
-    newestSeq,
-    checked: read.checked,
-    full: read.full,
-    unverified: read.unverified,
-  };
+  const { path: _path, ...result } = read;
+  return { ...result, events: options.filter === undefined ? result.events : result.events.filter(record => options.filter!(record.payload)),
+    kind: 'events', cursor: Math.max(cursor, read.newestSeq ?? cursor) };
 }
 
 /** One retained log file as the append index last saw it: identity, size and both change times, so
@@ -3016,7 +2151,6 @@ type AppendIndex = {
   path: string;
 };
 
-const appendIndexes = new Map<string, AppendIndex>();
 
 /** What the append index has read since this process started or the last reset: whole retained
  *  files and tails of them, the single lines a place lookup fetched, and the bytes all of those
@@ -3535,237 +2669,6 @@ function rebuildFullAppendIndex(
   return true;
 }
 
-/** What `appendEvent` needs from the retained log, kept across appends: the first verified record
- *  for the key this append is about to write, and the last verified sequence. The first look
- *  verifies each sealed segment's `.seal.json` and checks its `.index.jsonl` buffer against the
- *  seal's signed SHA-256 digest, searches the verified index buffers and the open segment's bytes
- *  for every occurrence of the record id, and reads and verifies only the candidate lines that can
- *  answer that key — so a fresh process appends to a log of any retained size without reading a
- *  sealed segment's bytes or parsing every index line. A segment without a trusted seal is still
- *  read whole. Each later look reads only the bytes appended to `events.jsonl` since the last one,
- *  so a growing session costs O(bytes). A key this process has not searched for is searched when
- *  it is first appended; a caller that needs every key (the retention declaration) asks for the
- *  whole map and verifies everything once. A rotated or rewritten file — or a changed key — falls
- *  back to a fresh scan. */
-function appendIndexOf(
-  project: string,
-  root: string,
-  home: string,
-  kept: number,
-  request: IndexRequest,
-): { ok: true; index: AppendIndex } | { ok: false; reason: string } {
-  const wantedKey = request !== null && typeof request === 'object' ? request : null;
-  const wantAll = request === 'all';
-  const storeDir = storePath(project, root, home);
-  const stateRoot = storesFolder(home);
-  const configDir = dirname(stateRoot);
-  for (const level of [configDir, stateRoot, storeDir]) {
-    const problem = ladderProblem(level);
-    if (problem !== null) return { ok: false, reason: problem };
-  }
-
-  const path = join(storeDir, EVENT_LOG_FILE);
-  const files: string[] = [];
-  for (let n = kept - 1; n >= 1; n--) files.push(`${path}.${String(n)}`);
-  files.push(path);
-  for (const candidate of files) {
-    const problem = fileProblem(candidate);
-    if (problem !== null) return { ok: false, reason: problem };
-  }
-
-  const keyState = messageKeyState(home);
-  const keyPrint = keyState.kind === 'key' ? keyPrintOfKey(keyState.key) : 'none';
-  const stamps = files.map((candidate) => fileStamp(candidate));
-  const cacheKey = `${storeDir}\u0000${String(kept)}`;
-  const cached = appendIndexes.get(cacheKey);
-  const answers = (index: AppendIndex): boolean =>
-    wantedKey !== null ? index.coveredAll || index.covered.has(wantedKey.key) : !wantAll || index.coveredAll;
-  const sameFiles =
-    cached !== undefined &&
-    cached.keyPrint === keyPrint &&
-    cached.files.length === stamps.length &&
-    cached.files.every((stamp, at) => sameStamp(stamp, stamps[at] ?? null));
-  if (cached !== undefined && sameFiles) {
-    if (answers(cached)) return { ok: true, index: cached };
-    if (wantedKey !== null) return extendIndex(cached, files, wantedKey, keyState);
-    // A whole-key map is wanted and this index knows one key: the full scan below answers it.
-  }
-
-  const last = files.length - 1;
-  const grew =
-    cached !== undefined &&
-    cached.keyPrint === keyPrint &&
-    cached.files.length === stamps.length &&
-    cached.files.slice(0, last).every((stamp, at) => sameStamp(stamp, stamps[at] ?? null)) &&
-    cached.files[last] !== null &&
-    stamps[last] !== null &&
-    cached.files[last]!.ino === stamps[last]!.ino &&
-    stamps[last]!.size > cached.offset;
-  if (cached !== undefined && grew) {
-    // Only the live file moved, and only forward: the bytes past the last complete line are read
-    // once, verified, and added to the id map, instead of re-reading the retained files.
-    const tail = readTailNoFollow(path, cached.offset);
-    appendIndexFileReads += 1;
-    if (tail !== null) appendIndexBytesRead += Buffer.byteLength(tail, 'utf8');
-    if (tail !== null && (tail === '' || tail.endsWith('\n'))) {
-      const bytes = Buffer.from(tail, 'utf8');
-      const fresh = verifyInto(tail, keyState, cached.duplicates, cached.covered);
-      if (fresh.length > 0) cached.newestSeq = fresh[fresh.length - 1]!.payload.seq;
-      indexRecordIds(bytes, last, cached.offset, cached.ids);
-      cached.offset += bytes.length;
-      cached.files[last] = fileStamp(path) ?? stamps[last] ?? null;
-      if (answers(cached)) return { ok: true, index: cached };
-      if (wantedKey !== null) return extendIndex(cached, files, wantedKey, keyState);
-    }
-  }
-
-  // No index this process can use. A sealed segment's signed index already names every record it
-  // holds, and its seal vouches for both: the candidate places for `wantedKey` and the newest
-  // sequence come from those verified `.index.jsonl` buffers, so a fresh process reads only the
-  // open segment whole and the candidate lines the append's own key can start at. A retained
-  // segment without a trusted seal is read whole, exactly as before. A whole-key request (the
-  // retention declaration) keeps its one walk over every retained file.
-  const index: AppendIndex = {
-    keyPrint,
-    files: stamps,
-    duplicates: new Map(),
-    covered: new Set(),
-    coveredAll: wantAll,
-    ids: new Map(),
-    idsComplete: wantAll,
-    coveredIds: new Set(),
-    sealedByFile: new Map(),
-    named: new Set(),
-    offset: 0,
-    newestSeq: null,
-    path,
-  };
-  if (wantedKey !== null && !wantAll) {
-    index.coveredIds.add(wantedKey.recordId);
-  }
-  const sealed = wantAll
-    ? new Map<string, SealedIndexBuffer>()
-    : sealedSegmentsForAppendCached(storeDir, kept, files, stamps, keyState, keyPrint);
-  const noteOpen = (at: number, bytes: Buffer): void => {
-    if (at !== last) return;
-    // Only the live file can end in a line a writer is still finishing; the next tail read starts
-    // at the last complete line so that line comes back whole.
-    const complete = bytes.length > 0 && bytes[bytes.length - 1] !== BYTE_NEWLINE
-      ? bytes.lastIndexOf(BYTE_NEWLINE) + 1
-      : bytes.length;
-    index.offset = Math.max(0, complete);
-  };
-  for (const [at, candidate] of files.entries()) {
-    // The open segment is never a sealed one: its bytes are read and verified line by line.
-    const sealedBuf = at === last ? undefined : sealed.get(candidate);
-    if (sealedBuf !== undefined) {
-      let ok = true;
-      if (wantedKey !== null) {
-        ok = indexWantedRecordIdInSealedIndex(
-          sealedBuf.indexBytes,
-          at,
-          sealedBuf.seal,
-          wantedKey.recordId,
-          index.ids,
-          index.named,
-        );
-      }
-      if (ok) {
-        index.sealedByFile.set(at, sealedBuf);
-        index.newestSeq = sealedBuf.seal.lastSeq;
-        continue;
-      }
-    }
-    if (stamps[at] === null) continue;
-    appendIndexFileReads += 1;
-    const bytes = readBytesNoFollow(candidate);
-    if (bytes === null) return { ok: false, reason: 'the event log could not be read' };
-    appendIndexBytesRead += bytes.length;
-    if (wantAll) {
-      indexRecordIds(bytes, at, 0, index.ids);
-      const verified = verifyInto(bytes.toString('utf8'), keyState, index.duplicates, index.covered);
-      if (verified.length > 0) index.newestSeq = verified[verified.length - 1]!.payload.seq;
-      continue;
-    }
-    indexRecordIds(bytes, at, 0, index.ids);
-    const newest = lastVerifiedLineOf(bytes, keyState);
-    if (newest !== null) index.newestSeq = newest.payload.seq;
-    noteOpen(at, bytes);
-  }
-  let found: SignedEventRecord | null = null;
-  let searched = false;
-  if (wantedKey !== null && !wantAll) {
-    found = findIndexedRecord(index, files, wantedKey, keyState);
-    searched = true;
-    if (found !== null) index.duplicates.set(wantedKey.key, found);
-    // The seal named this record, and its own line no longer verifies as the index says: the
-    // index disagrees with the segment, so no answer may rest on it. The ordinary verified walk
-    // over every retained file below answers as it always did.
-    else if (keyState.kind === 'key' && index.named.has(wantedKey.key)) {
-      searched = false;
-      if (!rebuildFullAppendIndex(index, files, keyState)) {
-        return { ok: false, reason: 'the event log could not be read' };
-      }
-    }
-  }
-  if (wantedKey !== null) {
-    if (!searched) found = findIndexedRecord(index, files, wantedKey, keyState);
-    if (found !== null) index.duplicates.set(wantedKey.key, found);
-    index.covered.add(wantedKey.key);
-  }
-  appendIndexes.set(cacheKey, index);
-  return { ok: true, index };
-}
-
-/** Answers an index for a key this process has not searched for yet: a byte search in the cached
- *  verified sealed `.index.jsonl` buffers for `wanted.recordId`, then a read of the candidate
- *  lines. Unsealed ids already have offsets from their one initial/tail parse. The newest sequence
- *  stays as the index has it: the caller already matched the file stamps under the event lock. */
-function extendIndex(
-  index: AppendIndex,
-  files: string[],
-  wanted: WantedKey,
-  keyState: ReturnType<typeof messageKeyState>,
-): { ok: true; index: AppendIndex } | { ok: false; reason: string } {
-  if (!index.idsComplete && !index.coveredIds.has(wanted.recordId)) {
-    index.coveredIds.add(wanted.recordId);
-    const last = files.length - 1;
-    let indexOk = true;
-    for (let at = 0; at <= last; at += 1) {
-      const sealedBuf = index.sealedByFile.get(at);
-      if (sealedBuf !== undefined) {
-        if (
-          !indexWantedRecordIdInSealedIndex(
-            sealedBuf.indexBytes,
-            at,
-            sealedBuf.seal,
-            wanted.recordId,
-            index.ids,
-            index.named,
-          )
-        ) {
-          indexOk = false;
-          break;
-        }
-        continue;
-      }
-    }
-    if (!indexOk && !rebuildFullAppendIndex(index, files, keyState)) {
-      return { ok: false, reason: 'the event log could not be read' };
-    }
-  }
-  let found = findIndexedRecord(index, files, wanted, keyState);
-  if (found === null && keyState.kind === 'key' && index.named.has(wanted.key)) {
-    if (!rebuildFullAppendIndex(index, files, keyState)) {
-      return { ok: false, reason: 'the event log could not be read' };
-    }
-    found = findIndexedRecord(index, files, wanted, keyState);
-  }
-  if (found !== null) index.duplicates.set(wanted.key, found);
-  index.covered.add(wanted.key);
-  return { ok: true, index };
-}
-
 /** Appends one signed event to `<storeDir>/events.jsonl` at mode 0600, minting the next sequence
  *  number (`seq = newestSeq + 1`). When `deduplicate` is true (the default), if a verified event
  *  with the same `(kind, record_id, session)` (plus `attempt` for dialog episodes) is already present in the retained log, returns it
@@ -3967,8 +2870,7 @@ export function appendEvent(
   // verifies only the lines that can hold the record it is about to append — plus the newest
   // line, for the sequence — instead of every record retention kept.
   const wanted: WantedKey | null = deduplicate ? { key: eventKey(input), recordId: input.record_id } : null;
-  const indexed = signedHistory ? appendIndexOf(project, root, home, kept, wanted)
-    : plainAppendIndexOf(project, root, home, kept, wanted);
+  const indexed = streamAppendIndexOf(project, root, home, kept, wanted, signedHistory);
   if (!indexed.ok) {
     declare();
     return indexed;
