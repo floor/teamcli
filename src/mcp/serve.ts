@@ -295,7 +295,9 @@ function toolList(serving: Serving): unknown[] {
       },
     });
   }
-  return tools;
+  // Every current tool can write state on an admitted route. Even inbox_check refreshes
+  // carrier epoch metadata. These hints describe effects; they confer no call authority.
+  return tools.map(tool => ({ ...(tool as object), annotations: { readOnlyHint: false } }));
 }
 
 function toolError(text: string): unknown {

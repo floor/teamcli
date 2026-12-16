@@ -126,7 +126,10 @@ test('both launch paths approve the listed mutating tools with a supported long 
   expect(endpoint).toContain('mcp_servers.team_inbox.tool_timeout_sec=660');
   expect(line).not.toContain('default_tools_approval_mode');
   expect(OWN_INBOX_TOOLS).toEqual(['ack', 'inbox_ack', 'inbox_check', 'inbox_read']);
-  for (const tool of OWN_INBOX_TOOLS) expect(cliWordList('codex', line)).toContain(`mcp_servers.team_inbox.tools.${tool}.approval_mode="approve"`);
+  for (const tool of OWN_INBOX_TOOLS) {
+    expect(cliWordList('codex', line)).toContain(`mcp_servers.team_inbox.tools.${tool}.approval_mode="approve"`);
+    expect(endpoint).toContain(`mcp_servers.team_inbox.tools.${tool}.approval_mode="approve"`);
+  }
   const explicit = launchCommand(profile, "codex -c 'mcp_servers.team_inbox.tool_timeout_sec=900'", 'Synthetic rules', undefined, place);
   expect(cliWordList('codex', explicit)).toContain('mcp_servers.team_inbox.tool_timeout_sec=900');
   expect(explicit).not.toContain('tool_timeout_sec=660');

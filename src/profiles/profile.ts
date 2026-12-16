@@ -704,7 +704,13 @@ export function launchCommandOrRefusal(
       })) options.push('-c', `${timeoutKey}=${MCP_REMOTE_CHECK_TIMEOUT_SECONDS}`);
       for (const tool of OWN_INBOX_TOOLS) {
         const key = `mcp_servers.team_inbox.tools.${tool}.approval_mode`;
-        if (!configured.some(word => word.split('=')[0]?.trim() === key)) options.push('-c', `${key}="auto"`);
+        // These exact listed tools mutate receipt/claim state or carrier epoch metadata.
+        // Codex 0.177.3 denies them under never with auto; approve still reaches the tool's
+        // ordinary bound-seat admission. Preserve an explicit leaf or parent policy table.
+        if (!configured.some(word => {
+          const heldKey = word.split('=')[0]?.trim();
+          return heldKey !== undefined && (heldKey === key || key.startsWith(`${heldKey}.`));
+        })) options.push('-c', `${key}="approve"`);
       }
       // This is an execution tool, not a read/receipt tool. The CLI's exact per-tool
       // approval only reaches the existing daemon admission; it does not admit a check.
