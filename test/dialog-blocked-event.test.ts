@@ -49,7 +49,7 @@ test('dialog kind is privileged and routes to entity and owner', () => {
 });
 
 test('initial signed event has only spec fields; reminder preserves episode across producer restart', async () => {
-  const w = world(); await w.run(); await w.run();
+  const w = world(); enableSignedHistory(w.root, w.home); await w.run(); await w.run();
   expect(w.records()).toHaveLength(1);
   const first = w.records()[0]!;
   expect(verifySignedEvent(first, w.home)).toBe(true);
