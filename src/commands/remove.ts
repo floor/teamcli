@@ -1,3 +1,4 @@
+import { callerPaneIdentity, isCallerPane, type CallerPane } from '../launch/caller-pane.ts';
 import { recordedUnnamedStop } from '../launch/recorded-stop.ts';
 import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
 import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
@@ -493,9 +494,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
   const whoText = clientRun === null ? describeCaller(caller) : `client:${clientRun.grant.clientId}`;
   // The pane this command runs in, when the caller's placement names one, or the environment
   // hint when it does not: the sweep must never close the terminal it runs in.
-  const callerPane = 'pane' in caller && caller.pane !== undefined && caller.pane !== ''
-    ? caller.pane
-    : (io.env.HERDR_PANE_ID !== undefined && io.env.HERDR_PANE_ID !== '' ? io.env.HERDR_PANE_ID : undefined);
+  const callerPane = callerPaneIdentity(caller, io.env);
   const session = judged.session;
   // Dev mode, from the file this run edits: a `dev-mode` value anywhere in the caller's chain
   // governs, and `TEAMCLI_DEV_MODE` is then ignored; before any such value the variable set to
@@ -1002,7 +1001,13 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       : args.flags.has('keep') || swap || leave
         ? `; would keep worktree ${seatWt.record.path} (branch ${seatWt.record.branch})`
         : `; would ${planSeatWorktreeRemoval(root, team.workspace.base, seatWt.record).dryPhrase}`;
-    const summary = `would ${change}${pane}${wtPlan}`;
+    // A preview uses the same conservative physical keep rule as the fresh live sweep.
+    // This only withholds cleanup; it never grants ownership or permission to close.
+    const sweepWorkspace = !staleLead && live && !agent && !human ? recorded?.workspace : undefined;
+    const cleanupHeld = sweepWorkspace !== undefined
+      && (sources.workspacePanes?.(session, sweepWorkspace) ?? []).some(pane => isCallerPane(callerPane, pane, session));
+    const cleanup = cleanupHeld ? `; would leave workspace ${sweepWorkspace}: holds the pane this command runs in` : '';
+    const summary = `would ${change}${pane}${wtPlan}${cleanup}`;
     if (json) {
       writeJson(io, 'team.remove', {
         format: 1, dry_run: true, status: 'dry-run', action_summary: summary,
@@ -1133,7 +1138,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
         sources,
         logCommand: 'remove',
         caller: whoText,
-        ...(callerPane === undefined ? {} : { callerPane }),
+        ...(callerPane === null ? {} : { callerPane }),
       });
     }
 
@@ -1532,7 +1537,7 @@ export async function sweepVacated(input: {
   logCommand: string;
   caller: string;
   /** The pane this command runs in: a workspace holding it is never closed. */
-  callerPane?: string;
+  callerPane?: CallerPane;
 }): Promise<void> {
   const launch = input.sources.launch;
   if (!launch) return;

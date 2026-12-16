@@ -4414,9 +4414,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   // immediately before the close. A restore pass and `--retie` close none: a host restart's
   // panes are the restore's to adopt, and a retie closes nothing.
   if (internal?.restore !== true && internal?.restoreMissingOnly !== true && !retie && state === 'running') {
-    const orphanCaller = 'pane' in caller && caller.pane !== undefined && caller.pane !== ''
-      ? caller.pane
-      : (io.env.HERDR_PANE_ID !== undefined && io.env.HERDR_PANE_ID !== '' ? io.env.HERDR_PANE_ID : undefined);
+    const orphanCaller = callerPaneIdentity(caller, io.env);
     const looked = seats.filter((seat) => !seat.human && !seat.stopped && seat.grantKeep === undefined
       && seat.restoreKeep === undefined && seat.retieSkip === undefined);
     const orphans = teamSeatOrphans({
@@ -4439,7 +4437,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
           ...vacated.map((one) => one.workspace),
         ],
       },
-      keep: new Set(orphanCaller === undefined ? [] : [orphanCaller]),
+      keep: new Set(orphanCaller !== null && isCallerPane(orphanCaller, orphanCaller.pane, session) ? [orphanCaller.pane] : []),
       reads: {
         workspaces: sources.workspaces?.(session) ?? null,
         agents: sources.agents(session),
@@ -4505,6 +4503,16 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     ...(sources.launch?.secretStore === undefined ? {} : { secretStore: sources.launch.secretStore }),
     ...(sidebar === null ? {} : { sidebar }),
     ...(resolveLaunch ? { resolveLaunch: true, launcherDiscovery: loadTeamLaunchers(root) } : {}),
+  }).map((step): ReturnType<typeof upPlan>[number] => {
+    const op = step.do;
+    if (op?.do !== 'sweep' && op?.do !== 'close-leftover' && op?.do !== 'close-orphan') return step;
+    const identity = callerPaneIdentity(caller, io.env);
+    if (identity === null) return step;
+    const panes = sources.launch?.workspacePanes?.(session, op.workspace) ?? [];
+    if (!panes.some(pane => isCallerPane(identity, pane, session))) return step;
+    // Physical protection is session-scoped in both previews and live plans. The executor
+    // repeats it from fresh panes before cleanup; this keep rule grants no authority.
+    return { kind: 'skip', text: `${op.seat ?? 'bus'}: its workspace ${op.workspace} holds the pane this command runs in; left as it is` };
   });
 
   /** The legacy watch workspaces this run closes, or would close on a dry run: only when the
@@ -5318,9 +5326,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     // The pane this run's own command stands in, when the caller's placement names one, or the
     // environment hint when the placement does not: a sweep or close-leftover must never close
     // the terminal this command runs in.
-    const callerPane = 'pane' in caller && caller.pane !== undefined && caller.pane !== ''
-      ? caller.pane
-      : (io.env.HERDR_PANE_ID !== undefined && io.env.HERDR_PANE_ID !== '' ? io.env.HERDR_PANE_ID : undefined);
+    const callerPane = callerPaneIdentity(caller, io.env);
     const host = endpointCleanupHost({
       startServer: launch.startServer,
       sessionUp: launch.sessionUp,
@@ -5473,7 +5479,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
           }),
         } : {}),
       agentList: launch.agents,
-      ...(callerPane === undefined ? {} : { callerPane }),
+      ...(callerPane === null ? {} : { callerPane }),
       // The session's workspaces with their labels now; the pause compares the label of the pane's
       // live workspace with the one this seat's launch gives (`pause.ts`, `waitingProblem`).
       workspaces: () => sources.workspaces?.(session) ?? null,
