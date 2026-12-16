@@ -1749,10 +1749,12 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         const retryAt = now().getTime() + PRESENCE_REBIND_RETRY_MS;
         for (const seat of loaded.team.seats) {
           const resolved = resolveSeat(seat);
-          rebindSlots.set(seat.name, {
-            binding: resolved.kind === 'runtime' ? resolved.binding : null,
-            retryAt,
-          });
+          if (seat.cli === 'codex') {
+            rebindSlots.set(seat.name, {
+              binding: resolved.kind === 'runtime' ? resolved.binding : null,
+              retryAt,
+            });
+          }
           if (resolved.kind === 'skip') continue;
           if (resolved.kind === 'unproven') unproven.push({ seat: seat.name, why: resolved.why });
           else runtimes.push(resolved.runtime);
@@ -2848,10 +2850,15 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   };
 
   const scheduleRebindRetryIfNeeded = (one: (typeof presenceWork)[number], nowMs: number): void => {
-    if (closed || one.detaching || one.rebind === null || input.presenceEveryMs === 0) return;
+    if (closed || one.detaching || one.rebind === null || one.rebind.seats.length === 0 || input.presenceEveryMs === 0) return;
+    const at = new Date(nowMs);
     let earliest: number | null = null;
-    for (const slot of one.rebind.slots.values()) {
-      if (slot.retryAt === 0) continue;
+    for (const seat of one.rebind.seats) {
+      const slot = one.rebind.slots.get(seat.name);
+      if (slot === undefined || slot.retryAt === 0) continue;
+      const source = one.sources.find((candidate) => candidate.seat === seat.name);
+      // Match rebindSources's own retry predicate: skip a Codex seat whose runtime is bound and live.
+      if (slot.binding !== null && source !== undefined && !sourceStopped(one, source, at)) continue;
       const rem = Math.max(100, slot.retryAt - nowMs);
       if (earliest === null || rem < earliest) earliest = rem;
     }
