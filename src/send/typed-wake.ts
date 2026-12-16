@@ -146,7 +146,7 @@ export type TypedWakeResult = {
   /** True when an unrecognised screen prevented confirmation, before or after typing:
    *  the caller publishes the existing once-per-episode capture notice. */
   unrecognised?: true;
-  /** The agy background task is still running; no key was sent and no failed attempt is owed. */
+  /** The agy turn or background task is still running; no key was sent and no failed attempt is owed. */
   deferred?: true;
   /** When the first read after an Enter showed the wake's line gone, in the walk's clock's own
    *  milliseconds: the submission-confirmed point the delivery bound ends at. Absent when no read
@@ -240,10 +240,9 @@ function seenOf(cli: string, screen: string | null): string {
   return screen === null ? 'unreadable' : readScreen(cli, screen).kind;
 }
 
-function backgroundTaskRunning(cli: string, screen: string | null): boolean {
+function workingTurnRunning(cli: string, screen: string | null): boolean {
   if (cli !== 'antigravity' || screen === null) return false;
-  const reading = readScreen(cli, screen);
-  return reading.kind === 'working' && reading.background === true;
+  return readScreen(cli, screen).kind === 'working';
 }
 
 /** The bound ran out on a working screen that still held the wake's line. The Enter did not
@@ -1046,7 +1045,7 @@ async function walkTypedWake(
       while (kind === 'working') {
         if (Math.max(waited, clock() - started) >= bound) {
           return { delivered: false, typed: false, tries: 0, reason: 'the screen stayed working until the bound; nothing was typed',
-            ...(backgroundTaskRunning(cli, screen) ? { deferred: true as const } : {}) };
+            ...(workingTurnRunning(cli, screen) ? { deferred: true as const } : {}) };
         }
         await host.wait(pollMs);
         waited += pollMs;
@@ -1084,7 +1083,7 @@ async function walkTypedWake(
           ? `the screen read ${second} on the second idle read, not an empty idle prompt; nothing was typed`
           : `the second read showed ${second}, not an empty idle prompt; nothing was typed`,
         ...(second === 'unknown' ? { unrecognised: true } : {}),
-        ...(!keyedReturn && backgroundTaskRunning(cli, secondScreen) ? { deferred: true as const } : {}),
+        ...(!keyedReturn && workingTurnRunning(cli, secondScreen) ? { deferred: true as const } : {}),
       };
     }
     if (options.receipt?.()) return { delivered: true, typed: keyedReturn, tries: 0, reason: RECEIPT_REASON };
