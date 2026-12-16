@@ -21,6 +21,8 @@
 // is one this run names on the seat's launch line, and the hooks take nothing from the CLI's
 // stdin — no session id, no transcript path, no environment.
 import { guardHookProblem, guardProblemWords } from './guard-check.ts';
+import { claudeOwnPermissions, mergeClaudeSeatSettings, readSeatSettings } from './seat-permissions.ts';
+import { seatTempOf } from './seat-temp.ts';
 import { claudeDirectorySettings, type LaunchDirectories } from './allowed-dirs.ts';
 import { logLine } from '../log.ts';
 import { blockHookSettings, blockHookCommand } from './block-hooks.ts';
@@ -889,7 +891,21 @@ function writeCliHooks(
       ...(claude && env !== undefined ? { env } : {}),
     };
     const extra = Object.keys(off).length === 0 ? withBriefs : { ...(withBriefs ?? {}), ...off };
-    const text = extra === undefined ? base : `${JSON.stringify({ ...extra, ...(JSON.parse(base) as Record<string, unknown>) }, null, 2)}\n`;
+    let text = extra === undefined ? base : `${JSON.stringify({ ...extra, ...(JSON.parse(base) as Record<string, unknown>) }, null, 2)}\n`;
+    if (claude) {
+      try {
+        const held = lstatOrNull(settingsPath);
+        const before = held === null ? undefined : settingsBefore(settingsPath);
+        if (held !== null && (before === null || !held.isFile() || held.nlink !== 1 || !mine(held))) continue;
+        const generated = claudeOwnPermissions(readSeatSettings(text), seatTempOf(home, root, session, seat).path);
+        const merged = before === undefined ? generated : mergeClaudeSeatSettings(readSeatSettings(before!.text), generated);
+        text = `${JSON.stringify(merged, null, 2)}\n`;
+        if (Buffer.byteLength(text) > MAX_SETTINGS_BYTES) continue;
+        const current = lstatOrNull(settingsPath);
+        if (held === null ? current !== null : current === null || current.dev !== held.dev || current.ino !== held.ino || current.nlink !== 1
+          || current.size !== held.size || current.mtimeMs !== held.mtimeMs || current.ctimeMs !== held.ctimeMs) continue;
+      } catch { continue; }
+    }
     if (!writeSettings(settingsPath, text)) continue;
     landed[seat] = settingsPath;
   }
