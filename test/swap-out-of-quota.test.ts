@@ -271,6 +271,31 @@ describe('undeclared quota holds follow vendor and CLI across swaps', () => {
     expect(rest.code).toBe(1);
     expect(JSON.stringify(rest.json)).toContain('out of quota since');
 
+    // 1b. Send on the exhausted vendor is refused by the quota gate.
+    const socketsDir = join(w.base, 'socks');
+    mkdirSync(socketsDir, { recursive: true });
+    const sendHostFor = (cli: 'codex' | 'claude'): SendHost => ({
+      home: w.home,
+      now: () => NOW,
+      agents: () => [
+        { name: 'lead', pane: LEAD_PANE, cli: 'claude' },
+        { name: 'worker', pane: WORKER_PANE, cli },
+      ],
+      processInfo: () => ({ shell: 100, foreground: [101] }),
+      socketsDir,
+      deliver: async () => ({ ok: true }),
+      native: {
+        status: () => 'idle',
+        paneText: () => (cli === 'codex' ? CODEX_IDLE : claudeBox('')),
+        typeText: () => true,
+        pressEnter: () => true,
+        wait: async () => {},
+      },
+    });
+    const beforeSendIo = testIo(w.root, { kind: 'owner' });
+    await runSend(['worker', 'while exhausted'], beforeSendIo, sendHostFor('codex'));
+    expect(beforeSendIo.err).toContain('out of quota since');
+
     // 2. Swap onto the same exhausted vendor is still held (dry-run and live).
     const sameDry = await w.swap('codex-alt', true);
     expect(sameDry.code).toBe(1);
@@ -315,29 +340,10 @@ describe('undeclared quota holds follow vendor and CLI across swaps', () => {
     expect(workerRow.seat_condition).toMatchObject({ state: 'ready', reason: null });
     expect(JSON.stringify(workerRow)).not.toContain('out of quota');
 
-    const socketsDir = join(w.base, 'socks');
-    mkdirSync(socketsDir, { recursive: true });
     const sendIo = testIo(w.root, { kind: 'owner' });
-    const sendHost: SendHost = {
-      home: w.home,
-      now: () => NOW,
-      agents: () => [
-        { name: 'lead', pane: LEAD_PANE, cli: 'claude' },
-        { name: 'worker', pane: WORKER_PANE, cli: 'claude' },
-      ],
-      processInfo: () => ({ shell: 100, foreground: [101] }),
-      socketsDir,
-      deliver: async () => ({ ok: true }),
-      native: {
-        status: () => 'idle',
-        paneText: () => claudeBox(''),
-        typeText: () => true,
-        pressEnter: () => true,
-        wait: async () => {},
-      },
-    };
-    expect(await runSend(['worker', 'hello after swap'], sendIo, sendHost)).toBe(0);
+    await runSend(['worker', 'hello after swap'], sendIo, sendHostFor('claude'));
     expect(sendIo.err).not.toContain('out of quota');
+    expect(sendIo.err).toContain('no live route');
 
     // 5. Swapping back onto the exhausted vendor (openai / codex) is STILL held.
     const backDry = await w.swap('codex-preset', true);
