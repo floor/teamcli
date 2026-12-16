@@ -16,7 +16,7 @@ import { readState, type SeatState } from './state.ts';
 import { CLI_PROCESSES, processNameMatches } from './clis.ts';
 import { processStartOf, seatOfManagedEndpoint } from './launch/codex-endpoint.ts';
 import { ownerSetupNoteOnThisAccount, ownerSignsElsewhereOnThisAccount } from './client/owner-pin-path.ts';
-import { confinedSeatAt, type ConfinedSeat } from './placement/confined.ts';
+import { confinedSeatAt, realConfinedSources, type ConfinedSeat } from './placement/confined.ts';
 
 // Who runs this command, placed by its parent processes, never by its environment. This guards
 // against a mistaken agent, not a hostile one: every seat runs as the owner's user.
@@ -112,6 +112,8 @@ export type CallerSources = {
    *  (src/placement/confined.ts); null when no record holds `pane` or the proof fails. Read only
    *  when the parent walk could not be read at all. Absent: such a caller stays unplaced. */
   confinedSeat?(pane: string, session: string | undefined): ConfinedSeat | null;
+  /** A generic failed proof stage; it confers no placement or authority. */
+  confinedProblem?(): string | undefined;
   /** Whether this process runs inside a sandbox profile (macOS Seatbelt). It only words the
    *  refusal for a walk that already failed: it never places a caller. Absent: false. */
   sandboxed?(): boolean;
@@ -153,8 +155,13 @@ export function placeCaller(sources: CallerSources, session?: string): Caller {
   // A walk that stopped early may have stopped below a herdr server: it places nobody, unless the
   // caller is a confined seat whose sandbox hides every process outside it. That seat is placed
   // by its own grant, never by the variable that names its pane.
-  if (!ancestors?.length) return confinedCaller(sources, session)
-    ?? { kind: 'unplaced', reason: unreadWalkReason(sources) };
+  if (!ancestors?.length) {
+    const confined = confinedCaller(sources, session);
+    if (confined !== null) return confined;
+    const problem = sources.confinedProblem?.();
+    return { kind: 'unplaced', reason: unreadWalkReason(sources)
+      + (problem === undefined ? '' : `; confinement proof failed: ${problem}`) };
+  }
   const pids = new Set(ancestors.map((process) => process.pid));
 
   // A Codex app-server one Codex process started for itself serves every Codex TUI that attaches
@@ -990,6 +997,7 @@ export function processCallerSources(
   io: { env: Record<string, string | undefined>; stdinIsTTY: boolean; cwd?: string },
   session?: string,
 ): CallerSources {
+  let confinedProblem: string | undefined;
   return {
     ancestors: () => readAncestors(),
     agents: () => agentList(session),
@@ -1002,7 +1010,9 @@ export function processCallerSources(
     home: homedir(),
     processStartOf: (pid) => processStartOf(pid),
     ownerSignsElsewhere: ownerSignsElsewhereOnThisAccount,
-    confinedSeat: (pane, asked) => confinedSeatAt(io.cwd ?? process.cwd(), pane, asked),
+    confinedSeat: (pane, asked) => confinedSeatAt(io.cwd ?? process.cwd(), pane, asked,
+      { ...realConfinedSources, onRefusal: why => { confinedProblem = why; } }),
+    confinedProblem: () => !io.env.HERDR_PANE_ID ? 'the command inherited no pane hint' : confinedProblem,
     sandboxed: runsInSeatbelt,
   };
 }

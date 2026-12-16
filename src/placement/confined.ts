@@ -36,6 +36,8 @@ export type ConfinedSeat = { name: string; session: string; dir: string };
 export type Probe = 'created' | 'sandbox-refused' | 'unproved';
 
 export type ConfinedSources = {
+  /** Diagnostic only: a generic proof stage, with no seat names or file contents. */
+  onRefusal?(why: string): void;
   probe(folder: string): Probe;
   /** The `.agents` folders that may hold this caller's team, nearest first. */
   agentDirs(cwd: string): string[];
@@ -55,7 +57,9 @@ export function confinedSeatAt(
   session: string | undefined,
   sources: ConfinedSources = realConfinedSources,
 ): ConfinedSeat | null {
-  if (pane === '') return null;
+  const refuse = (why: string): null => { sources.onRefusal?.(why); return null; };
+  if (pane === '') return refuse('the command inherited no pane hint');
+  let why = 'no readable team state matched the pane';
   for (const dir of sources.agentDirs(cwd)) {
     const sessions = sources.recordedPanes(dir);
     if (sessions === null) continue;
@@ -67,31 +71,31 @@ export function confinedSeatAt(
       }
     }
     // An ambiguous pane proves nothing; a folder that records none is not this caller's.
-    if (found.length !== 1) continue;
+    if (found.length !== 1) { if (found.length > 1) why = 'more than one recorded seat holds the pane'; continue; }
     const { name, session: sessionName } = found[0]!;
     // The launch's own path: an unusable session or seat name names no grant.
     const statePath = cliHookStatePath(dir, sessionName, name);
-    if (statePath === null) return null;
+    if (statePath === null) return refuse('the recorded session or seat cannot name a private mail folder');
     const own = dirname(statePath);
     const sessionFolder = dirname(own);
     // Each folder must be itself on disk: its real path is the real `.agents` plus the same
     // names. A link anywhere below `.agents` would let one seat's grant answer for another.
     const realDir = sources.realFolder(dir);
-    if (realDir === null) return null;
+    if (realDir === null) return refuse('the team state folder could not be verified');
     const tail = own.slice(dir.length);
-    if (sources.realFolder(own) !== realDir + tail) return null;
-    if (sources.realFolder(sessionFolder) !== realDir + sessionFolder.slice(dir.length)) return null;
+    if (sources.realFolder(own) !== realDir + tail) return refuse('the private mail folder is missing, linked or cannot be verified');
+    if (sources.realFolder(sessionFolder) !== realDir + sessionFolder.slice(dir.length)) return refuse('the session mail folder is missing, linked or cannot be verified');
     const before = [own, sessionFolder, dir].map((folder) => sources.identity(folder));
-    if (before.some((one) => one === null)) return null;
-    if (sources.probe(own) !== 'created') return null;
-    if (sources.probe(sessionFolder) !== 'sandbox-refused') return null;
-    if (sources.probe(dir) !== 'sandbox-refused') return null;
+    if (before.some((one) => one === null)) return refuse('the mail folder identities could not be read');
+    if (sources.probe(own) !== 'created') return refuse('the private mail folder was not writable');
+    if (sources.probe(sessionFolder) !== 'sandbox-refused') return refuse('the session mail folder was not proved sandbox-denied');
+    if (sources.probe(dir) !== 'sandbox-refused') return refuse('the team state folder was not proved sandbox-denied');
     // The folders probed are the folders checked: none was replaced in between.
     const after = [own, sessionFolder, dir].map((folder) => sources.identity(folder));
-    if (after.some((one, at) => one === null || one !== before[at])) return null;
+    if (after.some((one, at) => one === null || one !== before[at])) return refuse('a mail folder changed during the proof');
     return { name, session: sessionName, dir };
   }
-  return null;
+  return refuse(why);
 }
 
 function probe(folder: string): Probe {
