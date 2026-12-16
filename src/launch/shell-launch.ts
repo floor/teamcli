@@ -36,8 +36,9 @@ export function sendSeatLaunchLine(input: {
   }
   const frame = input.frame();
   if (frame === null) return no('its screen could not be read');
-  if (!bareShellEmptyPrompt(frame, undefined, input.cwd(), undefined, before)) {
-    const marker = matchedAgentMarker(frame);
+  const cwd = input.cwd();
+  if (!bareShellEmptyPrompt(frame, undefined, cwd, undefined, before)) {
+    const marker = matchedAgentMarker(frame, undefined, cwd);
     return no(marker !== null ? `shows an agent screen (matched ${marker}), not a shell prompt` : 'is not at a proven empty prompt');
   }
   const refused = input.beforeSend(before.shell, born);

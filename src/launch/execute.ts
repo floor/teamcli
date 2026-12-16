@@ -1331,8 +1331,9 @@ export async function executePlan(
     const before = own();
     if (before !== null) return before;
     const frame = host.paneText?.(session, pane) ?? null;
-    if (!bareShellEmptyPrompt(frame, undefined, host.paneCwd?.(session, pane) ?? null, undefined, latestProcesses)) {
-      const marker = frame === null ? null : matchedAgentMarker(frame);
+    const cwd = host.paneCwd?.(session, pane) ?? null;
+    if (!bareShellEmptyPrompt(frame, undefined, cwd, undefined, latestProcesses)) {
+      const marker = frame === null ? null : matchedAgentMarker(frame, undefined, cwd);
       return marker !== null ? `shows an agent screen (matched ${marker}), not a shell prompt` : 'is not at a proven empty prompt';
     }
     return own();
@@ -2249,7 +2250,7 @@ export async function executePlan(
                 return { why: 'its pane\'s processes could not be read', settles: true };
               }
               if (!paneHoldsOnlyShell(processAfter)) return { why: 'its pane no longer holds only its shell', settles: true };
-              if (!bareShellEmptyPrompt(host.paneText?.(session, targetPane) ?? null)) {
+              if (!bareShellEmptyPrompt(host.paneText?.(session, targetPane) ?? null, undefined, host.paneCwd?.(session, targetPane) ?? null)) {
                 return { why: 'its shell prompt is not empty', settles: true };
               }
               return { why: null, settles: false };
@@ -4776,7 +4777,7 @@ export async function executePlan(
             break;
           }
           if (paneHoldsOnlyShell(process)) {
-            if (!bareShellEmptyPrompt(host.paneText?.(session, pane) ?? null)) {
+            if (!bareShellEmptyPrompt(host.paneText?.(session, pane) ?? null, undefined, host.paneCwd?.(session, pane) ?? null)) {
               why = `holds a pane (${pane}) not proven to be an empty shell prompt`;
               break;
             }
@@ -4876,7 +4877,7 @@ export async function executePlan(
           }
           // A labelled leftover has no CLI to read its screen by: it closes only on readable
           // proof of an empty shell prompt with nothing typed, and is left alone otherwise.
-          if (op.orphan === true && !bareShellEmptyPrompt(host.paneText?.(session, pane) ?? null)) {
+          if (op.orphan === true && !bareShellEmptyPrompt(host.paneText?.(session, pane) ?? null, undefined, host.paneCwd?.(session, pane) ?? null)) {
             blocked = `holds a pane (${pane}) not proven to be an empty shell prompt; left as it is`;
             break;
           }

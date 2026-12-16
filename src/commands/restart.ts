@@ -1047,8 +1047,8 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
               && !paneStillRunning(sources.foreground(session, recordedPane), profile?.processNames ?? []));
           if (!cliExited) return false;
           const paneText = sources.upLaunch.paneText?.(session, recordedPane) ?? sources.screenText(session, recordedPane, declared.cli);
-          if (screenShowsAgentMarker(paneText)) return false;
           const paneCwd = sources.foregroundCwd?.(session, recordedPane) ?? recordedSeat?.start_cwd ?? null;
+          if (screenShowsAgentMarker(paneText, undefined, paneCwd)) return false;
           return bareShellEmptyPrompt(paneText, undefined, paneCwd);
         })();
         if (freshAtShell || (liteRestart && !abandon)) {
