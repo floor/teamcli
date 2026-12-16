@@ -1533,6 +1533,28 @@ describe('a pane that no longer holds the process team launched', () => {
     });
   });
 
+  test('two status reads keep the recorded exit time, or null when no exit time was recorded', async () => {
+    for (const since of [null, '2026-10-03T14:08:00.000Z']) {
+      recordCodex(since === null ? {} : { exit: {
+        episode: `exit_${'a'.repeat(24)}`, at: since, observed_at: since, source: 'launch',
+        pane: 'w2:p1', code: 0, signal: null, last_screen: [], intentional: false,
+        cli_at_launch: null, cli_at_exit: null,
+      } });
+      live = { ...built(), processes: { 'w2:p1': { shell: 400, foreground: [400] } } };
+      const readings = [];
+      for (const elapsed of [0, 1_000]) {
+        const io = testIo(dir, { kind: 'owner' });
+        expect(await runStatus(['--file', file, '--json'], io, {
+          ...sources, now: () => new Date(NOW.getTime() + elapsed),
+        })).toBe(1);
+        const row = JSON.parse(io.out).rows.find((one: { name: string }) => one.name === 'codex-acme');
+        readings.push({ text: row.state_text, since: row.seat_condition.since });
+      }
+      const expected = { text: since === null ? 'exited' : `exited since ${since}`, since };
+      expect(readings).toEqual([expected, expected]);
+    }
+  });
+
   // herdr's own resume after a restart puts a new process in the pane: while it runs the seat's
   // own CLI it is the seat, read where it stands, and its model is checked against the file.
   test('replaced by the seat\'s own CLI: the seat is read, and its model is checked', async () => {
