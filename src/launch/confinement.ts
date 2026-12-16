@@ -1,8 +1,9 @@
+import { chmodSync, mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 // Per-CLI worktree confinement launch writer (active only under lite + confinement switch).
 // Replaces bypass/YOLO flags with vendor-native non-bypass confinement for Codex, Claude (plus
 // DeepSeek/Kimi wrappers), Grok, agy, cursor-agent, and vibe (paired with the OS sandbox layer).
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { isLite, type LiteContext } from '../lite.ts';
 import { shellQuote } from '../profiles/profile.ts';
