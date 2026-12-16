@@ -131,6 +131,8 @@ export function lowerChoresPriority(apply: (pid: number, priority: number) => vo
 /** One root's watchdog: the seats it sees, the restart it starts, and the lead message it sends.
  *  The restart's promise is not awaited by the slice. */
 export type SeatHealthPorts = {
+  /** Fresh caller-owned read snapshots, once before scheduling this tick's roots. */
+  beginTick?(): void;
   seats(route: ChoresChildRoute): Promise<readonly WatchdogSeat[]>;
   restart(route: ChoresChildRoute, seat: string, args: readonly string[]): Promise<RestartReady | { kind: 'failed' }>;
   lead(route: ChoresChildRoute, text: string): void;
@@ -828,7 +830,12 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
         if (!stopping) {
           reminderBeat?.();
           ciBeat?.();
-          for (const route of config.routes) runHealth(route);
+          try {
+            health?.beginTick?.();
+            for (const route of config.routes) runHealth(route);
+          } catch (error) {
+            write({ type: 'note', text: `seat health: ${error instanceof Error ? error.message : 'the tick could not be read'}` });
+          }
         }
       } else if (message.type === 'presence') {
         withChildRoot(message.root, () => runPresence(message));

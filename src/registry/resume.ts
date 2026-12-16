@@ -7,7 +7,7 @@
 import { readStoreSessions } from '../sessions/registry.ts';
 import type { SeatState } from '../state.ts';
 import { storePath } from '../store/store.ts';
-import { findAgent, type Agent } from './agents.ts';
+import { findAgent, findAgentIn, type Agent } from './agents.ts';
 import { teamIdOf } from './teams.ts';
 
 /** A recorded resume id is one token: `withResume` appends it to the launch line unquoted, so
@@ -78,6 +78,8 @@ export function recordedSeatSession(input: {
   herdrSession: string;
   seat: { name: string; cli: string };
   state: SeatBindingState | undefined;
+  /** Optional caller-owned snapshot; never retained or modified by this reader. */
+  agents?: readonly Agent[];
 }): RecordedSeatSessionRead {
   const read = readSeatBinding(input);
   if (read.kind !== 'bound') return read;
@@ -195,15 +197,13 @@ type SeatLookup = {
   herdrSession: string;
   seat: { name: string; cli: string };
   state: SeatBindingState | undefined;
+  agents?: readonly Agent[];
 };
 
 function readSeatRecord(input: SeatLookup): SeatRecordRead {
   const team = teamIdOf(input.root);
-  const agent = findAgent(input.home, {
-    team,
-    seat: input.seat.name,
-    seatHandle: input.state?.id ?? null,
-  });
+  const query = { team, seat: input.seat.name, seatHandle: input.state?.id ?? null };
+  const agent = input.agents === undefined ? findAgent(input.home, query) : findAgentIn(input.agents, query);
   if (agent === null) return { kind: 'none', why: 'no agent record for this seat' };
   // `findAgent` already filters on the pair; the comparisons stay here so a future lookup change
   // cannot quietly widen the binding.

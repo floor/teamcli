@@ -626,7 +626,15 @@ export function findAgent(
   query: { team: string; seat: string; seatHandle?: string | null },
   options: { fresh?: boolean } = {},
 ): Agent | null {
-  const agents = readAgents(home, options);
+  return findAgentIn(readAgents(home, options), query);
+}
+
+/** A caller-owned, read-only snapshot for one health tick. Selection and every
+ * binding check are the same as the fresh registry path; this grants no right. */
+export function findAgentIn(
+  agents: readonly Agent[],
+  query: { team: string; seat: string; seatHandle?: string | null },
+): Agent | null {
   let found: Agent | null = null;
   for (const agent of agents) {
     if (agent.lifecycle === 'retired') continue;
