@@ -2157,6 +2157,8 @@ export function upPlan(input: UpInput): Step[] {
     const launchLine = (line: string, prompt: string | undefined, warn: (text: string) => void) => launchCommandOrRefusal(profile, line, seat.rules, input.cliHooks?.[seat.name], {
       seat: seat.name,
       session,
+      ...(input.home === undefined ? {} : { scratch: seatTempOf(input.home, input.root, session, seat.name).path }),
+      ...(profile.cli !== 'gemini' || input.cliHooks?.[seat.name] === undefined ? {} : { nativePolicy: `${input.cliHooks[seat.name]}.inbox-policy.toml` }),
       ...seatRunner(input.home),
       ...(input.teamFile === undefined ? {} : { file: input.teamFile }),
       ...(input.briefEpochs?.[seat.name] === undefined ? {} : { epoch: input.briefEpochs[seat.name] }),

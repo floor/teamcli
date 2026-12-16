@@ -1,4 +1,5 @@
 import { realpathSync, statSync } from 'node:fs';
+import { claudeAbsoluteRule } from './seat-permissions.ts';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { TeamFile } from '../file/types.ts';
 import { homeProjectIdOf } from '../registry/projects.ts';
@@ -107,8 +108,8 @@ const words = (value: unknown): string[] => Array.isArray(value) ? value.filter(
  * never becomes an additional writable directory. Existing hooks, routes and denials stand. */
 export function claudeDirectorySettings(settings: Record<string, unknown>, directories: LaunchDirectories): Record<string, unknown> {
   const permissions = map(settings.permissions);
-  const reads = [...directories.readOnly, ...directories.readWrite].map((path) => `Read(${path}/**)`);
-  const writes = directories.readWrite.flatMap((path) => [`Edit(${path}/**)`, `Write(${path}/**)`]);
+  const reads = [...directories.readOnly, ...directories.readWrite].map((path) => claudeAbsoluteRule('Read', path));
+  const writes = directories.readWrite.map((path) => claudeAbsoluteRule('Edit', path));
   const sandbox = map(settings.sandbox), filesystem = map(sandbox.filesystem);
   return { ...settings,
     ...(directories.readWrite.length === 0 ? {} : { sandbox: { ...sandbox, filesystem: {
@@ -117,7 +118,7 @@ export function claudeDirectorySettings(settings: Record<string, unknown>, direc
     permissions: {
     ...permissions,
     allow: [...new Set([...words(permissions.allow), ...reads, ...writes])],
-    deny: [...new Set([...words(permissions.deny), ...directories.readOnly.map((path) => `Edit(${path}/**)`)])],
+    deny: [...new Set([...words(permissions.deny), ...directories.readOnly.map((path) => claudeAbsoluteRule('Edit', path))])],
     ...(directories.readWrite.length === 0 ? {} : { additionalDirectories: [...new Set([...words(permissions.additionalDirectories), ...directories.readWrite])] }),
   } };
 }

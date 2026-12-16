@@ -193,7 +193,8 @@ describe('launch-time lead briefs write root', () => {
       const parsed = JSON.parse(readFileSync(landed[seat]!, 'utf8')) as {
         permissions?: { allow?: string[]; additionalDirectories?: string[] };
       };
-      expect(parsed.permissions?.additionalDirectories).toEqual([s.briefsDir]);
+      expect(parsed.permissions?.additionalDirectories).toContain(s.briefsDir);
+      expect(parsed.permissions?.additionalDirectories).toHaveLength(2);
       expect(parsed.permissions?.allow).toContain(`Read(${s.briefsDir}/**)`);
       expect(parsed.permissions?.allow).toContain(`Edit(${s.briefsDir}/**)`);
       expect(parsed.permissions?.allow).toContain(`Write(${s.briefsDir}/**)`);
@@ -202,7 +203,8 @@ describe('launch-time lead briefs write root', () => {
     const builderParsed = JSON.parse(readFileSync(landed['builder-1']!, 'utf8')) as {
       permissions?: { allow?: string[]; additionalDirectories?: string[] };
     };
-    expect(builderParsed.permissions?.additionalDirectories).toBeUndefined();
+    expect(builderParsed.permissions?.additionalDirectories).toHaveLength(1);
+    expect(builderParsed.permissions?.additionalDirectories).not.toContain(s.briefsDir);
     expect(builderParsed.permissions?.allow ?? []).not.toContain(`Edit(${s.briefsDir}/**)`);
   });
 });
