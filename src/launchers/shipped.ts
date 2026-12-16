@@ -325,7 +325,11 @@ export function accountKeyCommand(account: LaunchAccount, store: SecretStore | n
 /** Pin the provider also in Claude Code's per-launch settings, which override the shell.
  * This block contains routing metadata and clears inherited credentials for other providers. */
 export function claudeProviderEnv(account: LaunchAccount, declaredModel?: string): Record<string, string> | undefined {
-  const model = account.defaultModel ?? declaredModel ?? '';
+  const profile = declaredModel === undefined ? null : profileFor('claude-code');
+  const selected = profile === null || declaredModel === undefined ? undefined
+    : resolveModelOverride(profile, declaredModel, undefined, account.provider)?.id ?? declaredModel;
+  // An account supplies a default, not an override of the seat's explicit selection.
+  const model = selected ?? account.defaultModel ?? '';
   if (!/^[A-Za-z0-9][A-Za-z0-9._:\[\]-]*$/.test(model)) return undefined;
   return {
     ANTHROPIC_BASE_URL: account.endpoint,
