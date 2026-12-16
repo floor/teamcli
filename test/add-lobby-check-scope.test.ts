@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { execFileSync } from 'node:child_process';
+import { retireFixtures } from './helpers/retire-fixtures.ts';
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -9,7 +9,7 @@ import { verifyLaunchLobby } from '../src/lobby/launch-gate.ts';
 import { shippedStartupReads } from '../src/profiles/index.ts';
 
 const created: string[] = [];
-afterEach(() => { for (const path of created.splice(0)) execFileSync('trash', [path]); });
+afterEach(() => { retireFixtures(created.splice(0)); });
 function scene() {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'add-lobby-scope-')));
   created.push(base);

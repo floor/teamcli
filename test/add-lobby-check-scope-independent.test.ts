@@ -3,7 +3,7 @@
 // add-scoped view (verifyAddLobby/recheckAddLobby) with the unchanged full walk
 // (verifyLaunchLobby) that up, restart, doctor and the launch gate still use.
 import { afterEach, expect, test } from 'bun:test';
-import { execFileSync } from 'node:child_process';
+import { retireFixtures } from './helpers/retire-fixtures.ts';
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -13,7 +13,7 @@ import { verifyLaunchLobby } from '../src/lobby/launch-gate.ts';
 import { shippedStartupReads } from '../src/profiles/index.ts';
 
 const created: string[] = [];
-afterEach(() => { for (const path of created.splice(0)) execFileSync('trash', [path]); });
+afterEach(() => { retireFixtures(created.splice(0)); });
 
 function scene(seat: string = 'architect', cli: string = 'codex') {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'add-lobby-scope-ind-')));
