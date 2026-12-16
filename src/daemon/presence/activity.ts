@@ -24,11 +24,13 @@
 // Every apply is one `updateState` with `waitMs: 0`: a busy state file writes nothing this beat and
 // the same batch is read again on the next. The batch per call is the reader's own bound (records
 // and bytes), so a long log is caught up over several beats, never in one pass.
-import { readdir } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { readdir, readFile, stat } from 'node:fs/promises';
+import { open, rename, unlink } from '../../host/guarded-fs-promises.ts';
 import { LockBusyError, isSeatId, readStateShared, updateState, type SeatState } from '../../state.ts';
 import { isPresenceBinding, type PresenceLogLine } from './contract.ts';
 import { readPresenceTransitions } from './read.ts';
-import { isPresenceSeatName, presenceSessionDir } from './spool.ts';
+import { isPresenceSeatName, presencePaths, presenceSessionDir } from './spool.ts';
 
 /** The events that prove the seat did work. The other two move the fence, never the clock. */
 export const PRESENCE_ACTIVITY_EVENTS = ['turn-start', 'turn-end'] as const;
@@ -92,6 +94,77 @@ export type PresenceActivityStep = (
 ) => Promise<PresenceActivityResult>;
 
 type ScanCursor = { binding: string | null; seq: number; offset: number };
+
+const ACTIVITY_CURSOR_VERSION = 1;
+
+async function readPersistedActivityCursor(
+  stateDir: string,
+  session: string,
+  seat: string,
+): Promise<{ seq: number; offset: number }> {
+  const fresh = { seq: 0, offset: 0 };
+  const paths = presencePaths(stateDir, session, seat);
+  if (paths === null) return fresh;
+  let text: string;
+  try {
+    text = await readFile(paths.activityCursor, 'utf8');
+  } catch {
+    return fresh;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return fresh;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return fresh;
+  const row = parsed as Record<string, unknown>;
+  if (
+    row.v !== ACTIVITY_CURSOR_VERSION
+    || typeof row.ino !== 'number' || !Number.isFinite(row.ino)
+    || typeof row.seq !== 'number' || !Number.isInteger(row.seq) || row.seq < 0
+    || typeof row.offset !== 'number' || !Number.isInteger(row.offset) || row.offset < 0
+  ) {
+    return fresh;
+  }
+  try {
+    const logStat = await stat(paths.log);
+    if (logStat.ino !== row.ino || row.offset > logStat.size) return fresh;
+    return { seq: row.seq, offset: row.offset };
+  } catch {
+    return fresh;
+  }
+}
+
+async function writePersistedActivityCursor(
+  stateDir: string,
+  session: string,
+  seat: string,
+  seq: number,
+  offset: number,
+): Promise<void> {
+  const paths = presencePaths(stateDir, session, seat);
+  if (paths === null) return;
+  let logStat;
+  try {
+    logStat = await stat(paths.log);
+  } catch {
+    return;
+  }
+  const temporary = `${paths.activityCursor}.${String(process.pid)}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    const handle = await open(temporary, 'w', 0o600);
+    try {
+      await handle.chmod(0o600);
+      await handle.write(`${JSON.stringify({ v: ACTIVITY_CURSOR_VERSION, ino: logStat.ino, seq, offset })}\n`);
+    } finally {
+      await handle.close();
+    }
+    await rename(temporary, paths.activityCursor);
+  } catch {
+    try { await unlink(temporary); } catch { /* best effort cleanup */ }
+  }
+}
 
 type PendingSeat = {
   seat: string;
@@ -168,6 +241,7 @@ function unchanged(seat: string, base: ScanCursor, overrides: Partial<PresenceAc
 export function createPresenceActivity(input: PresenceActivityInput): PresenceActivityStep {
   const stateDir = input.stateDir;
   const session = input.session;
+  const persistedCursors = new Map<string, { seq: number; offset: number }>();
 
   return async function step(
     at: Date,
@@ -199,8 +273,9 @@ export function createPresenceActivity(input: PresenceActivityInput): PresenceAc
           ? slices.sliceMs
           : Math.min(slices.sliceMs, PRESENCE_ACTIVITY_CHUNK_MS);
 
-    const flushChunk = (batch: PendingSeat[]): { failed: string | null } => {
+    const flushChunk = async (batch: PendingSeat[]): Promise<{ failed: string | null }> => {
       if (batch.length === 0) return { failed: null };
+      const toPersist: Array<{ seat: string; seq: number; offset: number }> = [];
       try {
         const applied = updateState(stateDir, (locked) => {
           const results: PresenceActivitySeat[] = [];
@@ -256,6 +331,16 @@ export function createPresenceActivity(input: PresenceActivityInput): PresenceAc
               cursorChanged = true;
             }
             if (stamped !== null || reconciled > 0 || cursorChanged) changed = true;
+            if (cursorChanged) {
+              const prev = persistedCursors.get(one.seat);
+              if (
+                prev === undefined
+                || one.nextSeq > prev.seq
+                || (one.nextSeq === prev.seq && one.nextOffset > prev.offset)
+              ) {
+                toPersist.push({ seat: one.seat, seq: one.nextSeq, offset: one.nextOffset });
+              }
+            }
             results.push({
               seat: one.seat,
               read: one.transitions.length,
@@ -269,6 +354,10 @@ export function createPresenceActivity(input: PresenceActivityInput): PresenceAc
           }
           return { results, changed };
         }, { waitMs: 0, writeWhen: (result) => result.changed });
+        for (const item of toPersist) {
+          persistedCursors.set(item.seat, { seq: item.seq, offset: item.offset });
+          await writePersistedActivityCursor(stateDir, session, item.seat, item.seq, item.offset);
+        }
         reported.push(...applied.results);
         return { failed: null };
       } catch (error) {
@@ -293,7 +382,15 @@ export function createPresenceActivity(input: PresenceActivityInput): PresenceAc
         reported.push(unchanged(seat, { binding: null, seq: 0, offset: 0 }));
         continue;
       }
-      const base = cursorOf(seatState);
+      const stateCursor = cursorOf(seatState);
+      let persisted = persistedCursors.get(seat);
+      if (persisted === undefined) {
+        persisted = await readPersistedActivityCursor(stateDir, session, seat);
+        persistedCursors.set(seat, persisted);
+      }
+      const base: ScanCursor = forwardOf(persisted, stateCursor)
+        ? { binding: stateCursor.binding, seq: persisted.seq, offset: persisted.offset }
+        : stateCursor;
       const read = await readPresenceTransitions({
         stateDir,
         session,
@@ -320,7 +417,7 @@ export function createPresenceActivity(input: PresenceActivityInput): PresenceAc
         slices !== undefined &&
         (entriesInChunk >= PRESENCE_ACTIVITY_CHUNK_ENTRIES || clock() - sliceStart >= budgetMs)
       ) {
-        const flushed = flushChunk(pending);
+        const flushed = await flushChunk(pending);
         pending.length = 0;
         if (flushed.failed !== null) return { seats: reported, failed: flushed.failed };
         if (slices.stopping()) return { seats: reported, failed: null };
@@ -331,7 +428,7 @@ export function createPresenceActivity(input: PresenceActivityInput): PresenceAc
       }
     }
     if (pending.length > 0) {
-      const flushed = flushChunk(pending);
+      const flushed = await flushChunk(pending);
       if (flushed.failed !== null) return { seats: reported, failed: flushed.failed };
     }
     return { seats: reported, failed: null };
