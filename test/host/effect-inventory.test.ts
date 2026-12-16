@@ -64,8 +64,8 @@ describe('the hosted send path effect inventory', () => {
 
   test('the builtins the closure imports are the known set; a new one is reviewed here first', () => {
     expect(sorted(inv.builtins.keys())).toEqual([
-      'bun:ffi', 'node:async_hooks', 'node:child_process', 'node:crypto', 'node:fs', 'node:fs/promises',
-      'node:http', 'node:module', 'node:net', 'node:os', 'node:path', 'node:readline', 'node:tls',
+      'bun:ffi', 'bun:sqlite', 'node:async_hooks', 'node:child_process', 'node:crypto', 'node:events', 'node:fs', 'node:fs/promises',
+      'node:http', 'node:module', 'node:net', 'node:os', 'node:path', 'node:readline', 'node:sqlite', 'node:string_decoder', 'node:tls',
       'node:url', 'node:util',
     ]);
   });
