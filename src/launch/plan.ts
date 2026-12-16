@@ -902,6 +902,8 @@ export interface UpInput {
    * plans the map it would install and prints the line the real run would type.
    */
   cliHooks?: Readonly<Record<string, string>>;
+  /** Exact refusal cause per seat when `installCliHooks` did not install a private generated settings file. */
+  cliHookRefusals?: Readonly<Record<string, string>>;
   /**
    * The runtime epoch each seat's general brief was delivered under, by seat name, when this run
    * wrote a claim. A launch-line inbox route names it to the server, so the server serves only
@@ -2498,7 +2500,11 @@ export function upPlan(input: UpInput): Step[] {
         readWrite: [...(seatTemp === undefined ? [] : [seatTemp.path]), ...operatorDirectories.readWrite],
         notes: operatorDirectories.notes,
         ...(profile.cli !== 'codex' || input.stateDir === undefined ? {} : { seatStateDir: input.stateDir }),
-        ...(input.cliHooks?.[seat.name] === undefined ? {} : { settingsPath: input.cliHooks[seat.name] }),
+        ...(input.cliHooks?.[seat.name] !== undefined
+          ? { settingsPath: input.cliHooks[seat.name] }
+          : input.cliHookRefusals?.[seat.name] === undefined
+            ? {}
+            : { settingsRefusal: input.cliHookRefusals[seat.name] }),
       };
       const localLine = seatTemp === undefined ? effectiveCommand : withSeatTemp(effectiveCommand, seatTemp.path);
       const previewLine = seatTemp === undefined ? effectiveSubmitted ?? effectiveCommand

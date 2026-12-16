@@ -9,7 +9,7 @@ import { readStateShared } from '../state.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { legacyDefaultSession } from '../file/sections/session.ts';
 import { codexDirectoryCommand, existingLaunchDirectories, prepareSeatMailDirectory, type LaunchDirectories } from './allowed-dirs.ts';
-import { grantCliHookDirectories } from './cli-hook.ts';
+import { grantCliHookDirectories, grantCliHookDirectoriesWithReason } from './cli-hook.ts';
 import { namedLaunchDialog, signInStop, type NamedDialog } from './named-dialog.ts';
 import { mkdirSync, writeFileSync, symlinkSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
@@ -2527,8 +2527,14 @@ export async function executePlan(
           }
           if (op.cli === 'claude-code' && (op.directoryAccess.settingsPath !== undefined || grants.directories.readOnly.length > 0 || grants.directories.readWrite.length > 0)) {
             const path = op.directoryAccess.settingsPath;
-            if (path === undefined || !grantCliHookDirectories(path, grants.directories, op.directoryAccess.settingsBinding)) {
-              leftOut(op.seat, 'its allowed directories could not be added to its private generated Claude settings; nothing was launched');
+            if (path === undefined) {
+              const why = op.directoryAccess.settingsRefusal ?? 'no private generated settings file was installed';
+              leftOut(op.seat, `its allowed directories could not be added to its private generated Claude settings (${why}); nothing was launched`);
+              break;
+            }
+            const granted = grantCliHookDirectoriesWithReason(path, grants.directories, op.directoryAccess.settingsBinding);
+            if (!granted.ok) {
+              leftOut(op.seat, `its allowed directories could not be added to its private generated Claude settings (${granted.why}); nothing was launched`);
               break;
             }
           }
