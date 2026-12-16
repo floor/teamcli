@@ -937,11 +937,17 @@ describe('claim, config, create and spawn ordering', () => {
       expect(cwd).toBe(join(w.lobby, 'alpha'));
       return { pane: 'pane-alpha', workspace: 'workspace-alpha' };
     };
-    report = await executePlan(plan(w).filter((step) => step.do?.do === 'create' || step.do?.do === 'launch'), SESSION, h.fake);
+    // Keep the planner's preflight refusal; dropping it would execute an empty plan.
+    report = await executePlan(plan(w), SESSION, h.fake);
     expect(readFileSync(w.config(), 'utf8')).toBe(conflict);
     if (approval !== null) expect(readFileSync(w.approval(), 'utf8')).toBe(approval);
     expect(existsSync(join(w.lobby, 'alpha/.team-channel.lock'))).toBe(false);
-    expectChannelRefusal(h, report);
+    expect(report.failureReasons?.alpha).toContain(`team-inbox channel in start folder ${join(w.lobby, 'alpha')}`);
+    expect(report.failureReasons?.alpha).toContain('does not name one verifiable seat; repair it before launching');
+    expect(h.calls).toEqual([]);
+    expect(h.command()).toBe('');
+    expect(h.out).toHaveLength(1);
+    expect(h.out[0]).toContain(report.failureReasons!.alpha!);
   });
 });
 
