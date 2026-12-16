@@ -1877,7 +1877,6 @@ export function upPlan(input: UpInput): Step[] {
       // A launcher TeamCLI ships is resolved from the package, configured by this seat's role
       // and effort; any other name is looked up in the team's launcher files.
       const shippedOptions = {
-        ...(input.home === undefined ? {} : { scratch: seatTempOf(input.home, input.root, session, seat.name).path }),
         ...(seat.role === undefined ? {} : { role: seat.role }),
         ...(seat.access === undefined ? {} : { access: seat.access }),
         ...(seat.effort === undefined ? {} : { effort: seat.effort }),

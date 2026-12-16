@@ -21,8 +21,6 @@ export type ShippedOptions = {
   /** The absolute path of the seat's rules file, when its rules travel as a first message that
    *  names it. A CLI that refuses paths outside its folder is let read exactly this file. */
   rulesFile?: string;
-  /** Exact private temporary root, never the shared seat-tmp parent. */
-  scratch?: string;
 };
 
 /** Roles with read-only tool defaults; each CLI supplies its own command restrictions. */
@@ -284,16 +282,11 @@ function vibeEnv(options: ShippedOptions): string[] {
   const model = vibeModelAlias(options.model, options.version);
   const effortEnv = vibeEffortEnv(options.model, options.version, options.effort);
   const rulesGrant = vibeRulesGrant(options.rulesFile);
-  const scratch = options.scratch !== undefined && VIBE_GRANTABLE.test(options.scratch) && !options.scratch.split('/').includes('..') ? options.scratch : undefined;
-  const ownGrants = scratch === undefined ? [] : ['READ_FILE', 'WRITE_FILE', 'EDIT'].map(tool => {
-    const allows = [...(tool === 'READ_FILE' && options.rulesFile !== undefined && rulesGrant !== null ? [`vibe-path:exact:${options.rulesFile}`] : []), `vibe-path:directory_recursive:${scratch}`];
-    return `VIBE_TOOLS__${tool}__ALLOWLIST='${JSON.stringify(allows)}'`;
-  });
   return [
     ...(model === null ? [] : [`VIBE_ACTIVE_MODEL=${model}`]),
     ...(effortEnv === null ? [] : [effortEnv]),
     'VIBE_OUTSIDE_WORKDIR=deny',
-    ...(scratch === undefined ? rulesGrant === null ? [] : [rulesGrant] : ownGrants),
+    ...(rulesGrant === null ? [] : [rulesGrant]),
     'VIBE_TOOLS__BASH__PERMISSION=always',
     'VIBE_TOOLS__WEB_FETCH__PERMISSION=never',
     'VIBE_TOOLS__WEB_SEARCH__PERMISSION=never',

@@ -30,12 +30,13 @@ test('Grok launch uses exact native MCP filters and path-scoped file filters alo
   expect(allows.some(rule => rule.includes('inbox_send') || rule.includes('inbox_reply'))).toBe(false);
 });
 
-test('Vibe adds its exact native recursive scratch grant beside the existing rules-file grant', () => {
+test('Vibe retains its rules-file grant without replacing write or edit allowlists from lower settings layers', () => {
   const env = shippedEnv('vibe', { role: 'builder', rulesFile: '/synthetic/rules.md', scratch } as Parameters<typeof shippedEnv>[1]);
   expect(env.find(word => word.startsWith('VIBE_TOOLS__READ_FILE__ALLOWLIST='))).toContain('vibe-path:exact:/synthetic/rules.md');
-  for (const tool of ['READ_FILE', 'WRITE_FILE', 'EDIT']) {
-    expect(env.find(word => word.startsWith(`VIBE_TOOLS__${tool}__ALLOWLIST=`))).toContain(`vibe-path:directory_recursive:${scratch}`);
+  for (const tool of ['WRITE_FILE', 'EDIT']) {
+    expect(env.find(word => word.startsWith(`VIBE_TOOLS__${tool}__ALLOWLIST=`))).toBeUndefined();
   }
+  expect(env.some(word => word.includes(scratch))).toBe(false);
 });
 
 test('Cursor merge keeps existing allow and deny entries and adds only its own four exact tools and scratch', () => {
