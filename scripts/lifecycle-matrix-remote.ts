@@ -2,8 +2,9 @@
 // Keeps all synthetic keys, policies, and remote-main records strictly inside the
 // throwaway scratch homes; never reads the machine's credential store or live home.
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { userInfo } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import type { Caller, CallerSources, Process } from '../src/caller.ts';
 import { approveOwnerAction } from '../src/client/owner-action.ts';
 import { defaultMachineName } from '../src/client/owner-pin.ts';
@@ -123,18 +124,105 @@ function liveStreamIo(cwd: string): Io {
   };
 }
 
+const RUN_MARKER = '.lifecycle-matrix-run';
+
+function assertSyntheticHome(runRoot: string | undefined, home: string | undefined): { ok: true; home: string; runRoot: string } | { ok: false; why: string } {
+  if (!runRoot || !home) {
+    return { ok: false, why: 'refused: both <run-root> and <home> are required' };
+  }
+  let realRunRoot: string;
+  let realHome: string;
+  try {
+    const rrStat = lstatSync(runRoot);
+    if (!rrStat.isDirectory()) return { ok: false, why: `refused: run root "${runRoot}" is not a directory` };
+    realRunRoot = realpathSync(runRoot);
+  } catch {
+    return { ok: false, why: `refused: run root "${runRoot}" does not exist` };
+  }
+  const markerPath = join(realRunRoot, RUN_MARKER);
+  try {
+    if (!lstatSync(markerPath).isFile()) {
+      return { ok: false, why: `refused: "${realRunRoot}" is missing ${RUN_MARKER}` };
+    }
+  } catch {
+    return { ok: false, why: `refused: "${realRunRoot}" is not a lifecycle-matrix throwaway run root (missing ${RUN_MARKER})` };
+  }
+  try {
+    const hStat = lstatSync(home);
+    if (!hStat.isDirectory()) return { ok: false, why: `refused: home "${home}" is not a directory` };
+    realHome = realpathSync(home);
+  } catch {
+    return { ok: false, why: `refused: home "${home}" does not exist` };
+  }
+  const realAccountHome = (() => {
+    try {
+      return realpathSync(userInfo().homedir);
+    } catch {
+      return resolve(userInfo().homedir);
+    }
+  })();
+  if (realHome === realAccountHome || realAccountHome.startsWith(`${realHome}/`)) {
+    return { ok: false, why: `refused: synthetic home "${realHome}" must never be the real account HOME "${realAccountHome}"` };
+  }
+  if (!realHome.startsWith(`${realRunRoot}/`)) {
+    return { ok: false, why: `refused: home "${realHome}" is outside the run throwaway root "${realRunRoot}"` };
+  }
+  return { ok: true, home: realHome, runRoot: realRunRoot };
+}
+
+function buildIsolatedDaemonEnv(home: string): Record<string, string> {
+  const tmpDir = join(home, 'tmp');
+  const configDir = join(home, '.config');
+  const dataDir = join(home, '.local', 'share');
+  const cacheDir = join(home, '.cache');
+  const stateDir = join(home, '.local', 'state');
+  for (const dir of [tmpDir, configDir, dataDir, cacheDir, stateDir]) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  const env: Record<string, string> = {
+    HOME: home,
+    PATH: process.env.PATH ?? '/usr/bin:/bin',
+    TMPDIR: tmpDir,
+    XDG_CONFIG_HOME: configDir,
+    XDG_DATA_HOME: dataDir,
+    XDG_CACHE_HOME: cacheDir,
+    XDG_STATE_HOME: stateDir,
+    TEAM_NO_SYSTEM_SECRETS: '1',
+    TEAM_NO_SYSTEM_TRASH: '1',
+  };
+  for (const keep of ['USER', 'LOGNAME', 'LANG', 'LC_ALL', 'SHELL'] as const) {
+    const val = process.env[keep];
+    if (val !== undefined && val !== '') env[keep] = val;
+  }
+  return env;
+}
+
+function applyIsolatedProcessEnv(env: Record<string, string>): void {
+  for (const key of Object.keys(process.env)) {
+    if (!(key in env)) delete process.env[key];
+  }
+  for (const [key, val] of Object.entries(env)) {
+    process.env[key] = val;
+  }
+}
+
 async function main(): Promise<number> {
   const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === 'setup-local-policy') {
-    const [home, entity, alarmValue] = rest;
-    if (!home || !entity || !alarmValue) {
-      process.stderr.write('usage: setup-local-policy <home> <entity> <alarm-sources-value>\n');
+    const [runRoot, home, entity, alarmValue] = rest;
+    const checked = assertSyntheticHome(runRoot, home);
+    if (!checked.ok) {
+      process.stderr.write(`${checked.why}\n`);
       return 2;
     }
-    mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
-    keyOf(home);
+    if (!entity || !alarmValue) {
+      process.stderr.write('usage: setup-local-policy <run-root> <home> <entity> <alarm-sources-value>\n');
+      return 2;
+    }
+    mkdirSync(join(checked.home, '.config', 'team'), { recursive: true, mode: 0o700 });
+    keyOf(checked.home);
     const written = writePolicySet(
-      home,
+      checked.home,
       { level: 'entity', target: entity, name: 'alarm-sources', value: alarmValue },
       { now: new Date() },
     );
@@ -146,31 +234,40 @@ async function main(): Promise<number> {
   }
 
   if (cmd === 'setup-peer') {
-    const [home, entity, seatAddr, fromMachine, keyFile] = rest;
-    if (!home || !entity || !seatAddr || !fromMachine || !keyFile) {
-      process.stderr.write('usage: setup-peer <home> <entity> <seat@team> <from-machine> <key-file>\n');
+    const [runRoot, home, entity, seatAddr, fromMachine, keyFile] = rest;
+    const checked = assertSyntheticHome(runRoot, home);
+    if (!checked.ok) {
+      process.stderr.write(`${checked.why}\n`);
+      return 2;
+    }
+    if (!entity || !seatAddr || !fromMachine || !keyFile) {
+      process.stderr.write('usage: setup-peer <run-root> <home> <entity> <seat@team> <from-machine> <key-file>\n');
+      return 2;
+    }
+    if (!resolve(keyFile).startsWith(`${checked.home}/`)) {
+      process.stderr.write(`refused: key file "${keyFile}" must live inside synthetic home "${checked.home}"\n`);
       return 2;
     }
     const now = new Date();
-    mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
-    keyOf(home);
+    mkdirSync(join(checked.home, '.config', 'team'), { recursive: true, mode: 0o700 });
+    keyOf(checked.home);
     const store = fileOwnerStore(keyFile);
-    const made = registerOwnerSeat(home, { team: entity, signer: 'matrix-signer' }, store);
+    const made = registerOwnerSeat(checked.home, { team: entity, signer: 'matrix-signer' }, store);
     if (!made.ok) {
       process.stderr.write(`registerOwnerSeat failed: ${made.why}\n`);
       return 1;
     }
-    const accepted = acceptOwnerSigner(home, entity, 'matrix-signer');
+    const accepted = acceptOwnerSigner(checked.home, entity, 'matrix-signer');
     if (!accepted.ok) {
       process.stderr.write(`acceptOwnerSigner failed: ${accepted.why}\n`);
       return 1;
     }
     const resolvedFrom = fromMachine === 'auto' ? defaultMachineName() : fromMachine;
     const words = ['allow', '--entity', entity, '--seat', seatAddr, '--from-machine', resolvedFrom];
-    const askIo = captureIo(home, { kind: 'owner-no-tty' });
+    const askIo = captureIo(checked.home, { kind: 'owner-no-tty' });
     const pendingStore: OwnerSeatKeyStore = { ...store, available: () => false };
     const askCode = await runRemoteMain([...words, '--request'], askIo, {
-      home,
+      home: checked.home,
       now: () => now,
       ownerSeatStore: pendingStore,
     });
@@ -183,14 +280,14 @@ async function main(): Promise<number> {
       process.stderr.write(`could not parse request id from: ${askIo.out}\n`);
       return 1;
     }
-    const approved = approveOwnerAction(home, id, 'oui', store, now);
+    const approved = approveOwnerAction(checked.home, id, 'oui', store, now);
     if (!approved.ok) {
       process.stderr.write(`approveOwnerAction failed: ${approved.why}\n`);
       return 1;
     }
-    const commitIo = captureIo(home, { kind: 'owner-no-tty' });
+    const commitIo = captureIo(checked.home, { kind: 'owner-no-tty' });
     const commitCode = await runRemoteMain([...words, '--approval', id], commitIo, {
-      home,
+      home: checked.home,
       now: () => now,
       ownerSeatStore: store,
     });
@@ -202,35 +299,50 @@ async function main(): Promise<number> {
   }
 
   if (cmd === 'daemon') {
-    const [home, ...daemonArgs] = rest;
-    if (!home || daemonArgs.length === 0) {
-      process.stderr.write('usage: daemon <home> <daemon-args...>\n');
+    const [runRoot, home, ...daemonArgs] = rest;
+    const checked = assertSyntheticHome(runRoot, home);
+    if (!checked.ok) {
+      process.stderr.write(`${checked.why}\n`);
       return 2;
     }
+    if (daemonArgs.length === 0 || daemonArgs[0] !== 'run') {
+      process.stderr.write('refused: synthetic daemon helper accepts only `run` in the foreground\n');
+      return 2;
+    }
+    const isolatedEnv = buildIsolatedDaemonEnv(checked.home);
+    applyIsolatedProcessEnv(isolatedEnv);
     const io: Io = {
-      cwd: home,
-      env: { ...process.env },
+      cwd: checked.home,
+      env: isolatedEnv,
       stdinIsTTY: false,
       caller: { kind: 'owner' },
       stdout: (text: string) => { process.stdout.write(text); },
       stderr: (text: string) => { process.stderr.write(text); },
     };
-    return await runDaemon(daemonArgs, io, { home });
+    return await runDaemon(daemonArgs, io, { home: checked.home });
   }
 
   if (cmd === 'run') {
     const sep = rest.indexOf('--');
-    if (sep < 2) {
-      process.stderr.write('usage: run <home> <key-file> -- <remote-main-args...>\n');
+    if (sep < 3) {
+      process.stderr.write('usage: run <run-root> <home> <key-file> -- <remote-main-args...>\n');
       return 2;
     }
-    const [home, keyFile] = rest.slice(0, sep);
+    const [runRoot, home, keyFile] = rest.slice(0, sep);
+    const checked = assertSyntheticHome(runRoot, home);
+    if (!checked.ok) {
+      process.stderr.write(`${checked.why}\n`);
+      return 2;
+    }
     const remoteArgs = rest.slice(sep + 1);
-    if (!home || !keyFile) return 2;
+    if (!keyFile || !resolve(keyFile).startsWith(`${checked.home}/`)) {
+      process.stderr.write(`refused: key file "${keyFile ?? ''}" must live inside synthetic home "${checked.home}"\n`);
+      return 2;
+    }
     const store = fileOwnerStore(keyFile);
-    const io = liveStreamIo(home);
+    const io = liveStreamIo(checked.home);
     return await runRemoteMain(remoteArgs, io, {
-      home,
+      home: checked.home,
       now: () => new Date(),
       ownerSeatStore: store,
     });

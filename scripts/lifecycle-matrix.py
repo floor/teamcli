@@ -168,6 +168,43 @@ def print_tables(rows):
         print()
 
 
+def real_daemon_snapshot() -> dict[str, object]:
+    """Read-only snapshot of the real account's daemon PID and daemon.sock inode."""
+    real_home = Path.home().resolve()
+    cfg = real_home / '.config' / 'team'
+    sock = cfg / 'daemon.sock'
+    state_file = cfg / 'daemon.state.json'
+    sock_inode: int | None = None
+    sock_dev: int | None = None
+    try:
+        st = os.lstat(sock)
+        sock_inode = st.st_ino
+        sock_dev = st.st_dev
+    except FileNotFoundError:
+        pass
+    pid: int | None = None
+    try:
+        data = json.loads(state_file.read_text())
+        raw_pid = data.get('pid')
+        if isinstance(raw_pid, int):
+            pid = raw_pid
+    except Exception:
+        pass
+    return {
+        'home': str(real_home),
+        'socket': str(sock),
+        'inode': sock_inode,
+        'dev': sock_dev,
+        'pid': pid,
+    }
+
+
+def format_daemon_snapshot(tag: str, snap: dict[str, object]) -> str:
+    pid_txt = 'none' if snap['pid'] is None else str(snap['pid'])
+    ino_txt = 'absent' if snap['inode'] is None else str(snap['inode'])
+    return f"# real daemon {tag}: pid={pid_txt} socket={snap['socket']} inode={ino_txt}"
+
+
 def live_body():
     path = Path.home() / '.config' / 'team' / 'teams.yaml'
     if not path.exists():
@@ -181,6 +218,7 @@ def synthetic_in(body):
     text = body.decode(errors='replace')
     return (
         'lifecycle-home-' in text
+        or 'lm-r-' in text
         or 'lm-s-' in text
         or 'lm-p-' in text
         or 'registered_by: matrix' in text
@@ -258,13 +296,14 @@ def install_stub_cli(bun_bin: str, bindir: Path, source_dir: Path) -> Path:
         'let buf = "";\n'
         'let header = "";\n'
         'const draw = () => {\n'
-        '  const top = header ? `${header}\\n` : "";\n'
+        '  const top = header ? `${header}\\r\\n` : "";\n'
+        '  const shown = buf.slice(-36);\n'
         '  process.stdout.write(\n'
         '    `\\x1b[2J\\x1b[H${top}` +\n'
-        '    "────────────────────────────────────────\\n" +\n'
-        '    `❯ ${buf}\\n` +\n'
-        '    "────────────────────────────────────────\\n" +\n'
-        '    `  ⏵⏵ bypass permissions on · ${modelLabel}\\n`,\n'
+        '    "────────────────────────────────────────\\r\\n" +\n'
+        '    `❯ ${shown}\\r\\n` +\n'
+        '    "────────────────────────────────────────\\r\\n" +\n'
+        '    `  ⏵⏵ bypass permissions on · ${modelLabel}\\r\\n`,\n'
         '  );\n'
         '};\n'
         'for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {\n'
@@ -275,30 +314,32 @@ def install_stub_cli(bun_bin: str, bindir: Path, source_dir: Path) -> Path:
         'process.stdin.resume();\n'
         'process.stdin.setEncoding("utf8");\n'
         'process.stdin.on("data", (chunk: string) => {\n'
-        '  const cleaned = chunk.replace(/\\x1b\\[20[01]~/g, "");\n'
+        '  const cleaned = chunk.replace(/\\x1b\\[[0-9;?]*[ -/]*[@-~]/g, "");\n'
+        '  let changed = false;\n'
         '  for (const ch of cleaned) {\n'
         '    if (ch === "\\x03" || ch === "\\x15") {\n'
         '      buf = "";\n'
-        '      draw();\n'
+        '      changed = true;\n'
         '    } else if (ch === "\\x04") {\n'
         '      process.exit(0);\n'
         '    } else if (ch === "\\r" || ch === "\\n") {\n'
         '      const line = buf.trim();\n'
         '      if (line === "/exit") {\n'
-        '        process.stdout.write("\\nGoodbye\\n");\n'
+        '        process.stdout.write("\\r\\nGoodbye\\r\\n");\n'
         '        process.exit(0);\n'
         '      }\n'
         '      buf = "";\n'
         '      if (line !== "") header = "⏺ Received.";\n'
-        '      draw();\n'
+        '      changed = true;\n'
         '    } else if (ch === "\\x7f" || ch === "\\b") {\n'
         '      buf = buf.slice(0, -1);\n'
-        '      draw();\n'
+        '      changed = true;\n'
         '    } else if (ch >= " ") {\n'
         '      buf += ch;\n'
-        '      draw();\n'
+        '      changed = true;\n'
         '    }\n'
         '  }\n'
+        '  if (changed) draw();\n'
         '});\n'
         'process.stdin.on("end", () => process.exit(0));\n'
     )
@@ -338,7 +379,7 @@ def install_team_wrapper(bindir: Path, bun_bin: str, explicit_team: str) -> Path
     return wrapper
 
 
-def install_ssh_bridge(bindir: Path, bun_bin: str, peer_home: Path, peer_key: Path, peer_path: str):
+def install_ssh_bridge(bindir: Path, bun_bin: str, run_root: Path, peer_home: Path, peer_key: Path, peer_path: str):
     """Routes synthetic `ssh ... team remote-main ...` calls to the second synthetic HOME."""
     bridge = bindir / 'ssh'
     bridge.write_text(
@@ -369,7 +410,7 @@ def install_ssh_bridge(bindir: Path, bun_bin: str, peer_home: Path, peer_key: Pa
         '    env.pop(k, None)\n'
         'proc = subprocess.run([\n'
         f'    {bun_bin!r}, "--preload", {str(REMOTE_PRELOAD)!r}, {str(REMOTE_HELPER)!r},\n'
-        f'    "run", {str(peer_home)!r}, {str(peer_key)!r}, "--", *remote_args,\n'
+        f'    "run", {str(run_root)!r}, {str(peer_home)!r}, {str(peer_key)!r}, "--", *remote_args,\n'
         '], env=env)\n'
         'sys.exit(proc.returncode)\n'
     )
@@ -500,17 +541,27 @@ class ScratchDaemon:
     strictly under `self.home`, never touching the live daemon, socket, or roots.
     """
 
-    def __init__(self, bun_bin: str, team_bin: Path, home: Path, env: dict[str, str]):
+    def __init__(self, name: str, bun_bin: str, team_bin: Path, run_root: Path, home: Path, env: dict[str, str]):
+        self.name = name
         self.bun_bin = bun_bin
         self.team_bin = team_bin
-        self.home = home
+        self.run_root = run_root
+        self.home = home.resolve()
         self.env = env
+        self.socket_path = (self.home / '.config' / 'team' / 'daemon.sock').resolve()
         self.proc: subprocess.Popen | None = None
         self.pid: int | None = None
         self.verified_gone: bool = False
 
+    def assert_socket_isolated(self):
+        real_sock = (Path.home().resolve() / '.config' / 'team' / 'daemon.sock').resolve()
+        if not self.socket_path.is_relative_to(self.home):
+            raise RuntimeError(f'scratch daemon socket {self.socket_path} is outside synthetic home {self.home}')
+        if self.socket_path == real_sock:
+            raise RuntimeError(f'scratch daemon socket {self.socket_path} matches the real daemon socket')
+
     def start(self):
-        sock = self.home / '.config' / 'team' / 'daemon.sock'
+        self.assert_socket_isolated()
         self.proc = subprocess.Popen(
             [
                 self.bun_bin,
@@ -518,6 +569,7 @@ class ScratchDaemon:
                 str(REMOTE_PRELOAD),
                 str(REMOTE_HELPER),
                 'daemon',
+                str(self.run_root),
                 str(self.home),
                 'run',
             ],
@@ -532,8 +584,9 @@ class ScratchDaemon:
         deadline = time.monotonic() + 20.0
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
-                raise RuntimeError(f'scratch daemon in {self.home} exited early ({self.proc.returncode})')
-            if sock.exists():
+                raise RuntimeError(f'scratch daemon {self.name} in {self.home} exited early ({self.proc.returncode})')
+            if self.socket_path.exists():
+                self.assert_socket_isolated()
                 res = subprocess.run(
                     [str(self.team_bin), 'daemon', 'status'],
                     cwd=str(self.home),
@@ -547,7 +600,7 @@ class ScratchDaemon:
                 if res.returncode == 0 and 'running' in out and 'not running' not in out:
                     return
             time.sleep(0.15)
-        raise RuntimeError(f'scratch daemon in {self.home} did not become ready in time')
+        raise RuntimeError(f'scratch daemon {self.name} in {self.home} did not become ready in time')
 
     def stop(self):
         if self.proc is not None and self.proc.poll() is None:
@@ -840,10 +893,14 @@ def execute_matrix(team_explicit: str, bun_bin: str, herdr_bin: str, effects: bo
     tmp_root = '/tmp' if Path('/tmp').is_dir() else (os.environ.get('TMPDIR') or None)
 
     sessions: list[ScratchSession] = []
-    with tempfile.TemporaryDirectory(prefix='lm-s-', dir=tmp_root) as raw1, \
-         tempfile.TemporaryDirectory(prefix='lm-p-', dir=tmp_root) as raw2:
-        home1 = Path(raw1).resolve()
-        home2 = Path(raw2).resolve()
+    with tempfile.TemporaryDirectory(prefix='lm-r-', dir=tmp_root) as raw_root:
+        run_root = Path(raw_root).resolve()
+        os.chmod(run_root, 0o700)
+        (run_root / '.lifecycle-matrix-run').write_text(f'{run_id}\n')
+        home1 = (run_root / 'h1').resolve()
+        home2 = (run_root / 'h2').resolve()
+        home1.mkdir(mode=0o700)
+        home2.mkdir(mode=0o700)
         if home1 == Path.home().resolve() or home2 == Path.home().resolve():
             raise SystemExit('refusing to use the live home')
         os.chmod(home1, 0o700)
@@ -868,7 +925,7 @@ def execute_matrix(team_explicit: str, bun_bin: str, herdr_bin: str, effects: bo
         path1 = base_path_without_real_clis(bin1, team1, Path(bun_bin), Path(herdr_bin))
         path2 = base_path_without_real_clis(bin2, team2, Path(bun_bin), Path(herdr_bin))
         peer_key = home2 / '.matrix-owner-key.json'
-        install_ssh_bridge(bin1, bun_bin, home2, peer_key, path2)
+        install_ssh_bridge(bin1, bun_bin, run_root, home2, peer_key, path2)
 
         env1 = scratch_env(home1, path1)
         env2 = scratch_env(home2, path2)
@@ -892,7 +949,7 @@ def execute_matrix(team_explicit: str, bun_bin: str, herdr_bin: str, effects: bo
             + registry_record(head_root, 'acme', 'acme', sess_head, lobby_head, project_id=None, lifecycle='running')
             + registry_record(sub_root, 'acme', 'acme-sub', sess_sub, lobby_sub, project_id='prj_acme_work', lifecycle='running')
         )
-        run_helper(bun_bin, home1, env1, ['setup-local-policy', str(home1), 'acme', 'peer-box=synthetic@peer-box'])
+        run_helper(bun_bin, home1, env1, ['setup-local-policy', str(run_root), str(home1), 'acme', 'peer-box=synthetic@peer-box'])
 
         # Build HOME2 (peer team `acme-peer` + synthetic one-time remote-main allow record).
         base2 = home2 / 'work'
@@ -908,15 +965,15 @@ def execute_matrix(team_explicit: str, bun_bin: str, herdr_bin: str, effects: bo
             'teams:\n'
             + registry_record(peer_root, 'acme', 'acme-peer', sess_peer, lobby_peer, project_id='prj_acme_peer', lifecycle='defined')
         )
-        run_helper(bun_bin, home2, env2, ['setup-peer', str(home2), 'acme', 'orchestrator@acme', 'auto', str(peer_key)])
+        run_helper(bun_bin, home2, env2, ['setup-peer', str(run_root), str(home2), 'acme', 'orchestrator@acme', 'auto', str(peer_key)])
 
         results: dict[tuple[str, str, str], tuple[str, str, int | str]] = {}
         daemons: list[ScratchDaemon] = []
         daemon_notes: list[str] = []
         try:
             # 0. Start isolated foreground scratch daemons in HOME1 and HOME2 so seat-cleanup barriers complete.
-            d1 = ScratchDaemon(bun_bin, team1, home1, env1)
-            d2 = ScratchDaemon(bun_bin, team2, home2, env2)
+            d1 = ScratchDaemon('home1', bun_bin, team1, run_root, home1, env1)
+            d2 = ScratchDaemon('home2', bun_bin, team2, run_root, home2, env2)
             daemons.extend([d1, d2])
             d1.start()
             d2.start()
@@ -1010,7 +1067,7 @@ def execute_matrix(team_explicit: str, bun_bin: str, herdr_bin: str, effects: bo
                 daemon.stop()
                 if daemon.pid is not None:
                     status = 'gone' if daemon.verified_gone else 'STILL-ALIVE'
-                    daemon_notes.append(f'pid={daemon.pid} ({status})')
+                    daemon_notes.append(f'{daemon.name}: pid={daemon.pid} ({status}) socket={daemon.socket_path}')
             cleanup_watch_and_bus(home1)
             cleanup_watch_and_bus(home2)
 
@@ -1080,11 +1137,16 @@ def main(argv):
     bun_bin = find_bun(args.bun)
     herdr_bin = find_herdr()
     before = live_body()
+    real_before = real_daemon_snapshot()
     rows, daemon_notes = execute_matrix(args.team, bun_bin, herdr_bin, args.effects, label)
+    real_after = real_daemon_snapshot()
     print(f'# machine {label}')
     print(f'# team {args.team or f"{bun_bin} run src/cli.ts"}')
     print(f'# effects {1 if args.effects else 0}')
-    print(f'# scratch daemons (foreground only, never registered with service manager): {", ".join(daemon_notes)}')
+    for note in daemon_notes:
+        print(f'# scratch daemon {note}')
+    print(format_daemon_snapshot('before', real_before))
+    print(format_daemon_snapshot('after', real_after))
     print_tables(rows)
 
     after = live_body()
@@ -1095,6 +1157,13 @@ def main(argv):
         print('live registry has no synthetic team from this run')
     else:
         print('live registry unchanged')
+    if real_before['pid'] != real_after['pid'] or real_before['inode'] != real_after['inode']:
+        print(
+            f"FAIL real daemon changed: before(pid={real_before['pid']}, inode={real_before['inode']}) "
+            f"after(pid={real_after['pid']}, inode={real_after['inode']})"
+        )
+        return 1
+    print('real daemon unchanged')
 
     counts, fails, unwaived_not_run, waived_not_run = summarize(rows)
     print(
