@@ -47,6 +47,20 @@ const terminal: Process[] = [{ pid: 50, name: 'zsh' }, { pid: 40, name: 'login' 
 const seat: Process[] = [{ pid: 210, name: 'zsh' }, { pid: 200, name: 'codex' }, { pid: 10, name: 'herdr' }];
 
 describe('the caller is placed by its parent processes', () => {
+  test('an owned endpoint stays its seat while the restarting lead is still its ancestor', () => {
+    const chain = [{ pid: 800, name: 'bun' }, { pid: 900, name: 'codex' },
+      { pid: 810, name: 'bun' }, { pid: 100, name: 'claude' }, { pid: 10, name: 'herdr' }];
+    const inherited = { HERDR_PANE_ID: 'pane1' };
+    const owned = sources(chain, { env: inherited,
+      managedEndpointSeat: pid => pid === 900 ? { session: 'main', seat: 'codex-acme', pane: 'pane2' } : null });
+    expect(placeCaller(owned, 'main')).toEqual({ kind: 'seat', name: 'codex-acme', pane: 'pane2', session: 'main' });
+    // Missing ownership preserves the actual lead's placement, never the requested seat.
+    expect(placeCaller({ ...owned, managedEndpointSeat: () => null }, 'main'))
+      .toEqual({ kind: 'seat', name: 'claude-coordinator', pane: 'pane1', session: 'main' });
+    expect(placeCaller({ ...owned, agents: () => null }, 'main')).toMatchObject({ kind: 'unplaced' });
+    expect(placeCaller(owned, 'other')).toMatchObject({ kind: 'unplaced' });
+  });
+
   test('a seat\'s tool run under its managed Codex app-server is that seat, while herdr lists it', () => {
     // The app-server is started outside the pane, so no herdr server is among the parents.
     const underEndpoint: Process[] = [{ pid: 910, name: 'zsh' }, { pid: 900, name: 'codex' }, { pid: 1, name: 'launchd' }];

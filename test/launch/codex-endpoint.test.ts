@@ -18,6 +18,7 @@ import {
   ensureCodexEndpoint,
   isSocketFile,
   launchCodexEndpoint,
+  managedCodexEnvironment,
   readEndpointOwnerRecord,
   seatOfManagedEndpoint,
   seatRecordsCodexEndpoint,
@@ -28,6 +29,15 @@ import {
 import type { CodexEndpointRecord } from '../../src/daemon/presence/endpoint-record.ts';
 
 const SESSION = 'teamcli';
+
+test('a managed endpoint inherits no caller pane metadata and keeps only its target hooks', () => {
+  const inherited = { PATH: '/synthetic/bin', HERDR_PANE_ID: 'foreign-pane', HERDR_ENV: '1',
+    HERDR_SOCKET_PATH: '/foreign/socket', HERDR_SESSION: 'foreign-session', TERM: 'synthetic' };
+  expect(managedCodexEnvironment(inherited)).toEqual({ PATH: '/synthetic/bin', TERM: 'synthetic' });
+  expect(managedCodexEnvironment(inherited, { HERDR_PANE_ID: 'target-pane', HERDR_SOCKET_PATH: '/target/socket', HERDR_ENV: '1', TMPDIR: '/synthetic/tmp' }))
+    .toEqual({ PATH: '/synthetic/bin', TERM: 'synthetic', HERDR_PANE_ID: 'target-pane', HERDR_SOCKET_PATH: '/target/socket', HERDR_ENV: '1', TMPDIR: '/synthetic/tmp' });
+  expect(inherited.HERDR_PANE_ID).toBe('foreign-pane');
+});
 const SEAT = 'builder-4';
 const BINDING = 'prs_0123456789ab';
 const OTHER = 'prs_fedcba987654';

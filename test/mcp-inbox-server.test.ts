@@ -1141,6 +1141,29 @@ describe('inbox startup diagnostics are observations, never placement', () => {
 
 
 describe('an owned endpoint waits for the terminal host without closing discovery', () => {
+  test('a restarted endpoint does not become the lead from its inherited pane or parent chain', () => {
+    const at = place();
+    try {
+      const io = testIo(at.root); io.env = { HERDR_PANE_ID: paneOf('lead') };
+      let available = true;
+      let owner: { session: string; seat: string; pane: string } | null = { session: SESSION, seat: 'worker', pane: paneOf('worker') };
+      io.callerSources = (): CallerSources => ({
+        ancestors: () => [{ pid: 800, name: 'bun' }, { pid: 900, name: 'codex' }, { pid: 700, name: 'claude' }, { pid: 600, name: 'herdr' }],
+        agents: () => available ? ['lead', 'worker'].map(name => ({ name, agent: name === 'lead' ? 'claude' : 'codex', pane: paneOf(name), workspace: 'fixture-space', status: 'idle', cwd: at.root })) : null,
+        managedEndpointSeat: pid => pid === 900 ? owner : null,
+        paneRootPid: pane => pane === paneOf('lead') ? 700 : 701,
+        env: io.env, stdinIsTTY: false,
+      });
+      expect(placementReading(io, join(at.root, '.agents'), SESSION, 'worker')).toEqual({ ok: true, value: true });
+      available = false;
+      expect(placementReading(io, join(at.root, '.agents'), SESSION, 'worker')).toMatchObject({ ok: false, wait: true });
+      available = true; owner = null;
+      const refused = placementReading(io, join(at.root, '.agents'), SESSION, 'worker');
+      expect(refused).toMatchObject({ ok: false, wait: false });
+      if (!refused.ok) expect(refused.why).toContain('placed as seat "lead"');
+    } finally { at.cleanup(); }
+  });
+
   function detached(at: Place) {
     const io = testIo(at.root);
     io.env = {};
