@@ -79,7 +79,7 @@ import { lobbyPretrustLine, projectRootPretrust } from '../launch/pretrust.ts';
 import { charterTargetOf, ownerSeatRuleAdmits, ownerSeatStep } from '../client/owner-action-step.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { formatPlan, registryLaunches, upPlan, type Step, type UpSeat } from '../launch/plan.ts';
-import { isShippedLauncher, launcherFieldsOf } from '../launchers/shipped.ts';
+import { isShippedLauncher, launcherFieldsOf, shippedLauncherNames } from '../launchers/shipped.ts';
 import { seatDesktopControl } from '../launch/desktop-control.ts';
 import { loadTeamLaunchers } from '../launch/resolve-flag.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
@@ -2623,6 +2623,30 @@ export function profileFallbackRecipe(
     display: `${resolved.model} ${resolved.version}`,
     launch: argv.map(quoteArg).join(' '),
   };
+}
+
+/** Resolve an implicit remote model declaration through the same shipped recipes as --preset.
+ * Ambiguous or unknown selections require an explicit source; never guess a CLI or launch line. */
+export function modelDeclarationPreset(choice: ShippedChoice): { preset: string } | { why: string } {
+  const matches: string[] = [];
+  if (!choice.vendor?.trim() || !choice.model?.trim()) return { why: 'a new model declaration needs --vendor and --model, or an explicit --preset, --recipe or --like' };
+  const vendor = choice.vendor.trim().toLowerCase();
+  const seat = { cli: '', vendor: '', model: '', version: '', launch: '' } as Seat;
+  for (const preset of shippedLauncherNames()) {
+    const recipe = shippedRecipe(preset, { ...choice, vendor }, seat);
+    if ('why' in recipe || recipe.vendor !== vendor) continue;
+    const profile = profileFor(recipe.cli);
+    if (profile === null) continue;
+    const resolved = resolveModelOverride(profile, `${recipe.model} ${recipe.version}`, recipe.version, vendor)
+      ?? resolveModelOverride(profile, choice.model, choice.version, vendor);
+    if (resolved === null || vendorForProfileModel(recipe.cli, resolved.model, resolved.vendor, profile.vendors) !== vendor
+      || resolved.model !== recipe.model || resolved.version !== recipe.version) continue;
+    matches.push(preset);
+  }
+  return matches.length === 1 ? { preset: matches[0]! }
+    : { why: matches.length === 0
+      ? 'no shipped recipe matches this vendor, model and version; name --preset, --recipe or --like explicitly'
+      : 'more than one shipped recipe matches this model; name --preset, --recipe or --like explicitly' };
 }
 
 function presetAddedSeat(

@@ -561,7 +561,15 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     const bound = bindRemoteTargetConfig(home, teamName, admitted.claim.entity);
     if (!bound.ok) return refused(io, json, bound.why);
     if (!bound.loaded.team.seats.some(seat => seat.name === seatName)) return refused(io, json, `team "${teamName}" has no seat "${seatName}"`);
-    const reservedKeys = Object.keys(values).filter(key => isOwnerReservedConfigPath(['seats', seatName, key], bound.loaded.team));
+    // The verified remote-main record admits staffing the lead's launch identity, just as
+    // a local general-grant edit does. This exception is not authority over the seat's role,
+    // privileges or any other protected record field; the ordinary editor still validates it.
+    const leadIdentity = seatName === bound.loaded.team.orchestrator
+      && !bound.loaded.team.seats.find(seat => seat.name === seatName)?.human;
+    const identityKeys = new Set(['launch', 'model', 'version', 'display']);
+    const reservedKeys = Object.keys(values).filter(key =>
+      isOwnerReservedConfigPath(['seats', seatName, key], bound.loaded.team)
+      && !(leadIdentity && identityKeys.has(key)));
     if (reservedKeys.length > 0) {
       const fields = reservedKeys.map(key => `seats.${seatName}.${key}`).join(', ');
       return refused(io, json, `seat "${seatName}" (${fields}) is owner-reserved; only the owner may set it (use --request where applicable)`);
@@ -707,15 +715,9 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     if (!PROJECT_NAME.test(seatName)) return invocation(io, json, `"${plainLine(seatName)}" is not a valid seat name`);
     const admitted = admitRemoteMain(rawIo, home, ask, store, now());
     if (!admitted.ok) return refused(io, json, admitted.why);
-    const found = (() => { try { return findTeams(home, teamName); } catch { return []; } })();
-    const mine = found.filter((team) => team.entity === entity);
-    if (mine.length !== 1) {
-      return refused(io, json, mine.length === 0
-        ? `no team "${teamName}" of entity ${entity} is registered on this machine`
-        : `"${teamName}" names more than one team of entity ${entity} here`);
-    }
-    const targetTeam = mine[0]!;
-    return runRemoteTeamAdd(rawIo, sources, home, targetTeam.root, seatName, {
+    const bound = bindRemoteTargetConfig(home, teamName, admitted.claim.entity);
+    if (!bound.ok) return refused(io, json, bound.why);
+    return runRemoteTeamAdd(rawIo, sources, home, bound.root, seatName, {
       ...(args.values.preset === undefined ? {} : { preset: args.values.preset }),
       ...(args.values.recipe === undefined ? {} : { recipe: args.values.recipe }),
       ...(args.values.vendor === undefined ? {} : { vendor: args.values.vendor }),
@@ -1253,9 +1255,21 @@ async function runRemoteTeamAdd(
     json: boolean;
   },
 ): Promise<number> {
+  let preset = options.preset;
+  if (preset === undefined && options.recipe === undefined && options.like === undefined
+    && !options.temporary && options.vendor !== undefined && options.model !== undefined) {
+    const current = readTeamConfig(root, { home });
+    if (!current.ok) return refused(cleanedIo(rawIo), options.json, 'the target team record cannot be read; nothing was declared');
+    if (!current.team.seats.some(seat => seat.name === seatName)) {
+      const { modelDeclarationPreset } = await import('./add.ts');
+      const picked = modelDeclarationPreset(options);
+      if ('why' in picked) return refused(cleanedIo(rawIo), options.json, picked.why);
+      preset = picked.preset;
+    }
+  }
   const argv = [
     seatName,
-    ...(options.preset === undefined ? [] : ['--preset', options.preset]),
+    ...(preset === undefined ? [] : ['--preset', preset]),
     ...(options.recipe === undefined ? [] : ['--recipe', options.recipe]),
     ...(options.vendor === undefined ? [] : ['--vendor', options.vendor]),
     ...(options.model === undefined ? [] : ['--model', options.model]),

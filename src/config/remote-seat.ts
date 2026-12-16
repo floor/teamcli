@@ -1,3 +1,5 @@
+import { parseValue } from './team-record.ts';
+
 /** The remote-main config capability is deliberately smaller than the local record editor. */
 export const REMOTE_SEAT_KEYS = ['launch', 'model', 'version', 'display', 'effort', 'nickname', 'label'] as const;
 export type RemoteSeatValues = Partial<Record<(typeof REMOTE_SEAT_KEYS)[number], string>>;
@@ -37,6 +39,13 @@ export function remoteSeatInput(words: string[]): { seat: string; values: Remote
 
 export function remoteSeatArgv(seat: string, values: RemoteSeatValues): string[] {
   const entries = Object.entries(values);
-  return entries.length === 1 ? ['set', `seats.${seat}.${entries[0]![0]}`, entries[0]![1]]
-    : ['set', ...entries.map(([key, value]) => `seats.${seat}.${key}=${value}`)];
+  // A version is an identifier. Keep a single remote version write a YAML string, just
+  // as the paired version/display editor does (4.10 must never become numeric 4.1).
+  if (entries.length === 1) {
+    const [key, value] = entries[0]!;
+    const parsed = key === 'version' ? parseValue(value) : undefined;
+    const word = key === 'version' ? JSON.stringify(typeof parsed === 'string' ? parsed : value) : value;
+    return ['set', `seats.${seat}.${key}`, word];
+  }
+  return ['set', ...entries.map(([key, value]) => `seats.${seat}.${key}=${value}`)];
 }
