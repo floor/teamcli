@@ -191,7 +191,6 @@ seats:
       standing: () => approvalStanding(w.root, w.home),
       now: () => NOW,
       home: w.home,
-      daemonHealth: () => null,
     };
     const io = makeIo(w.root, w.home);
     const code = await runStatus(['--json'], io, sources);
@@ -422,7 +421,7 @@ seats:
           : [{ name: 'worker', agent: phase === 'new' ? opts.targetCli : 'codex', cwd: w.root, pane: curPane(), workspace: curWs(), status: curStatus() }]),
         agentStatus: () => (phase === 'stopped' ? null : curStatus()),
         agentPanes: () => (phase === 'stopped' ? [] : [curPane()]),
-        classify: (_session, _pane, cli) => (phase === 'stopped' ? 'unknown' : readScreen(cli, curScreenText()).kind),
+        classify: (_session: string, _pane: string, cli: string) => (phase === 'stopped' ? 'unknown' : readScreen(cli, curScreenText()).kind),
         paneText: () => curScreenText(),
         processInfo: () => (phase === 'stopped'
           ? { shell: 100, shellBirth: 1000, foreground: [100], births: { 100: 1000 } }
@@ -441,7 +440,7 @@ seats:
     const w = makeRepoWorld(BASE_YAML);
     enqueueSwap(w.dir, {
       seat: 'worker',
-      from: { cli: 'codex', vendor: 'openai', model: 'GPT Sol', version: '6.1', display: 'GPT Sol 6.1', launch: 'codex --model gpt-6.1-sol' },
+      from: { cli: 'codex', vendor: 'openai', model: 'GPT Sol', version: '6.1', display: 'GPT Sol 6.1' },
       to: { cli: 'antigravity', vendor: 'google', model: 'Gemini Neon', version: '4', display: 'Gemini Neon 4', launch: 'agy --model gemini-4-neon', effort: 'high' },
       reason: 'config',
       waitSeconds: 300,
@@ -454,7 +453,7 @@ seats:
       home: w.home,
       now: NOW,
       sources,
-      credentialProbe: () => ({ ok: true }),
+      credentialProbe: () => 'present',
       profileCheckRuns: true,
     });
     expect(code, `${io.out}\n${io.err}`).toBe(0);
@@ -472,7 +471,7 @@ seats:
       home: w.home,
       now: NOW,
       sources: unreadable.sources,
-      credentialProbe: () => ({ ok: true }),
+      credentialProbe: () => 'present',
       profileCheckRuns: true,
     })).toBe(1);
     expect(dryBadIo.out + dryBadIo.err).toContain('has no readable terminal host status');
@@ -485,7 +484,7 @@ seats:
       home: w.home,
       now: NOW,
       sources: settlingDry.sources,
-      credentialProbe: () => ({ ok: true }),
+      credentialProbe: () => 'present',
       profileCheckRuns: true,
     }), `${dryOkIo.out}\n${dryOkIo.err}`).toBe(0);
 
@@ -497,7 +496,7 @@ seats:
       home: w.home,
       now: NOW,
       sources: live.sources,
-      credentialProbe: () => ({ ok: true }),
+      credentialProbe: () => 'present',
       profileCheckRuns: true,
     });
     expect(code, `${liveIo.out}\n${liveIo.err}`).toBe(0);
