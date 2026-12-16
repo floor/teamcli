@@ -546,6 +546,7 @@ describe('hosted watch waiting fairly at the shared pass gate', () => {
     const gate = createWatchPassGate({ maxConcurrent: 1, slowThresholdMs: 1_000, now });
 
     let releaseFast!: () => void;
+    let triggerYield!: () => void;
     let slowPausedInYield = false;
     let slowResumed = false;
 
@@ -554,6 +555,10 @@ describe('hosted watch waiting fairly at the shared pass gate', () => {
       now,
       passGate: gate,
       run: async (loop) => {
+        await new Promise<void>((resolve) => {
+          triggerYield = resolve;
+          loop.signal.addEventListener('abort', () => resolve(), { once: true });
+        });
         clock.at += 2_000; // Cross slowThresholdMs so yieldSlice yields to fast waiter
         slowPausedInYield = true;
         await loop.yieldSlice?.();
@@ -576,6 +581,8 @@ describe('hosted watch waiting fairly at the shared pass gate', () => {
       },
     });
 
+    await until(() => typeof triggerYield === 'function' && gate.snapshot().queuedFast === 1, 'fast root did not queue behind slow root');
+    triggerYield();
     await until(() => slowPausedInYield && typeof releaseFast === 'function', 'yieldSlice did not pause slow root for fast root');
     expect(slowWatch.state().waitingAtGate).toBe(true);
     expect(fastWatch.state().waitingAtGate).toBeUndefined();
