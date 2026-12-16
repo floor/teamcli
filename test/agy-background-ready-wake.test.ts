@@ -6,7 +6,7 @@ import { readSeatState } from '../src/status/state-reading.ts';
 import { readScreen } from '../src/watch/screen.ts';
 
 const frame = (path: string) => readFileSync(new URL(`./fixtures/antigravity/${path}`, import.meta.url), 'utf8');
-const READY = frame('1.5.31/background-ready-tail.txt');
+const READY = frame('background-ready-tail.txt');
 const WORKING = frame('1.5.30/working-spinner.txt');
 const LINE = 'Read the waiting build brief.';
 
@@ -30,7 +30,7 @@ async function wake(before: string, second?: string) {
 
 test('the captured ready tail takes one wake while its background task runs', async () => {
   expect(readScreen('antigravity', READY)).toMatchObject({ kind: 'idle', backgroundTasks: 1 });
-  expect(readSeatState({ cli: 'antigravity', name: 'worker', status: 'working', screenText: READY,
+  expect(readSeatState({ cli: 'antigravity', name: 'worker', status: 'idle', screenText: READY,
     unsentSince: undefined, now: new Date('2026-12-16T07:33:00Z') }).state).toBe('waiting (1 task)');
   const { result, prompts } = await wake(READY);
   expect(result.delivered).toBe(true);
@@ -69,7 +69,7 @@ test('foreground work appearing between the two ready reads prevents the prompt'
   expect(prompts).toEqual([]);
 });
 
-for (const kind of ['trust', 'permission', 'question']) {
+for (const kind of ['trust', 'permission', 'question'] as const) {
   test(`a captured ${kind} with a background task still refuses a wake`, async () => {
     const dialog = frame(`1.4.2/${kind}.txt`)
       .replace(/(Gemini 4 Argon · medium)/, '$1 · 1 task(s) · /tasks');
