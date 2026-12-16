@@ -107,8 +107,8 @@ Every tabular block prints an **uppercase column header row** above its data row
 
 ```text
   SEAT           STATE    MODEL            PANE   REACH
-  claude-keeper  working  Claude Opus 5.5  w1:p1  socket
-  codex-acme     idle     GPT Sol 6        w2:p1  native
+  claude-keeper  working  Claude Opus 5.5  pane-a  socket
+  codex-acme     idle     GPT Sol 6        pane-b  native
 ```
 
   - The fifth column is explicitly titled **`REACH`** (the first eligible resolved sender leg, or `unknown`), never an unlabelled trailing word.
@@ -117,7 +117,7 @@ Every tabular block prints an **uppercase column header row** above its data row
 
 ```text
   SEAT           ID                 ROLE         CLI          MODEL            EFFORT  STATUS   STATE  SOURCE   LAST ACTIVE  PANE
-  claude-keeper  seat_0123456789ab  coordinator  claude-code  Claude Opus 5.5  max     working  working  cli    just now     w1:p1
+  claude-keeper  seat_0123456789ab  coordinator  claude-code  Claude Opus 5.5  max     working  working  cli    just now     pane-a
 ```
 
   - Under `team status --all`, stopped seats are included in the 11-column table.
@@ -323,13 +323,13 @@ Every `--json` document carries a top-level `schema` tag as its first key (`json
       "name": "claude-keeper",
       "state": "working",
       "model": "Claude Opus 5.5",
-      "pane": "w1:p1",
+      "pane": "pane-a",
       "seat_state": "working",
       "seat_state_source": "cli"
     }
   ],
   "notes": [
-    "watch: pane w9:p1, pid 4242, last heartbeat 0s ago"
+    "watch: pane pane-i, pid 4242, last heartbeat 0s ago"
   ],
   "differences": [
     {
