@@ -3,6 +3,7 @@
 // replaced. SQLite owns and removes the backing file. No owner configuration is consulted.
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
+import { hostedCommit } from '../host/request-scope.ts';
 
 type Row = Record<string, unknown>;
 type Statement = { run(...values: unknown[]): unknown; get(...values: unknown[]): Row | null | undefined; all(...values: unknown[]): Row[] };
@@ -26,6 +27,7 @@ export class RetirementIndex {
   private closed = false;
 
   constructor() {
+    hostedCommit('temporary retirement metadata');
     const native = process.versions.bun !== undefined ? require('bun:sqlite') : require('node:sqlite');
     const Database = (native.DatabaseSync ?? native.Database) as new (path: string) => NativeDatabase;
     const db = new Database(':memory:');
@@ -57,9 +59,9 @@ export class RetirementIndex {
   }
   names(): RetirementNames { return new RetirementNames(this, ++this.serial); }
   values<T>(): RetirementValues<T> { return new RetirementValues<T>(this, ++this.serial); }
-  add(scope: number, name: string): void { this.insert.run(scope, name); }
+  add(scope: number, name: string): void { hostedCommit('temporary retirement metadata'); this.insert.run(scope, name); }
   has(scope: number, name: string): boolean { return this.contains.get(scope, name) != null; }
-  delete(scope: number, name: string): void { this.remove.run(scope, name); }
+  delete(scope: number, name: string): void { hostedCommit('temporary retirement metadata'); this.remove.run(scope, name); }
   size(scope: number): number { return Number(this.count.get(scope)?.n ?? 0); }
   *namesFrom(scope: number, prefix?: string): Generator<string> {
     let after = '';
@@ -71,7 +73,7 @@ export class RetirementIndex {
       if (rows.length < PAGE) return;
     }
   }
-  put(scope: number, row: number, value: unknown): void { this.putValue.run(scope, row, JSON.stringify(value)); }
+  put(scope: number, row: number, value: unknown): void { hostedCommit('temporary retirement metadata'); this.putValue.run(scope, row, JSON.stringify(value)); }
   get<T>(scope: number, row: number): T { return JSON.parse(String(this.getValue.get(scope, row)?.value)) as T; }
   close(): void { if (!this.closed) { this.closed = true; abandoned.unregister(this); this.db.close(); } }
 }
@@ -96,6 +98,6 @@ export class RetirementValues<T> implements Iterable<T> {
   private readonly index: RetirementIndex;
   private readonly scope: number;
   constructor(index: RetirementIndex, scope: number) { this.index = index; this.scope = scope; }
-  push(value: T): void { this.index.put(this.scope, this.count++, value); }
+  push(value: T): void { this.index.put(this.scope, this.count, value); this.count++; }
   *[Symbol.iterator](): Generator<T> { for (let row = 0; row < this.count; row++) yield this.index.get<T>(this.scope, row); }
 }

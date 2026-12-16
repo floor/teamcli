@@ -90,3 +90,24 @@ test.skipIf(process.env.TEAM_DROP_REFERENCE === '1')('a cursor reclaims verified
   expect((await drain(NOW)).archived.sort()).toEqual(['first','second']);
   expect((await drain(new Date(NOW.getTime()+400*86400000))).reclaimed.sort()).toEqual(['first','second']);
 });
+
+
+test('temporary retirement metadata checks hosted peers before creation and later writes', async () => {
+  const {RetirementIndex}=await import('../src/send/drop-retirement-index.ts');
+  const {runAsHostedRequest,armHostedGuard,disarmHostedGuard,HostedFallback}=await import('../src/host/request-scope.ts');
+  const scope={peerPid:42,startPid:41,currentParent:()=>41};
+  await runAsHostedRequest(scope,async()=>{
+    armHostedGuard(()=>'synthetic peer changed');
+    try {expect(()=>new RetirementIndex()).toThrow(HostedFallback);expect(disarmHostedGuard().first).toBeNull();}
+    finally {disarmHostedGuard();}
+  });
+  const index=new RetirementIndex(),names=index.names();
+  try {
+    await runAsHostedRequest(scope,async()=>{
+      armHostedGuard(()=>'synthetic peer changed');
+      try {expect(()=>names.add('synthetic')).toThrow(HostedFallback);expect(disarmHostedGuard().first).toBeNull();}
+      finally {disarmHostedGuard();}
+    });
+    expect(names.has('synthetic')).toBe(false);
+  } finally {index.close();}
+});

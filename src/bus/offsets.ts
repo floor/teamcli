@@ -1,7 +1,8 @@
 // Derived offsets, not event payloads. History readers own this cache; delivery
 // authentication never consults it. Signed metadata comes from verified source
 // records or trusted sealed indexes; selected payloads still verify on read.
-import { constants, openSync, closeSync, fstatSync, readSync, writeSync, unlinkSync, lstatSync, ftruncateSync } from 'node:fs';
+import { constants, closeSync, fstatSync, readSync, lstatSync } from 'node:fs';
+import { openSync, writeSync, unlinkSync, ftruncateSync } from '../host/guarded-fs.ts';
 import type { EventBrief, SignedEventRecord } from './log.ts';
 import { createHash, type Hash } from 'node:crypto';
 
