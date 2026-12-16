@@ -13,24 +13,31 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { appendEvent, EVENT_LOG_KEPT, eventLogPath, readEvents } from '../src/bus/log.ts';
+import { join } from 'node:path';
+import { appendEvent, eventLogPath, readEvents } from '../src/bus/log.ts';
+import {
+  buildSegmentIndex,
+  indexPathOf,
+  sealDigestOf,
+  sealPathOf,
+  type SealFields,
+  type StoredSeal,
+} from '../src/bus/seal.ts';
 import { messageKeyOf, messageKeyPath } from '../src/store/keys.ts';
 
-// The persisted verification checkpoint (docs/internal/events.md §1, "Incremental verification"):
-// a read that verified every retained record writes its key print, highest sequence and prefix
-// digest beside the log, and the next process verifies only the records appended since. Every
-// reading side here runs in a fresh process (bus-verify-checkpoint-run.ts), because the in-memory
-// checkpoint would otherwise answer for it. These scenes pin what the file is allowed to decide:
-// a changed byte before the checkpoint is still caught, and a file that does not match the
-// retained bytes, the key, or the retained-file count is never trusted.
+// Cross-process and in-process signed-history verification guarantees for the streaming design
+// (in-memory prefix-digest cache in `src/bus/offsets.ts` + signed `.seal.json`/`.index.jsonl`
+// sidecars in `src/bus/seal.ts`, which replaced the removed `verify-checkpoint.json` in 470650e01).
+// Every cross-process read runs in a fresh process (bus-verify-checkpoint-run.ts) with no warm
+// in-memory offset cache.
 
 const dirs: string[] = [];
 
 function makeScratch(): { base: string; root: string; home: string } {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-bus-verify-checkpoint-')));
   dirs.push(base);
-  const root = join(base, 'repo'), home = join(base, 'home');
+  const root = join(base, 'repo');
+  const home = join(base, 'home');
   enableSignedHistory(root, home);
   return { base, root, home };
 }
@@ -40,20 +47,42 @@ afterEach(() => {
 });
 
 const TS = '2026-10-18T12:00:00.000Z';
-const CHECKPOINT = 'verify-checkpoint.json';
 
-function appendOne(root: string, home: string, id: string): void {
-  const appended = appendEvent('acme', root, home, {
-    ts: TS,
-    kind: 'message.arrived',
-    session: 'acme',
-    record_id: id,
-  });
+function appendOne(root: string, home: string, id: string, maxBytes?: number): void {
+  const appended = appendEvent(
+    'acme',
+    root,
+    home,
+    {
+      ts: TS,
+      kind: 'message.arrived',
+      session: 'acme',
+      record_id: id,
+    },
+    maxBytes === undefined ? undefined : { maxBytes },
+  );
   expect(appended.ok).toBe(true);
+}
+
+/** Appends records into a rotated sealed segment (`events.jsonl.1` with `.seal.json` + `.index.jsonl`)
+ *  plus one active tail record in `events.jsonl`. */
+function makeSealedAndActive(root: string, home: string): { sealedPath: string; activePath: string } {
+  appendOne(root, home, 'm-1');
+  appendOne(root, home, 'm-2');
+  appendOne(root, home, 'm-3');
+  // Force rotation so m-1..m-3 move to events.jsonl.1 (sealed) and m-4 lands in events.jsonl.
+  appendOne(root, home, 'm-4', 1);
+  const activePath = eventLogPath('acme', root, home);
+  const sealedPath = `${activePath}.1`;
+  expect(existsSync(sealedPath)).toBe(true);
+  expect(existsSync(sealPathOf(sealedPath))).toBe(true);
+  expect(existsSync(indexPathOf(sealedPath))).toBe(true);
+  return { sealedPath, activePath };
 }
 
 type Reading = {
   ok: boolean;
+  kind?: string;
   full?: boolean;
   checked?: number;
   unverified?: number;
@@ -62,11 +91,10 @@ type Reading = {
   reason?: string;
 };
 
-async function readInFreshProcess(root: string, home: string): Promise<Reading> {
-  const child = Bun.spawn(
-    [process.execPath, join(import.meta.dir, 'bus-verify-checkpoint-run.ts'), root, home],
-    { stdout: 'pipe', stderr: 'pipe' },
-  );
+async function readInFreshProcess(root: string, home: string, cursorSeq?: number): Promise<Reading> {
+  const args = [process.execPath, join(import.meta.dir, 'bus-verify-checkpoint-run.ts'), root, home];
+  if (cursorSeq !== undefined) args.push(String(cursorSeq));
+  const child = Bun.spawn(args, { stdout: 'pipe', stderr: 'pipe' });
   const [out, err, code] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
@@ -76,75 +104,81 @@ async function readInFreshProcess(root: string, home: string): Promise<Reading> 
   return JSON.parse(out.trim().split('\n').at(-1) ?? 'null') as Reading;
 }
 
-function checkpointPath(root: string, home: string): string {
-  return join(dirname(eventLogPath('acme', root, home)), CHECKPOINT);
-}
-
-type StoredCheckpoint = { format: number; keyPrint: string; kept: number; seq: number; digest: string };
-
-function storedCheckpoint(root: string, home: string): StoredCheckpoint {
-  return JSON.parse(readFileSync(checkpointPath(root, home), 'utf8')) as StoredCheckpoint;
-}
-
-describe('persisted verification checkpoint: a fresh process verifies only the tail', () => {
-  test('a full read writes the checkpoint beside the log and the next process checks only what was appended', async () => {
+describe('streaming verification reuse: sealed sidecars across processes and prefix digest in-process', () => {
+  test('a fresh process reuses sealed sidecars without scanning closed bytes, and in-process reads reuse the active prefix digest', async () => {
     const { root, home } = makeScratch();
-    for (const id of ['m-1', 'm-2', 'm-3']) appendOne(root, home, id);
+    makeSealedAndActive(root, home);
 
-    const first = await readInFreshProcess(root, home);
-    expect(first).toMatchObject({ ok: true, full: true, checked: 3, unverified: 0, seqs: [1, 2, 3] });
+    // Fresh process reading full log: closed sealed segment (3 records) skips raw scan verification
+    // (hydrated from signed seal+index), so only selected payloads (3) + active scan+payload (2*1) = 5.
+    const freshFull = await readInFreshProcess(root, home);
+    expect(freshFull).toMatchObject({
+      ok: true,
+      checked: 5,
+      unverified: 0,
+      seqs: [1, 2, 3, 4],
+      ids: ['m-1', 'm-2', 'm-3', 'm-4'],
+    });
 
-    expect(existsSync(checkpointPath(root, home))).toBe(true);
-    const stored = storedCheckpoint(root, home);
-    expect(stored.format).toBe(1);
-    expect(stored.seq).toBe(3);
-    expect(stored.kept).toBe(EVENT_LOG_KEPT);
-    expect(stored.keyPrint).toMatch(/^[0-9a-f]{64}$/);
-    expect(stored.digest).toMatch(/^[0-9a-f]{64}$/);
+    // Fresh process cursor read past the sealed segment checks ONLY the appended active tail (0 checks on sealed).
+    const freshTail = await readInFreshProcess(root, home, 3);
+    expect(freshTail).toMatchObject({
+      ok: true,
+      kind: 'events',
+      checked: 2,
+      unverified: 0,
+      seqs: [4],
+      ids: ['m-4'],
+    });
 
-    appendOne(root, home, 'm-4');
-    const second = await readInFreshProcess(root, home);
-    expect(second).toMatchObject({ ok: true, full: false, checked: 1, unverified: 0, seqs: [1, 2, 3, 4] });
-    const grown = storedCheckpoint(root, home);
-    expect(grown.seq).toBe(4);
-    expect(grown.digest).not.toBe(stored.digest);
+    // In-process: appendOne already advanced the in-memory active prefix-digest cache, so reads
+    // reuse metadata (`full: false`) and verify only selected payloads (4, then 5 after an append).
+    const first = readEvents('acme', root, home);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.full).toBe(false);
+    expect(first.checked).toBe(4);
+    expect(first.unverified).toBe(0);
 
-    // A quiet read finds the file already covering everything: nothing to verify, nothing rewritten.
-    const quiet = await readInFreshProcess(root, home);
-    expect(quiet).toMatchObject({ ok: true, full: false, checked: 0, seqs: [1, 2, 3, 4] });
-    expect(storedCheckpoint(root, home)).toEqual(grown);
+    appendOne(root, home, 'm-5');
+    const afterAppend = readEvents('acme', root, home);
+    expect(afterAppend.ok).toBe(true);
+    if (!afterAppend.ok) return;
+    expect(afterAppend.full).toBe(false);
+    expect(afterAppend.checked).toBe(5);
+    expect(afterAppend.unverified).toBe(0);
+    expect(afterAppend.events.map((event) => event.payload.record_id)).toEqual([
+      'm-1',
+      'm-2',
+      'm-3',
+      'm-4',
+      'm-5',
+    ]);
   }, 20_000);
 });
 
-describe('persisted verification checkpoint: a changed byte before the checkpoint is still caught', () => {
-  test('a record altered in place changes the digest and the full verify that follows refuses it', async () => {
+describe('tamper and out-of-order detection across processes', () => {
+  test('a record altered in place is refused across processes and never promoted on later reads', async () => {
     const { root, home } = makeScratch();
     for (const id of ['m-1', 'm-2', 'm-3']) appendOne(root, home, id);
-    expect((await readInFreshProcess(root, home)).full).toBe(true);
-    const stored = storedCheckpoint(root, home);
+    expect((await readInFreshProcess(root, home)).unverified).toBe(0);
 
-    // The first record's payload is edited without re-signing: its bytes no longer hash to the
-    // checkpoint's digest, and its signature no longer covers the payload it now carries.
     const path = eventLogPath('acme', root, home);
     const lines = readFileSync(path, 'utf8').split('\n');
     lines[0] = lines[0]!.replace('"m-1"', '"m-9"');
     writeFileSync(path, lines.join('\n'));
 
     const tampered = await readInFreshProcess(root, home);
-    expect(tampered).toMatchObject({ ok: true, full: true, checked: 3, unverified: 1, seqs: [2, 3], ids: ['m-2', 'm-3'] });
+    expect(tampered).toMatchObject({ ok: true, full: true, unverified: 1, seqs: [2, 3], ids: ['m-2', 'm-3'] });
 
-    // That read verified nothing about the altered prefix beyond doubt, so it must not have
-    // promoted it: the file still holds the old checkpoint, and the next process hashes the
-    // changed bytes against it, verifies in full again, and still refuses the record.
-    expect(storedCheckpoint(root, home)).toEqual(stored);
     const again = await readInFreshProcess(root, home);
-    expect(again).toMatchObject({ ok: true, full: true, unverified: 1, seqs: [2, 3] });
+    expect(again).toMatchObject({ ok: true, full: true, unverified: 1, seqs: [2, 3], ids: ['m-2', 'm-3'] });
   }, 20_000);
 
-  test('a record appended below the checkpoint sequence is not covered by it', async () => {
+  test('a forged record appended below an earlier sequence is caught and refused across processes', async () => {
     const { root, home } = makeScratch();
     for (const id of ['m-1', 'm-2']) appendOne(root, home, id);
-    expect((await readInFreshProcess(root, home)).full).toBe(true);
+    expect((await readInFreshProcess(root, home)).unverified).toBe(0);
 
     const path = eventLogPath('acme', root, home);
     const existing = readFileSync(path, 'utf8');
@@ -153,139 +187,172 @@ describe('persisted verification checkpoint: a changed byte before the checkpoin
       signature: string;
     };
     forged.payload.seq = 1;
-    forged.payload.record_id = 'forged-below-checkpoint';
+    forged.payload.record_id = 'forged-below-seq';
     writeFileSync(path, `${existing}${JSON.stringify(forged)}\n`);
 
-    // The extra line sits at or below the checkpoint's sequence, so the prefix digest covers its
-    // bytes: a fresh process that trusted the file without hashing the prefix would return it.
     const caught = await readInFreshProcess(root, home);
-    expect(caught).toMatchObject({ ok: true, full: true, checked: 3, unverified: 1, ids: ['m-1', 'm-2'] });
+    expect(caught).toMatchObject({ ok: true, full: true, unverified: 1, ids: ['m-1', 'm-2'] });
   }, 20_000);
 });
 
-describe('persisted verification checkpoint: mismatches are misses, never trust', () => {
-  test('a forged digest is not trusted and a clean full verify writes the genuine checkpoint', async () => {
+describe('signed sidecar security boundaries: forged, corrupt, foreign-key, and symlinked seals fail closed', () => {
+  test('a forged seal digest is a miss and falls back to full verification of raw segment bytes', async () => {
     const { root, home } = makeScratch();
-    for (const id of ['m-1', 'm-2']) appendOne(root, home, id);
-    expect((await readInFreshProcess(root, home)).full).toBe(true);
-    const genuine = storedCheckpoint(root, home);
+    const { sealedPath } = makeSealedAndActive(root, home);
+    const genuine = JSON.parse(readFileSync(sealPathOf(sealedPath), 'utf8')) as StoredSeal;
 
-    writeFileSync(checkpointPath(root, home), `${JSON.stringify({ ...genuine, digest: '0'.repeat(64) })}\n`);
-    const forged = await readInFreshProcess(root, home);
-    expect(forged).toMatchObject({ ok: true, full: true, checked: 2, unverified: 0, seqs: [1, 2] });
-
-    // The read verified the whole log, so the genuine checkpoint replaces the forged one and the
-    // next process leans on it.
-    expect(storedCheckpoint(root, home)).toEqual(genuine);
-    const next = await readInFreshProcess(root, home);
-    expect(next).toMatchObject({ ok: true, full: false, checked: 0, seqs: [1, 2] });
+    writeFileSync(sealPathOf(sealedPath), `${JSON.stringify({ ...genuine, digest: '0'.repeat(64) })}\n`);
+    const fallback = await readInFreshProcess(root, home);
+    // All 4 records are verified in full (scan + payload = 8), never trusting the forged seal.
+    expect(fallback).toMatchObject({
+      ok: true,
+      full: true,
+      checked: 8,
+      unverified: 0,
+      seqs: [1, 2, 3, 4],
+    });
   }, 20_000);
 
-  test('a recomputed digest over an altered record with the other fields copied is a miss', async () => {
+  test('a same-user forgery recomputing segment digest, index, and sealDigest over an altered record while copying the genuine signature is rejected', async () => {
     const { root, home } = makeScratch();
-    for (const id of ['m-1', 'm-2', 'm-3']) appendOne(root, home, id);
-    expect((await readInFreshProcess(root, home)).full).toBe(true);
-    const genuine = storedCheckpoint(root, home);
+    const { sealedPath } = makeSealedAndActive(root, home);
+    const genuine = JSON.parse(readFileSync(sealPathOf(sealedPath), 'utf8')) as StoredSeal;
 
-    // The same-user forgery the reviewer probed: edit a record without signing it, recompute the
-    // digest exactly as the checkpoint does (each parsed line's raw bytes plus a newline, in
-    // retained order), and copy every other field the read checks — key print, retained count,
-    // sequence, and the genuine signature — from the clean file.
-    const path = eventLogPath('acme', root, home);
-    const lines = readFileSync(path, 'utf8').trimEnd().split('\n');
+    // Edit record 1 in the sealed segment without signing it, rebuild the companion index,
+    // recompute every digest (`digest`, `index.*`, `sealDigest`), and copy the genuine signature.
+    const lines = readFileSync(sealedPath, 'utf8').trimEnd().split('\n');
     const changed = JSON.parse(lines[0]!) as { payload: Record<string, unknown> };
     changed.payload.record_id = 'forged-without-signing';
     lines[0] = JSON.stringify(changed);
-    writeFileSync(path, `${lines.join('\n')}\n`);
-    const hash = createHash('sha256');
-    for (const line of lines) hash.update(line, 'utf8').update('\n', 'utf8');
-    const forged = { ...genuine, digest: hash.digest('hex') };
-    expect(forged.digest).not.toBe(genuine.digest);
-    writeFileSync(checkpointPath(root, home), `${JSON.stringify(forged)}\n`);
+    const alteredBytes = Buffer.from(`${lines.join('\n')}\n`, 'utf8');
+    writeFileSync(sealedPath, alteredBytes);
 
-    // Every value the digest, key print, and retained count checks would accept now matches, so
-    // only the signature can tell: it covers the recomputed digest and the store, does not
-    // verify, and the read that follows verifies in full and refuses the altered record.
+    const rebuiltIndex = buildSegmentIndex(alteredBytes);
+    expect(rebuiltIndex).not.toBeNull();
+    const indexBytes = Buffer.from(rebuiltIndex!.text, 'utf8');
+    writeFileSync(indexPathOf(sealedPath), indexBytes);
+
+    const forgedFields: SealFields = {
+      format: genuine.format,
+      keyPrint: genuine.keyPrint,
+      store: genuine.store,
+      segment: genuine.segment,
+      firstSeq: genuine.firstSeq,
+      lastSeq: genuine.lastSeq,
+      lines: rebuiltIndex!.entries.length,
+      bytes: alteredBytes.length,
+      digest: createHash('sha256').update(alteredBytes).digest('hex'),
+      previous: genuine.previous,
+      sealedAt: genuine.sealedAt,
+      index: {
+        bytes: indexBytes.length,
+        lines: rebuiltIndex!.entries.length,
+        digest: createHash('sha256').update(indexBytes).digest('hex'),
+      },
+    };
+    const forgedSeal: StoredSeal = {
+      ...forgedFields,
+      sealDigest: sealDigestOf(forgedFields),
+      signature: genuine.signature,
+    };
+    expect(forgedSeal.digest).not.toBe(genuine.digest);
+    expect(forgedSeal.sealDigest).not.toBe(genuine.sealDigest);
+    writeFileSync(sealPathOf(sealedPath), `${JSON.stringify(forgedSeal)}\n`);
+
+    // Only signature verification can reject this forgery: fresh process must reject the seal,
+    // verify the raw segment in full, and refuse the altered record.
     const caught = await readInFreshProcess(root, home);
-    expect(caught).toMatchObject({ ok: true, full: true, checked: 3, unverified: 1, seqs: [2, 3], ids: ['m-2', 'm-3'] });
-
-    // That read verified nothing clean, so it did not promote the forgery: the file stays exactly
-    // as the forger wrote it, and the next read is a full verify too.
-    expect(storedCheckpoint(root, home)).toEqual(forged);
+    expect(caught).toMatchObject({
+      ok: true,
+      full: true,
+      unverified: 1,
+      seqs: [2, 3, 4],
+      ids: ['m-2', 'm-3', 'm-4'],
+    });
     const again = await readInFreshProcess(root, home);
-    expect(again).toMatchObject({ ok: true, full: true, unverified: 1, seqs: [2, 3] });
+    expect(again).toMatchObject({ ok: true, full: true, unverified: 1, seqs: [2, 3, 4] });
   }, 20_000);
 
-  test('an unreadable checkpoint file is ignored and replaced by the one the read earned', async () => {
+  test('an unreadable seal sidecar is ignored and falls back to full verification', async () => {
     const { root, home } = makeScratch();
-    appendOne(root, home, 'm-1');
-    writeFileSync(checkpointPath(root, home), '{ not json\n');
+    const { sealedPath } = makeSealedAndActive(root, home);
+    writeFileSync(sealPathOf(sealedPath), '{ not json\n');
 
     const read = await readInFreshProcess(root, home);
-    expect(read).toMatchObject({ ok: true, full: true, checked: 1, unverified: 0, seqs: [1] });
-    expect(storedCheckpoint(root, home).seq).toBe(1);
+    expect(read).toMatchObject({ ok: true, full: true, checked: 8, unverified: 0, seqs: [1, 2, 3, 4] });
   }, 20_000);
 
-  test('a checkpoint written under another key is a miss and is left alone', async () => {
+  test('a log and seal written under another message key are refused across processes and the seal is left alone', async () => {
     const { base, root, home } = makeScratch();
-    for (const id of ['m-1', 'm-2']) appendOne(root, home, id);
-    expect((await readInFreshProcess(root, home)).full).toBe(true);
-    const stored = storedCheckpoint(root, home);
+    const { sealedPath } = makeSealedAndActive(root, home);
+    const sealBefore = readFileSync(sealPathOf(sealedPath), 'utf8');
 
-    // A second message key replaces this checkout's: every retained record was signed with the
-    // first one, so the checkpoint describes a key the log no longer verifies under.
+    // Replace this checkout's message key with a different valid key.
     const spare = join(base, 'spare-home');
     messageKeyOf(spare);
     renameSync(messageKeyPath(spare), messageKeyPath(home));
 
     const other = await readInFreshProcess(root, home);
-    expect(other).toMatchObject({ ok: true, full: true, checked: 2, unverified: 2, seqs: [] });
-    // Nothing was verified, so the file is untouched rather than rewritten with a claim it cannot make.
-    expect(storedCheckpoint(root, home)).toEqual(stored);
+    expect(other).toMatchObject({ ok: true, full: true, unverified: 4, seqs: [] });
+    expect(readFileSync(sealPathOf(sealedPath), 'utf8')).toBe(sealBefore);
   }, 20_000);
 
-  test('a checkpoint reached through a symbolic link is not read', async () => {
+  test('a seal or companion index reached through a symbolic link is never followed (O_NOFOLLOW)', async () => {
     const { base, root, home } = makeScratch();
-    for (const id of ['m-1', 'm-2']) appendOne(root, home, id);
-    expect((await readInFreshProcess(root, home)).full).toBe(true);
-    const stored = storedCheckpoint(root, home);
+    const { sealedPath } = makeSealedAndActive(root, home);
+    const sealFile = sealPathOf(sealedPath);
+    const indexFile = indexPathOf(sealedPath);
 
-    // Move the genuine checkpoint out of the way and point the name at it through a link: if the
-    // read followed the link it would match and skip verification, which it must never do.
-    const target = join(base, 'linked-checkpoint.json');
-    renameSync(checkpointPath(root, home), target);
-    symlinkSync(target, checkpointPath(root, home));
+    // 1. Replace `.seal.json` with a symlink pointing at the genuine seal file outside the store.
+    const linkedSeal = join(base, 'linked.seal.json');
+    const sealBytes = readFileSync(sealFile, 'utf8');
+    renameSync(sealFile, linkedSeal);
+    symlinkSync(linkedSeal, sealFile);
 
-    const linked = await readInFreshProcess(root, home);
-    expect(linked).toMatchObject({ ok: true, full: true, checked: 2, seqs: [1, 2] });
-    // The write replaces the link itself with a regular file, and the linked target is untouched.
-    expect(lstatSync(checkpointPath(root, home)).isSymbolicLink()).toBe(false);
-    expect(storedCheckpoint(root, home)).toEqual(stored);
-    expect(JSON.parse(readFileSync(target, 'utf8'))).toEqual(stored);
+    const viaSealLink = await readInFreshProcess(root, home);
+    // Symlinked seal must NOT be followed: segment falls back to full verification (checked === 8, not 5).
+    expect(viaSealLink).toMatchObject({ ok: true, full: true, checked: 8, unverified: 0, seqs: [1, 2, 3, 4] });
+    expect(readFileSync(linkedSeal, 'utf8')).toBe(sealBytes);
+
+    // 2. Restore regular `.seal.json` and replace `.index.jsonl` with a symlink.
+    rmSync(sealFile);
+    renameSync(linkedSeal, sealFile);
+    const linkedIndex = join(base, 'linked.index.jsonl');
+    const indexBytes = readFileSync(indexFile, 'utf8');
+    renameSync(indexFile, linkedIndex);
+    symlinkSync(linkedIndex, indexFile);
+
+    const viaIndexLink = await readInFreshProcess(root, home);
+    // Symlinked index must NOT be followed: segment falls back to full verification (checked === 8, not 5).
+    expect(viaIndexLink).toMatchObject({ ok: true, full: true, checked: 8, unverified: 0, seqs: [1, 2, 3, 4] });
+    expect(readFileSync(linkedIndex, 'utf8')).toBe(indexBytes);
   }, 20_000);
 });
 
-describe('persisted verification checkpoint: the write never follows a planted temporary', () => {
-  test('a link planted at the old pid-named temporary is left in place and never written through', async () => {
+describe('sidecar write safety: seal and index writes never follow a planted temporary link', () => {
+  test('a link planted at a predictable pid-named temporary beside seal or index is left untouched during sealing', () => {
     const { base, root, home } = makeScratch();
-    appendOne(root, home, 'm-1');
-    const target = join(base, 'unrelated-sentinel');
-    writeFileSync(target, 'keep-this-exact\n');
-    // The name the old pid-based writer would have used. A writer that opened it would follow
-    // the link into the sentinel before renaming the temporary over the checkpoint.
-    const planted = `${checkpointPath(root, home)}.${String(process.pid)}.tmp`;
-    symlinkSync(target, planted);
+    for (const id of ['m-1', 'm-2']) appendOne(root, home, id);
 
-    expect((await readInFreshProcess(root, home)).full).toBe(true);
-    appendOne(root, home, 'm-2');
+    const activePath = eventLogPath('acme', root, home);
+    const futureSealed = `${activePath}.1`;
+    const sentinel = join(base, 'unrelated-sentinel');
+    writeFileSync(sentinel, 'keep-this-exact\n');
 
-    // This process verifies only the record appended past the checkpoint and publishes the grown
-    // one, so the write path runs; the planted link is not this write's own file.
-    const written = readEvents('acme', root, home);
-    expect(written).toMatchObject({ ok: true, full: false, checked: 1 });
-    expect(readFileSync(target, 'utf8')).toBe('keep-this-exact\n');
-    expect(lstatSync(checkpointPath(root, home)).isSymbolicLink()).toBe(false);
-    expect(storedCheckpoint(root, home).seq).toBe(2);
-    expect(lstatSync(planted).isSymbolicLink()).toBe(true);
-  }, 20_000);
+    const plantedSealTmp = `${sealPathOf(futureSealed)}.${String(process.pid)}.tmp`;
+    const plantedIndexTmp = `${indexPathOf(futureSealed)}.${String(process.pid)}.tmp`;
+    symlinkSync(sentinel, plantedSealTmp);
+    symlinkSync(sentinel, plantedIndexTmp);
+
+    // Trigger rotation + sealing in this process (`sealSegment` -> `writeAtomic`).
+    appendOne(root, home, 'm-3', 1);
+
+    expect(existsSync(sealPathOf(futureSealed))).toBe(true);
+    expect(existsSync(indexPathOf(futureSealed))).toBe(true);
+    expect(lstatSync(sealPathOf(futureSealed)).isSymbolicLink()).toBe(false);
+    expect(lstatSync(indexPathOf(futureSealed)).isSymbolicLink()).toBe(false);
+    expect(readFileSync(sentinel, 'utf8')).toBe('keep-this-exact\n');
+    expect(lstatSync(plantedSealTmp).isSymbolicLink()).toBe(true);
+    expect(lstatSync(plantedIndexTmp).isSymbolicLink()).toBe(true);
+  });
 });
