@@ -39,7 +39,7 @@ function fixture() {
 }
 type Fixture = ReturnType<typeof fixture>;
 
-async function launch(w: Fixture) {
+async function launch(w: Fixture, managed = false) {
   const team = { entity: 'acme', project: 'acme', workspace: { mode: 'shared' },
     seats: [{ name: 'helper', role: 'implementer', cli: 'codex' }] } as unknown as TeamFile;
   const steps = upPlan({ root: w.root, home: w.home, team, session: 'acme', stateDir: w.dir,
@@ -50,16 +50,19 @@ async function launch(w: Fixture) {
   const op = steps.find((step) => step.do?.do === 'launch')?.do;
   if (op?.do !== 'launch') throw new Error('fixture has no launch');
   delete op.channel; delete op.codexEndpoint;
+  if (managed) op.codexEndpoint = { dir: w.dir };
   const runs: string[] = [], notes: string[] = [];
+  let endpointConfig: string[] | undefined;
   const host: Host = {
     startServer: () => true, sessionUp: () => true, createWorkspace: () => ({ pane: 'pane-self', workspace: 'workspace-self' }),
     paneRun: (_s, _p, line) => { runs.push(line); return true; }, typeLine: () => false, renameAgent: () => true,
     closeWorkspace: () => true, stopSession: () => true, kill: () => true, agentPanes: () => ['pane-self'],
     classify: () => 'idle', sleep: async () => {}, now: () => 0, allow: () => null, record: () => {}, running: () => {},
     drop: () => {}, say: (line) => { notes.push(line); }, log: () => {},
+    managedCodexEndpoint: async (input) => { endpointConfig = input.config; return { kind: 'unmanaged', why: 'synthetic endpoint boundary' }; },
   };
   await executePlan(steps, 'acme', host);
-  const setting = codexEndpointConfig(runs.join('\n')).find((word) => word.startsWith('sandbox_workspace_write.writable_roots='));
+  const setting = (endpointConfig ?? codexEndpointConfig(runs.join('\n'))).find((word) => word.startsWith('sandbox_workspace_write.writable_roots='));
   const grants = setting === undefined ? [] : JSON.parse(setting.slice(setting.indexOf('=') + 1)) as string[];
   return { runs, notes, grants };
 }
@@ -99,6 +102,17 @@ test('another seat grant or a parent grant cannot prove this seat, and own place
   const io = testIo(w.root); io.callerSources = sources(w, grants);
   expect(await runAck([THEIRS], io, { home: w.home, now: () => NOW })).toBe(1);
   expect(existsSync(receiptFile(recordDir(w.root, 'acme', 'native'), THEIRS, 'read'))).toBe(false);
+  const spoofed = testIo(w.root); spoofed.callerSources = sources(w, grants, 'pane-peer');
+  expect({ code: await runAck([THEIRS], spoofed, { home: w.home, now: () => NOW }), err: spoofed.err }).toMatchObject({ code: 1, err: expect.stringContaining('unplaced') });
+});
+
+test('the private state grant also reaches the managed endpoint without granting its parent or peer', async () => {
+  const w = fixture(); const { grants } = await launch(w, true);
+  expect(grants).toContain(w.own);
+  expect(existsSync(w.own)).toBe(true);
+  expect(grants).not.toContain(w.peer);
+  expect(grants).not.toContain(dirname(w.own));
+  expect(grants).not.toContain(w.dir);
 });
 
 test('a linked state leaf refuses before launching and grants no alias', async () => {
