@@ -3580,7 +3580,7 @@ export function inspectSeat(
       ? ''
       : owner
         ? ` (team restart ${name} --abandon closes its workspace without typing)`
-        : ` (run this again once its screen can be read, or team restart ${name} --abandon closes its workspace without typing)`;
+        : ` (run this again once ${activity.source === 'terminal-host' ? 'its terminal host status' : 'its screen'} can be read, or team restart ${name} --abandon closes its workspace without typing)`;
     const held = screen.kind === 'exit question'
       ? `sits at its own exit question; left as it is (team restart ${name} --abandon closes it)`
       : where === 'unsent' && holdsExit

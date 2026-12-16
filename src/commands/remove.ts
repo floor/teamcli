@@ -874,7 +874,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
         ? ''
         : ownerRun
           ? ` (team remove ${name} --abandon closes its workspace without typing)`
-          : ' (run this again once herdr reports the seat idle or done)';
+          : activity.source === 'terminal-host' ? ' (run this again once its terminal host status can be read)' : ' (run this again once the terminal host reports the seat idle or done)';
       const held = screen.kind === 'exit question'
         ? `sits at its own exit question; left as it is (team remove ${name} --abandon closes it)`
         : where === 'unsent' && holdsExit
