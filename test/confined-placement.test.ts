@@ -40,6 +40,13 @@ function confinedTo(grants: string[], otherwise: Probe = 'sandbox-refused'): Con
 }
 
 describe('confinedSeatAt', () => {
+  test('a refused confinement reports which grant proof failed without changing the refusal', () => {
+    const { root } = team();
+    const problems: string[] = [];
+    const sources = { ...confinedTo([]), onRefusal: (why: string) => problems.push(why) };
+    expect(confinedSeatAt(root, 'pane-k', 's', sources)).toBeNull();
+    expect(problems).toEqual(['the private mail folder was not writable']);
+  });
   test('a caller that can create only in its own seat folder is that seat', () => {
     const { root, dir } = team();
     const own = join(dir, 'seat-state', 's', 'keeper');
@@ -139,6 +146,11 @@ describe('confinedSeatAt', () => {
 });
 
 describe('placeCaller with a confined seat', () => {
+  test('an unread walk reports the failed confinement stage without admitting a caller', () => {
+    const caller = placeCaller(base({ confinedSeat: () => null,
+      confinedProblem: () => 'the private mail folder was not writable' }), 's');
+    expect(caller).toMatchObject({ kind: 'unplaced', reason: expect.stringContaining('the private mail folder was not writable') });
+  });
   const base = (over: Partial<CallerSources>): CallerSources => ({
     ancestors: () => null,
     agents: () => null,
