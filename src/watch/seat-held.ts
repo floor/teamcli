@@ -3,6 +3,7 @@
 // and verified unread drops) without creating any second notifier or leaking secrets, account
 // names, or private paths.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { stripSgr } from '../ansi.ts';
 import type { TeamFile } from '../file/types.ts';
@@ -24,29 +25,44 @@ export type SeatHeldSummary = {
   task: string | null;
   unread: number;
   mergeQueue: SeatHeldMergeQueue | null;
+  /** Account home directory used for path redaction; never emitted in alarm text. */
+  home?: string;
 };
 
 const SECRET_PATTERNS =
   /\b(?:sk-[A-Za-z0-9_-]{12,}|xai-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._~+/=-]{12,})\b/g;
 const KV_SECRET_PATTERNS =
   /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret|password)\s*[:=]\s*[^\s,;]+/gi;
-const PRIVATE_PATH_PATTERNS =
-  /(?:\/(?:Users|home|private|var\/folders|tmp)\/[^\s,;'"()]+|~\/[^\s,;'"()]+|\.(?:config|agents|gemini|claude|codex|cursor)\/[^\s,;'"()]+)/g;
+const TILDE_AND_DOT_PATHS =
+  /(?:~\/[^\s,;'"()]+|\.(?:config|agents|gemini|claude|codex|cursor)\/[^\s,;'"()]+)/g;
+const ABS_MULTI_SEGMENT_PATH =
+  /(?:^|(?<=[\s(='"]))\/[^\s,;'"()]+\/[^\s,;'"()]+/g;
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** Strips styling, secrets, private filesystem paths, and (when different from vendor) private
- *  account names so quota/usage alarms never leak sensitive local identifiers. */
+/** Strips styling, secrets, paths under the account home (and other private paths), and
+ *  (when different from vendor) private account names so quota/usage alarms never leak
+ *  sensitive local identifiers. */
 export function sanitizeAlarmText(
   raw: string,
-  options?: { account?: string | null; vendor?: string | null },
+  options?: { account?: string | null; vendor?: string | null; home?: string | null },
 ): string {
   let out = plainLine(stripSgr(raw)).replace(/\s+/g, ' ').trim();
   out = out.replace(SECRET_PATTERNS, '[redacted]');
   out = out.replace(KV_SECRET_PATTERNS, '[redacted]');
-  out = out.replace(PRIVATE_PATH_PATTERNS, '[path]');
+  const homes = new Set<string>();
+  const optHome = options?.home?.trim().replace(/\/+$/, '') ?? '';
+  if (optHome !== '') homes.add(optHome);
+  const osHome = homedir().trim().replace(/\/+$/, '');
+  if (osHome !== '') homes.add(osHome);
+  for (const h of homes) {
+    const homePattern = new RegExp(`${escapeRegex(h)}(?:/[^\\s,;'"()]*)?`, 'g');
+    out = out.replace(homePattern, '[path]');
+  }
+  out = out.replace(TILDE_AND_DOT_PATHS, '[path]');
+  out = out.replace(ABS_MULTI_SEGMENT_PATH, '[path]');
   const account = options?.account?.trim() ?? '';
   const vendor = options?.vendor?.trim() ?? '';
   if (account !== '' && account.toLowerCase() !== vendor.toLowerCase()) {
@@ -63,11 +79,12 @@ function truncate(text: string, max: number): string {
 /** Formats the held-work clause appended to quota/usage-block alarms. */
 export function formatHeldSummary(
   held: SeatHeldSummary,
-  options?: { account?: string | null; vendor?: string | null },
+  options?: { account?: string | null; vendor?: string | null; home?: string | null },
 ): string {
+  const redactOpts = { ...options, home: options?.home ?? held.home };
   const parts: string[] = [];
   if (held.task !== null && held.task.trim() !== '') {
-    const cleanTask = truncate(sanitizeAlarmText(held.task, options), 80);
+    const cleanTask = truncate(sanitizeAlarmText(held.task, redactOpts), 80);
     if (cleanTask !== '') parts.push(`task "${cleanTask}"`);
   }
   parts.push(`${String(held.unread)} unread`);
@@ -75,7 +92,7 @@ export function formatHeldSummary(
     const n = held.mergeQueue.count;
     const noun = n === 1 ? 'merge' : 'merges';
     const cleanTips = held.mergeQueue.tips
-      .map((tip) => sanitizeAlarmText(tip, options))
+      .map((tip) => sanitizeAlarmText(tip, redactOpts))
       .filter((tip) => tip !== '' && !tip.includes('[path]') && !tip.includes('[redacted]'))
       .slice(0, 3);
     const tipSuffix = cleanTips.length > 0 ? `; tips: ${cleanTips.join(', ')}` : '';
@@ -98,8 +115,8 @@ function isMergeBrief(body: string): boolean {
   return false;
 }
 
-function extractMergeTip(body: string): string | null {
-  const clean = sanitizeAlarmText(body);
+function extractMergeTip(body: string, home?: string): string | null {
+  const clean = sanitizeAlarmText(body, { home });
   const explicit = TIP_SHA.exec(clean);
   if (explicit?.[1] !== undefined) return explicit[1];
   for (const match of clean.matchAll(HEX_SHA)) {
@@ -200,6 +217,7 @@ export function readSeatHeldSummary(input: {
   const task = rawTask === null ? null : sanitizeAlarmText(rawTask, {
     account: declared?.account,
     vendor: declared?.vendor,
+    home,
   }) || null;
 
   let unread = 0;
@@ -238,7 +256,7 @@ export function readSeatHeldSummary(input: {
         if (isOperator && isMergeBrief(verified.body)) {
           mergeCount += 1;
           if (tips.length < 3) {
-            const tip = extractMergeTip(verified.body);
+            const tip = extractMergeTip(verified.body, home);
             if (tip !== null && !tips.includes(tip)) tips.push(tip);
           }
         }
@@ -252,5 +270,6 @@ export function readSeatHeldSummary(input: {
     task,
     unread,
     mergeQueue: isOperator ? { count: mergeCount, tips, source: 'unread-merge-drops' } : null,
+    home,
   };
 }

@@ -47,8 +47,8 @@ function textOf(
     return `${name} is not done: its turns keep failing with API Error ${state.status ?? ''}. Nothing was restarted; a resume carries the same conversation, a fresh restart does not: team restart ${name} --fresh`;
   }
   if (state.kind === 'provider error') return `${name} shows a provider error: connection lost, and no capture names a retry`;
-  const heldClause = heldSummary === undefined ? '' : `; ${formatHeldSummary(heldSummary, { account, vendor })}`;
-  const redact = (value: string): string => sanitizeAlarmText(value, { account, vendor });
+  const heldClause = heldSummary === undefined ? '' : `; ${formatHeldSummary(heldSummary, { account, vendor, home: heldSummary.home })}`;
+  const redact = (value: string): string => sanitizeAlarmText(value, { account, vendor, home: heldSummary?.home });
   if (state.reason === 'vendor limit') {
     const on = vendor === null ? '' : ` (${vendor})`;
     const cleanLine = state.line === undefined ? '' : redact(state.line);

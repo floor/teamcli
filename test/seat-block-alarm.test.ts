@@ -107,6 +107,7 @@ function obs(partial: {
     task: string | null;
     unread: number;
     mergeQueue: { count: number; tips: string[]; source: 'unread-merge-drops' } | null;
+    home?: string;
   };
 }): SeatObservation {
   return {
@@ -172,6 +173,8 @@ function seedSignedDrop(root: string, dir: string, home: string, session: string
 describe('seat-block alarm routing and deduplication', () => {
   test('a Cursor usage wall gives one alarm to the lead and one to the entity main, naming vendor and held work with no account name, secrets, or private paths', () => {
     const dir = tempDir('alarm-cursor-');
+    const syntheticHome = join(dir, 'account-home');
+    const privateRepo = join(syntheticHome, 'private', 'repo');
     const rule = onceRule();
     const screen = readScreen('cursor', CURSOR_OUT_OF_USAGE);
     const seat = obs({
@@ -182,9 +185,10 @@ describe('seat-block alarm routing and deduplication', () => {
       role: 'operator',
       screen,
       held: {
-        task: 'merge line with sk-1234567890abcdef123456 in /Users/alice/private/repo',
+        task: `merge line with sk-1234567890abcdef123456 in ${privateRepo}`,
         unread: 3,
         mergeQueue: { count: 2, tips: ['46a7ea675', '025a86b24'], source: 'unread-merge-drops' },
+        home: syntheticHome,
       },
     });
     const fold = runPass(dir, rule, [seat], T0);
@@ -200,7 +204,8 @@ describe('seat-block alarm routing and deduplication', () => {
       expect(report.text).toContain('46a7ea675');
       expect(report.text).not.toContain('acct-private-billing-99');
       expect(report.text).not.toContain('sk-1234567890abcdef123456');
-      expect(report.text).not.toContain('/Users/alice/private/repo');
+      expect(report.text).not.toContain(privateRepo);
+      expect(report.text).not.toContain(syntheticHome);
     }
   });
 

@@ -40,10 +40,11 @@ export const outOfTokens: SeatCheck = {
     const tokenResetAt = reset === null ? null : resetInstant(reset, seen?.since ?? ctx.now, seat.vendor);
     const key = `out-of-tokens:${seat.name}`;
     const resetWords = reset === null ? '' : `, resets ${resetKey(reset)}`;
-    const heldClause = seat.held === undefined ? '' : `; ${formatHeldSummary(seat.held, { account: seat.account, vendor: seat.vendor })}`;
+    const heldClause = seat.held === undefined ? '' : `; ${formatHeldSummary(seat.held, { account: seat.account, vendor: seat.vendor, home: seat.held.home })}`;
     const text = sanitizeAlarmText(tokenLeadLine(seat.name, seat.vendor, held) + resetWords + heldClause, {
       account: seat.account,
       vendor: seat.vendor,
+      home: seat.held?.home,
     });
     const report = ctx.once(`${key}:${seat.vendor}:${resetWords}`, text, 'orchestrator');
     const entityReport = ctx.once(`${key}:${seat.vendor}:${resetWords}:entity`, text, 'entity');
