@@ -21,11 +21,10 @@
 // final `stopped` channel record and resolves. It never releases anything early and has no
 // timeout; if an fs write cannot complete, close stays pending, which is the honest state.
 import { constants, type Dirent } from 'node:fs';
-import { readFile, readdir, stat } from 'node:fs/promises';
+import { readFile, readdir, stat, type FileHandle } from 'node:fs/promises';
 import { mkdir, open, rename, truncate, unlink } from '../../host/guarded-fs-promises.ts';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { PresenceSeenStore, type PresenceSeen } from './seen.ts';
 import { STATE_FILE } from '../../state.ts';
 import {
   PRESENCE_FORMAT, PRESENCE_SESSION_START_RAW, PRESENCE_STATE_OF, isPresenceBinding, presenceFutureBeyond, presenceNewer,
@@ -90,6 +89,207 @@ export type PresenceIngester = {
   isClosed(): boolean;
 };
 
+const INGEST_CHECKPOINT_VERSION = 1;
+const INGEST_FP_BYTES = 64;
+// 32 KiB Bloom filter (262,144 bits, k=3 hashes) per active seat: ~3 MB across 96 seats.
+// False negatives are impossible; rare false positives (~1-2% at 30k IDs) verify exact
+// equality via a single streaming scan of `events.jsonl` with zero retained ID strings.
+const INGEST_BLOOM_BYTES = 32 * 1024;
+const INGEST_BLOOM_BITS = INGEST_BLOOM_BYTES * 8;
+const RECENT_IDS_CAP = 256;
+
+function bloomHashes(id: string): [number, number, number] {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < id.length; i++) {
+    const c = id.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 = Math.imul(h2 ^ c, 0x85ebca6b);
+    h2 ^= h2 >>> 13;
+  }
+  h1 ^= h1 >>> 16;
+  h1 = Math.imul(h1, 0x85ebca6b);
+  h1 ^= h1 >>> 13;
+  h2 = Math.imul(h2, 0xc2b2ae35);
+  h2 ^= h2 >>> 16;
+  const a = h1 >>> 0;
+  const b = (h2 >>> 0) | 1;
+  return [
+    a % INGEST_BLOOM_BITS,
+    ((a + b) >>> 0) % INGEST_BLOOM_BITS,
+    ((a + Math.imul(b, 2)) >>> 0) % INGEST_BLOOM_BITS,
+  ];
+}
+
+function bloomAdd(buf: Buffer, id: string): void {
+  const [b0, b1, b2] = bloomHashes(id);
+  buf[b0 >>> 3] = (buf[b0 >>> 3] ?? 0) | (1 << (b0 & 7));
+  buf[b1 >>> 3] = (buf[b1 >>> 3] ?? 0) | (1 << (b1 & 7));
+  buf[b2 >>> 3] = (buf[b2 >>> 3] ?? 0) | (1 << (b2 & 7));
+}
+
+function bloomMightContain(buf: Buffer | null, id: string): boolean {
+  if (buf === null) return false;
+  const [b0, b1, b2] = bloomHashes(id);
+  return (((buf[b0 >>> 3] ?? 0) & (1 << (b0 & 7))) !== 0)
+    && (((buf[b1 >>> 3] ?? 0) & (1 << (b1 & 7))) !== 0)
+    && (((buf[b2 >>> 3] ?? 0) & (1 << (b2 & 7))) !== 0);
+}
+
+async function readRangeBytes(handle: FileHandle, start: number, len: number): Promise<Buffer> {
+  if (len <= 0) return Buffer.alloc(0);
+  const out = Buffer.allocUnsafe(len);
+  let got = 0;
+  while (got < len) {
+    const { bytesRead } = await handle.read(out, got, len - got, start + got);
+    if (bytesRead === 0) return out.subarray(0, got);
+    got += bytesRead;
+  }
+  return out;
+}
+
+async function logContainsId(handle: FileHandle, id: string, endOffset: number): Promise<boolean> {
+  if (endOffset <= 0) return false;
+  const needle = Buffer.from(id, 'utf8');
+  const chunk = Buffer.allocUnsafe(Math.min(PRESENCE_LOG_CHUNK_BYTES, endOffset));
+  let pending = Buffer.alloc(0);
+  let position = 0;
+  while (position < endOffset) {
+    const toRead = Math.min(chunk.length, endOffset - position);
+    const { bytesRead } = await handle.read(chunk, 0, toRead, position);
+    if (bytesRead === 0) break;
+    position += bytesRead;
+    const data = pending.length === 0
+      ? chunk.subarray(0, bytesRead)
+      : Buffer.concat([pending, chunk.subarray(0, bytesRead)]);
+    let from = 0;
+    for (;;) {
+      const nl = data.indexOf(0x0a, from);
+      if (nl === -1) break;
+      const hit = data.indexOf(needle, from);
+      if (hit !== -1 && hit < nl) {
+        const parsed = readPresenceLogLine(data.subarray(from, nl).toString('utf8'));
+        if (!('why' in parsed) && parsed.id === id) return true;
+      }
+      from = nl + 1;
+    }
+    pending = Buffer.from(data.subarray(from));
+  }
+  return false;
+}
+
+async function logFileContainsId(logPath: string, id: string): Promise<boolean> {
+  let handle: FileHandle;
+  try {
+    handle = await open(logPath, 'r');
+  } catch (error) {
+    if (codeOf(error) === 'ENOENT') return false;
+    throw error;
+  }
+  try {
+    const size = (await handle.stat()).size;
+    return await logContainsId(handle, id, size);
+  } finally {
+    await handle.close();
+  }
+}
+
+type PersistedCheckpoint = {
+  ino: number;
+  offset: number;
+  seq: number;
+  count: number;
+  headFp: Buffer;
+  tailFp: Buffer;
+  newest: Map<string, PresenceLogLine>;
+  bloom: Buffer;
+};
+
+async function readCheckpointMeta(paths: PresencePaths): Promise<Omit<PersistedCheckpoint, 'bloom'> | null> {
+  let text: string;
+  try {
+    text = await readFile(paths.ingestCheckpoint, 'utf8');
+  } catch {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const row = parsed as Record<string, unknown>;
+  if (
+    row.v !== INGEST_CHECKPOINT_VERSION
+    || typeof row.ino !== 'number' || !Number.isFinite(row.ino)
+    || typeof row.offset !== 'number' || !Number.isInteger(row.offset) || row.offset <= 0
+    || typeof row.seq !== 'number' || !Number.isInteger(row.seq) || row.seq < 1
+    || typeof row.count !== 'number' || !Number.isInteger(row.count) || row.count < 1
+    || typeof row.headFp !== 'string' || typeof row.tailFp !== 'string'
+    || row.newest === null || typeof row.newest !== 'object' || Array.isArray(row.newest)
+  ) {
+    return null;
+  }
+  const headFp = Buffer.from(row.headFp, 'hex');
+  const tailFp = Buffer.from(row.tailFp, 'hex');
+  const expectedFpLen = Math.min(INGEST_FP_BYTES, row.offset);
+  if (headFp.length !== expectedFpLen || tailFp.length !== expectedFpLen) return null;
+  const newest = new Map<string, PresenceLogLine>();
+  for (const [binding, rawLine] of Object.entries(row.newest as Record<string, unknown>)) {
+    if (!isPresenceBinding(binding)) return null;
+    const checked = readPresenceLogLine(JSON.stringify(rawLine));
+    if ('why' in checked || checked.binding !== binding) return null;
+    newest.set(binding, checked);
+  }
+  return { ino: row.ino, offset: row.offset, seq: row.seq, count: row.count, headFp, tailFp, newest };
+}
+
+async function loadValidCheckpoint(
+  paths: PresencePaths,
+  handle: FileHandle,
+  logIno: number,
+  logSize: number,
+): Promise<PersistedCheckpoint | null> {
+  const meta = await readCheckpointMeta(paths);
+  if (meta === null || meta.ino !== logIno || meta.offset > logSize) return null;
+  let bloom: Buffer;
+  try {
+    bloom = await readFile(paths.ingestBloom);
+  } catch {
+    return null;
+  }
+  if (bloom.length !== INGEST_BLOOM_BYTES) return null;
+  const actualHead = await readRangeBytes(handle, 0, meta.headFp.length);
+  if (!actualHead.equals(meta.headFp)) return null;
+  const actualTail = await readRangeBytes(handle, meta.offset - meta.tailFp.length, meta.tailFp.length);
+  if (!actualTail.equals(meta.tailFp)) return null;
+  return { ...meta, bloom };
+}
+
+async function writeFileAtomicBytes(path: string, bytes: Buffer | string): Promise<void> {
+  const buf = typeof bytes === 'string' ? Buffer.from(bytes, 'utf8') : bytes;
+  const temporary = `${path}.${String(process.pid)}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    const handle = await open(temporary, 'w', 0o600);
+    try {
+      await handle.chmod(0o600);
+      let at = 0;
+      while (at < buf.length) {
+        const { bytesWritten } = await handle.write(buf, at, buf.length - at, at);
+        if (bytesWritten === 0) throw new Error('short write');
+        at += bytesWritten;
+      }
+    } finally {
+      await handle.close();
+    }
+    await rename(temporary, path);
+  } catch {
+    try { await unlink(temporary); } catch { /* best-effort temp cleanup */ }
+  }
+}
+
 type SeatIndex = {
   loaded: boolean;
   loading: Promise<void> | null;
@@ -98,7 +298,9 @@ type SeatIndex = {
   faultReported: boolean;
   retryAt: number;
   seq: number;
-  seen: PresenceSeen;
+  seenCount: number;
+  bloom: Buffer | null;
+  recentIds: Set<string>;
   /** The newest applied line for `currentBinding`, or null when that binding has none yet. */
   current: PresenceLogLine | null;
   /** Which binding `current` belongs to. A successor launch moves it without a log reload. */
@@ -221,7 +423,6 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
   const stateDir = input.stateDir;
   const session = input.session;
   const indexes = new Map<string, SeatIndex>();
-  const seenStore = new PresenceSeenStore(presenceSessionDir(stateDir, session) ?? stateDir);
   let inFlight: Promise<PresenceIngestResult> | null = null;
   let closing = false;
   let seatCursor = 0;
@@ -243,7 +444,7 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
     if (kept !== undefined) return kept;
     const made: SeatIndex = {
       loaded: false, loading: null, loadNotes: null, faulted: null, faultReported: false, retryAt: 0,
-      seq: 0, seen: seenStore.view(), current: null, currentBinding: null, selected: false,
+      seq: 0, seenCount: 0, bloom: null, recentIds: new Set(), current: null, currentBinding: null, selected: false,
       newest: new Map(), projectionDirty: false,
     };
     indexes.set(seat, made);
@@ -460,30 +661,84 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
    *  log holds another incarnation's lines is not an orphan: the existing projection stays as
    *  last-known, and the reader sees its binding differ from the state. An empty log still
    *  removes a projection with nothing behind it. */
+  function recordSeenInMemory(index: SeatIndex, id: string): void {
+    if (index.bloom === null) index.bloom = Buffer.alloc(INGEST_BLOOM_BYTES);
+    bloomAdd(index.bloom, id);
+    index.seenCount += 1;
+    index.recentIds.add(id);
+    if (index.recentIds.size > RECENT_IDS_CAP) {
+      index.recentIds.delete(index.recentIds.values().next().value!);
+    }
+  }
+
+  async function hasSeenId(paths: PresencePaths, index: SeatIndex, id: string): Promise<boolean> {
+    if (index.recentIds.has(id)) return true;
+    if (!bloomMightContain(index.bloom, id)) return false;
+    return await logFileContainsId(paths.log, id);
+  }
+
+  async function persistCheckpoint(paths: PresencePaths, index: SeatIndex, committedOffset?: number): Promise<void> {
+    if (closing || index.faulted !== null || index.seenCount === 0 || index.bloom === null) return;
+    let handle: FileHandle;
+    try {
+      handle = await open(paths.log, 'r');
+    } catch {
+      return;
+    }
+    try {
+      const info = await handle.stat();
+      const offset = committedOffset ?? info.size;
+      if (offset <= 0 || offset > info.size) return;
+      const fpLen = Math.min(INGEST_FP_BYTES, offset);
+      const headFp = await readRangeBytes(handle, 0, fpLen);
+      const tailFp = await readRangeBytes(handle, offset - fpLen, fpLen);
+      if (headFp.length !== fpLen || tailFp.length !== fpLen) return;
+      const newestObj: Record<string, PresenceLogLine> = {};
+      for (const [b, line] of index.newest.entries()) newestObj[b] = line;
+      // Write bloom first, then checkpoint metadata: a crash mid-write never leaves a newer
+      // checkpoint pointing at an older bloom filter.
+      await writeFileAtomicBytes(paths.ingestBloom, index.bloom);
+      await writeFileAtomicBytes(paths.ingestCheckpoint, `${JSON.stringify({
+        v: INGEST_CHECKPOINT_VERSION,
+        ino: info.ino,
+        offset,
+        seq: index.seq,
+        count: index.seenCount,
+        headFp: headFp.toString('hex'),
+        tailFp: tailFp.toString('hex'),
+        newest: newestObj,
+      })}\n`);
+    } catch {
+      // Checkpoint is a derived cache; the canonical log remains the source of truth.
+    } finally {
+      await handle.close();
+    }
+  }
+
   async function reconcileSelected(
     paths: PresencePaths,
     index: SeatIndex,
     result: PresenceIngestResult,
   ): Promise<void> {
-    if (index.current === null && index.seen.size > 0) return;
+    if (index.current === null && index.seenCount > 0) return;
     await reconcileProjection(paths, index.current, result);
   }
 
-  /** Chunked log scan: rebuilds every id in the dedupe set, the last seq and the newest applied
-   *  line *per binding*, and truncates an incomplete trailing line explicitly. A structurally
-   *  corrupt line is a fault, not something this process repairs. The projection is then selected
-   *  for the binding this launch actually owns, never for a predecessor's later-clocked event. */
+  /** Chunked incremental log scan: resumes from a verified persisted checkpoint so restarts and
+   *  reloads read only appended bytes; falls back to a full scan when the checkpoint is absent,
+   *  mismatched, or rotated. Truncates an incomplete trailing line explicitly and faults on any
+   *  structurally corrupt line. */
   async function loadIndex(
     paths: PresencePaths,
     index: SeatIndex,
     binding: string | null,
     result: PresenceIngestResult,
   ): Promise<void> {
-    // The scan rebuilds the view from the log: a reload after an uncertain append must not
-    // inherit a single id, seq or line from the batch that happened before it.
-    await index.seen.reset();
     index.newest = new Map();
     index.seq = 0;
+    index.seenCount = 0;
+    index.bloom = null;
+    index.recentIds = new Set();
     index.current = null;
     index.currentBinding = null;
     index.selected = false;
@@ -499,16 +754,34 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
       index.loaded = true;
       return;
     }
+    let committedOffset = 0;
+    let shouldPersist = false;
     try {
-      const size = (await handle.stat()).size;
-      let pending = Buffer.alloc(0);
-      let seenBytes = 0;
+      const st = await handle.stat();
+      const size = st.size;
+      const checkpoint = await loadValidCheckpoint(paths, handle, st.ino, size);
       let position = 0;
+      let seenBytes = 0;
       let expectedSeq = 1;
+      if (checkpoint !== null) {
+        index.seq = checkpoint.seq;
+        index.seenCount = checkpoint.count;
+        index.bloom = checkpoint.bloom;
+        index.newest = checkpoint.newest;
+        position = checkpoint.offset;
+        seenBytes = checkpoint.offset;
+        expectedSeq = checkpoint.seq + 1;
+      } else {
+        shouldPersist = true;
+      }
+
+      let pending = Buffer.alloc(0);
+      const remaining = size - position;
+      const chunk = remaining > 0 ? Buffer.allocUnsafe(Math.min(PRESENCE_LOG_CHUNK_BYTES, remaining)) : Buffer.alloc(0);
       while (position < size) {
         if (closing) return;
-        const chunk = Buffer.alloc(PRESENCE_LOG_CHUNK_BYTES);
-        const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+        const toRead = Math.min(chunk.length, size - position);
+        const { bytesRead } = await handle.read(chunk, 0, toRead, position);
         if (bytesRead === 0) break;
         position += bytesRead;
         const data = pending.length === 0
@@ -518,12 +791,15 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
         for (;;) {
           const newline = data.indexOf(0x0a, from);
           if (newline === -1) break;
+          const lineStartOffset = seenBytes + from;
           const text = data.subarray(from, newline).toString('utf8');
           const line = readPresenceLogLine(text);
           if ('why' in line) throw new PresenceLogFault(`log line ${String(expectedSeq)} is not a presence line: ${line.why}`);
           if (line.seq !== expectedSeq) throw new PresenceLogFault(`log line ${String(expectedSeq)} carries seq ${String(line.seq)}`);
-          if (await index.seen.has(line.id)) throw new PresenceLogFault(`the log repeats event id ${line.id}`);
-          await index.seen.add(line.id);
+          if (bloomMightContain(index.bloom, line.id) && await logContainsId(handle, line.id, lineStartOffset)) {
+            throw new PresenceLogFault(`the log repeats event id ${line.id}`);
+          }
+          recordSeenInMemory(index, line.id);
           index.seq = line.seq;
           if (line.applied) {
             const known = index.newest.get(line.binding);
@@ -531,6 +807,7 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
           }
           expectedSeq++;
           from = newline + 1;
+          shouldPersist = true;
         }
         pending = Buffer.from(data.subarray(from));
         seenBytes += from;
@@ -543,9 +820,14 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
         await handle.truncate(seenBytes);
         await handle.sync();
         result.repaired.push(`${paths.root}: truncated an incomplete trailing log line`);
+        shouldPersist = true;
       }
+      committedOffset = seenBytes;
     } finally {
       await handle.close();
+    }
+    if (shouldPersist && committedOffset > 0) {
+      await persistCheckpoint(paths, index, committedOffset);
     }
     selectBinding(index, binding);
     await reconcileSelected(paths, index, result);
@@ -683,11 +965,13 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
           } else {
             index.loaded = false;
             index.seq = 0;
+            index.seenCount = 0;
+            index.bloom = null;
+            index.recentIds = new Set();
             index.current = null;
             index.currentBinding = null;
             index.selected = false;
             index.newest = new Map();
-            try { await index.seen.reset(); } catch { /* The next load retries the failed derived lookup. */ }
             index.retryAt = now().getTime() + PRESENCE_LOAD_RETRY_MS;
             indexBlocked.add(seat);
             notes.errors.push({ seat, id: '', why: `the presence log could not be loaded: ${messageOf(error)}` });
@@ -696,11 +980,23 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
           index.loadNotes = notes;
           index.loading = null;
         });
-        // Preserve the single-step empty/small-log path. One existing scan chunk is
-        // the size bound; larger histories continue without holding a sibling seat.
+        // Preserve the single-step fast path when remaining unread bytes (total size minus any
+        // matching checkpoint offset) fit within one scan chunk; cold multi-MB logs still load
+        // asynchronously without holding sibling seats.
         let small = false;
-        try { small = (await stat(paths.log)).size <= PRESENCE_LOG_CHUNK_BYTES; }
-        catch (error) { small = codeOf(error) === 'ENOENT'; }
+        try {
+          const logStat = await stat(paths.log);
+          let remainingBytes = logStat.size;
+          if (remainingBytes > PRESENCE_LOG_CHUNK_BYTES) {
+            const cp = await readCheckpointMeta(paths);
+            if (cp !== null && cp.ino === logStat.ino && cp.offset <= logStat.size) {
+              remainingBytes = logStat.size - cp.offset;
+            }
+          }
+          small = remainingBytes <= PRESENCE_LOG_CHUNK_BYTES;
+        } catch (error) {
+          small = codeOf(error) === 'ENOENT';
+        }
         if (small) {
           await index.loading;
           // The awaited loader's callback fills this field; do not retain the
@@ -745,6 +1041,8 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
           if (candidate !== null) candidates.push(candidate);
         }
         candidates.sort(byEventOrder);
+        let seatIngested = 0;
+        let seatAppendFailed = false;
         for (const record of candidates) {
           if (closing) {
             result.closed = true;
@@ -753,7 +1051,7 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
           }
           budget--;
           let alreadySeen: boolean;
-          try { alreadySeen = await index.seen.has(record.id); }
+          try { alreadySeen = await hasSeenId(paths, index, record.id); }
           catch (error) {
             // An unreadable derived index proves neither membership nor absence. Leave
             // the spool file and rebuild from the canonical log before another append.
@@ -804,25 +1102,25 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
             state: PRESENCE_STATE_OF[record.event],
             applied,
           };
-          let appended = false;
           try {
             await append(paths.log, line);
-            appended = true;
-            await index.seen.add(record.id);
+            recordSeenInMemory(index, record.id);
           } catch (error) {
             // The append outcome is unknown: the bytes may have landed (a write can succeed
             // while fsync or close fails) or a torn line may be trailing. Never append the next
             // line against an unknown tail. The spool file stays, the index is dropped, and the
             // next step rebuilds it from the durable log before appending anything; if the line
             // did land, dedupe by id consumes the replay without a second line.
-            result.errors.push({ seat, id: record.id, why: appended ? `the presence lookup update failed; reload the committed log: ${messageOf(error)}` : `the log append failed; its outcome is unknown: ${messageOf(error)}` });
+            result.errors.push({ seat, id: record.id, why: `the log append failed; its outcome is unknown: ${messageOf(error)}` });
             index.loaded = false;
             index.retryAt = 0;
             indexBlocked.add(seat);
             result.pending = true;
+            seatAppendFailed = true;
             break;
           }
           index.seq = line.seq;
+          seatIngested += 1;
           result.ingested.push(line);
           if (applied) {
             const known = index.newest.get(line.binding);
@@ -833,6 +1131,9 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
             }
           }
           await consume(join(paths.spool, `${record.id}.json`), seat, record.id, result);
+        }
+        if (seatIngested > 0 && !seatAppendFailed && index.loaded) {
+          await persistCheckpoint(paths, index);
         }
       }
       if (index.projectionDirty) {
@@ -903,7 +1204,6 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
         try { await pending; } catch { /* step() already turns a throw into a result */ }
       }
       await Promise.all([...indexes.values()].flatMap(index => index.loading === null ? [] : [index.loading]));
-      await seenStore.close();
       if (everSawSpool) await writeStatus('stopped', null, null, true);
       return { quiesced: true };
     },
