@@ -2661,6 +2661,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       traceBeatWork(`native feed (sync):${one.route.root}`, () => one.native.step());
       let healthy = false;
       let stepPending = false;
+      let stepSettled = false;
       let why: string | null = null;
       let needsRetry = false;
       try {
@@ -2672,6 +2673,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         // outcome, and an absent or unconvincing answer is not known, which is not healthy.
         healthy = presenceStepHealth(step);
         stepPending = step.pending === true;
+        stepSettled = step.settled === true;
         // Display detail for the health answer only; the verdict above never reads this text.
         why = step.errors[0]?.why
           ?? (stepPending ? 'the presence channel still has a backlog' : null);
@@ -2682,12 +2684,18 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       }
       one.lastPassHealthy = healthy;
       one.lastPassPending = stepPending;
-      one.lastBindingsKey = bindingsKeyOf(one);
+      const bindingsSnap = bindingsSnapshotOf(one);
+      one.lastBindingsKey = bindingsSnap.key;
+      const noLiveBindings = !healthy && !stepPending && stepSettled && why === null
+        && bindingsSnap.readable && !bindingsSnap.hasLiveBinding;
+      if (noLiveBindings) {
+        why = 'no seat has a live presence binding';
+      }
       syncNarrowPresenceTimers();
       if (stepPending) {
         // Immediate continuation until backlog drains, with no timer wait.
         presenceDirty.add(one.route.root);
-      } else if (!healthy) {
+      } else if (!healthy && !noLiveBindings) {
         needsRetry = true;
       }
       // The channel's fixed liveness is that typed outcome: only a step that finished with no
@@ -2815,20 +2823,26 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     presenceRuns.set(one.route.root, runPresence(one));
   };
 
-  const bindingsKeyOf = (one: (typeof presenceWork)[number]): string => {
+  const bindingsSnapshotOf = (one: (typeof presenceWork)[number]): { key: string; hasLiveBinding: boolean; readable: boolean } => {
     try {
-      const seats = readStateShared(one.stateDir).sessions[one.route.session]?.seats;
-      if (seats === undefined) return '';
-      return one.route.seats.map((seat) => {
+      const state = readStateShared(one.stateDir);
+      const seats = state.sessions[one.route.session]?.seats;
+      if (seats === undefined) return { key: '', hasLiveBinding: false, readable: true };
+      let hasLiveBinding = false;
+      const key = one.route.seats.map((seat) => {
         const rec = seats[seat];
         const binding = rec?.presence_binding ?? '';
+        if (presenceBindingFrom(state, one.route.session, seat) !== null) hasLiveBinding = true;
         const ep = rec?.codex_endpoint?.url ?? '';
         return `${seat}=${binding}@${ep}`;
       }).join('|');
+      return { key, hasLiveBinding, readable: true };
     } catch {
-      return '';
+      return { key: '<unreadable>', hasLiveBinding: false, readable: false };
     }
   };
+
+  const bindingsKeyOf = (one: (typeof presenceWork)[number]): string => bindingsSnapshotOf(one).key;
 
   const clearPresenceRouteTimers = (one: (typeof presenceWork)[number]): void => {
     if (one.heldFirstTimer !== null && one.heldFirstTimer !== undefined) {
