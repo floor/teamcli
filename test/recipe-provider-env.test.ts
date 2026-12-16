@@ -304,7 +304,7 @@ function makeAddHarness(home: string, newScreen: string) {
   return { sources, ran, closed, renamed };
 }
 
-function makeRestartHarness(home: string, oldScreen: string, newScreen: string) {
+function makeRestartHarness(root: string, home: string, oldScreen: string, newScreen: string) {
   const ran: string[] = [];
   const closed: string[] = [];
   const renamed: string[] = [];
@@ -349,16 +349,9 @@ function makeRestartHarness(home: string, oldScreen: string, newScreen: string) 
     sessionUp: () => true,
     kill: () => true,
     sleep: async (ms) => { now += ms; },
-    stopIo: (_session, pane) => stopIoFor({
-      processes: () => (pane === 'fixture-pane-worker-old'
-        ? (oldShelled ? { shell: 100, foreground: [100] } : { shell: 100, foreground: [101] })
-        : { shell: 200, foreground: [201] }),
-      screen: () => (pane === 'fixture-pane-worker-old' ? (oldShelled ? 'user@host project % ' : oldScreen) : newPanes.get(pane)?.text ?? newScreen),
-      signal: () => {
-        if (pane === 'fixture-pane-worker-old') oldShelled = true;
-        return 'sent';
-      },
-      panesOf: (workspace) => (workspace === 'fixture-ws-worker-old' ? ['fixture-pane-worker-old'] : []),
+    stopIo: stopIoFor(join(root, '.agents'), {
+      running: (pane) => (pane === 'fixture-pane-worker-old' ? !oldShelled : newPanes.has(pane)),
+      end: (pane) => { if (pane === 'fixture-pane-worker-old') oldShelled = true; },
     }),
   };
 
@@ -466,8 +459,8 @@ describe('part 1: recipe and swap preserve provider environment', () => {
 
   test('swap queue --to copies a shipped-launcher entity donor without dropping launcher or provider env', async () => {
     const { home, root } = makeWorld({ donorWithLauncher: true, includeWorker: 'anthropic' });
-    expect(writePolicySet(home, { level: 'entity', target: 'demo', name: 'models', value: '*=!anthropic' }, { now: NOW }).ok).toBe(true);
-    const harness = makeRestartHarness(home, STOCK_OPUS_SCREEN, DEEPSEEK_BANNER_SCREEN);
+    expect(writePolicySet(home, { level: 'entity', target: 'demo', name: 'model-rule', value: '*=!anthropic' }, { now: NOW }).ok).toBe(true);
+    const harness = makeRestartHarness(root, home, STOCK_OPUS_SCREEN, DEEPSEEK_BANNER_SCREEN);
     const opts: SwapCommandOptions = { home, now: NOW, sources: harness.sources, secretStore: syntheticSecretStore };
 
     const qIo = testIo(root, { kind: 'owner' });
@@ -488,7 +481,7 @@ describe('part 1: recipe and swap preserve provider environment', () => {
 
   test('preset swap from Anthropic to another Claude provider does not keep Anthropic launch or drop launcher', async () => {
     const { home, root } = makeWorld({ donorWithLauncher: false, includeWorker: 'anthropic' });
-    const harness = makeRestartHarness(home, STOCK_OPUS_SCREEN, DEEPSEEK_BANNER_SCREEN);
+    const harness = makeRestartHarness(root, home, STOCK_OPUS_SCREEN, DEEPSEEK_BANNER_SCREEN);
     const io = testIo(root, { kind: 'owner' });
 
     const code = await runSwap(
@@ -583,7 +576,7 @@ describe('part 2: startup model provenance refuses wrong model and leaves seat s
 
   test('restart refuses when launched screen shows native Claude Opus instead of declared DeepSeek, leaves seat stopped, and names both models', async () => {
     const { home, root } = makeWorld({ donorWithLauncher: false, includeWorker: 'deepseek-launcher' });
-    const harness = makeRestartHarness(home, DEEPSEEK_BANNER_SCREEN, STOCK_OPUS_SCREEN);
+    const harness = makeRestartHarness(root, home, DEEPSEEK_BANNER_SCREEN, STOCK_OPUS_SCREEN);
     const io = testIo(root, { kind: 'owner' });
 
     const code = await runRestart(['worker'], io, harness.sources);
@@ -599,7 +592,7 @@ describe('part 2: startup model provenance refuses wrong model and leaves seat s
 
   test('swap refuses when launched screen shows native Claude Opus instead of declared DeepSeek, leaves seat stopped, and names both models', async () => {
     const { home, root } = makeWorld({ donorWithLauncher: true, includeWorker: 'anthropic' });
-    const harness = makeRestartHarness(home, STOCK_OPUS_SCREEN, STOCK_OPUS_SCREEN);
+    const harness = makeRestartHarness(root, home, STOCK_OPUS_SCREEN, STOCK_OPUS_SCREEN);
     const io = testIo(root, { kind: 'owner' });
 
     const code = await runSwap(
