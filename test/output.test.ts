@@ -448,6 +448,20 @@ describe('src/output/ — JSON envelope, error writer, and schema validation', (
           ],
         }),
       ],
+      'team.signature': [
+        jsonEnvelope('team.signature', {
+          format: 1 as const,
+          seat: 'worker',
+          vendor: 'openai',
+          model: 'Synthetic Model',
+          version: '1.0',
+          display: 'Synthetic Model 1.0',
+          role: 'builder',
+          commit: 'Agent: Synthetic Model 1.0 · builder',
+          pullRequest: '**Agent:** Synthetic Model 1.0 · builder',
+          coAuthor: 'Co-authored-by: Codex <noreply@openai.com>',
+        }),
+      ],
       'team.projects': [
         jsonEnvelope('team.projects', {
           format: 1 as const,
