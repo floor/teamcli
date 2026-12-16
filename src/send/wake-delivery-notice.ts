@@ -1,3 +1,5 @@
+import { closeWakeDeliveryAfterRead } from './wake-delivery-close.ts';
+import { verifiedWakeRead } from './wake-read.ts';
 import { existsSync } from 'node:fs';
 import { CHANNEL_PUSH_GRACE_MS, channelPushPath } from '../mcp/channel.ts';
 import { liveChannelCopy } from '../queue/handover.ts';
@@ -49,6 +51,10 @@ export type WakeDeliveryNoticeDeps = {
 export async function noteWakeDelivery(input: WakeDeliveryNoticeInput, deps: WakeDeliveryNoticeDeps = {}): Promise<void> {
   // Diagnostic notices do not recursively generate delivery-failure notices of their own.
   if (input.id.startsWith('evt-wake-delivery-')) return;
+  if (!input.delivered && verifiedWakeRead(input)) {
+    closeWakeDeliveryAfterRead(input.root, input.session, input.seat, input.id);
+    input = { ...input, delivered: true, reason: 'the signed read receipt is present' };
+  }
   const dir = join(input.root, '.agents');
   const folder = seatMailDirIn(dir, input.session, input.seat);
   if (!input.delivered) {
@@ -90,7 +96,7 @@ export async function noteWakeDelivery(input: WakeDeliveryNoticeInput, deps: Wak
         else one = null;
       }
       if (input.delivered) {
-        if (one === null) return null;
+        if (one === null || one.message !== input.id) return null;
         one.phase = 'delivered';
       } else {
         const attempt = input.attempt ?? `${input.id}:${input.at.toISOString()}`;
@@ -110,6 +116,10 @@ export async function noteWakeDelivery(input: WakeDeliveryNoticeInput, deps: Wak
     if (episode === null || (episode.phase === 'failed' && (episode.failures < 2 || input.at.getTime() - episode.since > WAKE_DELIVERY_EPISODE_WINDOW_MS))) return;
     // Do not publish a queued failure after delivery or after a replacement launch.
     const current = (): boolean => {
+      if (episode.phase === 'failed' && verifiedWakeRead({ ...input, id: episode.message })) {
+        closeWakeDeliveryAfterRead(input.root, input.session, input.seat, episode.message);
+        return false;
+      }
       const held = read();
       return incarnation() === episode.incarnation && held?.episode === episode.episode && held.phase === episode.phase;
     };

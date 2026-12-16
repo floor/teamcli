@@ -1569,7 +1569,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         delivered, reason, since: waitingForNotice[0]?.ts, attempt: `${scene.now.toISOString()}:${id}` },
         { log: line => scene.say(line, false), ...scene.wakeNotice });
     };
-    if (waitingForNotice.length === 0 && !mail.partial(seat.name)) {
+    {
       const earlier = wakeDeliveryMessage(scene.root, scene.session, seat.name);
       const folder = seatMailDirIn(scene.dir, scene.session, seat.name);
       if (earlier !== null && receiptHeld(folder, earlier, { to: seat.name, root: scene.root, session: scene.session, lead: scene.team.orchestrator }, home,
