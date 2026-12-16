@@ -15,6 +15,7 @@ import type { TeamFile } from '../src/file/types.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { formatPlan, upPlan, type UpSeat } from '../src/launch/plan.ts';
 import { writePolicySet } from '../src/policy/index.ts';
+import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
 import { systemSecretStore, type SecretStore } from '../src/secrets/store.ts';
 import { claudeAuthInForce, claudeTokenLine, claudeTokenSeats, managedClaudeSettings, managedClaudeSettingsPaths, routedSettingsFile, withClaudeToken } from '../src/settings/claude-auth-policy.ts';
@@ -503,4 +504,16 @@ describe('team doctor', () => {
     const w = world('login');
     expect(claudeNoLoginFindings(w.team, w.root, w.team.seats, sources(w, fakeStore([CLAUDE_TOKEN_ENTRY])), HINT)).toBeNull();
   });
+});
+
+
+test('a resolved subscription-token launch never carries an API-key conversation',()=>{
+ const w=world('store');
+ registerAgent(w.home,{name:'lead',signing:{model:'Claude Opus',version:'5.5',role:'coordinator'},lab:'anthropic',cli:'claude-code',launcher:null,launch:'claude',reach:{team:teamIdOf(w.root),seat:'lead',session:'morning',pane:'fixture-pane',address:null,agent_session:'conversation'},mcp:[],skills:[],lifecycle:'running',by:'synthetic',conversation_launch:{id:'conversation',provider:'anthropic',auth_kind:'api-key'}});
+ const steps=upPlan({root:w.root,home:w.home,team:w.team,session:'morning',sessionRunning:true,watchAlive:true,watchLabel:'Watch',managedClaudeSettings:null,
+ cliHooks:{lead:settingsFile(join(w.root,'lead-auth.json'))},secretStore:fakeStore([CLAUDE_TOKEN_ENTRY]),seats:[{...seat('lead','claude-code','claude'),vendor:'anthropic',resume:'conversation'}]});
+ const launch=steps.map(step=>step.do).find(op=>op?.do==='launch');
+ expect(launch?.do).toBe('launch');if(launch?.do!=='launch')throw new Error(JSON.stringify(steps));
+ expect(launch.command).not.toContain('--resume');expect(launch.authKind).toBe('subscription');
+ expect(JSON.stringify(steps)).toContain('auth kind');
 });

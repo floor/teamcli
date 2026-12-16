@@ -1,3 +1,4 @@
+import {withoutResume} from '../profiles/profile.ts';
 import { createHash } from 'node:crypto';
 import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
 import { existsSync, realpathSync } from 'node:fs';
@@ -1045,7 +1046,14 @@ function seatPlan(
   const bound = bindingState
     ? recordedSeatContinuity({ home, root, herdrSession: session, seat, state: bindingState })
     : { kind: 'none' as const, why: 'no state record' };
-  const registry = bound.kind === 'bound' && bound.recorded.launch && bound.recorded.model && bound.recorded.version
+  const launchMismatch = binding.kind === 'refused' && binding.fresh === true ? binding.why : undefined;
+  let mismatchHold: string | undefined;
+  if (launchMismatch !== undefined && namedResumeTarget(seat.cli, seat.launch) !== null) {
+    const stripped = withoutResume(seat.cli, seat.launch);
+    if (stripped === null) mismatchHold = `cannot start fresh: ${launchMismatch}; its resume selection cannot be removed safely`;
+    else seat = { ...seat, launch: stripped };
+  }
+  const registry = launchMismatch === undefined && bound.kind === 'bound' && bound.recorded.launch && bound.recorded.model && bound.recorded.version
     ? bound.recorded as typeof bound.recorded & { launch: string; model: string; version: string }
     : undefined;
   const continuitySession = continuityIdOf(bound, recorded);
@@ -1057,6 +1065,8 @@ function seatPlan(
     name: seat.name,
     cli: seat.cli,
     launch: declaredRecipe ? seat.launch : registry?.launch ?? seat.launch,
+    ...(launchMismatch === undefined ? {} : { freshStart: `started fresh: ${launchMismatch}` }),
+    ...(mismatchHold === undefined ? {} : { resumeHold: mismatchHold }),
     ...(seat.channelOff === true ? { channelOff: true as const } : {}),
     ...launcherFieldsOf(seat),
     cwd: seat.cwd,
@@ -5633,6 +5643,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
             session,
             seat,
             pane: started.pane,
+            ...(started.auth_kind === undefined ? {} : { auth_kind: started.auth_kind }),
             ...(started.workspace === undefined ? {} : { workspace: started.workspace }),
             ...(started.cli_session === undefined ? {} : { cli_session: started.cli_session }),
             ...(started.containment === undefined ? {} : { containment: started.containment }),

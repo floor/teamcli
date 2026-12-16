@@ -1,3 +1,6 @@
+import {findAgent as resumeAgent} from '../registry/agents.ts';
+import {teamIdOf as resumeTeamId} from '../registry/teams.ts';
+import {launchAuthKind, resumeLaunchProblem, type AuthKind} from '../sessions/launch-context.ts';
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { operatorLaunchDirectories, vaultLaunchDirectories, type LaunchDirectoryRequest } from './allowed-dirs.ts';
 import { launchEffortPolicyProblem } from './effort-cap.ts';
@@ -129,6 +132,9 @@ export type Op =
        * pins features; absent leaves the record path exactly as it was.
        */
       recordLine?: string;
+      /** Kind proven by the planned line, never a credential value. */
+      authKind?: AuthKind;
+      conversationProvider?: string;
       projectBlockHooks?: { dir: string; settings: string };
       gitIdentity?: GitIdentityLaunch;
       seatTemp?: SeatTemp;
@@ -2072,7 +2078,9 @@ export function upPlan(input: UpInput): Step[] {
     // The resolved recipe before the token and the profile's own words (its rules, its generated
     // --settings file): what a seat handed the token records, so any reuse of the record passes
     // through this planner again, which decides the token afresh.
-    const tokenlessRecipe = baseLine;
+    let tokenlessRecipe = baseLine;
+    let launchMismatchNote: string | undefined;
+    const recipeAuthKind = launchAuthKind(profile.cli, baseLine);
     if (wouldLaunch && input.home !== undefined && input.team !== undefined && anthropicClaudeSeat({ cli: profile.cli, vendor })
       && routedSettingsFile(input.cliHooks?.[seat.name])
       && (input.managedClaudeSettings !== undefined ? input.managedClaudeSettings : managedClaudeSettings()) === null) {
@@ -2081,6 +2089,28 @@ export function upPlan(input: UpInput): Step[] {
       const withToken = withClaudeToken(baseLine, { cli: profile.cli, vendor, auth, held });
       claudeToken = withToken !== baseLine;
       baseLine = withToken;
+    }
+    // Launcher resolution/token selection can prove a kind that the declared
+    // recipe could not. Reuse the same compatibility rule before generating
+    // session flags; never read credentials or answer an account dialog.
+    const wantedResume = namedResumeTarget(profile.cli, baseLine);
+    if (wouldLaunch && wantedResume && input.home !== undefined) {
+      const context = resumeAgent(input.home, { team: resumeTeamId(input.root), seat: seat.name })?.conversation_launch;
+      if (context?.id === wantedResume) {
+        const why = resumeLaunchProblem(context, { cli: profile.cli, vendor, auth_kind: claudeToken ? 'subscription' : recipeAuthKind });
+        if (why !== null) {
+          const stripped = withoutResume(profile.cli, baseLine);
+          const recipe = namedResumeTarget(profile.cli, tokenlessRecipe) === null ? tokenlessRecipe : withoutResume(profile.cli, tokenlessRecipe);
+          const declared = namedResumeTarget(profile.cli, seat.launch) === null ? seat.launch : withoutResume(profile.cli, seat.launch);
+          if (stripped === null || recipe === null || declared === null) {
+            const problem = `cannot start fresh: ${why}; its resume selection cannot be removed safely`;
+            steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${problem}`, do: { do: 'refuse', seat: seat.name, why: problem } });
+            continue;
+          }
+          baseLine = stripped; tokenlessRecipe = recipe; seat.launch = declared;
+          launchMismatchNote = `started fresh: ${why}`;
+        }
+      }
     }
     // A provider key the seat's own line names (`NAME={secret:<entry>}`, the profile's vendor
     // word a swap wrote) is filled with the machine's secret store's lookup here, before any
@@ -2295,6 +2325,7 @@ export function upPlan(input: UpInput): Step[] {
     // A fresh start says its one sentence on the launch, which prints it and logs it once.
     // The create step does not take it, so the log is not split from the warning.
     if (seat.freshStart !== undefined) notice = seat.freshStart;
+    if (launchMismatchNote !== undefined) notice = notice ? `${notice}; ${launchMismatchNote}` : launchMismatchNote;
     // A launch line whose shape this version cannot prove keeps 0.5.10's placement of the
     // options after it; the seat says so on the launch step rather than losing the words.
     if (channelFallback !== undefined || carrierOn) command = withoutChannel(command);
@@ -2473,7 +2504,7 @@ export function upPlan(input: UpInput): Step[] {
         kind: 'run',
         argv: herdr(session, 'pane', 'run', pane, previewLine),
         note: [fullLaunchNote, ...operatorDirectories.notes].filter(Boolean).join('; '),
-        do: { do: 'launch', seat: seat.name, label: seat.label, command: effectiveCommand, ...(profile.cli === 'vibe' && input.stateDir !== undefined && input.cliHooks?.[seat.name] !== undefined ? { projectBlockHooks: { dir: input.stateDir, settings: input.cliHooks[seat.name]! } } : {}), pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(noticeWithBriefs ? { notice: noticeWithBriefs } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(seatTemp === undefined ? {} : { seatTemp }), ...(directoryAccess === undefined ? {} : { directoryAccess }), ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(grokDenyByDefault ? { grokDenyByDefault: true as const } : {}), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(confinementMeta === undefined ? {} : { confinement: confinementMeta }), ...(claudeSettingsLink === undefined ? {} : { claudeSettingsLink }), ...(desktopControl ? {} : { desktopControl: false as const }) },
+        do: { do: 'launch', seat: seat.name, label: seat.label, command: effectiveCommand, ...(profile.cli === 'vibe' && input.stateDir !== undefined && input.cliHooks?.[seat.name] !== undefined ? { projectBlockHooks: { dir: input.stateDir, settings: input.cliHooks[seat.name]! } } : {}), pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(noticeWithBriefs ? { notice: noticeWithBriefs } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(seatTemp === undefined ? {} : { seatTemp }), ...(directoryAccess === undefined ? {} : { directoryAccess }), ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, conversationProvider: vendor, authKind: claudeToken ? 'subscription' : recipeAuthKind, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(grokDenyByDefault ? { grokDenyByDefault: true as const } : {}), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(confinementMeta === undefined ? {} : { confinement: confinementMeta }), ...(claudeSettingsLink === undefined ? {} : { claudeSettingsLink }), ...(desktopControl ? {} : { desktopControl: false as const }) },
       });
     }
     const rules = profile.rulesMode;

@@ -4,6 +4,8 @@
 
 export type RestartReady = {
   kind: 'ready';
+  /** The command's own reason notes say it started fresh instead of resuming. */
+  fresh?: true;
   /** Set when a handover file was already at the recorded path and the launch was given it. */
   handover?: string;
   /** Set when a checkpoint is on record and no file was there. */
@@ -36,10 +38,15 @@ export function readRestartReady(stdout: string): RestartReady | null {
   const schema = doc.schema as { name?: unknown } | undefined;
   if (schema?.name !== 'team.restart') return null;
   if (doc.status !== 'ready') return null;
+  // Display only: these are the command's existing structured reason notes,
+  // never evidence for admission or a restart decision.
+  const fresh = Array.isArray(doc.notes) && doc.notes.some(note => typeof note === 'string'
+    && (note.includes(': not resuming its recorded session (') || note.includes('started fresh:')));
   const handover = textField(doc.handover);
   const asked = textField(doc.handoverAsked) ?? textField(doc.handover_asked);
   return {
     kind: 'ready',
+    ...(fresh ? { fresh: true as const } : {}),
     ...(handover === undefined ? {} : { handover }),
     ...(asked === undefined ? {} : { handoverAsked: asked }),
   };

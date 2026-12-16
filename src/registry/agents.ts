@@ -12,6 +12,7 @@ import { traceChildStep } from '../diagnostics/child-steps.ts';
 // decides from the pair's own relationships and capabilities, never from a record's existence
 // (src/send/admit.ts).
 
+import { authKind, type ConversationLaunch } from '../sessions/launch-context.ts';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
@@ -100,6 +101,8 @@ export type Agent = {
   provenance: AgentProvenance;
   /** The stable `seat_<12 hex>` handle `team seats` shows, kept for continuity when the seat had one. */
   seat_handle?: string | null;
+  /** Launch-time provider/auth metadata, bound to this exact conversation. */
+  conversation_launch?: ConversationLaunch;
   /** Owner-signed seat-level policy declarations (Kernel amendment 02 §2.12), when present. */
   policies?: Record<string, YamlValue>;
   /** Owner-signed seat-level settings, one signed entry per key, when present. */
@@ -153,6 +156,7 @@ function cloneAgent(agent: Agent): Agent {
     ...agent,
     signing: { ...agent.signing },
     reach: { ...agent.reach },
+    ...(agent.conversation_launch === undefined ? {} : { conversation_launch: { ...agent.conversation_launch } }),
     mcp: [...agent.mcp],
     skills: [...agent.skills],
     provenance: {
@@ -616,6 +620,19 @@ export function recordAgentSessionWhen(
   });
 }
 
+/** Called only by the actual session-start seam. An old/live record is never
+ * backfilled from a declaration, and a racing replacement is never overwritten. */
+export function recordConversationLaunch(home: string, id: string, pane: string, context: ConversationLaunch): boolean {
+  return withLock(agentsDir(home), () => {
+    const file = agentFile(home, id), current = readAgentFile(file, id);
+    if (current === null || current.reach.pane !== pane || current.reach.agent_session !== context.id) return false;
+    const next = patchedAgent(current, { conversation_launch: context });
+    next.provenance.seq = takeSeq(agentsDir(home));
+    writeAgentFile(file, next);
+    return true;
+  });
+}
+
 /** The agent that holds a seat of a team. A retired agent no longer holds it. A newer
  *  `updated_at` wins. When two records share that millisecond, the one that names a conversation
  *  wins, and then the higher monotonic `seq`. The id is random and is not a tie-break. When
@@ -869,6 +886,11 @@ function fromValue(value: YamlValue): Agent | null {
       ...(delegated !== null ? { delegated } : {}),
     },
   };
+  if (value.conversation_launch !== undefined) {
+    const context = value.conversation_launch;
+    if (!isObj(context) || typeof context.id !== 'string' || context.id === '' || typeof context.provider !== 'string' || context.provider === '' || !authKind(context.auth_kind)) return null;
+    agent.conversation_launch = { id: context.id, provider: context.provider, auth_kind: context.auth_kind };
+  }
   if (handle !== null) agent.seat_handle = handle;
   if (orphanedAt !== null) agent.orphaned_at = orphanedAt;
   if (isObj(value.policies) && Object.keys(value.policies).length > 0) {
@@ -898,6 +920,7 @@ function invalid(agent: Agent): string | null {
   if (agent.provenance.seq !== undefined && (!Number.isSafeInteger(agent.provenance.seq) || agent.provenance.seq < 1)) {
     return 'provenance.seq is not a write count';
   }
+  if (agent.conversation_launch !== undefined && (!agent.conversation_launch.id || !agent.conversation_launch.provider || !authKind(agent.conversation_launch.auth_kind))) return 'the conversation launch metadata is incomplete';
   if (agent.settings !== undefined && !isObj(agent.settings)) return '"settings" must be a map';
   return null;
 }
@@ -1005,6 +1028,10 @@ function emit(agent: Agent): string {
     lines.push(`    signer: ${quote(agent.provenance.delegated.signer)}`);
     lines.push(`    actor: ${quote(agent.provenance.delegated.actor)}`);
     lines.push(`    command: ${quote(agent.provenance.delegated.command)}`);
+  }
+  if (agent.conversation_launch !== undefined) {
+    lines.push('conversation_launch:', `  id: ${quote(agent.conversation_launch.id)}`,
+      `  provider: ${quote(agent.conversation_launch.provider)}`, `  auth_kind: ${quote(agent.conversation_launch.auth_kind)}`);
   }
   if (agent.seat_handle != null) lines.push(`seat_handle: ${quote(agent.seat_handle)}`);
   // A retained record whose declaration is gone says so in its own line; a live seat's file

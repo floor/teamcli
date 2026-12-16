@@ -5,7 +5,7 @@
 //
 // A registry that cannot be written is a note for the command's log, never a refusal: the launch
 // or the stop is done, and the next launch writes the record again. Every function here catches.
-import { findAgent, readAgents, registerAgent, updateAgent, type AgentDelegation, type AgentProvenancePatch } from '../registry/agents.ts';
+import { recordConversationLaunch, findAgent, readAgents, registerAgent, updateAgent, type AgentDelegation, type AgentProvenancePatch } from '../registry/agents.ts';
 import { getTeam, noteTeam, setRoster, setTeamLifecycle, teamIdOf, upsertTeam, type RosterEntry } from '../registry/teams.ts';
 import { join } from 'node:path';
 import { readState } from '../state.ts';
@@ -253,6 +253,14 @@ export function registerLaunch(
         reach, mcp: [], skills: [], lifecycle: 'running', by, devMode,
         ...(delegation === undefined || delegation === null ? {} : { delegated: delegation }), ...seatHandle,
       });
+    // The state publishes context only beside the actual submitted launch's
+    // proven conversation id; declarations and old running panes cannot mint it.
+    if (agentSession !== undefined) {
+      const held = readState(join(input.root, '.agents')).sessions[reach.session]?.seats[seat.name];
+      if (held?.pane === pane && held.agent_session === agentSession && held.conversation_launch?.id === agentSession) {
+        recordConversationLaunch(home, agent.id, pane, held.conversation_launch);
+      }
+    }
     if (priorSeat) writeRoster(input, teamId, priorSeat, null);
     writeRoster(input, teamId, seat.name, { agent: agent.id, role: seat.role });
     if (seat.name === team.orchestrator) {

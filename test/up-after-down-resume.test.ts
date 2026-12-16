@@ -19,7 +19,7 @@ import { runUp, type Launch, type UpSources } from '../src/commands/up.ts';
 import type { DoctorSources } from '../src/commands/doctor.ts';
 import { loadTeamFile } from '../src/file/load.ts';
 import type { TeamFile } from '../src/file/types.ts';
-import { findAgent, registerAgent } from '../src/registry/agents.ts';
+import { findAgent, registerAgent, updateAgent } from '../src/registry/agents.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
 import { readStoreSessions, sessionsPath } from '../src/sessions/registry.ts';
 import { emptySession, readState, updateState, type SeatState } from '../src/state.ts';
@@ -476,4 +476,19 @@ test('a resume the CLI refuses at runtime is launched again fresh in the same pa
     'up [owner] worker: its recorded conversation was not found by the CLI; launched a fresh one',
   );
   expect(made.trace.typed).toEqual([]);
+});
+
+
+test('after down, a proven provider mismatch plans and launches the declared recipe fresh',async()=>{
+ recordDown({id:HANDLE,agent_session:SES_A});
+ const agent=agentRecord()!;updateAgent(home,agent.id,{conversation_launch:{id:SES_A,provider:'deepseek',auth_kind:'api-key'}});
+ const made=makeWorld(null),dry=testIo(root,{kind:'owner'});
+ expect(await runUp(['--dry-run'],dry,made.sources),dry.err).toBe(0);
+ expect(dry.out).toContain('provider');expect(dry.out).not.toContain(`--resume ${SES_A}`);expect(made.trace.runs).toEqual([]);
+ const io=testIo(root,{kind:'owner'});
+ expect(await runUp([],io,made.sources),io.err).toBe(0);
+ const held=seatState(),ran=workerRuns(made.trace,held?.pane);
+ expect(ran).toHaveLength(1);expect(ran[0]?.command).not.toContain('--resume');expect(ran[0]?.command).toContain('claude-sonnet-5-2');
+ expect(held?.agent_session).not.toBe(SES_A);expect(made.trace.typed).toEqual([]);
+ expect(agentRecord()?.conversation_launch?.id).toBe(held?.agent_session);
 });
