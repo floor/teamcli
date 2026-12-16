@@ -1037,7 +1037,7 @@ for (const kind of ['sweep', 'close-leftover', 'close-orphan'] as const) {
         classify: () => 'free', sleep: async () => {}, now: () => 0, allow: () => null,
         record() {}, running() {}, drop() {}, say: text => said.push(text), log() {},
         workspacePanes: () => [pane], processInfo: () => ({ shell: 100, foreground: [100] }),
-        agentList: () => [], paneText: () => '$ ', paneCwd: () => '/fixture',
+        agentList: () => [], paneText: () => '/fixture\n❯\n', paneCwd: () => '/fixture',
         workspaces: () => [{ id: workspace, label: 'worker' }],
         seatStates: () => kind === 'close-leftover' ? { worker: { stage: 'ready', pane: 'fixture-new-pane' } } : {},
       };

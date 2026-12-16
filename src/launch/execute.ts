@@ -1,3 +1,4 @@
+import { isCallerPane, type CallerPane } from './caller-pane.ts';
 import { awaitScratchRetirement } from '../daemon/seat-cleanup.ts';
 import type {AuthKind} from '../sessions/launch-context.ts';
 import { createHash } from 'node:crypto';
@@ -299,7 +300,7 @@ export type Host = {
   codexThreadFree?(session: string, seat: string, threadId: string): Promise<{ free: true } | { free: false; why: string }>;
   /** The pane this command itself runs in, when the caller's placement or the environment names
    *  one. A sweep or a close-leftover never closes a workspace holding it. */
-  callerPane?: string;
+  callerPane?: CallerPane;
   classify(session: string, pane: string, cli: string): ScreenKind;
   /** The pane's visible text, ANSI styling and all, or null when the pane can't be read. */
   paneText?(session: string, pane: string): string | null;
@@ -4656,7 +4657,7 @@ export async function executePlan(
           said('could not be read; left as it is');
           break;
         }
-        if (host.callerPane !== undefined && panes.includes(host.callerPane)) {
+        if (panes.some(pane => isCallerPane(host.callerPane ?? null, pane, session))) {
           said('holds the pane this command runs in; left as it is');
           break;
         }
@@ -4762,7 +4763,8 @@ export async function executePlan(
           workspacePanes: (workspace: string) => host.workspacePanes?.(session, workspace) ?? null,
           paneCwd: (pane: string) => host.paneCwd?.(session, pane) ?? null,
         };
-        const keep = new Set(host.callerPane === undefined ? [] : [host.callerPane]);
+        const identity = host.callerPane ?? null;
+        const keep = new Set(identity !== null && isCallerPane(identity, identity.pane, session) ? [identity.pane] : []);
         let why = reproveOrphan(op, reads, host.seatStates?.(session) ?? null, keep);
         // Nothing anyone is using is closed: a shell whose CLI exited closes only at an empty
         // prompt with nothing typed, and a CLI only when its screen is neither working nor
@@ -4828,7 +4830,7 @@ export async function executePlan(
           said('could not be read; left as it is');
           break;
         }
-        if (host.callerPane !== undefined && panes.includes(host.callerPane)) {
+        if (panes.some(pane => isCallerPane(host.callerPane ?? null, pane, session))) {
           said('holds the pane this command runs in; left as it is');
           break;
         }
