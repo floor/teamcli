@@ -230,6 +230,7 @@ describe('team mcp serve', () => {
         result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'team-inbox' } },
       });
       expect(replies[1]!.result.tools.map((tool: { name: string }) => tool.name)).toEqual(['inbox_check', 'inbox_read', 'inbox_ack', 'inbox_reply', 'inbox_send', 'remote_check', 'ack']);
+      expect(replies[1]!.result.tools.every((tool: { annotations?: { readOnlyHint?: boolean } }) => tool.annotations?.readOnlyHint === false)).toBe(true);
       expect(existsSync(listenerPath(at.dropDir('lead')))).toBe(false);
     } finally {
       at.cleanup();

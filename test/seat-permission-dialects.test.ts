@@ -50,16 +50,20 @@ test('Cursor merge keeps existing allow and deny entries and adds only its own f
   expect(permissions.allow).toEqual(['Shell(synthetic)', ...tools.map(tool => `Mcp(team-inbox:${tool})`), `Read(${scratch}/**)`, `Write(${scratch}/**)`]);
 });
 
-test('Codex launch overrides approval for only its own four MCP tools', () => {
+test('Codex launch approves only its listed mutating MCP tools and preserves explicit policy', () => {
   const result = launchCommandOrRefusal(profileFor('codex')!, 'codex', 'Rules.', undefined, place);
   expect(result.refusal).toBeUndefined();
   const words = cliWordList('codex', result.command)!;
   const config = words.flatMap((word, at) => word === '-c' ? [words[at + 1]!] : []);
-  expect(config.filter(word => word.startsWith('mcp_servers.team_inbox.tools.'))).toEqual(tools.map(tool => `mcp_servers.team_inbox.tools.${tool}.approval_mode="auto"`));
+  expect(config.filter(word => word.startsWith('mcp_servers.team_inbox.tools.'))).toEqual([...tools, 'remote_check'].map(tool => `mcp_servers.team_inbox.tools.${tool}.approval_mode="approve"`));
   const custom = launchCommandOrRefusal(profileFor('codex')!, `codex -c 'mcp_servers.team_inbox.tools.inbox_ack.approval_mode="prompt"'`, 'Rules.', undefined, place);
   const customWords = cliWordList('codex', custom.command)!;
   expect(customWords).toContain('mcp_servers.team_inbox.tools.inbox_ack.approval_mode="prompt"');
-  expect(customWords).not.toContain('mcp_servers.team_inbox.tools.inbox_ack.approval_mode="auto"');
+  expect(customWords).not.toContain('mcp_servers.team_inbox.tools.inbox_ack.approval_mode="approve"');
+  const parent = launchCommandOrRefusal(profileFor('codex')!, `codex -c 'mcp_servers.team_inbox.tools={inbox_ack={approval_mode="prompt"}}'`, 'Rules.', undefined, place);
+  expect(cliWordList('codex', parent.command)?.filter(word => word.startsWith('mcp_servers.team_inbox.tools.') && word.includes('approve'))).toEqual([]);
+  expect(config.some(word => word.includes('default_tools_approval_mode'))).toBe(false);
+  expect(config.some(word => word.includes('inbox_reply.approval_mode') || word.includes('inbox_send.approval_mode'))).toBe(false);
 });
 
 test('Gemini receives its exact own directory and a dedicated four-tool policy without replacing existing policy paths', () => {
