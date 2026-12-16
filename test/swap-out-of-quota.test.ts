@@ -157,6 +157,13 @@ ${budgetsBlock}seats:
     model: GPT Sol
     version: "6.1"
     launch: codex -m gpt-6.1-sol${peerAccountLine}
+  - role: reviewer
+    name: codex-donor
+    cli: codex
+    vendor: openai
+    model: GPT Sol
+    version: "6.2"
+    launch: codex -m gpt-6.2-sol
 `);
 
   const launchers = join(dir, 'launchers');
@@ -234,7 +241,7 @@ seat: {vendor: openai, model: GPT Sol, version: "6.2", display: GPT Sol 6.2}
 
   const swap = async (preset: string, dry = false) => {
     const io = testIo(root, { kind: 'owner' });
-    const code = await runSwap(['worker', preset, '--plain-launch', ...(dry ? ['--dry-run'] : []), '--json'], io, options);
+    const code = await runSwap(['worker', preset, ...(dry ? ['--dry-run'] : []), '--json'], io, options);
     return { code, out: io.out, err: io.err, json: io.out ? JSON.parse(io.out) : null };
   };
 
