@@ -183,6 +183,7 @@ export const ENFORCED_POLICY_NAMES = [
   'cycle',
   'bus-signed-history',
   'codex-thread-isolation',
+  'usage-digest.time',
 ] as const;
 
 export type EnforcedPolicyName = (typeof ENFORCED_POLICY_NAMES)[number];
@@ -362,6 +363,8 @@ export const POLICY_NAME_ALIASES: Readonly<Record<string, CataloguePolicyName>> 
   reconcile_interval_seconds: 'event-reconcile-interval-seconds',
   reconcile: 'event-reconcile-interval-seconds',
   model_rule: 'model-rule',
+  usage_digest_time: 'usage-digest.time',
+  'usage-digest-time': 'usage-digest.time',
   swap_wait_seconds: 'swap-wait-seconds',
   owner_reply_to: 'owner-reply-to',
   alarm_sources: 'alarm-sources',
@@ -2469,6 +2472,23 @@ export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<a
     parseValue: (raw: unknown) => (raw === 'owner-terminal' || raw === 'conversational' ? raw : null),
     isWithin: (lower: 'owner-terminal' | 'conversational', higher: 'owner-terminal' | 'conversational') =>
       lower === higher || lower === 'owner-terminal',
+  },
+  // Daily entity usage digest UTC clock time (`HH:MM`, 00:00–23:59) or `off` to disable.
+  // Default `08:00` UTC is provisional until an owner decision confirms the schedule.
+  'usage-digest.time': {
+    name: 'usage-digest.time',
+    kind: 'enforced',
+    levels: ['entity'],
+    defaultValue: '08:00',
+    gateLifting: false,
+    parseValue: (raw: unknown): string | null => {
+      if (typeof raw !== 'string') return null;
+      const trimmed = raw.trim().toLowerCase();
+      if (trimmed === 'off') return 'off';
+      return /^([01]\d|2[0-3]):[0-5]\d$/.test(trimmed) ? trimmed : null;
+    },
+    valueProblem: () => 'usage-digest.time must be "off" or UTC HH:MM (00:00-23:59)',
+    isWithin: (lower: string, higher: string) => lower === higher,
   },
   'watch-rhythm': {
     name: 'watch-rhythm',
