@@ -39,6 +39,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { queueAlarm } from '../src/alarms/outbox.ts';
 import { readAlarmFrames, writeAlarmFrame } from '../src/alarms/protocol.ts';
 import { appendEvent, eventLogPath } from '../src/bus/log.ts';
@@ -48,6 +49,7 @@ import { probeDaemonHealth } from '../src/daemon/health.ts';
 import { appendDaemonLog, startMachineDaemon } from '../src/daemon/host.ts';
 import { spawnMailboxChild } from '../src/daemon/mailbox/spawn.ts';
 import { daemonSocketPath, machineConfigDir } from '../src/daemon/paths.ts';
+import { readDaemonState } from '../src/daemon/state.ts';
 import {
   PRESENCE_FORMAT,
   PRESENCE_STATE_OF,
@@ -647,7 +649,7 @@ async function runServeDaemon(manifestPath: string): Promise<void> {
   }
 }
 
-type ProcMemSample = {
+export type ProcMemSample = {
   pid: number;
   role: ProcessRole;
   rssKb: number;
@@ -655,10 +657,25 @@ type ProcMemSample = {
   heapKb: number;
 };
 
-function classifyRole(pid: number, daemonPid: number, cmdline: string): ProcessRole {
+/** Classifies a sampled descendant PID strictly from the daemon PID and daemon-recorded chores PIDs. */
+export function classifyRole(pid: number, daemonPid: number, choresPids: ReadonlySet<number>): ProcessRole {
   if (pid === daemonPid) return 'daemon';
-  if (cmdline.includes('chores') || cmdline.includes('daemon/chores')) return 'chores';
+  if (choresPids.has(pid)) return 'chores';
   return 'other';
+}
+
+/** Reads the chores child PIDs that our synthetic daemon itself recorded in its state file. */
+export function readRecordedChoresPids(home: string): Set<number> {
+  const pids = new Set<number>();
+  const state = readDaemonState(home);
+  if (state.kind !== 'ok') return pids;
+  for (const root of state.state.roots) {
+    const pid = root.chores?.pid;
+    if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) {
+      pids.add(pid);
+    }
+  }
+  return pids;
 }
 
 function parseProcStatusKb(statusText: string, field: string): number {
@@ -667,51 +684,74 @@ function parseProcStatusKb(statusText: string, field: string): number {
   return m?.[1] ? Number(m[1]) : 0;
 }
 
-/** Discovers the entire live process tree under `daemonPid` and reads RSS, VmHWM, and heap. */
-function sampleProcessTree(daemonPid: number): ProcMemSample[] {
+/** Walks only descendants of `rootPid` via `/proc/<pid>/task/<tid>/children` (never scans `/proc` or command lines). */
+function listDescendantPidsProc(rootPid: number): number[] {
+  const tree: number[] = [];
+  const queue: number[] = [rootPid];
+  const seen = new Set<number>();
+  while (queue.length > 0) {
+    const pid = queue.shift()!;
+    if (seen.has(pid)) continue;
+    seen.add(pid);
+    if (!existsSync(`/proc/${String(pid)}/status`)) continue;
+    tree.push(pid);
+    let tids: string[];
+    try {
+      tids = readdirSync(`/proc/${String(pid)}/task`);
+    } catch {
+      continue;
+    }
+    for (const tid of tids) {
+      if (!/^\d+$/.test(tid)) continue;
+      try {
+        const text = readFileSync(`/proc/${String(pid)}/task/${tid}/children`, 'utf8').trim();
+        if (!text) continue;
+        for (const token of text.split(/\s+/)) {
+          if (!/^\d+$/.test(token)) continue;
+          const childPid = Number(token);
+          if (childPid > 0 && !seen.has(childPid)) queue.push(childPid);
+        }
+      } catch {
+        // Task or process exited mid-walk.
+      }
+    }
+  }
+  return tree;
+}
+
+/** Portable descendant walk using numeric child PIDs only (`pgrep -P`) — never reads process arguments or environments. */
+function listDescendantPidsPortable(rootPid: number): number[] {
+  const tree: number[] = [];
+  const queue: number[] = [rootPid];
+  const seen = new Set<number>();
+  while (queue.length > 0) {
+    const pid = queue.shift()!;
+    if (seen.has(pid)) continue;
+    seen.add(pid);
+    tree.push(pid);
+    const res = spawnSync('pgrep', ['-P', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    if (res.status !== 0 || !res.stdout) continue;
+    for (const line of res.stdout.split('\n')) {
+      const trimmed = line.trim();
+      if (!/^\d+$/.test(trimmed)) continue;
+      const childPid = Number(trimmed);
+      if (childPid > 0 && !seen.has(childPid)) queue.push(childPid);
+    }
+  }
+  return tree;
+}
+
+/**
+ * Samples only `daemonPid` and its live descendants using numeric PIDs, RSS/VmHWM status fields,
+ * and daemon-recorded chores child PIDs. Never reads process command lines, arguments, or environments.
+ */
+export function sampleProcessTree(
+  daemonPid: number,
+  choresPids: ReadonlySet<number>,
+): ProcMemSample[] {
   const useProc = existsSync('/proc/self/status');
   if (useProc) {
-    const childrenByParent = new Map<number, number[]>();
-    const cmdlines = new Map<number, string>();
-    let entries: string[];
-    try {
-      entries = readdirSync('/proc');
-    } catch {
-      return [];
-    }
-    for (const entry of entries) {
-      if (!/^\d+$/.test(entry)) continue;
-      const pid = Number(entry);
-      try {
-        const statText = readFileSync(`/proc/${entry}/stat`, 'utf8');
-        const closeParen = statText.lastIndexOf(')');
-        if (closeParen < 0) continue;
-        const fields = statText.slice(closeParen + 2).trim().split(/\s+/);
-        const ppid = Number(fields[1]);
-        if (!Number.isInteger(ppid)) continue;
-        const list = childrenByParent.get(ppid);
-        if (list) list.push(pid);
-        else childrenByParent.set(ppid, [pid]);
-        const cmd = readFileSync(`/proc/${entry}/cmdline`, 'utf8').replace(/\0/g, ' ').trim();
-        cmdlines.set(pid, cmd);
-      } catch {
-        // Process exited mid-scan.
-      }
-    }
-
-    const tree: number[] = [];
-    const queue: number[] = [daemonPid];
-    const seen = new Set<number>();
-    while (queue.length > 0) {
-      const pid = queue.shift()!;
-      if (seen.has(pid)) continue;
-      seen.add(pid);
-      if (cmdlines.has(pid)) tree.push(pid);
-      for (const child of childrenByParent.get(pid) ?? []) {
-        queue.push(child);
-      }
-    }
-
+    const tree = listDescendantPidsProc(daemonPid);
     const samples: ProcMemSample[] = [];
     for (const pid of tree) {
       try {
@@ -721,48 +761,36 @@ function sampleProcessTree(daemonPid: number): ProcMemSample[] {
         const rssAnon = parseProcStatusKb(status, 'RssAnon');
         const vmData = parseProcStatusKb(status, 'VmData');
         const heapKb = rssAnon > 0 ? rssAnon : vmData;
-        const role = classifyRole(pid, daemonPid, cmdlines.get(pid) ?? '');
+        const role = classifyRole(pid, daemonPid, choresPids);
         samples.push({ pid, role, rssKb, hwmKb, heapKb });
       } catch {
-        // Process exited between scan and status read.
+        // Process exited between walk and status read.
       }
     }
     return samples;
   }
 
-  // Portable fallback via `ps`.
-  const ps = spawnSync('ps', ['-eo', 'pid=,ppid=,rss=,args='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  // Portable fallback: numeric PIDs and RSS only (no process args/command/environment).
+  const tree = listDescendantPidsPortable(daemonPid);
+  if (tree.length === 0) return [];
+  const ps = spawnSync('ps', ['-o', 'pid=,rss=', '-p', tree.join(',')], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
   if (ps.status !== 0 || !ps.stdout) return [];
-  const rows: Array<{ pid: number; ppid: number; rssKb: number; args: string }> = [];
-  for (const line of ps.stdout.split('\n')) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(line);
-    if (!m) continue;
-    rows.push({ pid: Number(m[1]), ppid: Number(m[2]), rssKb: Number(m[3]), args: m[4] ?? '' });
-  }
-  const byPid = new Map(rows.map((r) => [r.pid, r]));
-  const byParent = new Map<number, number[]>();
-  for (const r of rows) {
-    const list = byParent.get(r.ppid);
-    if (list) list.push(r.pid);
-    else byParent.set(r.ppid, [r.pid]);
-  }
   const samples: ProcMemSample[] = [];
-  const queue = [daemonPid];
-  const seen = new Set<number>();
-  while (queue.length > 0) {
-    const pid = queue.shift()!;
-    if (seen.has(pid)) continue;
-    seen.add(pid);
-    const row = byPid.get(pid);
-    if (!row) continue;
+  for (const line of ps.stdout.split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    const rssKb = Number(m[2]);
     samples.push({
       pid,
-      role: classifyRole(pid, daemonPid, row.args),
-      rssKb: row.rssKb,
-      hwmKb: row.rssKb,
+      role: classifyRole(pid, daemonPid, choresPids),
+      rssKb,
+      hwmKb: rssKb,
       heapKb: 0,
     });
-    for (const child of byParent.get(pid) ?? []) queue.push(child);
   }
   return samples;
 }
@@ -967,11 +995,15 @@ async function runGate(cfg: GateConfig): Promise<number> {
     const allTimePeakKbByRole: Record<ProcessRole, number> = { daemon: 0, chores: 0, other: 0 };
     const allTimePeakKbByPid = new Map<number, { role: ProcessRole; peakKb: number; hwmKb: number }>();
     const windowPeakKbByPid = new Map<number, number>();
+    const knownChoresPids = new Set<number>();
     let sawChoresChild = false;
     let totalSamples = 0;
 
     const recordPoll = (): ProcMemSample[] => {
-      const live = sampleProcessTree(daemonPid);
+      for (const pid of readRecordedChoresPids(manifest.home)) {
+        knownChoresPids.add(pid);
+      }
+      const live = sampleProcessTree(daemonPid, knownChoresPids);
       for (const s of live) {
         if (s.role === 'chores') sawChoresChild = true;
         const winPrev = windowPeakKbByPid.get(s.pid) ?? 0;
@@ -979,12 +1011,17 @@ async function runGate(cfg: GateConfig): Promise<number> {
         windowPeakKbByPid.set(s.pid, winPeak);
 
         const prev = allTimePeakKbByPid.get(s.pid);
+        const role = prev?.role === 'chores' ? 'chores' : s.role;
         const peakKb = Math.max(prev?.peakKb ?? 0, winPeak, s.hwmKb, s.rssKb);
         const hwmKb = Math.max(prev?.hwmKb ?? 0, s.hwmKb);
-        allTimePeakKbByPid.set(s.pid, { role: s.role, peakKb, hwmKb });
-
-        if (peakKb > allTimePeakKbByRole[s.role]) {
-          allTimePeakKbByRole[s.role] = peakKb;
+        allTimePeakKbByPid.set(s.pid, { role, peakKb, hwmKb });
+      }
+      allTimePeakKbByRole.daemon = 0;
+      allTimePeakKbByRole.chores = 0;
+      allTimePeakKbByRole.other = 0;
+      for (const entry of allTimePeakKbByPid.values()) {
+        if (entry.peakKb > allTimePeakKbByRole[entry.role]) {
+          allTimePeakKbByRole[entry.role] = entry.peakKb;
         }
       }
       return live;
@@ -1143,7 +1180,19 @@ async function main(): Promise<void> {
   process.exit(code);
 }
 
-main().catch((error: unknown) => {
-  process.stderr.write(`memory-gate error: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
-  process.exit(2);
-});
+const isEntrypoint = (() => {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+
+if (isEntrypoint) {
+  main().catch((error: unknown) => {
+    process.stderr.write(`memory-gate error: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+    process.exit(2);
+  });
+}
