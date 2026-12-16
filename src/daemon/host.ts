@@ -55,6 +55,7 @@ import { dialing, socketRuntime } from '../runtime/bun-socket.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
 import { probeDaemonSocket, probeDaemonSocketReading, startSendDaemon, realDaemonHost, type DaemonHost, type SendDaemonHandle } from '../send/daemon.ts';
 import { formatDaemonResponse, parseDaemonRequest, answerDaemonRequest, DAEMON_FRAME_LIMIT, DAEMON_PROTOCOL_VERSION, type DaemonErrorCode, type DaemonHealthSnapshot, type DaemonRequest, type DaemonResponse, type DaemonRootHealthSnapshot } from './protocol.ts';
+import { collectHeapCensus, type DaemonHeapCensus } from './heap-census.ts';
 import { probeDaemonHealth } from './health.ts';
 import { choresPolicyFor } from './chores/policy.ts';
 import { createChoresFleet, type ChoresFleet } from './chores/supervisor.ts';
@@ -1432,6 +1433,19 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
               error: { code: 'daemon.internal', message: messageOf(error) },
             });
           }
+        }
+        // Opt-in read-only JSC heap census (counts & types only): query chores children before
+        // running the daemon's own synchronous heapStats() so both walk in parallel.
+        if (request.op === 'health' && request.heap === true) {
+          const choresPromise = choresFleet === null ? Promise.resolve([]) : choresFleet.heapCensus();
+          const daemonHeap = collectHeapCensus(now);
+          const choresHeaps = await choresPromise;
+          const heapCensus: DaemonHeapCensus = {
+            at: now().toISOString(),
+            daemon: daemonHeap,
+            chores: choresHeaps,
+          };
+          return formatDaemonResponse(answerDaemonRequest(request, { ...health({ roots: true }), heap: heapCensus }));
         }
         // Only the health answer returns roots. Every other op, including send, skips the
         // per-seat state read.

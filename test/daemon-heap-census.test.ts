@@ -1,0 +1,519 @@
+// Opt-in, read-only JSC heap census: output shape, top-40 type cap, active chores phase
+// reporting, strict no-content / no-path privacy enforcement, and daemon status integration.
+import { afterEach, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { runDaemon } from '../src/commands/daemon.ts';
+import { serveChoresChild } from '../src/daemon/chores/child.ts';
+import {
+  parseChoresFrame,
+  readChildMessage,
+  readHostMessage,
+  type ChoresChildMessage,
+  type ChoresHostMessage,
+} from '../src/daemon/chores/protocol.ts';
+import type { ChoresChild, ChoresChildEvent, SpawnChoresInput } from '../src/daemon/chores/spawn.ts';
+import { daemonHealth } from '../src/daemon/health.ts';
+import {
+  HEAP_CENSUS_TOP_TYPES,
+  collectHeapCensus,
+  formatHeapCensusLines,
+  readChoresActivePhases,
+  readDaemonHeapCensus,
+  sanitizeHeapTeamLabel,
+  type DaemonHeapCensus,
+} from '../src/daemon/heap-census.ts';
+import { startMachineDaemon } from '../src/daemon/host.ts';
+import { parseDaemonRequest } from '../src/daemon/protocol.ts';
+import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { testIo } from './helpers.ts';
+
+const TEAM_YAML = `format: 1
+entity: acme-entity
+project: team-alpha
+session: alpha-dev
+coordinator: seat-lead
+operator: seat-lead
+workspace:
+  mode: shared
+seats:
+  - name: seat-lead
+    role: coordinator
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    launch: claude
+`;
+
+const dirs: string[] = [];
+const cleanups: Array<() => Promise<void> | void> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop()!;
+    await fn();
+  }
+  while (dirs.length > 0) {
+    rmSync(dirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+function makeTempDir(prefix: string): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  dirs.push(dir);
+  return dir;
+}
+
+/** Wires an in-process `serveChoresChild` behind the `ChoresChild` supervisor interface. */
+function inProcessChoresChild(
+  input: SpawnChoresInput,
+  options: { pass: Parameters<typeof serveChoresChild>[0]['pass'] },
+): ChoresChild {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const listeners = new Set<(event: ChoresChildEvent) => void>();
+  const queued: ChoresChildEvent[] = [];
+  let alive = true;
+  let buf = '';
+  const emit = (event: ChoresChildEvent): void => {
+    if (listeners.size === 0) {
+      queued.push(event);
+      return;
+    }
+    for (const fn of listeners) fn(event);
+  };
+  stdout.setEncoding('utf8');
+  stdout.on('data', (chunk: string) => {
+    buf += chunk;
+    let nl = buf.indexOf('\n');
+    while (nl !== -1) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      nl = buf.indexOf('\n');
+      if (line.trim() === '') continue;
+      const raw = parseChoresFrame(line);
+      const message = raw === null ? null : readChildMessage(raw);
+      if (message !== null) emit({ kind: 'message', message });
+    }
+  });
+  const exited = new Promise<void>((resolve) => {
+    queueMicrotask(() => {
+      void serveChoresChild({
+        config: input.config,
+        stdin,
+        stdout,
+        pass: options.pass,
+        sidebar: async () => [],
+        markerCacheStats: () => ({ read: 0, reused: 0, cached: 0 }),
+      }).then((code) => {
+        alive = false;
+        emit({ kind: 'exit', code, signal: null });
+        resolve();
+      });
+    });
+  });
+  return {
+    pid: process.pid,
+    get alive() {
+      return alive;
+    },
+    exited,
+    send(message: ChoresHostMessage): boolean {
+      if (!alive) return false;
+      stdin.write(`${JSON.stringify(message)}\n`);
+      return true;
+    },
+    subscribe(listener: (event: ChoresChildEvent) => void): () => void {
+      listeners.add(listener);
+      if (queued.length > 0) {
+        const pending = queued.splice(0, queued.length);
+        for (const event of pending) listener(event);
+      }
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    kill(why: string): void {
+      if (!alive) return;
+      stdin.write(`${JSON.stringify({ type: 'stop', why })}\n`);
+      stdin.end();
+    },
+  };
+}
+
+describe('daemon heap census', () => {
+  test('collectHeapCensus returns live counts, caps topTypes at 40, and never leaks object contents', () => {
+    const secretText = 'SECRET_PAYLOAD_NEVER_EXPOSED_9f8e7d6c';
+    const secretPath = '/Users/private-secret-dir/never-leak/message.txt';
+    const liveRetainer: Array<{ body: string; file: string }> = [];
+    for (let i = 0; i < 500; i += 1) {
+      liveRetainer.push({ body: `${secretText}-${String(i)}`, file: `${secretPath}-${String(i)}` });
+    }
+
+    const live = collectHeapCensus(() => new Date('2026-12-16T07:00:00.000Z'));
+    expect(live).not.toBeNull();
+    expect(live!.pid).toBe(process.pid);
+    expect(live!.at).toBe('2026-12-16T07:00:00.000Z');
+    expect(live!.rssBytes).toBeGreaterThan(0);
+    expect(live!.heapSizeBytes).toBeGreaterThan(0);
+    expect(live!.heapCapacityBytes).toBeGreaterThan(0);
+    expect(live!.extraMemoryBytes).toBeGreaterThanOrEqual(0);
+    expect(live!.objectCount).toBeGreaterThan(0);
+    expect(live!.topTypes.length).toBeGreaterThan(0);
+    expect(live!.topTypes.length).toBeLessThanOrEqual(HEAP_CENSUS_TOP_TYPES);
+    for (let i = 1; i < live!.topTypes.length; i += 1) {
+      expect(live!.topTypes[i - 1]!.count).toBeGreaterThanOrEqual(live!.topTypes[i]!.count);
+    }
+
+    // Synthetic 60-type map is truncated strictly to top 40 descending and drops path-like keys.
+    const manyTypes: Record<string, number> = {};
+    for (let i = 1; i <= 60; i += 1) {
+      manyTypes[`Type${String(i).padStart(2, '0')}`] = i * 10;
+    }
+    manyTypes['/etc/passwd'] = 999_999;
+    manyTypes['bad\\path'] = 999_999;
+    manyTypes['zeroType'] = 0;
+
+    const synthetic = collectHeapCensus(
+      () => new Date('2026-12-16T07:00:00.000Z'),
+      () => ({
+        heapSize: 120 * 1024 * 1024,
+        heapCapacity: 150 * 1024 * 1024,
+        extraMemorySize: 12 * 1024 * 1024,
+        objectCount: 250_000,
+        objectTypeCounts: manyTypes,
+      }),
+    );
+    expect(synthetic).not.toBeNull();
+    expect(synthetic!.topTypes).toHaveLength(40);
+    expect(synthetic!.topTypes[0]).toEqual({ type: 'Type60', count: 600 });
+    expect(synthetic!.topTypes[39]).toEqual({ type: 'Type21', count: 210 });
+
+    const formatted = formatHeapCensusLines({
+      at: '2026-12-16T07:00:00.000Z',
+      daemon: live,
+      chores: [],
+    }).join('\n');
+    const serialized = JSON.stringify(live);
+    expect(serialized).not.toContain(secretText);
+    expect(serialized).not.toContain(secretPath);
+    expect(formatted).not.toContain(secretText);
+    expect(formatted).not.toContain(secretPath);
+    expect(liveRetainer.length).toBe(500);
+  });
+
+  test('validators enforce strict no-content and no-path rules across protocol boundaries', () => {
+    expect(sanitizeHeapTeamLabel('team-alpha')).toBe('team-alpha');
+    expect(sanitizeHeapTeamLabel('/Users/foo/team-alpha')).toBeNull();
+    expect(sanitizeHeapTeamLabel('team/alpha')).toBeNull();
+    expect(sanitizeHeapTeamLabel('team with spaces')).toBeNull();
+
+    // Reject path in active phase root
+    expect(readChoresActivePhases([
+      { phase: 'fallback', root: '/tmp/secret/path', startedAt: '2026-12-16T07:00:00.000Z' },
+    ])).toBeNull();
+
+    // Reject arbitrary phase string / message text
+    expect(readChoresActivePhases([
+      { phase: 'secret message text', root: 'team-alpha', startedAt: '2026-12-16T07:00:00.000Z' },
+    ])).toBeNull();
+
+    // Accept valid active phase
+    expect(readChoresActivePhases([
+      { phase: 'fallback', root: 'team-alpha', startedAt: '2026-12-16T07:00:00.000Z' },
+      { phase: 'reminders', root: null, startedAt: '2026-12-16T07:00:01.000Z' },
+    ])).toEqual([
+      { phase: 'fallback', root: 'team-alpha', startedAt: '2026-12-16T07:00:00.000Z' },
+      { phase: 'reminders', root: null, startedAt: '2026-12-16T07:00:01.000Z' },
+    ]);
+
+    const validHeap = {
+      pid: 1234,
+      at: '2026-12-16T07:00:00.000Z',
+      rssBytes: 100,
+      heapSizeBytes: 50,
+      heapCapacityBytes: 80,
+      extraMemoryBytes: 10,
+      objectCount: 42,
+      topTypes: [{ type: 'string', count: 30 }],
+    };
+
+    // Reject path in chores group, teams, or why
+    expect(readDaemonHeapCensus({
+      at: '2026-12-16T07:00:00.000Z',
+      daemon: validHeap,
+      chores: [{
+        group: '/tmp/repo',
+        mode: 'per-root',
+        teams: ['team-alpha'],
+        pid: 4567,
+        state: 'answered',
+        heap: validHeap,
+        activePhases: [],
+      }],
+    })).toBeNull();
+
+    expect(readDaemonHeapCensus({
+      at: '2026-12-16T07:00:00.000Z',
+      daemon: validHeap,
+      chores: [{
+        group: 'shared',
+        mode: 'shared',
+        teams: ['/tmp/repo'],
+        pid: 4567,
+        state: 'answered',
+        heap: validHeap,
+        activePhases: [],
+      }],
+    })).toBeNull();
+
+    expect(readDaemonHeapCensus({
+      at: '2026-12-16T07:00:00.000Z',
+      daemon: validHeap,
+      chores: [{
+        group: 'shared',
+        mode: 'shared',
+        teams: ['team-alpha'],
+        pid: 4567,
+        state: 'unavailable',
+        why: 'failed at /Users/secret/path',
+        heap: null,
+        activePhases: [],
+      }],
+    })).toBeNull();
+
+    // Reject > 40 topTypes
+    expect(readDaemonHeapCensus({
+      at: '2026-12-16T07:00:00.000Z',
+      daemon: {
+        ...validHeap,
+        topTypes: Array.from({ length: 41 }, (_, i) => ({ type: `T${String(i)}`, count: 1 })),
+      },
+      chores: [],
+    })).toBeNull();
+
+    // Protocol parsing for daemon health request + chores heap-census frames
+    const okReq = parseDaemonRequest(JSON.stringify({ v: 2, id: 'h1', op: 'health', heap: true }));
+    expect(okReq.ok).toBe(true);
+    if (okReq.ok) expect(okReq.request.heap).toBe(true);
+
+    const badReq = parseDaemonRequest(JSON.stringify({ v: 2, id: 'h2', op: 'health', heap: 'yes' }));
+    expect(badReq.ok).toBe(false);
+
+    expect(readHostMessage({ type: 'heap-census', id: 'c1', at: '2026-12-16T07:00:00.000Z' }))
+      .toEqual({ type: 'heap-census', id: 'c1', at: '2026-12-16T07:00:00.000Z' });
+    expect(readChildMessage({
+      type: 'heap-census-result',
+      id: 'c1',
+      at: '2026-12-16T07:00:00.000Z',
+      heap: validHeap,
+      activePhases: [{ phase: 'fallback', root: '/secret/path', startedAt: '2026-12-16T07:00:00.000Z' }],
+    })).toBeNull();
+  });
+
+  test('serveChoresChild reports live heap census and active phase + start time without leaking paths', async () => {
+    const secretCheckoutRoot = '/tmp/secret-checkout-path-778899/team-alpha';
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const messages: ChoresChildMessage[] = [];
+    let buf = '';
+    stdout.setEncoding('utf8');
+    stdout.on('data', (chunk: string) => {
+      buf += chunk;
+      let nl = buf.indexOf('\n');
+      while (nl !== -1) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        nl = buf.indexOf('\n');
+        if (line.trim() === '') continue;
+        const parsed = parseChoresFrame(line);
+        const msg = parsed === null ? null : readChildMessage(parsed);
+        if (msg !== null) messages.push(msg);
+      }
+    });
+
+    let passStarted!: () => void;
+    const onPassStarted = new Promise<void>((resolve) => { passStarted = resolve; });
+    let releasePass!: () => void;
+    const passGate = new Promise<void>((resolve) => { releasePass = resolve; });
+    let tickCount = 0;
+
+    const childDone = serveChoresChild({
+      config: {
+        version: 1,
+        home: '/tmp/unused-home',
+        beatMs: 60_000,
+        sliceMs: 50,
+        since: '2026-12-16T07:00:00.000Z',
+        routes: [{ root: secretCheckoutRoot, team: 'team-alpha', session: 'alpha-dev' }],
+      },
+      stdin,
+      stdout,
+      now: () => new Date(Date.parse('2026-12-16T07:01:00.000Z') + tickCount * 1000),
+      pass: async () => {
+        passStarted();
+        await passGate;
+        return [];
+      },
+      sidebar: async () => [],
+      markerCacheStats: () => ({ read: 0, reused: 0, cached: 0 }),
+    });
+
+    // Trigger fallback pass
+    stdin.write(`${JSON.stringify({ type: 'tick', id: 't1', at: '2026-12-16T07:01:00.000Z' })}\n`);
+    await onPassStarted;
+
+    // Ask for heap census while fallback pass is mid-flight
+    tickCount = 5;
+    stdin.write(`${JSON.stringify({ type: 'heap-census', id: 'hc-1', at: '2026-12-16T07:01:05.000Z' })}\n`);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    const first = messages.find((m) => m.type === 'heap-census-result' && m.id === 'hc-1');
+    expect(first).toBeDefined();
+    if (first && first.type === 'heap-census-result') {
+      expect(first.heap).not.toBeNull();
+      expect(first.heap!.objectCount).toBeGreaterThan(0);
+      expect(first.heap!.topTypes.length).toBeLessThanOrEqual(40);
+      expect(first.activePhases).toHaveLength(1);
+      expect(first.activePhases[0]!.phase).toBe('fallback');
+      expect(first.activePhases[0]!.root).toBe('team-alpha');
+      expect(Number.isFinite(Date.parse(first.activePhases[0]!.startedAt))).toBe(true);
+      expect(JSON.stringify(first)).not.toContain(secretCheckoutRoot);
+    }
+
+    // Release pass and verify idle census reports empty activePhases
+    releasePass();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    stdin.write(`${JSON.stringify({ type: 'heap-census', id: 'hc-2', at: '2026-12-16T07:01:10.000Z' })}\n`);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    const second = messages.find((m) => m.type === 'heap-census-result' && m.id === 'hc-2');
+    expect(second).toBeDefined();
+    if (second && second.type === 'heap-census-result') {
+      expect(second.activePhases).toEqual([]);
+    }
+
+    stdin.write(`${JSON.stringify({ type: 'stop', why: 'test done' })}\n`);
+    stdin.end();
+    expect(await childDone).toBe(0);
+  });
+
+  test('daemon status --heap and --heap --json are opt-in, report daemon + chores census, and write no files', async () => {
+    const home = makeTempDir('teamcli-heap-home-');
+    const root = makeTempDir('teamcli-heap-root-');
+    mkdirSync(join(home, '.config', 'team'), { recursive: true });
+    mkdirSync(join(root, '.agents'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    writeFileSync(join(root, '.agents', 'team.yaml'), TEAM_YAML);
+    upsertTeam(home, teamIdOf(root), {
+      project: 'team-alpha',
+      entity: 'acme-entity',
+      session: 'alpha-dev',
+      root,
+      roster: [{ agent: 'agt_seatlead0000', seat: 'seat-lead', role: 'coordinator', leads: true }],
+      lifecycle: 'running',
+    });
+
+    let passStarted!: () => void;
+    const onPassStarted = new Promise<void>((resolve) => { passStarted = resolve; });
+    let releasePass!: () => void;
+    const passGate = new Promise<void>((resolve) => { releasePass = resolve; });
+    let passCount = 0;
+
+    const started = await startMachineDaemon({
+      home,
+      roots: [root],
+      startedBy: 'manual',
+      version: '0.5.26-test',
+      heartbeatMs: 50,
+      choresHosting: true,
+      restoreSweep: false,
+      choresFactory: (input) => inProcessChoresChild(input, {
+        pass: async () => {
+          passCount += 1;
+          if (passCount === 1) {
+            passStarted();
+            await passGate;
+          }
+          return [];
+        },
+      }),
+    });
+    expect(started.kind).toBe('serving');
+    if (started.kind !== 'serving') return;
+    cleanups.push(async () => {
+      releasePass();
+      await started.daemon.close();
+    });
+
+    // Wait for chores child to start and enter its first fallback pass
+    await onPassStarted;
+
+    // 1. Opt-in: ordinary daemonHealth & status --json omit heap completely
+    const plainHealth = await daemonHealth(home);
+    expect(plainHealth.state).toBe('running');
+    expect(plainHealth.heap).toBeUndefined();
+
+    const plainIo = testIo(root);
+    expect(await runDaemon(['status', '--json'], plainIo, { home })).toBe(0);
+    const plainJson = JSON.parse(plainIo.out) as Record<string, unknown>;
+    expect(plainJson.heap).toBeUndefined();
+    expect((plainJson.daemon as Record<string, unknown>).heap).toBeUndefined();
+
+    // Snapshot home files before heap census to prove no snapshot files are written
+    const configDir = join(home, '.config', 'team');
+    const filesBefore = readdirSync(configDir).sort();
+
+    // 2. Opt-in JSON: team daemon status --heap --json
+    const jsonIo = testIo(root);
+    expect(await runDaemon(['status', '--heap', '--json'], jsonIo, { home })).toBe(0);
+    const parsed = JSON.parse(jsonIo.out) as {
+      daemon: { heap?: DaemonHeapCensus };
+      heap: DaemonHeapCensus | null;
+    };
+    expect(parsed.heap).not.toBeNull();
+    expect(parsed.daemon.heap).toEqual(parsed.heap!);
+    const census = parsed.heap!;
+    expect(census.daemon).not.toBeNull();
+    expect(census.daemon!.objectCount).toBeGreaterThan(0);
+    expect(census.daemon!.heapSizeBytes).toBeGreaterThan(0);
+    expect(census.daemon!.topTypes.length).toBeGreaterThan(0);
+    expect(census.daemon!.topTypes.length).toBeLessThanOrEqual(40);
+    expect(census.chores.length).toBeGreaterThanOrEqual(1);
+    const alphaChild = census.chores.find((c) => c.teams.includes('team-alpha'));
+    expect(alphaChild).toBeDefined();
+    expect(alphaChild!.state).toBe('answered');
+    expect(alphaChild!.heap).not.toBeNull();
+    expect(alphaChild!.heap!.objectCount).toBeGreaterThan(0);
+    expect(alphaChild!.activePhases).toHaveLength(1);
+    expect(alphaChild!.activePhases[0]!.phase).toBe('fallback');
+    expect(alphaChild!.activePhases[0]!.root).toBe('team-alpha');
+    // No filesystem paths anywhere inside the heap census JSON
+    const censusJson = JSON.stringify(census);
+    expect(censusJson).not.toContain(root);
+    expect(censusJson).not.toContain(home);
+
+    // 3. Opt-in text: team daemon status --heap
+    const textIo = testIo(root);
+    expect(await runDaemon(['status', '--heap'], textIo, { home })).toBe(0);
+    const out = textIo.out;
+    expect(out).toContain('heap daemon (pid ');
+    expect(out).toContain('objects=');
+    expect(out).toContain('top ');
+    expect(out).toContain('heap chores ');
+    expect(out).toContain('fallback@team-alpha since ');
+
+    // 4. Verify zero heap-snapshot files written on disk
+    const filesAfter = readdirSync(configDir).sort();
+    expect(filesAfter).toEqual(filesBefore);
+
+    // 5. --heap on non-status verb is refused
+    const badIo = testIo(root);
+    expect(await runDaemon(['restart', '--heap'], badIo, { home })).toBe(2);
+    expect(badIo.err).toContain('--heap belongs to status');
+  }, 15_000);
+});

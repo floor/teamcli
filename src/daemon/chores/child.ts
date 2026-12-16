@@ -35,6 +35,12 @@ import type { WatchSources } from '../../commands/watch.ts';
 import { runWatchdogSlice, watchdogState, type WatchdogSeat, type WatchdogState } from '../../seat-health/pass.ts';
 import type { RestartReady } from '../../seat-health/restart.ts';
 import {
+  collectHeapCensus,
+  sanitizeHeapTeamLabel,
+  type ChoresActivePhase,
+  type ChoresPhaseName,
+} from '../heap-census.ts';
+import {
   CHORES_FRAME_LIMIT,
   CHORES_FRAME_NOTICE_MS,
   parseChoresFrame,
@@ -231,6 +237,23 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
   const presencePublications = new Map<string, Promise<void>>();
   const pendingPublications = new Map<string, { route: ChoresChildRoute; at: Date }>();
   const lastPresencePublicationNote = new Map<string, string>();
+  /** Currently executing chores phases, keyed by phase + route, for opt-in heap census. */
+  const activePhases = new Map<string, ChoresActivePhase>();
+  const withActivePhase = <T>(
+    key: string,
+    phase: ChoresPhaseName,
+    team: string | null | undefined,
+    fn: () => Promise<T>,
+  ): Promise<T> => {
+    activePhases.set(key, {
+      phase,
+      root: sanitizeHeapTeamLabel(team),
+      startedAt: now().toISOString(),
+    });
+    return fn().finally(() => {
+      activePhases.delete(key);
+    });
+  };
   /** Where the next round-robin turn starts. */
   let cursor = 0;
   let afterStop: (() => void) | null = null;
@@ -328,7 +351,9 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
         return;
       }
       if (specs.length === 0) return;
-      void reminderTick({ home: config.home, now: now(), specs, send, log: note }).catch((error: unknown) => {
+      void withActivePhase('reminders', 'reminders', null, () =>
+        reminderTick({ home: config.home, now: now(), specs, send, log: note }),
+      ).catch((error: unknown) => {
         note(`reminders: the beat failed — ${error instanceof Error ? error.message : String(error)}`);
       });
     };
@@ -341,9 +366,11 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
     ciBeat = (): void => {
       if (ciRunning) return;
       ciRunning = true;
-      void ciWaitTick({ home: config.home, now: now(), hosted, send, log: note })
-        .then(() => ciLaneBeat({ home: config.home, now: now(), hosted, send, log: note }))
-        .then(() => githubAppRefreshBeat({ home: config.home, now: now(), hosted, log: note }))
+      void withActivePhase('ci', 'ci', null, () =>
+        ciWaitTick({ home: config.home, now: now(), hosted, send, log: note })
+          .then(() => ciLaneBeat({ home: config.home, now: now(), hosted, send, log: note }))
+          .then(() => githubAppRefreshBeat({ home: config.home, now: now(), hosted, log: note })),
+      )
         .catch((error: unknown) => {
           note(`ci waits: the beat failed — ${error instanceof Error ? error.message : String(error)}`);
         })
@@ -400,11 +427,15 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
       const stopped = slices.stopping(); fallbackCheck('stop', stopped); return stopped;
     } };
     try {
-      notes = [...(await traceChildStep('fallback pass', () => fallbackStats.run(() => pass({ route, at: instant, slices: measuredSlices }))))];
+      notes = [...(await withActivePhase(`fallback:${route.root}`, 'fallback', route.team, () =>
+        traceChildStep('fallback pass', () => fallbackStats.run(() => pass({ route, at: instant, slices: measuredSlices }))),
+      ))];
       // Lead decision 2026-11-11 05:53Z: display labels are optional and must not spend the
       // hosted watch's first-cycle/start budget. The display pass itself is awaited/bounded.
       if (sidebar !== null && !slices.stopping() && !firstCycles.has(route.root)) {
-        notes.push(...(await traceChildStep('sidebar pass', () => sidebar!({ route, at: instant, slices }))));
+        notes.push(...(await withActivePhase(`sidebar:${route.root}`, 'sidebar', route.team, () =>
+          traceChildStep('sidebar pass', () => sidebar!({ route, at: instant, slices })),
+        )));
       }
     } catch (error) {
       // One root's failure is that root's own: the sibling roots still run, and the daemon log
@@ -442,7 +473,9 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
         if (!await slices.yield()) return;
         let published: string[];
         try {
-          published = await publish(item.route, { at: item.at, slices });
+          published = await withActivePhase(`presence-publish:${item.route.root}`, 'presence-publish', item.route.team, () =>
+            publish(item.route, { at: item.at, slices }),
+          );
         } catch (error) {
           published = [`the publish step failed: ${error instanceof Error ? error.message : String(error)}`];
         }
@@ -497,7 +530,9 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
       let notes: string[];
       let presenceFailed = false;
       try {
-        const outcome = await presence.run(route, { at, readings: message.readings, slices });
+        const outcome = await withActivePhase(`presence:${route.root}`, 'presence', route.team, () =>
+          presence.run(route, { at, readings: message.readings, slices }),
+        );
         proofs = outcome.proofs;
         notes = outcome.notes;
       } catch (error) {
@@ -641,7 +676,7 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
     if (health === null || stopping || healthRuns.has(route.root)) return;
     const ports = health;
     healthRuns.add(route.root);
-    void (async (): Promise<void> => {
+    void withActivePhase(`seat-health:${route.root}`, 'seat-health', route.team, async (): Promise<void> => {
       try {
         const seats = await ports.seats(route);
         let state = healthStates.get(route.root);
@@ -661,7 +696,7 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
       } finally {
         healthRuns.delete(route.root);
       }
-    })();
+    });
   };
 
   let buffer = '';
@@ -702,7 +737,27 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
       } else if (message.type === 'presence') {
         withChildRoot(message.root, () => runPresence(message));
       } else if (message.type === 'watch-beat') {
-        watch?.beat(message.root, new Date(message.at), message.presence);
+        const route = config.routes.find((item) => item.root === message.root);
+        const phaseKey = `watch:${message.root}`;
+        activePhases.set(phaseKey, {
+          phase: 'watch',
+          root: sanitizeHeapTeamLabel(route?.team),
+          startedAt: now().toISOString(),
+        });
+        try {
+          watch?.beat(message.root, new Date(message.at), message.presence);
+        } finally {
+          activePhases.delete(phaseKey);
+        }
+      } else if (message.type === 'heap-census') {
+        const heap = collectHeapCensus(now);
+        write({
+          type: 'heap-census-result',
+          id: message.id,
+          at: now().toISOString(),
+          heap,
+          activePhases: [...activePhases.values()],
+        });
       } else if (message.type === 'watch-fault') {
         watch?.fault(message.root, message.why);
       } else {

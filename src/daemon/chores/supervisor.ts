@@ -27,6 +27,13 @@ import {
 } from '../../watch/process-adapter.ts';
 import { routeId, type HostedRoute } from '../routes.ts';
 import type { DaemonChoresState } from '../state.ts';
+import {
+  HEAP_CENSUS_CHILD_TIMEOUT_MS,
+  sanitizeHeapTeamLabel,
+  type ChoresActivePhase,
+  type ChoresChildHeapCensus,
+  type ProcessHeapCensus,
+} from '../heap-census.ts';
 import type { HostedWatch } from '../watch.ts';
 import type { ChoresPolicy } from './policy.ts';
 import { tightestPolicy } from './policy.ts';
@@ -141,6 +148,8 @@ export type ChoresFleet = {
    * whether it carries the watch. Null when the root has no dedicated child.
    */
   stuckOf(root: string): { missed: number; hostsWatch: boolean } | null;
+  /** Opt-in, read-only JSC heap census across every child group (counts & types only). */
+  heapCensus(timeoutMs?: number): Promise<ChoresChildHeapCensus[]>;
 };
 
 export type ChoresPresenceRequest = {
@@ -155,6 +164,10 @@ export type ChoresPresenceRequest = {
  *  should carry, or the reason it could not answer for this pass. */
 export type ChoresPresenceAnswer =
   | { kind: 'answered'; proofs: ChoresPresenceProof[]; notes: string[] }
+  | { kind: 'unavailable'; why: string };
+
+type ChoresHeapCensusAnswer =
+  | { kind: 'answered'; heap: ProcessHeapCensus | null; activePhases: ChoresActivePhase[] }
   | { kind: 'unavailable'; why: string };
 
 const DEFAULT_KILL_GRACE_MS = 2_000;
@@ -254,6 +267,8 @@ type Group = {
   /** Presence nudges this child has not answered yet, keyed by their nudge id. A child that
    *  leaves or is stopped settles them as unavailable, so the daemon's pass never waits forever. */
   pendingPresence: Map<string, (answer: ChoresPresenceAnswer) => void>;
+  /** Opt-in heap census queries this child has not answered yet, keyed by request id. */
+  pendingHeapCensus: Map<string, (answer: ChoresHeapCensusAnswer) => void>;
   /** The last watch state each watched root's child reported, keyed by canonical root. The
    *  daemon's record mirrors it; a root the child has not reported yet has no entry, and its
    *  reader sees the synthetic starting state instead. */
@@ -335,6 +350,7 @@ function createGroup(
     lastExit: null,
     lastPass: new Map(),
     pendingPresence: new Map(),
+    pendingHeapCensus: new Map(),
     watchState: new Map(),
     watchStartupProgress: new Map(),
     lastChore: new Map(),
@@ -353,6 +369,13 @@ function settlePresence(group: Group, why: string): void {
   if (group.pendingPresence.size === 0) return;
   const pending = [...group.pendingPresence.values()];
   group.pendingPresence.clear();
+  for (const settle of pending) settle({ kind: 'unavailable', why });
+}
+
+function settleHeapCensus(group: Group, why: string): void {
+  if (group.pendingHeapCensus.size === 0) return;
+  const pending = [...group.pendingHeapCensus.values()];
+  group.pendingHeapCensus.clear();
   for (const settle of pending) settle({ kind: 'unavailable', why });
 }
 
@@ -907,6 +930,13 @@ function handleChildEvent(input: ChoresFleetInput, group: Group, child: ChoresCh
       else waiting.refused?.(message.why);
       return;
     }
+    case 'heap-census-result': {
+      const settle = group.pendingHeapCensus.get(message.id);
+      if (settle === undefined) return;
+      group.pendingHeapCensus.delete(message.id);
+      settle({ kind: 'answered', heap: message.heap, activePhases: message.activePhases });
+      return;
+    }
     case 'note':
       if (message.text.startsWith(CHILD_STEPS_PREFIX)) {
         childStepSnapshots.set(child, message.text);
@@ -957,6 +987,7 @@ function onChildExit(input: ChoresFleetInput, group: Group, child: ChoresChild):
   // A presence pass the child had not answered dies with it: the daemon holds that seat's proof
   // until a later pass has a child again, and never re-runs the steps behind the leaving child.
   settlePresence(group, 'the child left before it answered the presence pass');
+  settleHeapCensus(group, 'child left before answering heap census');
   // A fault accepted for a run this exit took with it has no seam left: the writer is answered
   // now. A deliberate stop leaves its faults for the daemon's close, which answers them as not
   // reached, exactly as it does for a watch that never reached its seam.
@@ -1106,6 +1137,7 @@ export function createChoresFleet(input: ChoresFleetInput): ChoresFleet {
 
   let stopRun: Promise<void> | null = null;
   let presenceSeq = 0;
+  let heapCensusSeq = 0;
   /** The previous beat's instant, kept to tell a beat that arrived on time from one this
    *  daemon's own loop delivered late. The tick runs once per beat, so more than two intervals
    *  is one full beat late: a one-interval guard would trip on every on-time tick. */
@@ -1271,6 +1303,7 @@ export function createChoresFleet(input: ChoresFleetInput): ChoresFleet {
       group.watchState.delete(root);
       group.watchStartupProgress.delete(root);
       settlePresence(group, 'the daemon is retiring a root from this child');
+      settleHeapCensus(group, 'daemon is retiring a root from this child');
       const child = group.child;
       if (group.routes.length === 0) group.stopping = true;
       if (child === null) return;
@@ -1308,6 +1341,84 @@ export function createChoresFleet(input: ChoresFleetInput): ChoresFleet {
       const hostsWatch = group.routes.some((entry) => entry.route.root === root && entry.watch !== undefined);
       return { missed, hostsWatch };
     },
+    heapCensus(timeoutMs: number = HEAP_CENSUS_CHILD_TIMEOUT_MS): Promise<ChoresChildHeapCensus[]> {
+      const deadlineMs = Math.max(100, Math.floor(timeoutMs));
+      const queries = groups.map((group): Promise<ChoresChildHeapCensus> => {
+        const teams = [...new Set(
+          group.routes
+            .map((entry) => sanitizeHeapTeamLabel(entry.route.team))
+            .filter((name): name is string => name !== null),
+        )];
+        const groupLabel = group.mode === 'per-root' ? (teams[0] ?? 'root') : group.mode;
+        const child = group.child;
+        if (child === null || !group.ready || group.killing || group.stopping) {
+          const why = group.stopping
+            ? 'child is stopping'
+            : group.killing
+              ? 'child is being replaced'
+              : child === null
+                ? 'child is not running'
+                : 'child is not ready';
+          return Promise.resolve({
+            group: groupLabel,
+            mode: group.mode,
+            teams,
+            pid: child?.pid ?? null,
+            state: 'unavailable',
+            why,
+            heap: null,
+            activePhases: [],
+          });
+        }
+        const id = `heap-${String(input.now().getTime())}-${String(group.restarts)}-${String(heapCensusSeq)}`;
+        heapCensusSeq += 1;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        return new Promise<ChoresChildHeapCensus>((resolve) => {
+          const settle = (answer: ChoresHeapCensusAnswer): void => {
+            if (timer !== null) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            if (answer.kind === 'answered') {
+              resolve({
+                group: groupLabel,
+                mode: group.mode,
+                teams,
+                pid: child.pid,
+                state: 'answered',
+                heap: answer.heap,
+                activePhases: answer.activePhases,
+              });
+              return;
+            }
+            resolve({
+              group: groupLabel,
+              mode: group.mode,
+              teams,
+              pid: child.pid,
+              state: 'unavailable',
+              why: answer.why,
+              heap: null,
+              activePhases: [],
+            });
+          };
+          group.pendingHeapCensus.set(id, settle);
+          const sent = child.send({ type: 'heap-census', id, at: input.now().toISOString() });
+          if (!sent) {
+            group.pendingHeapCensus.delete(id);
+            settle({ kind: 'unavailable', why: 'child pipe is closed' });
+            return;
+          }
+          timer = setTimeout(() => {
+            if (group.pendingHeapCensus.get(id) !== settle) return;
+            group.pendingHeapCensus.delete(id);
+            settle({ kind: 'unavailable', why: `child did not answer heap census within ${String(deadlineMs)} ms` });
+          }, deadlineMs);
+          timer.unref();
+        });
+      });
+      return Promise.all(queries);
+    },
     stop(why: string): Promise<void> {
       if (stopRun !== null) return stopRun;
       const waits: Promise<void>[] = [];
@@ -1316,6 +1427,7 @@ export function createChoresFleet(input: ChoresFleetInput): ChoresFleet {
         group.stopping = true;
         group.why = why;
         settlePresence(group, 'the daemon is stopping this child');
+        settleHeapCensus(group, 'daemon is stopping this child');
         const child = group.child;
         if (child === null) continue;
         // A stop is a deliberate end, not a liveness judgement: the daemon must not leave a child

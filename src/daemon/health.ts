@@ -11,6 +11,11 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { DAEMON_HEARTBEAT_SECONDS } from '../policy/index.ts';
 import { daemonSocketPath } from './paths.ts';
+import {
+  HEAP_CENSUS_PROBE_TIMEOUT_MS,
+  readDaemonHeapCensus,
+  type DaemonHeapCensus,
+} from './heap-census.ts';
 import { DAEMON_PROTOCOL_VERSION, type DaemonHealthSnapshot } from './protocol.ts';
 import {
   daemonStateAlive,
@@ -65,6 +70,8 @@ export type DaemonHealth = {
    */
   roots: DaemonRootState[];
   probe: DaemonProbe;
+  /** Opt-in read-only JSC heap census (counts & types only), present only when requested with `heap: true`. */
+  heap?: DaemonHeapCensus;
   /** Why the reading is unknown, when it is. */
   why: string | null;
 };
@@ -72,6 +79,8 @@ export type DaemonHealth = {
 export type DaemonHealthOptions = {
   /** How long the probe waits for the health answer. 500 ms is plenty on a local socket. */
   timeoutMs?: number;
+  /** Opt-in read-only JSC heap census across the daemon and its chores children. */
+  heap?: boolean;
   /** Injected clock, for tests. */
   now?: () => Date;
   /** Injected request id, for tests. */
@@ -145,9 +154,14 @@ export async function daemonHealth(home: string = homedir(), options: DaemonHeal
       why: null,
     };
   }
-  const answer = await probeDaemonHealth(socket, { timeoutMs: options.timeoutMs ?? 500, id: options.id ?? randomUUID() });
+  const answer = await probeDaemonHealth(socket, {
+    timeoutMs: options.timeoutMs ?? (options.heap === true ? HEAP_CENSUS_PROBE_TIMEOUT_MS : 500),
+    id: options.id ?? randomUUID(),
+    ...(options.heap === true ? { heap: true } : {}),
+  });
   if (answer.kind === 'answered') {
     const health = answer.health;
+    const heap = options.heap === true ? readDaemonHeapCensus(health.heap) : null;
     return {
       daemon: 'teamcli',
       socket,
@@ -167,6 +181,7 @@ export async function daemonHealth(home: string = homedir(), options: DaemonHeal
       stuck: health.stuck,
       roots: mergedRoots(read.state, health),
       probe: { state: 'answered', at: stamp(now) },
+      ...(heap === null ? {} : { heap }),
       why: null,
     };
   }
@@ -360,17 +375,29 @@ type HealthAnswer =
  *  predecessor (already running) from a stale socket before it binds. Never throws. */
 export function probeDaemonHealth(
   socketPath: string,
-  options: { timeoutMs?: number; id?: string } = {},
+  options: { timeoutMs?: number; id?: string; heap?: boolean } = {},
 ): Promise<HealthAnswer> {
-  return requestHealth(socketPath, options.timeoutMs ?? 500, options.id ?? randomUUID());
+  return requestHealth(
+    socketPath,
+    options.timeoutMs ?? (options.heap === true ? HEAP_CENSUS_PROBE_TIMEOUT_MS : 500),
+    options.id ?? randomUUID(),
+    undefined,
+    options.heap === true,
+  );
 }
 
 /** Notify the running machine daemon after the registry commit. It rechecks membership. */
 export function notifyDaemonRootRemoved(home: string, root: string): Promise<HealthAnswer> {
-  return requestHealth(daemonSocketPath(home), 2_500, randomUUID(), root);
+  return requestHealth(daemonSocketPath(home), 2_500, randomUUID(), root, false);
 }
 
-function requestHealth(socketPath: string, timeoutMs: number, id: string, removedRoot?: string): Promise<HealthAnswer> {
+function requestHealth(
+  socketPath: string,
+  timeoutMs: number,
+  id: string,
+  removedRoot?: string,
+  heap = false,
+): Promise<HealthAnswer> {
   return new Promise((resolve) => {
     let buffer = '';
     let settled = false;
@@ -423,7 +450,7 @@ function requestHealth(socketPath: string, timeoutMs: number, id: string, remove
     const Bun = socketRuntime();
     const { conn: socket, options, refused } = dialing(socketPath, {
       open: (conn) => conn.write(`${JSON.stringify(removedRoot === undefined
-        ? { v: DAEMON_PROTOCOL_VERSION, id, op: 'health' }
+        ? { v: DAEMON_PROTOCOL_VERSION, id, op: 'health', ...(heap ? { heap: true } : {}) }
         : { v: 2, id, op: 'root.removed', scope: { root: removedRoot } })}\n`),
       text: read,
       close: () => finish({ kind: 'unanswered', reason: 'closed' }),

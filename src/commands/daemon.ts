@@ -42,6 +42,7 @@ import {
   writeFaultRequest,
 } from '../daemon/fault.ts';
 import { daemonHealth } from '../daemon/health.ts';
+import { formatHeapCensusLines } from '../daemon/heap-census.ts';
 import { choresPhrase, failureAge, firstPassPhrases } from '../daemon/health_display.ts';
 import { appendDaemonLog, startMachineDaemon, type MachineRootStatus, type StartMachineDaemonResult } from '../daemon/host.ts';
 import { defaultRebootRestoreDeps, formatTeamDryRunLine, runRebootRestorePass } from '../daemon/restore/reboot-restore.ts';
@@ -85,7 +86,7 @@ import { reminderStatus, type ReminderReading } from '../reminder/status.ts';
 import { pidAlive } from '../state.ts';
 import { version as installedVersion, gitHead as installedGitHead, programBuildId } from '../version.ts';
 
-export const USAGE = `Usage: team daemon status [--json]
+export const USAGE = `Usage: team daemon status [--heap] [--json]
        team daemon run [--root <folder>] [--started-by <source>] [--presence] [--watch] [--send-server]
        team daemon install [--home <folder>] [--root <folder>] [--presence] [--watch] [--send-server] [--no-presence] [--no-watch] [--no-send-server] [--dry-run] [--request] [--reason <text>] [--approval <request-id>] [--json]
        team daemon restart [--dry-run] [--json]
@@ -204,6 +205,7 @@ type Parsed = {
   roots: string[];
   route: string | undefined;
   json: boolean;
+  heap: boolean;
   dryRun: boolean;
   presence: boolean;
   watch: boolean;
@@ -231,7 +233,7 @@ type Parsed = {
 };
 
 function parse(argv: string[]): Parsed {
-  const args = readArgs(argv, ['home', 'root', 'started-by', 'route', 'inherited', 'approval', 'reason', 'machine', 'team'], ['json', 'dry-run', 'presence', 'watch', 'send-server', 'no-presence', 'no-watch', 'no-send-server', 'request']);
+  const args = readArgs(argv, ['home', 'root', 'started-by', 'route', 'inherited', 'approval', 'reason', 'machine', 'team'], ['json', 'heap', 'dry-run', 'presence', 'watch', 'send-server', 'no-presence', 'no-watch', 'no-send-server', 'request']);
   const verb = args.rest[0];
   // The command contract reads these comparisons as the subcommand list. The parse itself
   // uses `known`; the flags and values come from `readArgs`. `chores` is the daemon's own child
@@ -269,6 +271,7 @@ function parse(argv: string[]): Parsed {
     roots,
     route: args.values['route'],
     json: args.flags.has('json'),
+    heap: args.flags.has('heap'),
     dryRun: args.flags.has('dry-run'),
     presence: args.flags.has('presence'),
     watch: args.flags.has('watch'),
@@ -317,6 +320,7 @@ function verbProblem(parsed: Parsed): string | null {
   if (parsed.verb === 'run' && parsed.json) return '--json belongs to status, install, restart, uninstall or fault-watch';
   if (parsed.verb === 'run' && parsed.dryRun) return '--dry-run belongs to install, restart or fault-watch';
   if (parsed.verb === 'run' && parsed.route !== undefined) return '--route belongs to fault-watch';
+  if (parsed.verb !== 'status' && parsed.heap) return '--heap belongs to status';
   if (parsed.verb !== 'run' && parsed.verb !== 'install' && parsed.presence) return '--presence belongs to run or install';
   if (parsed.verb !== 'run' && parsed.verb !== 'install' && parsed.watch) return '--watch belongs to run or install';
   if (parsed.verb !== 'run' && parsed.verb !== 'install' && parsed.sendServer) return '--send-server belongs to run or install';
@@ -336,7 +340,7 @@ function verbProblem(parsed: Parsed): string | null {
     if (parsed.roots.length > 0) return 'chores takes no --root';
     if (parsed.startedBy !== undefined) return 'chores takes no --started-by';
     if (parsed.route !== undefined) return 'chores takes no --route';
-    if (parsed.json || parsed.dryRun || parsed.presence || parsed.watch || parsed.request) return 'chores takes no flags';
+    if (parsed.json || parsed.heap || parsed.dryRun || parsed.presence || parsed.watch || parsed.request) return 'chores takes no flags';
     if (parsed.approval !== undefined || parsed.reason !== undefined) return 'chores takes no --approval or --reason';
     return null;
   }
@@ -1686,6 +1690,7 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
   if (parsed.verb === 'status') {
     const health = withFallbackStats(home, await daemonHealth(home, {
       ...(sources.now !== undefined ? { now: sources.now } : {}),
+      ...(parsed.heap ? { heap: true } : {}),
     }));
     let skippedTeams: SkippedRegistryTeam[] = [];
     let registryError: string | undefined;
@@ -1696,6 +1701,7 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
       writeJson(io, 'team.daemon-status', {
         format: 1,
         daemon: health,
+        ...(parsed.heap ? { heap: health.heap ?? null } : {}),
         reminders: reminders.reminders,
         ...(reminders.error === null ? {} : { remindersError: reminders.error }),
         ...(skippedTeams.length === 0 ? {} : { skippedTeams }),
@@ -1705,7 +1711,15 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
       const skipped = skippedTeams.map((team) => `skipped team ${plainLine(team.team)} (${plainLine(team.session)}): ${plainLine(team.why)}`);
       const stats = health.roots.filter(root => root.chores !== undefined).map(root =>
         `fallback stats ${plainLine(root.root)}: ${root.chores?.fallbackError ?? (root.chores?.fallback ? `last ${root.chores.fallback.last.wallMs}ms; slowest ${root.chores.fallback.slowest.wallMs}ms` : 'stats unavailable')}`);
-      io.stdout(`${[statusLine(health), ...stats, ...skipped, ...(registryError === undefined ? [] : [registryError])].join('; ')}\n`);
+      const baseLine = [statusLine(health), ...stats, ...skipped, ...(registryError === undefined ? [] : [registryError])].join('; ');
+      if (parsed.heap) {
+        const heapLines = health.heap === undefined
+          ? ['heap census: unavailable (daemon did not return heap data)']
+          : formatHeapCensusLines(health.heap);
+        io.stdout(`${baseLine}\n${heapLines.join('\n')}\n`);
+      } else {
+        io.stdout(`${baseLine}\n`);
+      }
     }
     // exit: daemon.status
     return 0;
