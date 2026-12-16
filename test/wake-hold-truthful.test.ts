@@ -72,8 +72,8 @@ function setupWorld() {
     'workspace:',
     '  mode: shared',
     'watch:',
-    '  unread_after: 60',
-    '  stuck_after: 600',
+    '  unread_after: 60s',
+    '  stuck_after: 600s',
     'seats:',
     '  - name: lead',
     '    role: coordinator',
@@ -93,7 +93,8 @@ function setupWorld() {
   ].join('\n');
   const file = join(dir, 'team.yaml');
   writeFileSync(file, text);
-  expect(writeTeamText(file, text, { home, source: 'registry', create: true }).ok).toBe(true);
+  const written = writeTeamText(file, text, { home, source: 'registry', create: true });
+  expect(written.ok, written.ok ? '' : JSON.stringify(written.errors)).toBe(true);
 
   const leadAgent = registerAgent(home, {
     name: 'lead',
