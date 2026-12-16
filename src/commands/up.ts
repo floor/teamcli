@@ -4376,6 +4376,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     }
   }
   let cliHooks = plannedCliHooks(dir, session, hookSeats());
+  let cliHookRefusals: Record<string, string> = {};
   const planSidebar =
     sources.hostSessions !== undefined ||
     sources.sidebarConfigText !== undefined ||
@@ -4494,6 +4495,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     ...(vacated.length === 0 ? {} : { vacated }),
     teamFile: launchTeamFile(loaded),
     cliHooks,
+    cliHookRefusals,
     ...(noLaunch ? {} : { briefEpochs: currentBriefEpochs(dir, session) }),
     home: sources.home,
     team,
@@ -5219,6 +5221,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     dropClaudeRoutes(dir, session, team.seats
       .filter((seat) => seat.human !== true && !anthropicClaudeSeat(seat) && (!scoped || scopedSeats.has(seat.name)))
       .map((seat) => seat.name));
+    const hookRefusals: Record<string, string> = {};
     const installed = installCliHooks(
       dir,
       session,
@@ -5227,13 +5230,16 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       undefined,
       undefined,
       (line) => (json ? out.stderr(`${line}\n`) : out.stdout(`${line}\n`)),
+      hookRefusals,
     );
     for (const name of Object.keys(cliHooks)) {
       if (installed[name] === undefined) {
-        logLine(dir, 'up', callerLabel(caller), `${name}: no state hook written; its launch line is the file's own`, sources.now?.() ?? new Date());
+        const why = hookRefusals[name];
+        logLine(dir, 'up', callerLabel(caller), `${name}: no state hook written${why ? ` (${why})` : ''}; its launch line is the file's own`, sources.now?.() ?? new Date());
       }
     }
     cliHooks = installed;
+    cliHookRefusals = hookRefusals;
     // The successor binding this install minted for each launch, when it is not the one the seat
     // already held. The settings files name it, and a repair's close drops the state record the
     // install put it on: this map is the only copy left for a process that runs to carry.

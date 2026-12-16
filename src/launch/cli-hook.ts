@@ -526,19 +526,28 @@ function mine(held: Stats): boolean {
   return process.getuid === undefined || held.uid === process.getuid();
 }
 
-/** A folder the writer keeps: made at `0700` when absent, and otherwise a real directory of this
- *  user's at that exact mode — a link, a file, another owner or a wider mode refuses the install. */
-function ensureFolder(path: string): boolean {
+function ensureFolderReason(path: string, label: string): string | null {
   const held = lstatOrNull(path);
   if (held === null) {
     try {
       mkdirSync(path, { mode: 0o700 });
-      return true;
-    } catch {
-      return false;
+      return null;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      return `${label} could not be created${code ? ` (${code})` : ''}`;
     }
   }
-  return held.isDirectory() && mine(held) && (held.mode & 0o777) === 0o700;
+  if (!held.isDirectory()) return `${label} is not a directory`;
+  if (!mine(held)) return `${label} is not owned by this user`;
+  const mode = held.mode & 0o777;
+  if (mode !== 0o700) return `${label} mode is ${mode.toString(8).padStart(4, '0')}, expected 0700`;
+  return null;
+}
+
+/** A folder the writer keeps: made at `0700` when absent, and otherwise a real directory of this
+ *  user's at that exact mode — a link, a file, another owner or a wider mode refuses the install. */
+function ensureFolder(path: string): boolean {
+  return ensureFolderReason(path, 'folder') === null;
 }
 
 /** Whether the file already holds exactly this text, read without following a link. False on
@@ -807,8 +816,11 @@ export function installCliHooks(
   /** Where the run's own output takes a line: a Claude Code seat whose file landed without the
    *  current command guard is said there and in the team log, never left silent. */
   say?: (line: string) => void,
+  /** Optional output map populated with the exact refusal cause for any seat whose settings file
+   *  was not installed. */
+  refusals?: Record<string, string>,
 ): Record<string, string> {
-  const landed = writeCliHooks(dir, session, seats, guard, root, runner);
+  const landed = writeCliHooks(dir, session, seats, guard, root, runner, refusals);
   if (guard !== undefined) sayUnguarded(dir, seats, landed, guard.home, say);
   // Every launch path comes through here. A seat this run starts without the route, and whose
   // file was not rewritten (a CLI with no generated file, a line with its own settings), must not
@@ -847,16 +859,37 @@ function writeCliHooks(
   guard: HookContext | undefined,
   root: string,
   runner: string | null | undefined,
+  refusals?: Record<string, string>,
 ): Record<string, string> {
+  if (refusals !== undefined) {
+    for (const seat of seats) {
+      if (seat.human === true || (!supportsCliHook(seat.cli) && seat.cli !== 'gemini' && seat.cli !== 'vibe')) continue;
+      if (setsSettings(seat.cli, seat.launch)) {
+        refusals[seat.name] = 'the launch line declares its own --settings flag';
+      } else if (cliHookSettingsPath(dir, session, seat.name) === null) {
+        refusals[seat.name] = 'the session or seat name cannot form a generated settings path';
+      }
+    }
+  }
   const planned = plannedCliHooks(dir, session, seats);
   if (Object.keys(planned).length === 0) return {};
+  const failAll = (why: string): Record<string, string> => {
+    if (refusals !== undefined) for (const seat of Object.keys(planned)) refusals[seat] = why;
+    return {};
+  };
   const folder = sessionFolderName(session);
-  if (folder === null) return {};
+  if (folder === null) return failAll('the session name cannot form a settings folder');
   // The settings files go under TeamCLI's machine folder, each level the owner's alone (0700);
   // the hooks' own state files stay in the project state folder, which the seat's sandbox grants.
+  for (const each of hooksFoldersFor(dir, folder)) {
+    const problem = ensureFolderReason(each, 'hooks folder');
+    if (problem !== null) return failAll(problem);
+  }
+  const seatStateParentProblem = ensureFolderReason(join(dir, 'seat-state'), 'seat-state folder');
+  if (seatStateParentProblem !== null) return failAll(seatStateParentProblem);
   const states = join(dir, 'seat-state', folder);
-  if (!hooksFoldersFor(dir, folder).every((each) => ensureFolder(each)) || !ensureFolder(join(dir, 'seat-state'))
-    || !ensureFolder(states)) return {};
+  const statesProblem = ensureFolderReason(states, 'session seat-state folder');
+  if (statesProblem !== null) return failAll(statesProblem);
   const guarded = guard !== undefined && commandGuardAvailable();
   const home = guard?.home ?? homedir();
   const lite = isLite({ home, root, entity: guard?.entity });
@@ -866,7 +899,15 @@ function writeCliHooks(
   const landed: Record<string, string> = {};
   for (const [seat, settingsPath] of Object.entries(planned)) {
     const statePath = cliHookStatePath(dir, session, seat);
-    if (statePath === null || !ensureFolder(dirname(statePath))) continue;
+    if (statePath === null) {
+      if (refusals !== undefined) refusals[seat] = 'the seat-state path could not be formed';
+      continue;
+    }
+    const seatDirProblem = ensureFolderReason(dirname(statePath), 'seat-state folder');
+    if (seatDirProblem !== null) {
+      if (refusals !== undefined) refusals[seat] = seatDirProblem;
+      continue;
+    }
     const epoch = claimEpochAt(dir, session, seat);
     const drops = { seat, session, ...(epoch === undefined ? {} : { epoch }) };
     const command = guarded ? commandGuardHookCommand(guard, session, seat) ?? undefined : undefined;
@@ -915,7 +956,9 @@ function writeCliHooks(
     const extra = Object.keys(off).length === 0 ? withBriefs : { ...(withBriefs ?? {}), ...off };
     let text = extra === undefined ? base : `${JSON.stringify({ ...extra, ...(JSON.parse(base) as Record<string, unknown>) }, null, 2)}\n`;
     if (claude) {
-      if (writeClaudeManagedSettings(settingsPath, text, home, root, session, seat, declaration?.refusedBriefsDir)) landed[seat] = settingsPath;
+      const wrote = writeClaudeManagedSettingsWithReason(settingsPath, text, home, root, session, seat, declaration?.refusedBriefsDir);
+      if (wrote.ok) landed[seat] = settingsPath;
+      else if (refusals !== undefined) refusals[seat] = wrote.why;
       continue;
     }
     if (declaration?.cli === 'gemini') {
@@ -929,14 +972,23 @@ function writeCliHooks(
   return landed;
 }
 
+export type CliHookDirGrantResult = { ok: true } | { ok: false; why: string };
+
 /** One per-settings lock covers the settings and its private ownership record. */
-function writeClaudeManagedSettings(path: string, generatedText: string, home: string, root: string, session: string, seat: string, refused?: string): boolean {
+function writeClaudeManagedSettingsWithReason(path: string, generatedText: string, home: string, root: string, session: string, seat: string, refused?: string): CliHookDirGrantResult {
   const lock = acquireLockAt(`${path}.permissions-lock`, dirname(path));
-  if (!('release' in lock)) return false;
+  if (!('release' in lock)) return { ok: false, why: 'the generated settings permissions lock is busy' };
   try {
     const held = lstatOrNull(path);
+    if (held !== null) {
+      if (!held.isFile()) return { ok: false, why: 'the existing generated settings path is not a regular file' };
+      if (!mine(held)) return { ok: false, why: 'the existing generated settings file is not owned by this user' };
+      if (held.nlink !== 1) return { ok: false, why: 'the existing generated settings file has multiple hard links' };
+    }
     const before = held === null ? undefined : settingsBefore(path);
-    if (held !== null && (before === null || !held.isFile() || held.nlink !== 1 || !mine(held))) return false;
+    if (held !== null && before === null) {
+      return { ok: false, why: 'the existing generated settings file could not be read or exceeds the size limit' };
+    }
     const binding = { settings: path, root, session, seat };
     const priorText = before?.text ?? '{}';
     const previous = readManagedPermissions(binding, priorText);
@@ -944,24 +996,36 @@ function writeClaudeManagedSettings(path: string, generatedText: string, home: s
     const generated = claudeOwnPermissions(readSeatSettings(generatedText), seatTempOf(home, root, session, seat).path);
     const next = addedManagedPermissions(base, generated);
     const text = `${JSON.stringify(mergeClaudeSeatSettings(base, generated), null, 2)}\n`;
-    if (Buffer.byteLength(text) > MAX_SETTINGS_BYTES) return false;
+    if (Buffer.byteLength(text) > MAX_SETTINGS_BYTES) {
+      return { ok: false, why: `the generated settings exceed ${String(MAX_SETTINGS_BYTES)} bytes` };
+    }
     const current = lstatOrNull(path);
     if (held === null ? current !== null : current === null || current.dev !== held.dev || current.ino !== held.ino || current.nlink !== 1
-      || current.size !== held.size || current.mtimeMs !== held.mtimeMs || current.ctimeMs !== held.ctimeMs) return false;
-    return writeManagedSettingsPair(binding, priorText, text, previous, next);
-  } catch {
-    logLine(join(root, '.agents'), 'launch', seat, 'its managed permission record could not be verified or written; generated settings were not installed', new Date());
-    return false;
+      || current.size !== held.size || current.mtimeMs !== held.mtimeMs || current.ctimeMs !== held.ctimeMs) {
+      return { ok: false, why: 'the generated settings file changed concurrently while installing hooks' };
+    }
+    return writeManagedSettingsPairWithReason(binding, priorText, text, previous, next);
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    logLine(join(root, '.agents'), 'launch', seat, `its managed permission record could not be verified or written (${why}); generated settings were not installed`, new Date());
+    return { ok: false, why };
   } finally { lock.release(); }
 }
 
-function writeManagedSettingsPair(binding: PermissionBinding, before: string, text: string, previous: ManagedPermissions, next: ManagedPermissions): boolean {
-  if (Buffer.byteLength(text) > MAX_SETTINGS_BYTES) return false;
+function writeManagedSettingsPairWithReason(binding: PermissionBinding, before: string, text: string, previous: ManagedPermissions, next: ManagedPermissions): CliHookDirGrantResult {
+  if (Buffer.byteLength(text) > MAX_SETTINGS_BYTES) {
+    return { ok: false, why: `the generated settings exceed ${String(MAX_SETTINGS_BYTES)} bytes` };
+  }
   writeManagedPermissions(binding, { identity: permissionFileIdentity(binding.settings), owned: previous,
     pending: { before: permissionTextHash(before), after: permissionTextHash(text), next } });
-  if (!writeSettings(binding.settings, text) || settingsBefore(binding.settings)?.text !== text) return false;
+  if (!writeSettings(binding.settings, text)) {
+    return { ok: false, why: 'the generated settings file could not be written' };
+  }
+  if (settingsBefore(binding.settings)?.text !== text) {
+    return { ok: false, why: 'the generated settings file changed immediately after writing' };
+  }
   writeManagedPermissions(binding, { identity: permissionFileIdentity(binding.settings), owned: next });
-  return true;
+  return { ok: true };
 }
 
 /** The shipped settings with `allow` added to their `permissions.allow`, or the allow alone when
@@ -983,18 +1047,26 @@ function withAdditionalDirectories(settings: Record<string, unknown> | undefined
 
 /** Extend only the launcher's private generated file. A custom/linked/shared settings file
  * is never rewritten to make a directory reachable. Called after actual folder preparation. */
-export function grantCliHookDirectories(path: string, directories: LaunchDirectories, context?: { root: string; session: string; seat: string; refusedLocations?: string[] }): boolean {
+export function grantCliHookDirectoriesWithReason(path: string, directories: LaunchDirectories, context?: { root: string; session: string; seat: string; refusedLocations?: string[] }): CliHookDirGrantResult {
   const stat = lstatOrNull(path);
-  if (stat === null || !stat.isFile() || !mine(stat) || stat.nlink !== 1 || (stat.mode & 0o077) !== 0) return false;
+  if (stat === null) return { ok: false, why: 'the generated settings file does not exist' };
+  if (!stat.isFile()) return { ok: false, why: 'the generated settings path is not a regular file' };
+  if (!mine(stat)) return { ok: false, why: 'the generated settings file is not owned by this user' };
+  if (stat.nlink !== 1) return { ok: false, why: 'the generated settings file has multiple hard links' };
+  if ((stat.mode & 0o077) !== 0) {
+    return { ok: false, why: `the generated settings file mode is ${(stat.mode & 0o777).toString(8).padStart(4, '0')}, expected 0600` };
+  }
   const lock = acquireLockAt(`${path}.permissions-lock`, dirname(path));
-  if (!('release' in lock)) return false;
+  if (!('release' in lock)) return { ok: false, why: 'the generated settings permissions lock is busy' };
   try {
     const before = settingsBefore(path);
-    if (before === null) return false;
+    if (before === null) return { ok: false, why: 'the generated settings file could not be read or exceeds the size limit' };
     const inherited = managedPermissionBinding(path);
     const source = context ?? inherited;
-    if (source === null || source === undefined || (inherited !== null && (source.root !== inherited.root
-      || source.session !== inherited.session || source.seat !== inherited.seat))) return false;
+    if (source === null || source === undefined) return { ok: false, why: 'the managed permission binding is missing' };
+    if (inherited !== null && (source.root !== inherited.root || source.session !== inherited.session || source.seat !== inherited.seat)) {
+      return { ok: false, why: 'the managed permission binding does not match this seat, session, and root' };
+    }
     const binding: PermissionBinding = { settings: path, root: source.root, session: source.session, seat: source.seat, writer: 'launch-directories' };
     const previous = readManagedPermissions(binding, before.text);
     const base = withoutManagedPermissions(readSeatSettings(before.text), previous, context?.refusedLocations ?? []);
@@ -1003,10 +1075,18 @@ export function grantCliHookDirectories(path: string, directories: LaunchDirecto
     const text = `${JSON.stringify(generated, null, 2)}\n`;
     const fresh = lstatOrNull(path);
     if (fresh === null || fresh.dev !== stat.dev || fresh.ino !== stat.ino || fresh.nlink !== 1
-      || fresh.size !== stat.size || fresh.mtimeMs !== stat.mtimeMs || fresh.ctimeMs !== stat.ctimeMs) return false;
-    return writeManagedSettingsPair(binding, before.text, text, previous, next);
-  } catch { return false; }
-  finally { lock.release(); }
+      || fresh.size !== stat.size || fresh.mtimeMs !== stat.mtimeMs || fresh.ctimeMs !== stat.ctimeMs) {
+      return { ok: false, why: 'the generated settings file changed concurrently while adding allowed directories' };
+    }
+    return writeManagedSettingsPairWithReason(binding, before.text, text, previous, next);
+  } catch (error) {
+    return { ok: false, why: error instanceof Error ? error.message : String(error) };
+  } finally { lock.release(); }
+}
+
+/** Extend only the launcher's private generated file. Boolean wrapper over `grantCliHookDirectoriesWithReason`. */
+export function grantCliHookDirectories(path: string, directories: LaunchDirectories, context?: { root: string; session: string; seat: string; refusedLocations?: string[] }): boolean {
+  return grantCliHookDirectoriesWithReason(path, directories, context).ok;
 }
 
 /** Whether a Claude Code seat launches in `default` or `dontAsk` permission mode (as opposed to

@@ -2435,10 +2435,12 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     // the seat's old one, which would route a seat leaving Claude and strand one arriving.
     const launchedTeam = input.next === undefined ? team : { ...team, seats: team.seats.map((seat) => (seat.name === next.name ? next : seat)) };
     const leadBriefsRes = leadBriefsDirForLaunch(launchedTeam, home, root, planSeat.name);
-    const installed = installCliHooks(dir, session, [{ ...planSeat, fresh: true, ...leadBriefsHookFields(launchedTeam, home, root, planSeat.name, leadBriefsRes), ...(home !== undefined && claudeTokenSeats({ home, root, team: launchedTeam, ...(sources.upLaunch.secretStore === undefined ? {} : { store: sources.upLaunch.secretStore }) }).has(planSeat.name) ? { claudeRoute: true as const } : {}), desktopControl: seatDesktopControl({ team, seat: planSeat.name, home: home ?? null, root }), ...(team.seats.find((item) => item.name === planSeat.name)?.inbound === undefined ? {} : { inbound: team.seats.find((item) => item.name === planSeat.name)!.inbound! }) }], { project: team.project, root, home, entity: launchedTeam.entity }, undefined, undefined, (line: string) => noteIo.stdout(`${line}\n`));
+    const hookRefusals: Record<string, string> = {};
+    const installed = installCliHooks(dir, session, [{ ...planSeat, fresh: true, ...leadBriefsHookFields(launchedTeam, home, root, planSeat.name, leadBriefsRes), ...(home !== undefined && claudeTokenSeats({ home, root, team: launchedTeam, ...(sources.upLaunch.secretStore === undefined ? {} : { store: sources.upLaunch.secretStore }) }).has(planSeat.name) ? { claudeRoute: true as const } : {}), desktopControl: seatDesktopControl({ team, seat: planSeat.name, home: home ?? null, root }), ...(team.seats.find((item) => item.name === planSeat.name)?.inbound === undefined ? {} : { inbound: team.seats.find((item) => item.name === planSeat.name)!.inbound! }) }], { project: team.project, root, home, entity: launchedTeam.entity }, undefined, undefined, (line: string) => noteIo.stdout(`${line}\n`), hookRefusals);
     const preparedPresence = deadShell === undefined ? undefined : readState(dir).sessions[session]?.seats[name]?.presence_binding;
     if (plannedHooks[planSeat.name] !== undefined && installed[planSeat.name] === undefined) {
-      logLine(dir, input.command, who, `${planSeat.name}: no state hook written; its launch line is the file's own`, sources.now());
+      const why = hookRefusals[planSeat.name];
+      logLine(dir, input.command, who, `${planSeat.name}: no state hook written${why ? ` (${why})` : ''}; its launch line is the file's own`, sources.now());
     }
     const planNow = () => upPlan({
       root,
@@ -2450,6 +2452,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       watchAlive: true,
       teamFile: launchFile,
       cliHooks: installed,
+      cliHookRefusals: hookRefusals,
       briefEpochs: currentBriefEpochs(dir, session),
       watchLabel: watchLabel(team.project),
       // The home lets the plan read the seat's codex-daemon policy, so a restarted Codex seat is

@@ -820,9 +820,11 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
     // not land is said once, in the log, and relaunches with the file's own line.
     const plannedHooks = plannedCliHooks(dir, session, [planned]);
     const reloadBriefsRes = leadBriefsDirForLaunch(team, home, root, planned.name);
-    const installed = installCliHooks(dir, session, [{ ...planned, fresh: true, ...leadBriefsHookFields(team, home, root, planned.name, reloadBriefsRes), ...(home !== undefined && claudeTokenSeats({ home, root, team, ...(sources.launch.secretStore === undefined ? {} : { store: sources.launch.secretStore }) }).has(planned.name) ? { claudeRoute: true as const } : {}), desktopControl: seatDesktopControl({ team, seat: planned.name, home: home ?? null, root }), ...(team.seats.find((item) => item.name === planned.name)?.inbound === undefined ? {} : { inbound: team.seats.find((item) => item.name === planned.name)!.inbound! }) }], home === undefined ? undefined : { project: team.project, root, home, entity: team.entity }, undefined, undefined, (line: string) => says(`${line}\n`));
+    const hookRefusals: Record<string, string> = {};
+    const installed = installCliHooks(dir, session, [{ ...planned, fresh: true, ...leadBriefsHookFields(team, home, root, planned.name, reloadBriefsRes), ...(home !== undefined && claudeTokenSeats({ home, root, team, ...(sources.launch.secretStore === undefined ? {} : { store: sources.launch.secretStore }) }).has(planned.name) ? { claudeRoute: true as const } : {}), desktopControl: seatDesktopControl({ team, seat: planned.name, home: home ?? null, root }), ...(team.seats.find((item) => item.name === planned.name)?.inbound === undefined ? {} : { inbound: team.seats.find((item) => item.name === planned.name)!.inbound! }) }], home === undefined ? undefined : { project: team.project, root, home, entity: team.entity }, undefined, undefined, (line: string) => says(`${line}\n`), hookRefusals);
     if (plannedHooks[planned.name] !== undefined && installed[planned.name] === undefined) {
-      logLine(dir, 'reload', who, `${planned.name}: no state hook written; its launch line is the file's own`,
+      const why = hookRefusals[planned.name];
+      logLine(dir, 'reload', who, `${planned.name}: no state hook written${why ? ` (${why})` : ''}; its launch line is the file's own`,
         sources.now ? sources.now() : new Date());
     }
     // The successor binding this install minted for the launch, when it is not the one the seat
@@ -839,6 +841,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       startWatch: false,
       teamFile: launchTeamFile(loaded),
       cliHooks: installed,
+      cliHookRefusals: hookRefusals,
       briefEpochs: currentBriefEpochs(dir, session),
       watchLabel: watchLabel(team.project),
       ...(home === undefined ? {} : { home }),
