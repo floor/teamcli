@@ -41,7 +41,7 @@ import { readNoFollow } from '../send/history.ts';
 import { dropMessage } from '../send/native.ts';
 import { attributedBody, attributeSenderClaim, copySender, type SenderAttribution } from '../send/sender-claim.ts';
 import { bodyWithReaderLine, existingRecordIdsIn, takesReaderLine } from '../send/frame.ts';
-import { readState } from '../state.ts';
+import { readStateShared } from '../state.ts';
 import {
   alreadyReadSentence,
   fileStatStamp,
@@ -442,7 +442,7 @@ function signedTimeOfPayload(payload: RecordPayload | null): string | null {
  *  the state cannot be read or holds no current claim. */
 export function currentClaimIn(root: string, session: string, seat: string): CurrentBriefClaim | null {
   try {
-    return currentBriefClaim(readState(join(root, '.agents')).sessions[session]?.briefs?.[seat]);
+    return currentBriefClaim(readStateShared(join(root, '.agents')).sessions[session]?.briefs?.[seat]);
   } catch {
     return null;
   }

@@ -127,7 +127,7 @@ import { listenerKeyOf } from '../comms/offer.ts';
 import { liveChannelCopy, noteAttemptOutcome, withdrawAttempt } from '../queue/handover.ts';
 import { liveFloorActors } from '../queue/floor-actors.ts';
 import { queuePlaceOf } from '../queue/append.ts';
-import { readState, readStateShared } from '../state.ts';
+import { readStateShared } from '../state.ts';
 import { channelReconnectHint, noteMissingChannel } from '../send/channel-health.ts';
 import { ownBoxText } from './own-box.ts';
 import { ownPointerInBox } from '../send/own-pointer.ts';
@@ -1026,7 +1026,7 @@ async function paneStillSeats(scene: RetryScene, seatName: string, pane: string,
   const owner = proofOwner(scene);
   if (owner === undefined) return true;
   try {
-    const held = readState(scene.dir).sessions[scene.session]?.seats[seatName];
+    const held = readStateShared(scene.dir).sessions[scene.session]?.seats[seatName];
     const proof = scene.proofReadOptions !== undefined && scene.sources.keyOwnerAsync !== undefined
       ? await typedPaneProofAsync(held, seatName, pane, scene.session, owner as AsyncTypedPaneSources, proofMode)
       : typedPaneProof(held, seatName, pane, scene.session, owner as TypedPaneSources, proofMode);
@@ -1061,7 +1061,7 @@ async function paneRunsRecordedLaunch(scene: RetryScene, seatName: string, pane:
   const owner = proofOwner(scene);
   if (owner === undefined) return true;
   try {
-    const held = readState(scene.dir).sessions[scene.session]?.seats[seatName];
+    const held = readStateShared(scene.dir).sessions[scene.session]?.seats[seatName];
     if (held?.pane !== pane || held.launched === undefined) return false;
     const agents = await owner.agents(scene.session);
     if (agents === null) return false;
@@ -1105,7 +1105,7 @@ export async function clearOwnLeftovers(scene: RetryScene, home: string): Promis
   const recordOf = (name: string): { pane?: string } | undefined => {
     if (records === undefined) {
       try {
-        records = readState(scene.dir).sessions[scene.session]?.seats ?? null;
+        records = readStateShared(scene.dir).sessions[scene.session]?.seats ?? null;
       } catch {
         records = null;
       }
@@ -1326,7 +1326,7 @@ async function tendChannelLiveness(scene: RetryScene, seat: Seat, key: KeyObject
     if (!claudeAdapterRoot(seat.cli, scene.root, home, seat.webhook !== undefined) || !floorActive(scene.root, home)) return;
     const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
     const live = inboxLive(dropDir, scene.root, scene.session, seat.name);
-    const held = readState(scene.dir).sessions[scene.session]?.seats[seat.name];
+    const held = readStateShared(scene.dir).sessions[scene.session]?.seats[seat.name];
     if (held?.stage === 'ready' && !seat.parked
       && (held.channel_launch === true || channelLaunchEnabled(held.launch_line ?? seat.launch))) {
       const { permittedEventLegs } = await import('../commands/send.ts');
@@ -1594,7 +1594,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     let emptyEndpoint: CodexEmptyEndpoint | undefined;
     let bindingFailure: string | null = null;
     const codexHeld = seat.cli === 'codex' && waitingForNotice.length > 0
-      ? readState(scene.dir).sessions[scene.session]?.seats[seat.name] : undefined;
+      ? readStateShared(scene.dir).sessions[scene.session]?.seats[seat.name] : undefined;
     if (codexHeld?.stage === 'ready' && (scene.nativeHeld?.has(seat.name) === true || !codexHeld.agent_session)
       && inspectRecordedCodexEndpoint(codexHeld.codex_endpoint, codexHeld.presence_binding).kind === 'ok'
       && scene.nativeWorking?.has(seat.name) !== true) {
@@ -1895,7 +1895,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         return paneStillSeats(scene, seat.name, pane, seat.cli === 'antigravity' ? 'anchored' : conversationFallback, refused);
       }
       try {
-        const current = readState(scene.dir).sessions[scene.session]?.seats[seat.name];
+        const current = readStateShared(scene.dir).sessions[scene.session]?.seats[seat.name];
         const loaded = readTeamConfig(scene.root, { home });
         const declared = loaded.ok ? loaded.team.seats.find((one) => one.name === seat.name) : undefined;
         if (declared?.cli !== 'grok' || declared.human === true || declared.stopped === true
@@ -3809,7 +3809,7 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
  *  session herdr reported) and the pane. 'unknown' when neither is recorded. */
 function seatIncarnation(dir: string, session: string, seat: string, pane: string): string {
   try {
-    const held = readState(dir).sessions[session]?.seats[seat];
+    const held = readStateShared(dir).sessions[session]?.seats[seat];
     const stamp = held?.launched !== undefined ? JSON.stringify(held.launched) : (held?.agent_session ?? null);
     return incarnationOf(stamp, pane);
   } catch {

@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { syncChildTimeout } from '../child.ts';
 import { paneProcesses, workspaceList, workspacePanes, type PaneProcesses } from '../herdr.ts';
-import { emptySession, readState, updateState } from '../state.ts';
+import { emptySession, readStateShared, updateState } from '../state.ts';
 import { isWatchEpoch } from './epoch.ts';
 import type { WorkingFolderReader } from './process-adapter.ts';
 
@@ -416,7 +416,7 @@ export function placedWatch(
   const found = ownPane(session, pid);
   if (!found || found === 'gone') {
     if (found !== 'gone') return 'keep';
-    const prior = readState(dir).sessions[session]?.watch;
+    const prior = readStateShared(dir).sessions[session]?.watch;
     return prior?.pid === pid && prior.pane ? 'end' : 'keep';
   }
   return found;
