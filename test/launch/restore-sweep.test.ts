@@ -617,6 +617,14 @@ test.each([
     mkdirSync(lobby, { recursive: true, mode: 0o700 });
     writeFileSync(teamFile, teamText().replace('~/.config/team/lobby', lobby) + 'entity: sweep\n');
   }
+  // A channel seat's recorded start folder is its own lobby folder. The
+  // reused-pane gate is strict; these scenes exercise handoff proof after it.
+  const startCwd = cli === 'claude-code'
+    ? join(resolveLobby(home, { entity: ownerPane ? 'sweep' : null }), 'worker') : root;
+  if (cli === 'claude-code') {
+    mkdirSync(startCwd, { recursive: true });
+    writeFileSync(teamFile, readFileSync(teamFile, 'utf8').replace('    launch: claude', `    launch: claude\n    cwd: ${startCwd}`));
+  }
   recordSeat();
   await approve();
   const made = world();
@@ -629,21 +637,21 @@ test.each([
   updateState(stateDir, (all) => {
     Object.assign(all.sessions.sweep!.seats.worker!, {
       id: 'seat_aabbccddeeff', cli, agent_session: id, launch_line: binary,
-      pane_shell: SEAT.shell, pane_shell_start: NOW.getTime() - 3_000, start_cwd: root,
+      pane_shell: SEAT.shell, pane_shell_start: NOW.getTime() - 3_000, start_cwd: startCwd,
       ...(missingChannel ? { channel_launch: true } : {}),
     });
   });
   const list = made.launch.agents;
   made.launch.agents = (session) => (session === 'other'
     ? otherClaims ? [{ ...list('sweep')![0]!, agent: binary, pane: 'w9:p1', session: id }] : []
-    : list(session)?.map((agent) => ({ ...agent, agent: binary, session: id, sessionSource: `herdr:${binary}` })) ?? null);
+    : list(session)?.map((agent) => ({ ...agent, agent: binary, cwd: startCwd, session: id, sessionSource: `herdr:${binary}` })) ?? null);
   made.launch.processInfo = () => ({ shell, foreground: running ? [SEAT.cli] : [shell] });
   made.launch.processStartOf = (pid) => pid === SEAT.shell ? NOW.getTime() - 3_000 : NOW.getTime() - 1_000;
-  made.launch.paneCwd = () => root;
+  made.launch.paneCwd = () => startCwd;
   made.launch.readProcess = (pid) => ({ ppid: pid === shell ? 1 : shell, name: pid === shell ? 'zsh' : binary });
   const idle = cli === 'codex'
     ? readFileSync(new URL('../fixtures/codex/0.161.0/idle.txt', import.meta.url), 'utf8') : CLAUDE_IDLE;
-  made.launch.paneText = () => running ? idle : `${root}\n❯ `;
+  made.launch.paneText = () => running ? idle : `${startCwd}\n❯ `;
   made.launch.foreground = () => running ? [binary] : ['zsh'];
   made.launch.paneRun = (_session, pane, command) => {
     made.runs.push({ pane, command });
