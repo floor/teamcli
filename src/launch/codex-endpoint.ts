@@ -585,6 +585,15 @@ export function herdrHookEnv(session: string, pane: string): Record<string, stri
   return { HERDR_ENV: '1', HERDR_SOCKET_PATH: listed.socketPath, HERDR_PANE_ID: pane };
 }
 
+/** Drop the starter's terminal-host identity; only this seat's freshly resolved hook
+ * environment may supply it. Ordinary runtime/provider variables remain inherited. */
+export function managedCodexEnvironment(
+  inherited: NodeJS.ProcessEnv,
+  target: Record<string, string> = {},
+): NodeJS.ProcessEnv {
+  return { ...Object.fromEntries(Object.entries(inherited).filter(([key]) => !key.startsWith('HERDR_'))), ...target };
+}
+
 function spawnAppServer(input: { url: string; cwd?: string; config?: string[]; env?: Record<string, string> }): { pid: number } | null {
   // The seat's configuration follows the listen words, so the ownership proof's exact
   // `app-server --listen <url>` still reads from the command line.
@@ -592,7 +601,7 @@ function spawnAppServer(input: { url: string; cwd?: string; config?: string[]; e
   const child = nodeSpawn('codex', ['app-server', '--listen', input.url, ...(input.config ?? [])], {
     detached: true,
     stdio: 'ignore',
-    ...(input.env === undefined ? {} : { env: { ...process.env, ...input.env } }),
+    env: managedCodexEnvironment(process.env, input.env),
     ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
   });
   // A spawn failure arrives as an event, never as a thrown error from `spawn`; without a listener

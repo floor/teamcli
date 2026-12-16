@@ -164,6 +164,15 @@ export function placeCaller(sources: CallerSources, session?: string): Caller {
   }
   const pids = new Set(ancestors.map((process) => process.pid));
 
+  // A freshly started managed endpoint can still descend from the lead that is restarting
+  // it. Its current endpoint record decides its seat before any inherited pane or parent
+  // pane does. A failed session/pane check must never fall back to that lead's identity.
+  const owned = managedEndpointIdentity(ancestors, sources);
+  if (owned !== null) {
+    return endpointSeat(ancestors, sources, session, owned)
+      ?? { kind: 'unplaced', reason: 'its owned managed endpoint cannot be placed in its recorded session and pane' };
+  }
+
   // A Codex app-server one Codex process started for itself serves every Codex TUI that attaches
   // to it, in any pane (codex-cli 0.169's per-user app-server daemon, measured 2026-11-17: after a
   // machine restart every resumed Codex pane ran its tools under the daemon the first resumed TUI
@@ -335,8 +344,9 @@ function endpointSeat(
   ancestors: Process[],
   sources: Pick<CallerSources, 'managedEndpointSeat' | 'agents' | 'paneRootPid'>,
   session?: string,
+  identity?: ReturnType<typeof managedEndpointIdentity>,
 ): Caller | null {
-  const served = managedEndpointIdentity(ancestors, sources);
+  const served = identity === undefined ? managedEndpointIdentity(ancestors, sources) : identity;
   if (served === null || served.pane === undefined) return null;
   if (session !== undefined) {
     if (served.session !== session) return null;
