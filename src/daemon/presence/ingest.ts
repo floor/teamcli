@@ -92,6 +92,8 @@ export type PresenceIngester = {
 
 type SeatIndex = {
   loaded: boolean;
+  loading: Promise<void> | null;
+  loadNotes: PresenceIngestResult | null;
   faulted: string | null;
   faultReported: boolean;
   retryAt: number;
@@ -240,7 +242,7 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
     const kept = indexes.get(seat);
     if (kept !== undefined) return kept;
     const made: SeatIndex = {
-      loaded: false, faulted: null, faultReported: false, retryAt: 0,
+      loaded: false, loading: null, loadNotes: null, faulted: null, faultReported: false, retryAt: 0,
       seq: 0, seen: seenStore.view(), current: null, currentBinding: null, selected: false,
       newest: new Map(), projectionDirty: false,
     };
@@ -649,6 +651,12 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
       // from the log without waiting for a new event. The load selects the projection for the
       // binding this launch owns, so a predecessor's log lines never seed a successor's state.
       const index = indexFor(seat);
+      if (index.loadNotes !== null) {
+        result.errors.push(...index.loadNotes.errors);
+        result.repaired.push(...index.loadNotes.repaired);
+        index.loadNotes = null;
+      }
+      if (index.loading !== null) { result.pending = true; continue; }
       if (!index.loaded) {
         if (index.retryAt > now().getTime()) {
           result.pending = result.pending || names.length > 0;
@@ -659,18 +667,19 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
           result.errors.push({ seat, id: '', why: beforeLoad.why });
           continue;
         }
-        try {
-          await loadIndex(paths, index, beforeLoad.binding, result);
+        // 2026-12-16 cold-load measurement: an awaited 9 MB replay index held a
+        // sibling seat for 5.3 s despite yielding the event loop. Build independently;
+        // only this seat remains unadmitted until the complete log has validated.
+        const notes = emptyResult();
+        indexBlocked.add(seat);
+        index.loading = loadIndex(paths, index, beforeLoad.binding, notes).then(() => {
           indexBlocked.delete(seat);
-        } catch (error) {
+        }, async (error) => {
           if (error instanceof PresenceLogFault) {
-            // Reported on the step that found it, not only on a later beat: the channel turns
-            // `failed` in the same status write this step performs.
             index.loaded = true;
             index.faulted = error.message;
             index.faultReported = true;
-            fault = fault ?? error.message;
-            result.errors.push({ seat, id: '', why: error.message });
+            notes.errors.push({ seat, id: '', why: error.message });
           } else {
             index.loaded = false;
             index.seq = 0;
@@ -681,8 +690,30 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
             try { await index.seen.reset(); } catch { /* The next load retries the failed derived lookup. */ }
             index.retryAt = now().getTime() + PRESENCE_LOAD_RETRY_MS;
             indexBlocked.add(seat);
-            result.errors.push({ seat, id: '', why: `the presence log could not be loaded: ${messageOf(error)}` });
+            notes.errors.push({ seat, id: '', why: `the presence log could not be loaded: ${messageOf(error)}` });
           }
+        }).finally(() => {
+          index.loadNotes = notes;
+          index.loading = null;
+        });
+        // Preserve the single-step empty/small-log path. One existing scan chunk is
+        // the size bound; larger histories continue without holding a sibling seat.
+        let small = false;
+        try { small = (await stat(paths.log)).size <= PRESENCE_LOG_CHUNK_BYTES; }
+        catch (error) { small = codeOf(error) === 'ENOENT'; }
+        if (small) {
+          await index.loading;
+          // The awaited loader's callback fills this field; do not retain the
+          // pre-await null narrowing across that asynchronous mutation.
+          const completedNotes = index.loadNotes as PresenceIngestResult | null;
+          if (completedNotes !== null) {
+            result.errors.push(...completedNotes.errors);
+            result.repaired.push(...completedNotes.repaired);
+            index.loadNotes = null;
+          }
+          if (!index.loaded) continue;
+        } else {
+          result.pending = true;
           continue;
         }
       }
@@ -871,6 +902,7 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
       if (pending !== null) {
         try { await pending; } catch { /* step() already turns a throw into a result */ }
       }
+      await Promise.all([...indexes.values()].flatMap(index => index.loading === null ? [] : [index.loading]));
       await seenStore.close();
       if (everSawSpool) await writeStatus('stopped', null, null, true);
       return { quiesced: true };
