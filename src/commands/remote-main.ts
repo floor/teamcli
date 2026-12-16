@@ -1261,9 +1261,21 @@ async function runRemoteTeamAdd(
     json: boolean;
   },
 ): Promise<number> {
+  let preset = options.preset;
+  if (preset === undefined && options.recipe === undefined && options.like === undefined
+    && !options.temporary && options.vendor !== undefined && options.model !== undefined) {
+    const current = readTeamConfig(root, { home });
+    if (!current.ok) return refused(cleanedIo(rawIo), options.json, 'the target team record cannot be read; nothing was declared');
+    if (!current.team.seats.some(seat => seat.name === seatName)) {
+      const { modelDeclarationPreset } = await import('./add.ts');
+      const picked = modelDeclarationPreset(options);
+      if ('why' in picked) return refused(cleanedIo(rawIo), options.json, picked.why);
+      preset = picked.preset;
+    }
+  }
   const argv = [
     seatName,
-    ...(options.preset === undefined ? [] : ['--preset', options.preset]),
+    ...(preset === undefined ? [] : ['--preset', preset]),
     ...(options.recipe === undefined ? [] : ['--recipe', options.recipe]),
     ...(options.vendor === undefined ? [] : ['--vendor', options.vendor]),
     ...(options.model === undefined ? [] : ['--model', options.model]),
