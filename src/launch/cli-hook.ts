@@ -28,7 +28,7 @@ import type { ManagedPermissions, PermissionBinding } from './managed-permission
 import { acquireLockAt } from './seat-lock.ts';
 import { claudeDirectorySettings, type LaunchDirectories } from './allowed-dirs.ts';
 import { logLine } from '../log.ts';
-import { blockHookSettings, blockHookCommand } from './block-hooks.ts';
+import { blockHookSettings } from './block-hooks.ts';
 import { ANTHROPIC_ENDPOINT, PROVIDER_SWITCHES, claudeRouteEnv, routedSettingsText } from '../settings/claude-auth.ts';
 import { claudeProviderEnv, shippedClaudeSettings } from '../launchers/shipped.ts';
 import { CLAUDE_TEAM_ALLOW } from './confinement.ts';
@@ -478,9 +478,6 @@ export function cliHookSettings(
   }
   hooks.UserPromptSubmit = start;
   hooks.Stop = stop;
-  if (presence !== undefined && cli !== null) {
-    stop.push({ hooks: [{ type: 'command', command: blockHookCommand(presence, cli, 'claude-turn-end'), timeout: STOP_HOOK_TIMEOUT_SECONDS }] });
-  }
   // The CLI's own word on its model, at session start and at every /model switch (2026-11-13: a
   // lead the owner switched with /model kept its old model on record and every send carried a
   // drift notice). Written beside the state file; nothing here reads the screen.
