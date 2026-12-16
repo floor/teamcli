@@ -76,6 +76,8 @@ export type PresenceIngestInput = {
   append?: (path: string, line: PresenceLogLine) => Promise<void>;
   /** Test-only observer invoked whenever exact duplicate verification falls back to scanning the log. */
   onLogRescan?: (id: string) => void;
+  /** Test-only observer invoked when a queued multi-chunk cold load acquires or releases a slot. */
+  onColdLoad?: (phase: 'start' | 'end', seat: string) => void;
 };
 
 export type PresenceCloseResult = { quiesced: true };
@@ -93,6 +95,62 @@ export type PresenceIngester = {
 
 const INGEST_CHECKPOINT_VERSION = 1;
 const INGEST_FP_BYTES = 64;
+// Source: 2026-12-16 Mac-scale measurement across 12 roots / 96 uncheckpointed seats
+// (264 MB presence logs, up to 9 MB/seat). Uncapped concurrent cold loads spiked standalone
+// RSS by +161.6 MB (pushing the daemon from ~175 MB steady to 331.5 MB against its 250 MB
+// budget). Each active 9 MB cold load holds ~10-15 MB transient state (53-bit fingerprint
+// Set, 64 KiB chunk buffer, parsed line garbage); capping process-wide cold loads at 2 keeps
+// transient cold-start memory well inside the ~75 MB headroom under 250 MB while overlapping
+// disk reads across two seats.
+export const PRESENCE_COLD_LOAD_MAX_CONCURRENT = 2;
+
+type ColdLoadWaiter = {
+  cancelled: boolean;
+  resolve: (acquired: boolean) => void;
+};
+
+let activeColdLoads = 0;
+const coldLoadQueue: ColdLoadWaiter[] = [];
+
+function acquireColdLoadSlot(
+  isCancelled: () => boolean,
+  registerCancel: (cancel: () => void) => () => void,
+): Promise<boolean> {
+  if (isCancelled()) return Promise.resolve(false);
+  if (activeColdLoads < PRESENCE_COLD_LOAD_MAX_CONCURRENT) {
+    activeColdLoads += 1;
+    return Promise.resolve(true);
+  }
+  return new Promise<boolean>((resolve) => {
+    let unregister: () => void = () => {};
+    const waiter: ColdLoadWaiter = {
+      cancelled: false,
+      resolve: (acquired: boolean) => {
+        unregister();
+        resolve(acquired);
+      },
+    };
+    unregister = registerCancel(() => {
+      if (waiter.cancelled) return;
+      waiter.cancelled = true;
+      const idx = coldLoadQueue.indexOf(waiter);
+      if (idx !== -1) coldLoadQueue.splice(idx, 1);
+      resolve(false);
+    });
+    coldLoadQueue.push(waiter);
+  });
+}
+
+function releaseColdLoadSlot(): void {
+  activeColdLoads = Math.max(0, activeColdLoads - 1);
+  while (activeColdLoads < PRESENCE_COLD_LOAD_MAX_CONCURRENT && coldLoadQueue.length > 0) {
+    const next = coldLoadQueue.shift()!;
+    if (next.cancelled) continue;
+    activeColdLoads += 1;
+    next.resolve(true);
+    return;
+  }
+}
 // 64 KiB Bloom filter (524,288 bits, k=5 hashes) per active seat: ~6 MB across 96 seats.
 // False negatives are impossible; rare steady-state false positives (~0.2% at 36k IDs) verify
 // exact equality via a single streaming scan of `events.jsonl` with zero retained ID strings.
@@ -431,6 +489,12 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
   const now = input.now ?? (() => new Date());
   const append = input.append ?? appendDurable;
   const onLogRescan = input.onLogRescan;
+  const onColdLoad = input.onColdLoad;
+  const cancelColdLoads = new Set<() => void>();
+  const registerColdLoadCancel = (cancel: () => void): (() => void) => {
+    cancelColdLoads.add(cancel);
+    return () => { cancelColdLoads.delete(cancel); };
+  };
   const stateDir = input.stateDir;
   const session = input.session;
   const indexes = new Map<string, SeatIndex>();
@@ -977,13 +1041,49 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
           result.errors.push({ seat, id: '', why: beforeLoad.why });
           continue;
         }
+        // Determine whether remaining unread bytes (total size minus any matching checkpoint
+        // offset) fit within one scan chunk before starting the load. Small/checkpointed logs keep
+        // the single-step fast path without queuing; multi-chunk cold logs acquire a slot from the
+        // process-wide cold-load cap so 96 uncheckpointed seats never scan in parallel.
+        let small = false;
+        try {
+          const logStat = await stat(paths.log);
+          let remainingBytes = logStat.size;
+          if (remainingBytes > PRESENCE_LOG_CHUNK_BYTES) {
+            const cp = await readCheckpointMeta(paths);
+            if (cp !== null && cp.ino === logStat.ino && cp.offset <= logStat.size) {
+              remainingBytes = logStat.size - cp.offset;
+            }
+          }
+          small = remainingBytes <= PRESENCE_LOG_CHUNK_BYTES;
+        } catch (error) {
+          small = codeOf(error) === 'ENOENT';
+        }
+        if (closing) {
+          result.closed = true;
+          result.pending = true;
+          break;
+        }
         // 2026-12-16 cold-load measurement: an awaited 9 MB replay index held a
         // sibling seat for 5.3 s despite yielding the event loop. Build independently;
         // only this seat remains unadmitted until the complete log has validated.
         const notes = emptyResult();
         indexBlocked.add(seat);
-        index.loading = loadIndex(paths, index, beforeLoad.binding, notes).then(() => {
-          indexBlocked.delete(seat);
+        const runLoad = small
+          ? () => loadIndex(paths, index, beforeLoad.binding, notes)
+          : async () => {
+              const acquired = await acquireColdLoadSlot(() => closing, registerColdLoadCancel);
+              if (!acquired) return;
+              onColdLoad?.('start', seat);
+              try {
+                await loadIndex(paths, index, beforeLoad.binding, notes);
+              } finally {
+                onColdLoad?.('end', seat);
+                releaseColdLoadSlot();
+              }
+            };
+        index.loading = runLoad().then(() => {
+          if (index.loaded) indexBlocked.delete(seat);
         }, async (error) => {
           if (error instanceof PresenceLogFault) {
             index.loaded = true;
@@ -1008,23 +1108,6 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
           index.loadNotes = notes;
           index.loading = null;
         });
-        // Preserve the single-step fast path when remaining unread bytes (total size minus any
-        // matching checkpoint offset) fit within one scan chunk; cold multi-MB logs still load
-        // asynchronously without holding sibling seats.
-        let small = false;
-        try {
-          const logStat = await stat(paths.log);
-          let remainingBytes = logStat.size;
-          if (remainingBytes > PRESENCE_LOG_CHUNK_BYTES) {
-            const cp = await readCheckpointMeta(paths);
-            if (cp !== null && cp.ino === logStat.ino && cp.offset <= logStat.size) {
-              remainingBytes = logStat.size - cp.offset;
-            }
-          }
-          small = remainingBytes <= PRESENCE_LOG_CHUNK_BYTES;
-        } catch (error) {
-          small = codeOf(error) === 'ENOENT';
-        }
         if (small) {
           await index.loading;
           // The awaited loader's callback fills this field; do not retain the
@@ -1227,10 +1310,12 @@ export function createPresenceIngester(input: PresenceIngestInput): PresenceInge
     },
     async close(): Promise<PresenceCloseResult> {
       closing = true;
+      for (const cancel of [...cancelColdLoads]) cancel();
       const pending = inFlight;
       if (pending !== null) {
         try { await pending; } catch { /* step() already turns a throw into a result */ }
       }
+      for (const cancel of [...cancelColdLoads]) cancel();
       await Promise.all([...indexes.values()].flatMap(index => index.loading === null ? [] : [index.loading]));
       if (everSawSpool) await writeStatus('stopped', null, null, true);
       return { quiesced: true };
