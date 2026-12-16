@@ -24,6 +24,7 @@ import {
 } from './remote-check.ts';
 import type { DaemonFeatures, DaemonRootPresenceHealth, DaemonStuckRequest } from './state.ts';
 import type { ExternalAlarmStatus } from './state.ts';
+import type { DaemonHeapCensus } from './heap-census.ts';
 
 export const DAEMON_PROTOCOL_VERSION = 2 as const;
 
@@ -67,6 +68,8 @@ export type DaemonRequest = {
   check?: RemoteCheckKind;
   /** v2 `op=remote-check` only: relative paths under `test/` when `check === 'test'`. */
   files?: string[];
+  /** v2 `op=health` only: opt-in read-only JSC heap census (counts & types only). */
+  heap?: boolean;
 };
 
 /**
@@ -105,6 +108,8 @@ export type DaemonHealthSnapshot = {
    * known and a reader must hold its last projection rather than infer one.
    */
   roots?: DaemonRootHealthSnapshot[];
+  /** Opt-in read-only JSC heap census (counts & types only), present only when `heap: true` was requested. */
+  heap?: DaemonHeapCensus;
 };
 
 export type DaemonErrorCode =
@@ -196,6 +201,13 @@ export function parseDaemonRequest(line: string): { ok: true; request: DaemonReq
     }
     mine = parsed.mine;
   }
+  let heap: boolean | undefined;
+  if (version === 2 && parsed.heap !== undefined) {
+    if (typeof parsed.heap !== 'boolean') {
+      return { ok: false, id, error: { code: 'daemon.bad-frame', message: 'heap must be a boolean' } };
+    }
+    heap = parsed.heap;
+  }
   let worktree: string | undefined;
   let check: RemoteCheckKind | undefined;
   let files: string[] | undefined;
@@ -254,6 +266,7 @@ export function parseDaemonRequest(line: string): { ok: true; request: DaemonReq
       ...(worktree !== undefined ? { worktree } : {}),
       ...(check !== undefined ? { check } : {}),
       ...(files !== undefined ? { files } : {}),
+      ...(heap !== undefined ? { heap } : {}),
     },
   };
 }

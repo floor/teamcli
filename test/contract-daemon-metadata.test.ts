@@ -25,7 +25,7 @@ test('daemon has one shared parser form and retains restore team metadata', () =
   visit(source);
   expect(forms).toEqual([{
     valued: ['home', 'root', 'started-by', 'route', 'inherited', 'approval', 'reason', 'machine', 'team'],
-    flags: ['json', 'dry-run', 'presence', 'watch', 'send-server', 'no-presence', 'no-watch', 'no-send-server', 'request'],
+    flags: ['json', 'heap', 'dry-run', 'presence', 'watch', 'send-server', 'no-presence', 'no-watch', 'no-send-server', 'request'],
   }]);
   expect(USAGE).toContain('team daemon restore [--team <name>] [--dry-run] [--json]');
 });

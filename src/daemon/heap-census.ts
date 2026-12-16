@@ -1,0 +1,344 @@
+// Opt-in, read-only JSC heap census for the machine daemon and its chores children.
+//
+// Strict privacy contract: counts and runtime type names ONLY — never object contents,
+// filesystem paths, seat payloads, or message text. No heap-snapshot files are written.
+import { createRequire } from 'node:module';
+
+/** Maximum number of object types reported per process, sorted by count descending. */
+export const HEAP_CENSUS_TOP_TYPES = 40;
+
+/**
+ * Source: 2026-12-16 Bun 1.4.5 benchmark on a 1.23 GB (35.5M object) live JS heap:
+ * `bun:jsc` `heapStats()` took 863.2 ms median / 1,016.5 ms max with +0.75 MB RSS delta.
+ * 5 s allows a 2.5+ GB live chores child to answer cleanly without hanging `daemon status --heap`.
+ */
+export const HEAP_CENSUS_CHILD_TIMEOUT_MS = 5_000;
+
+/**
+ * Source: 5 s chores child deadline + ~2 s daemon `heapStats()` budget on a 1–2 GB live heap + margin.
+ */
+export const HEAP_CENSUS_PROBE_TIMEOUT_MS = 8_000;
+
+/** Fixed allowlist of chores phase keywords; arbitrary strings and paths are rejected. */
+export const CHORES_PHASE_NAMES = [
+  'fallback',
+  'sidebar',
+  'presence',
+  'presence-publish',
+  'watch',
+  'seat-health',
+  'reminders',
+  'ci',
+] as const;
+
+export type ChoresPhaseName = (typeof CHORES_PHASE_NAMES)[number];
+
+const CHORES_PHASE_SET = new Set<string>(CHORES_PHASE_NAMES);
+const SAFE_TEAM_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+const SAFE_TYPE_NAME = /^[^\x00-\x1f\x7f/\\]{1,80}$/;
+
+export type HeapTypeCount = {
+  type: string;
+  count: number;
+};
+
+/** One currently executing chores phase. `root` is the team/project label (never a filesystem path) or null. */
+export type ChoresActivePhase = {
+  phase: ChoresPhaseName;
+  root: string | null;
+  startedAt: string;
+};
+
+/** One process's opt-in heap census: numeric sizes, total object count, and top 40 JSC type counts. */
+export type ProcessHeapCensus = {
+  pid: number;
+  at: string;
+  rssBytes: number;
+  heapSizeBytes: number;
+  heapCapacityBytes: number;
+  extraMemoryBytes: number;
+  objectCount: number;
+  topTypes: HeapTypeCount[];
+};
+
+export type ChoresChildHeapCensus = {
+  /** Group label (`shared`, `machine`, or a sanitized team name; never a filesystem path). */
+  group: string;
+  mode: 'shared' | 'per-root' | 'machine';
+  /** Sanitized team labels served by this child (never filesystem paths). */
+  teams: string[];
+  pid: number | null;
+  state: 'answered' | 'unavailable';
+  why?: string;
+  heap: ProcessHeapCensus | null;
+  activePhases: ChoresActivePhase[];
+};
+
+export type DaemonHeapCensus = {
+  at: string;
+  daemon: ProcessHeapCensus | null;
+  chores: ChoresChildHeapCensus[];
+};
+
+type BunJscHeapStats = {
+  heapSize?: unknown;
+  heapCapacity?: unknown;
+  extraMemorySize?: unknown;
+  objectCount?: unknown;
+  objectTypeCounts?: unknown;
+};
+
+type BunJscModule = {
+  heapStats?: () => BunJscHeapStats;
+};
+
+let cachedHeapStatsFn: (() => BunJscHeapStats) | null | undefined;
+
+function loadHeapStatsFn(): (() => BunJscHeapStats) | null {
+  if (cachedHeapStatsFn !== undefined) return cachedHeapStatsFn;
+  try {
+    const req = createRequire(import.meta.url);
+    const mod = req('bun:jsc') as BunJscModule | undefined;
+    cachedHeapStatsFn = typeof mod?.heapStats === 'function' ? mod.heapStats : null;
+  } catch {
+    cachedHeapStatsFn = null;
+  }
+  return cachedHeapStatsFn;
+}
+
+/** Sanitizes a team/project label so no filesystem path or free text ever crosses the heap census. */
+export function sanitizeHeapTeamLabel(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!SAFE_TEAM_LABEL.test(trimmed)) return null;
+  return trimmed;
+}
+
+function sanitizeTypeName(raw: string): string | null {
+  if (!SAFE_TYPE_NAME.test(raw)) return null;
+  return raw;
+}
+
+function nonNegInt(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+  return Math.floor(value);
+}
+
+/**
+ * Collects a read-only heap census of the current process via `bun:jsc` `heapStats()`.
+ * Never writes files and never inspects object contents. Returns `null` if unavailable.
+ */
+export function collectHeapCensus(
+  now: () => Date = () => new Date(),
+  overrideStats?: () => BunJscHeapStats,
+): ProcessHeapCensus | null {
+  const fn = overrideStats ?? loadHeapStatsFn();
+  if (fn === null) return null;
+  let raw: BunJscHeapStats;
+  try {
+    raw = fn();
+  } catch {
+    return null;
+  }
+  if (!raw || typeof raw !== 'object') return null;
+  const heapSizeBytes = nonNegInt(raw.heapSize);
+  const heapCapacityBytes = nonNegInt(raw.heapCapacity);
+  const extraMemoryBytes = nonNegInt(raw.extraMemorySize);
+  const objectCount = nonNegInt(raw.objectCount);
+  if (heapSizeBytes === null || heapCapacityBytes === null || extraMemoryBytes === null || objectCount === null) {
+    return null;
+  }
+  const topTypes: HeapTypeCount[] = [];
+  if (raw.objectTypeCounts && typeof raw.objectTypeCounts === 'object' && !Array.isArray(raw.objectTypeCounts)) {
+    for (const [key, value] of Object.entries(raw.objectTypeCounts as Record<string, unknown>)) {
+      const safeType = sanitizeTypeName(key);
+      const count = nonNegInt(value);
+      if (safeType !== null && count !== null && count > 0) {
+        topTypes.push({ type: safeType, count });
+      }
+    }
+    topTypes.sort((a, b) => b.count - a.count || a.type.localeCompare(b.type));
+    if (topTypes.length > HEAP_CENSUS_TOP_TYPES) topTypes.length = HEAP_CENSUS_TOP_TYPES;
+  }
+  const rssBytes = Math.max(0, Math.floor(process.memoryUsage().rss));
+  return {
+    pid: process.pid,
+    at: now().toISOString(),
+    rssBytes,
+    heapSizeBytes,
+    heapCapacityBytes,
+    extraMemoryBytes,
+    objectCount,
+    topTypes,
+  };
+}
+
+export function readProcessHeapCensus(raw: unknown): ProcessHeapCensus | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const row = raw as Record<string, unknown>;
+  if (!Number.isInteger(row.pid) || (row.pid as number) <= 0) return null;
+  if (typeof row.at !== 'string' || !Number.isFinite(Date.parse(row.at))) return null;
+  const rssBytes = nonNegInt(row.rssBytes);
+  const heapSizeBytes = nonNegInt(row.heapSizeBytes);
+  const heapCapacityBytes = nonNegInt(row.heapCapacityBytes);
+  const extraMemoryBytes = nonNegInt(row.extraMemoryBytes);
+  const objectCount = nonNegInt(row.objectCount);
+  if (
+    rssBytes === null
+    || heapSizeBytes === null
+    || heapCapacityBytes === null
+    || extraMemoryBytes === null
+    || objectCount === null
+  ) {
+    return null;
+  }
+  if (!Array.isArray(row.topTypes) || row.topTypes.length > HEAP_CENSUS_TOP_TYPES) return null;
+  const topTypes: HeapTypeCount[] = [];
+  for (const item of row.topTypes) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const entry = item as Record<string, unknown>;
+    if (typeof entry.type !== 'string') return null;
+    const safeType = sanitizeTypeName(entry.type);
+    const count = nonNegInt(entry.count);
+    if (safeType === null || count === null) return null;
+    topTypes.push({ type: safeType, count });
+  }
+  return {
+    pid: row.pid as number,
+    at: row.at,
+    rssBytes,
+    heapSizeBytes,
+    heapCapacityBytes,
+    extraMemoryBytes,
+    objectCount,
+    topTypes,
+  };
+}
+
+export function readChoresActivePhases(raw: unknown): ChoresActivePhase[] | null {
+  if (!Array.isArray(raw) || raw.length > 64) return null;
+  const phases: ChoresActivePhase[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const entry = item as Record<string, unknown>;
+    if (typeof entry.phase !== 'string' || !CHORES_PHASE_SET.has(entry.phase)) return null;
+    let root: string | null = null;
+    if (entry.root !== null && entry.root !== undefined) {
+      if (typeof entry.root !== 'string') return null;
+      const safe = sanitizeHeapTeamLabel(entry.root);
+      if (safe === null) return null;
+      root = safe;
+    }
+    if (typeof entry.startedAt !== 'string' || !Number.isFinite(Date.parse(entry.startedAt))) return null;
+    phases.push({
+      phase: entry.phase as ChoresPhaseName,
+      root,
+      startedAt: entry.startedAt,
+    });
+  }
+  return phases;
+}
+
+export function readChoresChildHeapCensus(raw: unknown): ChoresChildHeapCensus | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const row = raw as Record<string, unknown>;
+  if (typeof row.group !== 'string') return null;
+  const group = sanitizeHeapTeamLabel(row.group);
+  if (group === null) return null;
+  if (row.mode !== 'shared' && row.mode !== 'per-root' && row.mode !== 'machine') return null;
+  if (!Array.isArray(row.teams) || row.teams.length > 128) return null;
+  const teams: string[] = [];
+  for (const t of row.teams) {
+    if (typeof t !== 'string') return null;
+    const safe = sanitizeHeapTeamLabel(t);
+    if (safe === null) return null;
+    teams.push(safe);
+  }
+  if (!(row.pid === null || (Number.isInteger(row.pid) && (row.pid as number) > 0))) return null;
+  if (row.state !== 'answered' && row.state !== 'unavailable') return null;
+  let why: string | undefined;
+  if (row.why !== undefined) {
+    if (typeof row.why !== 'string' || row.why.length > 160 || /[\x00-\x1f\x7f/\\]/.test(row.why)) return null;
+    why = row.why;
+  }
+  let heap: ProcessHeapCensus | null = null;
+  if (row.heap !== null) {
+    heap = readProcessHeapCensus(row.heap);
+    if (heap === null) return null;
+  }
+  const activePhases = readChoresActivePhases(row.activePhases);
+  if (activePhases === null) return null;
+  return {
+    group,
+    mode: row.mode,
+    teams,
+    pid: row.pid as number | null,
+    state: row.state,
+    ...(why === undefined ? {} : { why }),
+    heap,
+    activePhases,
+  };
+}
+
+export function readDaemonHeapCensus(raw: unknown): DaemonHeapCensus | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const row = raw as Record<string, unknown>;
+  if (typeof row.at !== 'string' || !Number.isFinite(Date.parse(row.at))) return null;
+  let daemon: ProcessHeapCensus | null = null;
+  if (row.daemon !== null) {
+    daemon = readProcessHeapCensus(row.daemon);
+    if (daemon === null) return null;
+  }
+  if (!Array.isArray(row.chores) || row.chores.length > 64) return null;
+  const chores: ChoresChildHeapCensus[] = [];
+  for (const item of row.chores) {
+    const child = readChoresChildHeapCensus(item);
+    if (child === null) return null;
+    chores.push(child);
+  }
+  return { at: row.at, daemon, chores };
+}
+
+function mb(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatTopTypes(topTypes: readonly HeapTypeCount[]): string {
+  if (topTypes.length === 0) return '(none)';
+  return topTypes.map((entry) => `${entry.type}=${String(entry.count)}`).join(', ');
+}
+
+/** Formats a daemon + chores heap census into concise operator-readable lines (counts & types only). */
+export function formatHeapCensusLines(census: DaemonHeapCensus): string[] {
+  const lines: string[] = [];
+  if (census.daemon === null) {
+    lines.push('heap daemon: unavailable');
+  } else {
+    const d = census.daemon;
+    lines.push(
+      `heap daemon (pid ${String(d.pid)}): heap=${mb(d.heapSizeBytes)} cap=${mb(d.heapCapacityBytes)} extra=${mb(d.extraMemoryBytes)} rss=${mb(d.rssBytes)} objects=${String(d.objectCount)}`,
+    );
+    lines.push(`  top ${String(d.topTypes.length)} types: ${formatTopTypes(d.topTypes)}`);
+  }
+  for (const child of census.chores) {
+    const teamTag = child.teams.length > 0 ? ` teams=${child.teams.join(',')}` : '';
+    const pidTag = child.pid === null ? '' : ` pid=${String(child.pid)}`;
+    const phasesText = child.activePhases.length === 0
+      ? 'idle'
+      : child.activePhases
+          .map((p) => `${p.phase}${p.root === null ? '' : `@${p.root}`} since ${p.startedAt}`)
+          .join(', ');
+    if (child.state !== 'answered' || child.heap === null) {
+      lines.push(
+        `heap chores ${child.group} [${child.mode}${teamTag}${pidTag}]: unavailable (${child.why ?? 'no answer'}) | active: ${phasesText}`,
+      );
+      continue;
+    }
+    const h = child.heap;
+    lines.push(
+      `heap chores ${child.group} [${child.mode}${teamTag}${pidTag}]: heap=${mb(h.heapSizeBytes)} cap=${mb(h.heapCapacityBytes)} extra=${mb(h.extraMemoryBytes)} rss=${mb(h.rssBytes)} objects=${String(h.objectCount)} | active: ${phasesText}`,
+    );
+    lines.push(`  top ${String(h.topTypes.length)} types: ${formatTopTypes(h.topTypes)}`);
+  }
+  return lines;
+}

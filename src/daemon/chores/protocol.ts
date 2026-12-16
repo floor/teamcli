@@ -13,6 +13,12 @@ import { readFallbackStats, type FallbackPassStats } from '../../diagnostics/fal
 
 import type { TeamFile } from '../../file/types.ts';
 import type { HostedWatchState } from '../../watch/hosted.ts';
+import {
+  readChoresActivePhases,
+  readProcessHeapCensus,
+  type ChoresActivePhase,
+  type ProcessHeapCensus,
+} from '../heap-census.ts';
 import type { PresenceSourceStatus } from '../presence/health.ts';
 
 /** The route's hosted watch, when the child was started to carry one. The path is the team file
@@ -113,6 +119,7 @@ export type ChoresHostMessage =
   | { type: 'presence'; id: string; root: string; at: string; readings: ChoresPresenceReading[] }
   | { type: 'watch-beat'; root: string; at: string; presence: ChoresWatchSeatHealth[] | null }
   | { type: 'watch-fault'; root: string; why: string }
+  | { type: 'heap-census'; id: string; at: string }
   | { type: 'stop'; why: string };
 
 /** What one root's pass did: its own clock, the chore it ran and how long that took, and the
@@ -180,6 +187,7 @@ export type ChoresChildMessage =
   | { type: 'watch-pulse'; root: string; at: string }
   | { type: 'watch-cycle'; root: string; at: string }
   | { type: 'watch-fault-result'; root: string; outcome: 'left' | 'refused'; why: string }
+  | { type: 'heap-census-result'; id: string; at: string; heap: ProcessHeapCensus | null; activePhases: ChoresActivePhase[] }
   | { type: 'note'; text: string }
   | { type: 'stopped'; why: string };
 
@@ -345,6 +353,10 @@ export function readHostMessage(raw: Record<string, unknown>): ChoresHostMessage
     && typeof raw.why === 'string' && raw.why !== '') {
     return { type: 'watch-fault', root: raw.root, why: raw.why };
   }
+  if (raw.type === 'heap-census' && typeof raw.id === 'string' && raw.id !== ''
+    && typeof raw.at === 'string' && raw.at !== '') {
+    return { type: 'heap-census', id: raw.id, at: raw.at };
+  }
   if (raw.type === 'stop' && typeof raw.why === 'string') return { type: 'stop', why: raw.why };
   return null;
 }
@@ -468,6 +480,18 @@ export function readChildMessage(raw: Record<string, unknown>): ChoresChildMessa
       if (raw.outcome !== 'left' && raw.outcome !== 'refused') return null;
       if (typeof raw.why !== 'string' || raw.why === '') return null;
       return { type: 'watch-fault-result', root: raw.root, outcome: raw.outcome, why: raw.why };
+    case 'heap-census-result': {
+      if (typeof raw.id !== 'string' || raw.id === '') return null;
+      if (typeof raw.at !== 'string' || raw.at === '') return null;
+      let heap: ProcessHeapCensus | null = null;
+      if (raw.heap !== null) {
+        heap = readProcessHeapCensus(raw.heap);
+        if (heap === null) return null;
+      }
+      const activePhases = readChoresActivePhases(raw.activePhases);
+      if (activePhases === null) return null;
+      return { type: 'heap-census-result', id: raw.id, at: raw.at, heap, activePhases };
+    }
     case 'note':
       return typeof raw.text === 'string' ? { type: 'note', text: raw.text } : null;
     case 'reminder-note':
