@@ -54,14 +54,19 @@ export function queueSeatScratchEnd(input: SeatCleanupInput): SeatCleanupTicket 
   const ticket: SeatCleanupTicket = { id: randomBytes(16).toString('hex'), slot, root: input.root, session: input.session, seat: input.seat, agent: agent.id,
     handle: state.id!, pane: state.pane, ...(state.agent_session ? { conversation: state.agent_session } : {}), cli: [...ids], births: [...births], dev: stat.dev, ino: stat.ino };
   if (!valid(ticket)) return null;
+  // Bounded wait sourced from the single housekeeping turn budget HYGIENE_TURN_MS
+  // (src/daemon/disk-hygiene.ts:12) while the daemon consumer holds the queue lock.
   return withLock(p.queue, () => {
+    let current;
+    try { current = lstatSync(temp.path); } catch { return null; }
+    if (!current.isDirectory() || current.dev !== stat.dev || current.ino !== stat.ino) return null;
     const prior = readTicket(path, p.queue);
     if (prior !== null) {
       if (prior.dev !== ticket.dev || prior.ino !== ticket.ino || prior.agent !== ticket.agent || prior.handle !== ticket.handle) throw new Error('another scratch end is still pending; no cleanup authority was replaced');
       return prior;
     }
     writeStateFile(path, JSON.stringify(ticket), { root: p.queue }); return ticket;
-  }, { waitMs: 0 });
+  }, { waitMs: HYGIENE_TURN_MS });
 }
 
 export type DeclaredScratchEnd = { home: string; root: string; session: string; seat: string; recorded?: SeatState };
@@ -76,12 +81,17 @@ export function queueDeclaredScratchEnd(input: DeclaredScratchEnd): SeatCleanupT
   const ticket: SeatCleanupTicket = { proof: 'explicit-remove', id: randomBytes(16).toString('hex'), slot, root: input.root, session: input.session, seat: input.seat,
     agent: '', handle: '', pane: input.recorded?.pane ?? '', cli: [...(input.recorded?.launched?.cli ?? [])], births: [], dev: stat.dev, ino: stat.ino };
   if (!valid(ticket)) throw new Error('the declared seat cleanup record is unreadable');
+  // Bounded wait sourced from the single housekeeping turn budget HYGIENE_TURN_MS
+  // (src/daemon/disk-hygiene.ts:12) while the daemon consumer holds the queue lock.
   return withLock(p.queue, () => {
+    let current;
+    try { current = lstatSync(temp.path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+    if (!current.isDirectory() || current.dev !== stat.dev || current.ino !== stat.ino) return null;
     const prior = readTicket(path, p.queue);
     if (prior && (prior.dev !== ticket.dev || prior.ino !== ticket.ino || prior.root !== ticket.root || prior.session !== ticket.session || prior.seat !== ticket.seat)) throw new Error('another scratch end is pending for a different identity');
     if (prior?.proof === 'explicit-remove') return prior;
     writeStateFile(path, JSON.stringify(ticket), { root: p.queue }); return ticket;
-  }, { waitMs: 0 });
+  }, { waitMs: HYGIENE_TURN_MS });
 }
 export async function retireDeclaredScratch(input: DeclaredScratchEnd): Promise<void> {
   if (queueDeclaredScratchEnd(input)) await awaitScratchRetirement(seatTempOf(input.home, input.root, input.session, input.seat));
