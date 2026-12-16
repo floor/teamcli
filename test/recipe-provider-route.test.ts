@@ -164,6 +164,7 @@ describe('claude-code --recipe routes non-Anthropic models through their provide
   test.each([
     ['wake-glm', 'claude-code:glm 5.3', 'https://api.z.ai/api/anthropic', '--model glm-5.3'],
     ['wake-deepseek', 'claude-code:deepseek-flash', 'https://api.deepseek.com/anthropic', '--model deepseek-flash'],
+    ['synthetic-pro', 'claude-code:deepseek-v4-pro', 'https://api.deepseek.com/anthropic', '--model deepseek-v4-pro'],
     ['wake-kimi', 'claude-code:kimi-k2.5', 'https://api.kimi.ai/coding/', '--model kimi-k2.5'],
   ])('%s (%s) uses shipped provider route %s', async (seatName, recipe, expectedBaseUrl, forbiddenAnthropicFlag) => {
     const { home, root } = fixtureWorld();
@@ -172,6 +173,7 @@ describe('claude-code --recipe routes non-Anthropic models through their provide
     expect(code, `${io.out}\n${io.err}`).toBe(0);
     expect(io.out).toContain(`ANTHROPIC_BASE_URL=${expectedBaseUrl}`);
     expect(io.out).not.toContain(forbiddenAnthropicFlag);
+    if (recipe.endsWith(':deepseek-v4-pro')) expect(io.out).toContain('ANTHROPIC_MODEL=deepseek-v4-pro');
   });
 
   test('Anthropic claude-code recipe is unchanged and uses Anthropic directly', async () => {
