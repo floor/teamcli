@@ -1,6 +1,6 @@
 import { fallbackFileKind } from '../diagnostics/fallback-stats.ts';
 import { fallbackParse } from '../diagnostics/fallback-stats.ts';
-import { fallbackFstatSync as fstatSync, fallbackReaddirSync as readdirSync } from '../diagnostics/fallback-stats.ts';
+import { fallbackStatSync as statSync, fallbackFstatSync as fstatSync, fallbackReaddirSync as readdirSync } from '../diagnostics/fallback-stats.ts';
 import { fallbackRead, fallbackEntries } from '../diagnostics/fallback-stats.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { createHash } from 'node:crypto';

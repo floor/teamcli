@@ -1,6 +1,6 @@
 // Numeric diagnostics for the 2026-12-16 live fallback-pass incident. Never retain a filename,
 // message, marker, receipt or buffer. The fixed phase/check vocabulary bounds each pass record.
-import { lstatSync, fstatSync, readdirSync, opendirSync } from 'node:fs';
+import { lstatSync, fstatSync, statSync, readdirSync, opendirSync, type PathLike } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 export const FALLBACK_PHASES = ['other', 'sweep', 'deferred-notes', 'marker-scan', 'retirement-plan',
@@ -133,9 +133,15 @@ export const fallbackLstatSync = ((path: Parameters<typeof lstatSync>[0], option
 export const fallbackFstatSync = ((fd: number, options?: Parameters<typeof fstatSync>[1]) => {
   operationCount('statCalls'); return fstatSync(fd, options);
 }) as typeof fstatSync;
-export const fallbackReaddirSync = ((path: Parameters<typeof readdirSync>[0], options?: Parameters<typeof readdirSync>[1]) => {
-  operationCount('readdirCalls'); return readdirSync(path, options);
+// The native function has encoding/Dirent overloads. This type-only bridge forwards both
+// arguments verbatim; callers retain the complete native overload contract.
+const readDirectory = readdirSync as (path: PathLike, options?: unknown) => unknown;
+export const fallbackReaddirSync = ((path: PathLike, options?: unknown) => {
+  operationCount('readdirCalls'); return readDirectory(path, options);
 }) as typeof readdirSync;
+export const fallbackStatSync = ((path: Parameters<typeof statSync>[0], options?: Parameters<typeof statSync>[1]) => {
+  operationCount('statCalls'); return statSync(path, options);
+}) as typeof statSync;
 export const fallbackOpendirSync = ((path: Parameters<typeof opendirSync>[0], options?: Parameters<typeof opendirSync>[1]) => {
   operationCount('directoryOpens'); return opendirSync(path, options);
 }) as typeof opendirSync;

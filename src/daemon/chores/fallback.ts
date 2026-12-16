@@ -256,12 +256,14 @@ export function createFallbackPass(
       if (archived.compacted > 0) notes.push(`fallback archive: compacted ${String(archived.compacted)} files; replay proofs retained`);
       if (archived.reason !== null) notes.push(`fallback archive: ${archived.reason}`);
     }
-    if (housekeeping && entry.why === null && route.teamFile !== undefined && !slices.stopping()) {
+
+    const teamFile = route.teamFile;
+    if (housekeeping && entry.why === null && teamFile !== undefined && !slices.stopping()) {
       try {
         const pass = await fallbackAsync('inbox-archive', () => inboxArchivePass({
           root: entry.root,
           home: config.home,
-          team: route.teamFile,
+          team: teamFile,
           now: at,
           deps: {
             notify: inboxDeps.notify ?? leadNotice(config.home),
