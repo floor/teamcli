@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, readFileSync, lstatSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { cliHookSettingsPath, holdSeatSettings, installCliHooks } from '../src/launch/cli-hook.ts';
+import { cliHookSettingsPath, grantCliHookDirectories, holdSeatSettings, installCliHooks } from '../src/launch/cli-hook.ts';
 import { seatTempOf } from '../src/launch/seat-temp.ts';
 import { parseToml } from '../src/launch/toml.ts';
 import { resolveBriefsDir } from '../src/file/briefs.ts';
@@ -104,9 +104,10 @@ function briefsScene() {
   const entityFile = join(home, '.config/team/entities.yaml');
   const boundary = (folder: string) => writeFileSync(entityFile, `synthetic:\n  root: ${folder}\n`);
   boundary(entityRoot);
+  const resolution = () => resolveBriefsDir({ raw: briefs, home, entity: 'synthetic', root,
+    project: 'synthetic', workspaceMode: 'shared', seats: [{ name: 'worker', cli: 'claude-code', cwd: '.' }], mode: 'launch' });
   const refresh = () => {
-    const result = resolveBriefsDir({ raw: briefs, home, entity: 'synthetic', root,
-      project: 'synthetic', workspaceMode: 'shared', seats: [{ name: 'worker', cli: 'claude-code', cwd: '.' }], mode: 'launch' });
+    const result = resolution();
     const landed = installCliHooks(dir, 'synthetic', [{ name: 'worker', cli: 'claude-code', launcher: 'claude-code',
       launch: 'claude', role: 'orchestrator', permissionMode: 'default', ...(result.kind === 'ok' ? { briefsDir: result.path } : result.kind === 'refused' ? { refusedBriefsDir: briefs } : {}) }],
       { project: 'synthetic', root, home, entity: 'synthetic' }, root, null);
@@ -119,7 +120,7 @@ function briefsScene() {
     for (const tool of ['Read', 'Edit', 'Write']) expect(settings.permissions.allow).not.toContain(`${tool}(${briefs}/**)`);
     expect(settings.permissions.allow).toContain(`Edit(/${seatTempOf(home, root, 'synthetic', 'worker').path}/**)`);
   };
-  return { briefs, outside, boundary, refresh, revoked };
+  return { briefs, outside, boundary, resolution, refresh, revoked };
 }
 
 test('refresh revokes its previous briefs grants when the folder becomes an outside symlink', () => {
@@ -208,4 +209,43 @@ test('a settings rollback restores the ownership needed by the next revocation',
   expect(restore()).toBe(true);
   expect(read().permissions.additionalDirectories).toContain(scene.briefs);
   expect(scene.refresh().kind).toBe('refused'); scene.revoked();
+});
+
+test('the post-launch writer revokes its operator folder after the resolver refuses a symlink, preserving user grants', () => {
+  const scene = briefsScene(); expect(scene.resolution().kind).toBe('ok');
+  expect(setup().worker).toBe(path());
+  const user = join(base, 'post-user'); mkdirSync(user);
+  const settings = read();
+  settings.permissions.additionalDirectories.push(user);
+  settings.permissions.allow.push(`Edit(/${user}/**)`);
+  settings.sandbox = { filesystem: { allowWrite: [user] } };
+  writeFileSync(path(), JSON.stringify(settings));
+  const binding = { root, session: 'synthetic', seat: 'worker' };
+  expect(grantCliHookDirectories(path(), { readOnly: [], readWrite: [scene.briefs] }, binding)).toBe(true);
+  expect(read().permissions.allow).toContain(`Edit(/${scene.briefs}/**)`);
+  renameSync(scene.briefs, `${scene.briefs}.before`); symlinkSync(scene.outside, scene.briefs);
+  expect(scene.resolution().kind).toBe('refused');
+  expect(grantCliHookDirectories(path(), { readOnly: [], readWrite: [] }, binding)).toBe(true);
+  const after = read();
+  expect(after.permissions.additionalDirectories).not.toContain(scene.briefs);
+  expect(after.permissions.allow).not.toContain(`Read(/${scene.briefs}/**)`);
+  expect(after.permissions.allow).not.toContain(`Edit(/${scene.briefs}/**)`);
+  expect(after.sandbox.filesystem.allowWrite).not.toContain(scene.briefs);
+  expect(after.permissions.additionalDirectories).toContain(user);
+  expect(after.permissions.allow).toContain(`Edit(/${user}/**)`);
+  expect(after.sandbox.filesystem.allowWrite).toContain(user);
+  expect(after.permissions.allow).toContain(`Edit(/${seatTempOf(home, root, 'synthetic', 'worker').path}/**)`);
+});
+
+test('a hook-only refresh preserves another writer’s current vault and operator permissions', () => {
+  const scene = briefsScene(); expect(setup().worker).toBe(path());
+  const binding = { root, session: 'synthetic', seat: 'worker' };
+  expect(grantCliHookDirectories(path(), { readOnly: [scene.outside], readWrite: [scene.briefs] }, binding)).toBe(true);
+  expect(setup().worker).toBe(path());
+  const after = read();
+  expect(after.permissions.allow).toContain(`Read(/${scene.outside}/**)`);
+  expect(after.permissions.allow).toContain(`Edit(/${scene.briefs}/**)`);
+  expect(after.permissions.additionalDirectories).toContain(scene.briefs);
+  expect(after.sandbox.filesystem.allowWrite).toContain(scene.briefs);
+  expect(after.permissions.deny).toContain(`Edit(/${scene.outside}/**)`);
 });
