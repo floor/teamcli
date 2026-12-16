@@ -65,3 +65,25 @@ test('dense retirement resumes under turn budgets and preserves the complete ret
   console.log(JSON.stringify({reference,fixtureFiles:5500,fixtureBytes:w.bytes,turns,maxClock,maxEntries,maxBytes,totalBytes,maxWallMs,
     retired:actual.size,kept:w.kept.length,retiredDigest:digest([...actual]),keptDigest:digest(w.kept)}));
 },120_000);
+
+test('a companion introduced while a decided candidate waits prevents its retirement', async () => {
+  const base=mkdtempSync(join(tmpdir(),'drop-turn-race-'));owned.push(base);
+  const root=join(base,'root'),home=join(base,'home'),folder=join(root,'.agents/send-drops/synthetic/worker');
+  mkdirSync(folder,{recursive:true});messageKeyOf(home);
+  let firstBytes=0;
+  for(const id of ['first','second']) {
+    const record=JSON.stringify(signRecord({kind:'message',id,to:'worker',to_id:null,root,session:'synthetic',at:OLD,body:'synthetic',from:'lead',from_id:null,rule:'synthetic',thread:id},home))+'\n';
+    const receipt=JSON.stringify(signReceiptPayload({kind:'receipt',status:'read',id,to:'worker',root,session:'synthetic',at:OLD},home))+'\n';
+    writeFileSync(join(folder,id),record);writeFileSync(join(folder,`${id}.read.json`),receipt);
+    if(id==='first')firstBytes=Buffer.byteLength(record)+Buffer.byteLength(receipt);
+  }
+  const cursor={},input={root,home,at:NOW,olderThanMs:30*86400000,archiveOlderThanMs:365*86400000,cursor,
+    byteBudget:firstBytes+32,slices:{sliceMs:20,stopping:()=>false,yield:async()=>true}};
+  const first=await retireDropsSliced(input);
+  expect(first.pending).toBe(true);expect(first.archived).toHaveLength(0);
+  writeFileSync(join(folder,'first.pending'),'{}\n');
+  const moved:string[]=[];let pending=true,turns=0;
+  while(pending&&turns++<100){const report=await retireDropsSliced({...input,byteBudget:4*1024*1024});expect(report.refused).toBeNull();moved.push(...report.archived.map(f=>f.id));pending=report.pending===true;}
+  expect(pending).toBe(false);expect(moved).toEqual(['second']);expect(existsSync(join(folder,'first'))).toBe(true);
+  expect(existsSync(join(folder,'first.pending'))).toBe(true);
+});
