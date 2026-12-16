@@ -149,9 +149,10 @@ describe('default-off native feed', () => {
     writeFileSync(w.marker('beta'), '{}');
     const read = fs.readSync;
     let reentered = false;
-    const reads = spyOn(fs, 'readSync').mockImplementation((...args: Parameters<typeof fs.readSync>) => {
+    const reads = spyOn(fs, 'readSync').mockImplementation((...args: unknown[]) => {
       const count = Reflect.apply(read, fs, args) as number;
-      if (!reentered && args[1].byteLength === 4097) {
+      const buffer = args[1];
+      if (!reentered && ArrayBuffer.isView(buffer) && buffer.byteLength === 4097) {
         reentered = true;
         expect(nativeHookEnabled(w.identity('beta'), w.io('beta'))).toBe(false);
       }
