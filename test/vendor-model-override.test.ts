@@ -7,6 +7,7 @@ import { claudeProviderEnv, shippedEnv } from '../src/launchers/shipped.ts';
 import { shippedRecipe } from '../src/swap/preset.ts';
 import { profileFallbackRecipe } from '../src/commands/add.ts';
 import type { Seat } from '../src/file/types.ts';
+import { modelDiffers, positiveModelObservation, signedSeatModelObservation } from '../src/status/statusline.ts';
 import { resolveModelOverride, type Profile, type VendorBlock } from '../src/profiles/profile.ts';
 
 function syntheticClaudeProfile(vendors?: readonly VendorBlock[]): Profile {
@@ -158,4 +159,14 @@ test('declared Pro reaches provider env while an undeclared seat uses the accoun
     .toEqual(shippedEnv('claude-code', options));
   expect(shippedEnv('claude-code', { ...options, model: 'DeepSeek Pro', version: 'V4' }))
     .toContain('ANTHROPIC_MODEL=deepseek-v4-pro');
+});
+
+
+test('a synthetic Pro banner proves Pro while a Flash banner remains a different model', () => {
+  const seat = { cli: 'claude-code', model: 'DeepSeek Pro', version: 'V4', launch: '/synthetic/claude-deepseek' };
+  const frame = (id: string) => ` ▐▛███▛█   Claude Code v2.1.302\n▝▜██████▀  ${id} · API Usage Billing\n ▝▝   ▝▝   /synthetic/project\n\n❯ \n`;
+  const pro = signedSeatModelObservation(seat, frame('deepseek-v4-pro'));
+  expect(pro.model).toEqual({ model: 'DeepSeek Pro', version: 'V4' });
+  expect(positiveModelObservation(pro)).toBe(true);
+  expect(modelDiffers(signedSeatModelObservation(seat, frame('deepseek-flash')).model, seat)).toBe(true);
 });

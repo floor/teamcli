@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { profileFallbackRecipe, runAdd, type AddSources } from '../src/commands/add.ts';
 import { profileFor } from '../src/profiles/profile.ts';
+import { declarationModelId } from '../src/config/seat-limits.ts';
+import type { Seat, TeamFile } from '../src/file/types.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { envelopeApprovalOf } from '../src/approve/approval.ts';
 import { storePath, writeApproval } from '../src/store/store.ts';
@@ -173,7 +175,12 @@ describe('claude-code --recipe routes non-Anthropic models through their provide
     expect(code, `${io.out}\n${io.err}`).toBe(0);
     expect(io.out).toContain(`ANTHROPIC_BASE_URL=${expectedBaseUrl}`);
     expect(io.out).not.toContain(forbiddenAnthropicFlag);
-    if (recipe.endsWith(':deepseek-v4-pro')) expect(io.out).toContain('ANTHROPIC_MODEL=deepseek-v4-pro');
+    if (recipe.endsWith(':deepseek-v4-pro')) {
+      expect(io.out).toContain('ANTHROPIC_MODEL=deepseek-v4-pro');
+      const selected = profileFallbackRecipe('claude-code', 'deepseek-v4-pro');
+      if ('why' in selected) throw new Error(selected.why);
+      expect(declarationModelId(selected as Seat, { entity: 'demo' } as TeamFile, home)).toBe('deepseek-v4-pro');
+    }
   });
 
   test('Anthropic claude-code recipe is unchanged and uses Anthropic directly', async () => {
