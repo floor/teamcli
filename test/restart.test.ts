@@ -3953,6 +3953,58 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(io.err).toBe('');
   });
 
+  test.each([[false, false], [true, false], [false, true], [true, true]] as const)('a guarded native same-pane restart records the launch before its exit hook (dev mode %s, interrupted %s)', async (dev, interrupted) => {
+    const { fixture, run } = seeded({ registry: AGY_CONVERSATION, cli: 'antigravity',
+      model: 'Gemini Flash', version: '3.8',
+      yaml: AGY_TEAM_YAML.replace('    launch: agy', '    launch: agy\n    mode: shared\n    cwd: work')
+        .replace('workspace:\n  mode: shared', 'workspace:\n  mode: shared\n  protected: []'),
+      launch: 'agy', workerSession: AGY_CONVERSATION, launched: true,
+      foregroundArgv0: 'agy', newPaneScreen: AGY_IDLE });
+    const start = join(fixture.root, 'work'); mkdirSync(start);
+    updateState(fixture.dir, state => {
+      const worker = state.sessions.acme!.seats.worker!;
+      worker.start_cwd = start;
+      if (interrupted) {
+        worker.stage = 'launched';
+        delete worker.launched;
+        worker.pane_shell = 100;
+        worker.pane_shell_start = 1000;
+      }
+    });
+    const stopped = () => interrupted || run.did.signals.length > 0;
+    if (interrupted) {
+      const agents = run.sources.agents;
+      run.sources.agents = session => agents(session)?.filter(agent => run.did.runs.length > 0 || agent.pane !== 'pane-old') ?? null;
+      run.sources.upLaunch.agents = run.sources.agents;
+    }
+    run.sources.doctor = { ...run.sources.doctor, version: () => '1.4.2' };
+    run.sources.screenText = () => AGY_IDLE;
+    run.sources.upLaunch.processStartOf = pid => pid === 100 ? 1000 : 2000;
+    run.sources.upLaunch.processInfo = () => stopped() && run.did.runs.length === 0
+      ? { shell: 100, foreground: [100] } : { shell: 100, foreground: [200] };
+    run.sources.upLaunch.paneText = () => stopped() && run.did.runs.length === 0 ? '~/synthetic\n❯ ' : AGY_IDLE;
+    run.sources.upLaunch.workspacePanes = (_session, workspace) => workspace === 'ws-old' ? ['pane-old'] : [];
+    const original = run.sources.upLaunch.paneRun;
+    run.sources.upLaunch.seatLaunch = (session, pane, command, _expected, beforeSend) => {
+      const current = readState(fixture.dir).sessions.acme!.seats.worker;
+      expect(current?.pane).toBe('pane-old');
+      expect(current?.exit_watch?.episode).toMatch(/^exit_/);
+      const why = beforeSend(100, 1000);
+      if (typeof why === 'string') return { sent: false, why, retry: false };
+      return original(session, pane, command) ? { sent: true } : { sent: false, why: 'synthetic refusal', retry: false };
+    };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    if (dev) io.env.TEAMCLI_DEV_MODE = '1';
+    expect(await runRestart(['worker'], io, run.sources), io.out + io.err).toBe(0);
+    expect(run.did.runs).toHaveLength(1);
+    expect(run.did.closed).toEqual([]);
+    expect(run.did.created).toBe(0);
+    if (interrupted) expect(run.did.signals).toEqual([]);
+    expect(readState(fixture.dir).sessions.acme!.seats.worker).toMatchObject({
+      pane: 'pane-old', workspace: 'ws-old', stage: 'ready', id: 'seat_0123456789ab', start_cwd: start,
+    });
+  });
+
   test('a restored Antigravity wrapper keeps --conversation=<id> on the forwarded launch line', async () => {
     const neonIdle = AGY_IDLE.replaceAll('Gemini 3.8 Flash', 'Gemini 4 Neon').replace('(High)', '(Medium)').replace('· high', '· medium');
     const launch = 'zsh /home/owner/as-floor.sh agy --model gemini-4-neon-medium';

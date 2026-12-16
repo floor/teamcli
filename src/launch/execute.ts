@@ -2760,6 +2760,18 @@ export async function executePlan(
           for (let attempt = 1; attempt < SHELL_PROOF_TRIES && shellTakesNoLine(op.seat, here.pane) !== null; attempt++) await host.sleep(SHELL_PROOF_MS);
         }
         if (!guardRestore(op.seat)) break;
+        // Restart retires the stopped incarnation before reusing its proven empty pane.
+        // Unlike a new workspace or managed endpoint, a native reuse has created no row.
+        // Record this launch before its exit hook needs that row, through the same guarded
+        // writer as workspace creation; never reconstruct it inside the exit evidence reader.
+        if (options?.exitStateDir !== undefined && host.seatLaunch !== undefined && here
+          && host.seatStates?.(session)?.[op.seat] === undefined) {
+          const shell = launchShells.get(op.seat);
+          if (!recordSeat(op.seat, { stage: 'launched', pane: here.pane, workspace: here.workspace,
+            ...(op.cwd === undefined ? {} : { start_cwd: op.cwd }),
+            ...(shell === undefined ? {} : { pane_shell: shell.shell,
+              ...(shell.born === null ? {} : { pane_shell_start: shell.born }) }) })) break;
+        }
         // The channel this launch's command really carries, recorded before it runs: the seat's
         // inbox server, started by the CLI, advertises the channel only on this word, so a launch
         // that fell back (a refused pair, a lease lost) never advertises one its client lacks.
