@@ -20,13 +20,11 @@ resumed before the process exits. The synthetic files are restored at the end.
 Placements: local (this machine), ssh (a plain shell on the server), machine
 (--machine from the other machine). One table per machine, same columns.
 
-A cell that should be admitted fails the process only when --i-am names that
-caller. Any other runner is skip, not a product failure. The five ordinary-lead
---machine cells (add, up, down, restart, swap) are waits-on-signer and are not
-failures until the signer lands. pause and remove have no --machine verb here.
-A coordinator --machine cell is needs-one-time-allow until that setup record
-exists. A bare ssh shell stays unplaced; without --ssh-prefix the server rows
-are not-run.
+A cell that did not run never scores pass. Every cell scores one of:
+pass, fail, waits-on-signer, owner-setup, or not-run. Only pass counts toward
+green. Any fail or unwaived not-run cell fails the run (exit 1); only cells
+belonging to a named owner-reserved class listed with its ruling may be
+not-run without failing the run.
 """
 
 from __future__ import annotations
@@ -43,6 +41,7 @@ from pathlib import Path
 
 VERBS = ('add', 'up', 'down', 'restart', 'swap', 'remove', 'pause')
 CALLERS = ('lead', 'coordinator')
+SCORES = ('pass', 'fail', 'waits-on-signer', 'owner-setup', 'not-run')
 LEAD_MACHINE_WAITS = frozenset({'add', 'up', 'down', 'restart', 'swap'})
 NOW = '2026-12-13T07:20:00Z'
 HOST_MUTATING = frozenset({
@@ -125,23 +124,39 @@ def observe(code, text):
 
 
 def score_of(expected, kind, i_am, caller):
-    if expected == 'waits-on-signer' and kind == 'not-run':
-        return 'pass'
-    if expected == 'needs-one-time-allow' and kind in ('needs-one-time-allow', 'not-run'):
-        return 'pass'
-    if expected == 'unplaced' and kind in ('unplaced', 'not-run'):
-        return 'pass'
-    if expected == 'no-verb' and kind == 'no-verb':
-        return 'pass'
-    if expected == 'admit' and kind in ('admit', 'dry-idle') and i_am == caller:
-        return 'pass'
-    if expected == 'admit' and i_am != caller:
-        return 'skip'
-    if expected == 'admit' and kind != 'admit' and i_am == caller:
-        return 'fail'
+    if kind == 'not-run':
+        return 'not-run'
+    if expected == 'waits-on-signer':
+        return 'waits-on-signer' if kind in ('waits-on-signer', 'refused') else 'fail'
+    if expected == 'needs-one-time-allow':
+        return 'owner-setup' if kind == 'needs-one-time-allow' else 'fail'
+    if expected == 'admit':
+        if i_am != caller:
+            return 'not-run'
+        return 'pass' if kind in ('admit', 'dry-idle') else 'fail'
     if expected == kind:
         return 'pass'
     return 'fail'
+
+
+def summarize(rows):
+    counts = {name: 0 for name in SCORES}
+    waived_not_run = []
+    unwaived_not_run = []
+    fails = []
+    for item in rows:
+        score = item['score']
+        if score not in counts:
+            raise ValueError(f'unknown score {score!r}')
+        counts[score] += 1
+        if score == 'fail':
+            fails.append(item)
+        elif score == 'not-run':
+            if item.get('ruling'):
+                waived_not_run.append(item)
+            else:
+                unwaived_not_run.append(item)
+    return counts, fails, unwaived_not_run, waived_not_run
 
 
 def note_for(cell, ssh_prefix):
@@ -158,13 +173,13 @@ def print_tables(rows):
     for machine in ('this-machine', 'server'):
         group = [item for item in rows if item['machine'] == machine]
         print(f'# {machine}')
-        print(f"{'caller':<12} {'verb':<8} {'placement':<10} {'expected':<22} {'result':<22} {'score':<6} {'exit':<4} text")
+        print(f"{'caller':<12} {'verb':<8} {'placement':<10} {'expected':<22} {'result':<22} {'score':<16} {'exit':<4} text")
         for item in group:
             exit_text = '' if item.get('exit') in (None, '') else str(item['exit'])
             text = item.get('text') or ''
             print(
                 f"{item['caller']:<12} {item['verb']:<8} {item['placement']:<10} "
-                f"{item['expected']:<22} {item['result']:<22} {item['score']:<6} {exit_text:<4} {text}"
+                f"{item['expected']:<22} {item['result']:<22} {item['score']:<16} {exit_text:<4} {text}"
             )
         print()
 
@@ -448,13 +463,24 @@ def main(argv):
         print('live registry has no synthetic team from this run')
     else:
         print('live registry unchanged')
-    fails = [item for item in rows if item['score'] == 'fail']
-    skips = [item for item in rows if item['score'] == 'skip']
-    passes = [item for item in rows if item['score'] == 'pass']
-    print(f'{len(passes)} pass  {len(skips)} skip  {len(fails)} fail')
-    if fails:
+    counts, fails, unwaived_not_run, waived_not_run = summarize(rows)
+    print(
+        f"{counts['pass']} pass  {counts['fail']} fail  "
+        f"{counts['waits-on-signer']} waits-on-signer  "
+        f"{counts['owner-setup']} owner-setup  "
+        f"{counts['not-run']} not-run"
+    )
+    if waived_not_run:
+        by_ruling = {}
+        for item in waived_not_run:
+            by_ruling[item['ruling']] = by_ruling.get(item['ruling'], 0) + 1
+        for ruling, n in sorted(by_ruling.items()):
+            print(f"OWNER-RESERVED ({ruling}): {n} not-run")
+    if fails or unwaived_not_run:
         for item in fails:
             print(f"FAIL {item['machine']} {item['caller']} {item['verb']} {item['placement']}: {item['text']}")
+        for item in unwaived_not_run:
+            print(f"NOT-RUN {item['machine']} {item['caller']} {item['verb']} {item['placement']}: {item['text']}")
         return 1
     return 0
 
