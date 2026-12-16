@@ -95,6 +95,7 @@ test('eventOffsetsSteps reuses unchanged segments across rotations and oldest-se
     expect(dropped.full).toBe(false);
     expect(parseCalls).toBe(2);
     expect(dropped.entries.map((e) => e.record_id)).toEqual(['r3', 'drop-1', 'r5', 'r6', 'r7']);
+    expect([...dropped.entries.briefs()].map((b) => b.record_id)).toEqual(['r3', 'drop-1', 'r5', 'r6', 'r7']);
     // Dropped rows from removed segment are never returned by matching().
     expect([...dropped.entries.matching(offsetKey({ kind: 'message.arrived', record_id: 'r1', session: 'team-a' }))]).toEqual([]);
     const r3 = [...dropped.entries.matching(offsetKey({ kind: 'message.arrived', record_id: 'r3', session: 'team-a' }))][0];

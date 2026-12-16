@@ -64,6 +64,15 @@ const LOOKUP_SLOT_BYTES = 16;
 const MAX_INDEX_STORES = 64;
 const CHUNK = 64 * 1024;
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+const SCAN_GC_BYTES = 8 * 1024 * 1024;
+const BRIEFS_GC_PAGES = 128;
+
+/** Prompts a non-blocking minor GC on runtimes that expose it during multi-megabyte streaming
+ *  scans so short-lived parser objects do not accumulate across hundreds of thousands of rows. */
+function maybeCollectTransient(): void {
+  const gc = (globalThis as { Bun?: { gc?: (sync?: boolean) => void } }).Bun?.gc;
+  if (typeof gc === 'function') gc(false);
+}
 
 export const offsetKey = (entry: { kind: string; record_id: string; session: string; attempt?: number }): string =>
   `${entry.kind}\0${entry.record_id}\0${entry.session}${entry.kind === 'seat.dialog-blocked' ? `\0${String(entry.attempt)}` : ''}`;
@@ -258,6 +267,73 @@ export class OffsetEntries implements Iterable<EventOffset> {
   at(at: number): EventOffset | undefined { return this.get(at < 0 ? this.length + at : at); }
   *[Symbol.iterator](): Generator<EventOffset> {
     for (let at = 0; at < this.length; at++) yield this.get(at)!;
+  }
+  /** Streams `EventBrief` records sequentially without populating the random-access page cache,
+   *  allocating `EventOffset` wrappers, or building per-page row arrays. */
+  *briefs(): Generator<EventBrief, void, void> {
+    if (this.length <= 0) return;
+    const fd = this.file.fd;
+    const firstPage = Math.floor(this.rawStart / PAGE_ENTRIES);
+    const lastPage = Math.floor((this.rawEnd - 1) / PAGE_ENTRIES);
+    let pagesRead = 0;
+    for (let page = firstPage; page <= lastPage; page++) {
+      const actual = fstatSync(fd);
+      if (!actual.isFile() || actual.nlink !== 0 || (process.getuid && actual.uid !== process.getuid())
+        || actual.ino !== this.stamp.ino || actual.size < this.stamp.size
+        || (actual.size === this.stamp.size && !same(actual, this.stamp))) throw new Error('the offset catalog changed');
+      const start = this.pages[page]!;
+      const end = this.pages[page + 1] ?? this.stamp.size;
+      const size = end - start;
+      if (this.pageBuf.length < size) this.pageBuf = Buffer.allocUnsafe(Math.max(size, 4096));
+      let count = 0;
+      while (count < size) {
+        const n = readSync(fd, this.pageBuf, count, size - count, start + count);
+        if (n === 0) throw new Error('the offset catalog ended inside a page');
+        count += n;
+      }
+      if (!same(actual, fstatSync(fd))) throw new Error('the offset catalog changed during its read');
+      const text = this.pageBuf.toString('utf8', 0, size);
+      const pageBase = page * PAGE_ENTRIES;
+      let rowInPage = 0;
+      let pos = 0;
+      const len = text.length;
+      while (pos < len) {
+        let nl = text.indexOf('\n', pos);
+        if (nl < 0) nl = len;
+        if (nl > pos) {
+          const rawIdx = pageBase + rowInPage;
+          rowInPage++;
+          if (rawIdx >= this.rawStart && rawIdx < this.rawEnd) {
+            if (text.charCodeAt(pos) === 91) {
+              const [brief] = JSON.parse(text.slice(pos, nl)) as CatalogRow;
+              yield brief;
+            } else {
+              const t1 = text.indexOf('\t', pos);
+              const t2 = text.indexOf('\t', t1 + 1);
+              const t3 = text.indexOf('\t', t2 + 1);
+              const t4 = text.indexOf('\t', t3 + 1);
+              const t5 = text.indexOf('\t', t4 + 1);
+              const t6 = text.indexOf('\t', t5 + 1);
+              const t7 = text.indexOf('\t', t6 + 1);
+              const t8 = text.indexOf('\t', t7 + 1);
+              const brief: EventBrief = {
+                seq: Number(text.slice(pos, t1)),
+                kind: this.internFn(text.slice(t1 + 1, t2)),
+                record_id: text.slice(t2 + 1, t3),
+                session: this.internFn(text.slice(t3 + 1, t4)),
+              };
+              if (t5 > t4 + 1) brief.ts = text.slice(t4 + 1, t5);
+              if (t6 > t5 + 1) brief.seat = this.internFn(text.slice(t5 + 1, t6));
+              if (t7 > t6 + 1) brief.from = this.internFn(text.slice(t6 + 1, t7));
+              if (t8 > t7 + 1) brief.to = this.internFn(text.slice(t7 + 1, t8));
+              yield brief;
+            }
+          }
+        }
+        pos = nl + 1;
+      }
+      if (++pagesRead % BRIEFS_GC_PAGES === 0) maybeCollectTransient();
+    }
   }
   *matching(key: string): Generator<EventOffset> {
     const [a, b] = idHash(key);
@@ -536,6 +612,7 @@ export function* eventOffsetsSteps(
     // Single reusable read buffer: leftover partial line bytes sit at [0..buffered),
     // and each readSync fills directly at [buffered..buffered+CHUNK). Zero Buffer.concat churn.
     let readBuf = Buffer.allocUnsafe(CHUNK * 2);
+    let scannedSinceGc = 0;
 
     for (let file = startFile; file < files.length; file++) {
       const expected = stamps[file];
@@ -603,6 +680,11 @@ export function* eventOffsetsSteps(
           }
           buffered = total - start;
           if (buffered > 0 && start > 0) readBuf.copy(readBuf, 0, start, total);
+          scannedSinceGc += n;
+          if (scannedSinceGc >= SCAN_GC_BYTES) {
+            scannedSinceGc = 0;
+            maybeCollectTransient();
+          }
           yield;
         }
         if (buffered > 0) { seg.unverified++; unverified++; complete = false; }

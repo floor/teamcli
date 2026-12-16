@@ -1123,7 +1123,7 @@ export function* openEventBriefCatalogSteps(project: string, root: string, home:
     oldestSeq: opened.index.entries.at(0)?.seq ?? null,
     newestSeq: opened.index.entries.at(-1)?.seq ?? null,
     unverified: opened.index.unverified, unsealed: 0, sealedNewestSeq: null,
-    *entries() { for (const entry of opened.index.entries) yield entry.brief; },
+    *entries() { yield* opened.index.entries.briefs(); },
     find(wanted) {
       try {
         for (const entry of opened.index.entries.matching(offsetKey(wanted))) {
