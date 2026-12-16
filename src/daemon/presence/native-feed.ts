@@ -1,7 +1,6 @@
 // Default-off native feed. Production has no trusted turn/lane/gate registration yet:
 // adapters may refuse, but no payload can enroll itself. Every emitted gate is unknown.
-import * as fs from 'node:fs';
-import { constants, closeSync, fstatSync, lstatSync, readSync, readdirSync, realpathSync } from 'node:fs';
+import { constants, closeSync, fstatSync, fsyncSync, lstatSync, readSync, readdirSync, realpathSync } from 'node:fs';
 import { mkdirSync, openSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from '../../host/guarded-fs.ts';
 import { randomBytes } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
@@ -45,7 +44,7 @@ function atomicJson(path: string, value: unknown, options?: { sync?: boolean }):
   const fd = openSync(temporary, 'wx', 0o600);
   try {
     writeFileSync(fd, `${JSON.stringify(value)}\n`);
-    if (options?.sync !== false) fs.fsyncSync(fd);
+    if (options?.sync !== false) fsyncSync(fd);
   } finally { closeSync(fd); }
   renameSync(temporary, path);
 }
