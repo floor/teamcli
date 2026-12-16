@@ -142,11 +142,21 @@ export function channelStart(seat: ChannelSeat & { name: string; cwd: string }, 
   if (seat.cwdDefaulted === true) return { cwd: join(lobbyRoot, seat.name), lobby: true };
   const declared = isAbsolute(seat.cwd) ? resolve(seat.cwd) : resolve(root, seat.cwd);
   const checkout = resolve(root);
+  if (samePlace(declared, channelLobbyFolder(lobbyRoot, seat))) return { cwd: join(lobbyRoot, seat.name), lobby: true };
   if (samePlace(declared, checkout) && (keepProjectCwd || channelPairPresent(checkout, seat.name))) return { cwd: checkout, lobby: false };
   if (seat.cwd === '.' || samePlace(declared, checkout) || samePlace(declared, lobbyRoot)) {
     return { cwd: join(lobbyRoot, seat.name), lobby: true };
   }
   return { cwd: declared, lobby: false };
+}
+
+/** Read-only counterpart of the final channel preparation's exact start-folder check.
+ * Planning uses the declaration that will be written; preparation reloads it before writing. */
+export function channelStartFolderProblem(seat: ChannelSeat & { name: string; cwd: string }, root: string, lobby: string, cwd: string, keepProjectCwd = false): string | null {
+  const start = channelStart(seat, root, lobby, keepProjectCwd);
+  if (start === null) return 'the registered seat does not declare a Claude channel launch';
+  return samePlace(resolve(cwd), start.cwd) ? null
+    : `the channel must start in its own folder ${start.cwd}, not ${resolve(cwd)}`;
 }
 
 const WRAPPER_MAX_BYTES = 16_384;
@@ -1064,7 +1074,8 @@ export function prepareChannelConfig(
     const start = channelStart(declared, loaded.root, lobby, isLeadSeat(loaded.team, declared.name));
     if (start === null) throw new ConfigRefusal('the registered seat does not declare a Claude channel launch');
     const at = resolve(input.cwd);
-    if (!samePlace(at, start.cwd)) throw new ConfigRefusal('the channel must start in its own folder');
+    const folderProblem = channelStartFolderProblem(declared, loaded.root, lobby, at, isLeadSeat(loaded.team, declared.name));
+    if (folderProblem !== null) throw new ConfigRefusal(folderProblem);
     const project = !start.lobby && samePlace(at, resolve(loaded.root));
     const prior = readState(dirname(loaded.path)).sessions[input.session]?.renamed_from;
     const { entity, inProject, project: teamName } = loaded.team;

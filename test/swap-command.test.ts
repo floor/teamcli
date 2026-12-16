@@ -225,6 +225,31 @@ test('an installed synthetic Pro swap launches its own channel in the per-seat l
   expect(args[args.indexOf('--seat') + 1]).toBe('worker');
 });
 
+test.each([true, false])('a synthetic per-seat lobby foreign channel refuses before a swap stops anything (dry=%s)', async dry => {
+  const s = channelSwapWorld();
+  writeFileSync(join(s.lobby, 'worker/.mcp.json'), JSON.stringify({ mcpServers: {
+    'team-inbox': { command: '/bin/sh', args: ['synthetic-runner', 'mcp', 'serve', '--seat', 'lead'] },
+  } }), { mode: 0o600 });
+  const world = fakeHerdr({ seat: 'worker', oldScreen: CLAUDE_IDLE.replaceAll('Opus 5.5', 'DeepSeek Flash') });
+  const before = readFileSync(join(root, '.agents/team.yaml'), 'utf8');
+  const ran = await swap(['worker', 'claude-code', '--vendor', 'deepseek', '--model', 'DeepSeek Pro', '--version', 'V4', ...(dry ? ['--dry-run'] : [])], OWNER, { sources: world.sources });
+  expect(ran.code, ran.out + ran.err).toBe(1);
+  expect(ran.out + ran.err).toContain(`the start folder ${join(s.lobby, 'worker')} has a team-inbox channel for lead`);
+  expect(world.did.signals).toEqual([]);
+  expect(world.did.runs).toEqual([]);
+  expect(readFileSync(join(root, '.agents/team.yaml'), 'utf8')).toBe(before);
+});
+
+test('a synthetic non-git shipped channel restart keeps the same private lobby in its preview', async () => {
+  const s = channelSwapWorld();
+  const world = fakeHerdr({ seat: 'worker', oldScreen: CLAUDE_IDLE.replaceAll('Opus 5.5', 'DeepSeek Flash') });
+  const io = testIo(root, OWNER);
+  expect(await runRestart(['worker', '--fresh', '--dry-run'], io, world.sources), io.out + io.err).toBe(0);
+  expect(io.out).toContain(join(s.lobby, 'worker'));
+  expect(world.did.signals).toEqual([]);
+  expect(world.did.runs).toEqual([]);
+});
+
 type FakeHerdr = {
   sources: RestartSources;
   did: {

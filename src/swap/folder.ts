@@ -10,6 +10,8 @@ import { insideTrust } from '../file/paths.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
 import { isLite } from '../lite.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
+import { channelStart } from '../mcp/launch-config.ts';
+import { isLeadSeat } from '../file/sections/lead.ts';
 import { emptySession, readState, updateState, worktreeOf, type WorktreeState } from '../state.ts';
 import { fillPattern, liteSameRepoWorktreeUnderHome, ownStartFolderProblem, placedStartFolders, protectedLanding, publicNameHit, realLanding, taskProblem } from '../worktree/place.ts';
 import { hostedCommit } from '../host/request-scope.ts';
@@ -25,6 +27,10 @@ function relativeCwd(raw: string, root: string): string {
 
 export function presetFolder(input: FolderInput): SwapFolder | { why: string } {
   const { team, seat, cli, root, dir, home } = input;
+  // Persist the same folder the channel planner selects, rather than turning a parser's
+  // default worktree path into an explicit cwd when the launch actually uses the lobby.
+  const channel = channelStart({ ...seat, cli }, root, lobbyOf(home, root, team), isLeadSeat(team, seat.name));
+  if (channel !== null) return { cwd: relativeCwd(channel.cwd, root), mode: seat.mode };
   if (cli !== 'grok' && cli !== 'cursor') return { cwd: relativeCwd(seat.cwd, root), mode: seat.mode };
   const state = readState(dir);
   const recorded = state.sessions[team.session];

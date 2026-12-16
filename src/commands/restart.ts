@@ -48,7 +48,7 @@ import { teamTextTarget } from '../file/team-text.ts';
 import { readTeamConfig, type ReadTeamConfigOptions } from '../file/team-config.ts';
 import { channelApprovalCommand } from '../mcp/channel-approval.ts';
 import { channelLaunchEnabled } from '../mcp/channel.ts';
-import { channelLaunchFallback, channelLobbyFolder, claudeChannelSeat, planChannelPair } from '../mcp/launch-config.ts';
+import { channelLaunchFallback, channelLobbyFolder, channelStartFolderProblem, claudeChannelSeat, planChannelPair } from '../mcp/launch-config.ts';
 import { derivedTrust } from '../file/migrate.ts';
 import { insideTrust, isMigratedTrust } from '../file/paths.ts';
 import type { LobbyRefusal, LobbySeen } from '../lobby/gate.ts';
@@ -1713,6 +1713,8 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const channelLaunch = preview.find((step) => step.do?.do === 'launch' && step.do.seat === name)?.do;
     if (channelLaunch?.do === 'launch' && channelLaunch.channel !== undefined && channelLaunch.cwd !== undefined) {
       try {
+        const folderProblem = channelStartFolderProblem(next, root, teamLobby, channelLaunch.cwd, isLeadSeat(team, name));
+        if (folderProblem !== null) throw new Error(folderProblem);
         // A caller-supplied settings source is checked without reading arbitrary files. Generated
         // hook settings are installed later; only a line already setting its own source enters here.
         const customMcp = cliWordList('claude-code', planSeat.launch)?.some((word) => word === '--mcp-config' || word.startsWith('--mcp-config=') || word === '--strict-mcp-config') === true;
