@@ -87,6 +87,15 @@ export type ChoresPhaseGrowth = {
   lastAt: string;
 };
 
+/** Allocator-reported counters from the same raw capture. They may lag cross-thread activity;
+ *  they are diagnostic counters, not a live-heap or resident-memory measurement. */
+export type HeapAllocatorRaw = {
+  malloc_normal?: { current?: number; total?: number; peak?: number };
+  malloc_huge?: { current?: number; total?: number; peak?: number };
+  reserved?: { current?: number };
+  committed?: { current?: number };
+};
+
 /** One process's opt-in heap census: numeric sizes, total object count, and top 40 JSC type counts. */
 export type ProcessHeapCensus = {
   pid: number;
@@ -103,6 +112,8 @@ export type ProcessHeapCensus = {
   mallocCurrentBytes?: number;
   /** Cumulative normal + huge bytes allocated; not retained memory or a total of JavaScript object sizes. */
   mallocTotalAllocatedBytes?: number;
+  /** Numeric allowlist only; missing counters stay missing, including on an older runtime. */
+  allocatorRaw?: HeapAllocatorRaw;
   objectCount: number;
   topTypes: HeapTypeCount[];
 };
@@ -131,6 +142,7 @@ export type DaemonHeapCensus = {
 type BunJscMimallocBucket = {
   current?: unknown;
   total?: unknown;
+  peak?: unknown;
 };
 
 type BunJscHeapStats = {
@@ -142,6 +154,8 @@ type BunJscHeapStats = {
   mimalloc?: {
     malloc_normal?: BunJscMimallocBucket;
     malloc_huge?: BunJscMimallocBucket;
+    reserved?: BunJscMimallocBucket;
+    committed?: BunJscMimallocBucket;
   };
 };
 
@@ -195,6 +209,25 @@ function allocatorBytes(raw: BunJscHeapStats, field: 'current' | 'total'): numbe
   return normal === null || huge === null ? undefined : nonNegInt(normal + huge) ?? undefined;
 }
 
+function readAllocatorRaw(raw: unknown): HeapAllocatorRaw | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const source = raw as Record<string, unknown>, result: HeapAllocatorRaw = {};
+  for (const name of ['malloc_normal', 'malloc_huge', 'reserved', 'committed'] as const) {
+    const bucket = source[name];
+    if (bucket === null || typeof bucket !== 'object' || Array.isArray(bucket)) continue;
+    const fields = name === 'malloc_normal' || name === 'malloc_huge' ? ['current', 'total', 'peak'] as const : ['current'] as const;
+    const counters: { current?: number; total?: number; peak?: number } = {};
+    for (const field of fields) {
+      const value = (bucket as Record<string, unknown>)[field];
+      // Preserve signed and fractional diagnostic values as reported, so an accounting defect
+      // is visible. Never forward arbitrary fields, coerce a value or invent a missing zero.
+      if (typeof value === 'number' && Number.isFinite(value)) counters[field] = value;
+    }
+    if (Object.keys(counters).length > 0) result[name] = counters;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
 /**
  * Collects a read-only heap census of the current process via `bun:jsc` `heapStats()`.
  * Never writes files and never inspects object contents. Returns `null` if unavailable.
@@ -239,6 +272,7 @@ export function collectHeapCensus(
     : Math.max(0, extraMemoryBytes - arrayBuffersBytes);
   const mallocCurrentBytes = allocatorBytes(raw, 'current');
   const mallocTotalAllocatedBytes = allocatorBytes(raw, 'total');
+  const allocatorRaw = readAllocatorRaw(raw.mimalloc);
   return {
     pid: process.pid,
     at: now().toISOString(),
@@ -250,6 +284,7 @@ export function collectHeapCensus(
     ...(extraNonArrayBufferBytes === undefined ? {} : { extraNonArrayBufferBytes }),
     ...(mallocCurrentBytes === undefined ? {} : { mallocCurrentBytes }),
     ...(mallocTotalAllocatedBytes === undefined ? {} : { mallocTotalAllocatedBytes }),
+    ...(allocatorRaw === undefined ? {} : { allocatorRaw }),
     objectCount,
     topTypes,
   };
@@ -293,6 +328,7 @@ export function readProcessHeapCensus(raw: unknown): ProcessHeapCensus | null {
   const mallocCurrentBytes = current === undefined ? undefined : nonNegInt(current);
   const mallocTotalAllocatedBytes = row.mallocTotalAllocatedBytes === undefined
     ? undefined : nonNegInt(row.mallocTotalAllocatedBytes);
+  const allocatorRaw = readAllocatorRaw(row.allocatorRaw);
   if (
     arrayBuffersBytes === null
     || extraNonArrayBufferBytes === null
@@ -312,6 +348,7 @@ export function readProcessHeapCensus(raw: unknown): ProcessHeapCensus | null {
     ...(extraNonArrayBufferBytes === undefined ? {} : { extraNonArrayBufferBytes }),
     ...(mallocCurrentBytes === undefined ? {} : { mallocCurrentBytes }),
     ...(mallocTotalAllocatedBytes === undefined ? {} : { mallocTotalAllocatedBytes }),
+    ...(allocatorRaw === undefined ? {} : { allocatorRaw }),
     objectCount,
     topTypes,
   };
