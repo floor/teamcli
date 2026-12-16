@@ -10,6 +10,7 @@ import {
   tokenSwapHook,
   tokenMarkSeen,
 } from '../../quota/token-fallback.ts';
+import { formatHeldSummary, sanitizeAlarmText } from '../seat-held.ts';
 
 export const outOfTokens: SeatCheck = {
   name: 'out-of-tokens',
@@ -39,8 +40,16 @@ export const outOfTokens: SeatCheck = {
     const tokenResetAt = reset === null ? null : resetInstant(reset, seen?.since ?? ctx.now, seat.vendor);
     const key = `out-of-tokens:${seat.name}`;
     const resetWords = reset === null ? '' : `, resets ${resetKey(reset)}`;
-    const text = tokenLeadLine(seat.name, seat.vendor, held) + resetWords;
+    const heldClause = seat.held === undefined ? '' : `; ${formatHeldSummary(seat.held, { account: seat.account, vendor: seat.vendor })}`;
+    const text = sanitizeAlarmText(tokenLeadLine(seat.name, seat.vendor, held) + resetWords + heldClause, {
+      account: seat.account,
+      vendor: seat.vendor,
+    });
     const report = ctx.once(`${key}:${seat.vendor}:${resetWords}`, text, 'orchestrator');
-    return report === null ? [] : [{ ...report, key, tokenResetAt }];
+    const entityReport = ctx.once(`${key}:${seat.vendor}:${resetWords}:entity`, text, 'entity');
+    return [
+      ...(report === null ? [] : [{ ...report, key, tokenResetAt }]),
+      ...(entityReport === null ? [] : [{ ...entityReport, key: `${key}:entity`, tokenResetAt }]),
+    ];
   },
 };

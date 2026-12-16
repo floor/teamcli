@@ -77,6 +77,7 @@ import { wakeTrigger, wakeWordsFor, type WakeWords } from '../send/wake.ts';
 import { clearLeftoverWake, deliverTypedWake, herdrTypedWakeHost, type LeftoverClear, type TypedWakeOptions, type TypedWakeResult } from '../send/typed-wake.ts';
 import { directUnreadSummary, runSeatNotices, SEAT_NOTICE_DEFAULT_SECONDS, SEAT_NOTICE_POLICY, seatNoticeTold } from '../watch/seat-notice.ts';
 import { applyBlockingNotices, blockingSeatOf, walledSeat } from '../watch/blocking-notice.ts';
+import { readSeatHeldSummary } from '../watch/seat-held.ts';
 import { lastFinishedTurn, probedTurn } from '../watch/seat-notice-wake.ts';
 import { labelSweep } from '../watch/label-tick.ts';
 import { confirmSeatWake, newMemory, NUDGE_TEXT, ownUnsent, pass, ringText, type MailboxWaiting, type Memory } from '../watch/pass.ts';
@@ -1904,6 +1905,17 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           // The out-of-tokens mark lives beside the state, so a later send can skip the seat
           // after this pass has left the pane.
           agentsDir: dir,
+          ...(sources.home === undefined ? {} : {
+            heldOf: (seatName: string) => readSeatHeldSummary({
+              dir,
+              root,
+              home: sources.home!,
+              team,
+              session,
+              seat: seatName,
+              now,
+            }),
+          }),
           // The command guard each running Claude Code seat's settings file runs: a hook on a
           // retained runtime copy, or none, is told once to the lead (src/launch/guard-check.ts).
           ...(sources.home === undefined ? {} : {
@@ -2109,21 +2121,44 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         for (const [text, notify] of reportLines) tell(text, notify);
         if (!foreign && sources.home !== undefined) {
           for (const report of result.reports) {
-            if (report.to !== 'entity') continue;
-            const isTrust = report.key.startsWith('trust:');
-            const seatName = report.key.replace(/^(?:rate-limit|trust):/, '').replace(/:entity$/, '');
-            statusEngine?.observeBlockingReport(seatName, isTrust ? 'trust' : 'rate limit', report.text, sources.now().getTime());
-            deliverStreamAlarm({
-              home: sources.home,
-              root,
-              project: team.project,
-              seat: seatName,
-              episode: reportTs,
-              why: report.text,
-              at: reportTs,
-              idPrefix: isTrust ? 'evt-trust-dialog' : 'evt-vendor-limit',
-              session,
-            });
+            if (report.to === 'entity') {
+              const isTrust = report.key.startsWith('trust:');
+              const seatName = report.key.replace(/^(?:rate-limit|out-of-tokens|trust):/, '').replace(/:entity$/, '');
+              statusEngine?.observeBlockingReport(seatName, isTrust ? 'trust' : 'rate limit', report.text, sources.now().getTime());
+              deliverStreamAlarm({
+                home: sources.home,
+                root,
+                project: team.project,
+                seat: seatName,
+                episode: reportTs,
+                why: report.text,
+                at: reportTs,
+                idPrefix: isTrust ? 'evt-trust-dialog' : 'evt-quota-block',
+                session,
+                entityMain: true,
+              });
+              continue;
+            }
+            if (
+              hosted === undefined
+              && (report.to === 'orchestrator' || report.to === 'operator')
+              && (report.key.startsWith('rate-limit:') || report.key.startsWith('out-of-tokens:'))
+              && team.orchestrator !== ''
+            ) {
+              const seatName = report.key.replace(/^(?:rate-limit|out-of-tokens):/, '');
+              if (seatName !== '' && seatName !== team.orchestrator) {
+                writeRuntimeMailboxRecord({
+                  root,
+                  home: sources.home,
+                  to: team.orchestrator,
+                  id: `evt-quota-block-${seatName}-${reportTs}`,
+                  text: `${team.project}: ${report.text}`,
+                  session,
+                  at: reportTs,
+                  once: true,
+                });
+              }
+            }
           }
         }
         for (const item of result.cantWork ?? []) {
@@ -3283,7 +3318,11 @@ export function watchReportEvent(
   if (colon < 0) return null;
   const prefix = report.key.slice(0, colon);
   const rawSeat = report.key.slice(colon + 1);
-  const withoutOwner = rawSeat.endsWith(':owner') ? rawSeat.slice(0, -':owner'.length) : rawSeat;
+  const withoutOwner = rawSeat.endsWith(':owner')
+    ? rawSeat.slice(0, -':owner'.length)
+    : rawSeat.endsWith(':entity')
+      ? rawSeat.slice(0, -':entity'.length)
+      : rawSeat;
   // A report may name its occurrence after the seat — `question:<seat>:<digest>` — so the seat is
   // the first field, never the whole tail.
   const seat = withoutOwner.split(':')[0] ?? '';
@@ -3347,7 +3386,7 @@ export function watchReportEvent(
       reason: report.text,
     };
   }
-  if (prefix === 'rate-limit') {
+  if (prefix === 'rate-limit' || prefix === 'out-of-tokens') {
     return {
       ts,
       kind: 'seat.at-prompt',

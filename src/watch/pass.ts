@@ -33,6 +33,7 @@ import { wakeRefusalOf } from '../quota/wake-refusal.ts';
 import { launchPermissionMode, runningPermissionMode } from '../status/permission-mode.ts';
 import { recordSignedModel, runningModel, seatModel } from '../status/statusline.ts';
 import { liveDisplayAgent } from './seat-label.ts';
+import type { SeatHeldSummary } from './seat-held.ts';
 import { seatCanWork, type CantWorkReason, type SeatWorkRestart } from './seat-can-work.ts';
 import {
   ALWAYS_ON,
@@ -395,6 +396,8 @@ export type PassInput = {
    *  the sentence for each (src/launch/guard-check.ts): read by the caller, which knows the
    *  session and the files. Absent, nothing is reported. */
   guardProblems?: Readonly<Record<string, string>> | null;
+  /** Lazy held-work summary reader called only when a seat shows a rate-limit screen. */
+  heldOf?: (seat: string) => SeatHeldSummary | undefined;
 };
 
 // One pass of the watch. Pure: it reads what it is handed and changes only `memory`.
@@ -435,6 +438,7 @@ export function pass({
   onObservations,
   agentsDir,
   guardProblems = null,
+  heldOf,
 }: PassInput): PassResult {
   const reports: Report[] = [];
   const current = new Set<string>();
@@ -658,6 +662,7 @@ export function pass({
     const modeCli = signed?.cli ?? state.seats[name]?.cli ?? cli;
     const modeLaunch = signing !== undefined && signed === null ? undefined : signed?.launch ?? state.seats[name]?.launch_line;
     const screenTail = screen.kind === 'unknown' ? sanitisedScreenTail(pane) : [];
+    const heldWork = screen.kind === 'rate limit' ? heldOf?.(name) : undefined;
     observations.push({
       name,
       seat,
@@ -667,6 +672,7 @@ export function pass({
       herdr: live.running,
       screen,
       ...(screenTail.length > 0 ? { screenTail } : {}),
+      ...(heldWork === undefined ? {} : { held: heldWork }),
       ...(modeProven ? { permissionMode: {
         recorded: launchPermissionMode(modeCli, modeLaunch), measured: runningPermissionMode(modeCli, pane),
       } } : {}),

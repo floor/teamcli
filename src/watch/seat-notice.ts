@@ -200,6 +200,18 @@ export function seatReadingOf(
     const status = screen.status === undefined ? '' : ` (${screen.status})`;
     return { kind: 'stuck', cause: 'api-error', text: `its turns end in a repeated API error${status}` };
   }
+  // A choice dialog caught by the safety floor stays on the stuck path, naming "choice dialog"
+  // rather than "screen not recognised".
+  if (screen.kind === 'unknown' && screen.provenance === 'floor') {
+    const tail = seat.screenTail !== undefined && seat.screenTail.length > 0
+      ? `; last lines: ${seat.screenTail.join(' | ')}`
+      : '';
+    return {
+      kind: 'stuck',
+      cause: 'unknown-screen',
+      text: `choice dialog${tail}`,
+    };
+  }
   // An unrecognised screen keeps holding wakes (fail-closed: a real dialog may be unrecognised)
   // and alerts the lead after one check with the last few sanitised screen lines.
   if (screen.kind === 'unknown' && seat.screenTail !== undefined && seat.screenTail.length > 0) {

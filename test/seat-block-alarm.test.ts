@@ -25,6 +25,7 @@ import type { CheckContext, Report, SeatObservation } from '../src/watch/check.t
 import { outOfTokens } from '../src/watch/checks/out-of-tokens.ts';
 import { providerError } from '../src/watch/checks/provider-error.ts';
 import { readScreen, type Screen } from '../src/watch/screen.ts';
+import { readSeatHeldSummary } from '../src/watch/seat-held.ts';
 import { runSeatNotices, seatReadingOf } from '../src/watch/seat-notice.ts';
 import { deliverStreamAlarm } from '../src/watch/state-stream.ts';
 
@@ -110,11 +111,14 @@ function obs(partial: {
 }): SeatObservation {
   return {
     name: partial.name,
+    seat: { cli: partial.cli, model: 'Test', version: '1', display: 'Test 1' },
     cli: partial.cli,
     vendor: partial.vendor,
     account: partial.account ?? partial.vendor,
     role: partial.role ?? 'builder',
     running: true,
+    herdr: true,
+    lead: partial.name === 'lead',
     working: partial.working ?? false,
     stopped: false,
     parked: false,
@@ -272,20 +276,8 @@ describe('seat-block alarm routing and deduplication', () => {
     seedSignedDrop(root, dir, home, 'teamcli', 'operator-02', '33333333-3333-4333-8333-333333333333',
       'Work-Kind: build\n\nStatus check on queue.', new Date(T0 - 10_000));
 
-    let mod: Record<string, unknown> = {};
-    try {
-      mod = await import('../src/watch/seat-held.ts') as Record<string, unknown>;
-    } catch {
-      mod = {};
-    }
-    expect(typeof mod.readSeatHeldSummary).toBe('function');
-    const readHeld = mod.readSeatHeldSummary as (input: Record<string, unknown>) => {
-      task: string | null;
-      unread: number;
-      mergeQueue: { count: number; tips: string[]; source: string } | null;
-    };
-    const team = { project: 'teamcli', orchestrator: 'lead', operator: 'operator-02', seats: [{ name: 'operator-02', role: 'operator' }] };
-    const summary = readHeld({ dir, root, home, team, session: 'teamcli', seat: 'operator-02', now: T0 });
+    const team = { project: 'teamcli', orchestrator: 'lead', operator: 'operator-02', seats: [{ name: 'operator-02', role: 'operator' }] } as unknown as TeamFile;
+    const summary = readSeatHeldSummary({ dir, root, home, team, session: 'teamcli', seat: 'operator-02', now: T0 });
     expect(summary.task).toContain('merge seat-block branch');
     expect(summary.unread).toBe(3);
     expect(summary.mergeQueue).not.toBeNull();
@@ -375,19 +367,30 @@ describe('seat-block alarm routing and deduplication', () => {
       at: new Date(T0).toISOString(),
       idPrefix: 'evt-quota-block',
       session: 'team-sub-a',
+      entityMain: true,
     });
     expect(localResult.outcome).toBe('told');
-    expect(mailboxTexts(rootMainA, 'entity-a', 'orchestrator').length).toBe(1);
+    expect(localResult.mailboxPath).toBeDefined();
+    expect(localResult.mailboxPath!.startsWith(rootMainA)).toBe(true);
+    expect(existsSync(localResult.mailboxPath!)).toBe(true);
+    expect(readFileSync(localResult.mailboxPath!, 'utf8')).toContain('openai');
     expect(mailboxTexts(rootMainB, 'entity-b', 'orchestrator')).toEqual([]);
 
-    // Remote outbox -> deliverAlarm on a machine holding ONLY entity-b: refused, entity-b gets nothing.
+    // Remote outbox -> deliverAlarm delivers to entity-a main and refuses on entity-b only machine.
     const homeRemote = join(base, 'home-remote');
+    const homeEntityAOnly = join(base, 'home-a-only');
     const homeEntityBOnly = join(base, 'home-b-only');
     mkdirSync(join(homeRemote, '.config', 'team'), { recursive: true });
+    mkdirSync(join(homeEntityAOnly, '.config', 'team'), { recursive: true });
     mkdirSync(join(homeEntityBOnly, '.config', 'team'), { recursive: true });
     upsertTeam(homeRemote, teamIdOf(rootSubA), {
       project: 'team-sub-a', entity: 'entity-a', session: 'team-sub-a', root: rootSubA,
       roster: [{ agent: 'agt_sub_a0000000', seat: 'lead', role: 'coordinator', leads: true }],
+      lifecycle: 'running',
+    });
+    upsertTeam(homeEntityAOnly, teamIdOf(rootMainA), {
+      project: 'entity-a', entity: 'entity-a', session: 'entity-a', root: rootMainA,
+      roster: [{ agent: 'agt_main_a000000', seat: 'orchestrator', role: 'coordinator', leads: true }],
       lifecycle: 'running',
     });
     upsertTeam(homeEntityBOnly, teamIdOf(rootMainB), {
@@ -405,11 +408,16 @@ describe('seat-block alarm routing and deduplication', () => {
       at: new Date(T0).toISOString(),
       idPrefix: 'evt-quota-block',
       session: 'team-sub-a',
+      entityMain: true,
     });
     expect(queued.outcome).toBe('queued');
     const waiting = waitingAlarms(homeRemote);
     expect(waiting).toHaveLength(1);
+    expect(waiting[0]!.payload.entity_main).toBe(true);
     const key = createPublicKey(alarmPublicKeyPem(homeRemote));
+    const deliveredToA = deliverAlarm({ home: homeEntityAOnly, node: 'remote-node', key, raw: waiting[0]! });
+    expect(deliveredToA.ok).toBe(true);
+    expect(mailboxTexts(rootMainA, 'entity-a', 'orchestrator').some((text) => text.includes('operator-02'))).toBe(true);
     const deliveredToB = deliverAlarm({ home: homeEntityBOnly, node: 'remote-node', key, raw: waiting[0]! });
     expect(deliveredToB.ok).toBe(false);
     expect(mailboxTexts(rootMainB, 'entity-b', 'orchestrator')).toEqual([]);
@@ -447,16 +455,17 @@ describe('seat-block alarm routing and deduplication', () => {
     const runAt = async (now: number) => runSeatNotices({
       dir,
       root: dir,
-      home: dir,
       session: 'teamcli',
       project: 'teamcli',
       lead: 'lead',
-      seats: [leadSeat, choiceSeat],
-      working: new Set(),
-      idleSince: new Map(),
+      observations: [leadSeat, choiceSeat],
+      nativeWorking: new Set(),
       now,
+      delayOf: () => 120_000,
+      history: () => [],
+      main: () => null,
       send: async (_target, body) => { sent.push({ body }); return { ok: true, text: 'ok' }; },
-      escalate: async () => ({ ok: true, text: 'ok' }),
+      log: () => {},
     });
     await runAt(T0);
     await runAt(T0 + 2_000);
