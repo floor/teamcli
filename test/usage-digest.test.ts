@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { listOutbox } from '../src/alarms/outbox.ts';
+import { waitingAlarms } from '../src/alarms/outbox.ts';
 import { approvalOf } from '../src/approve/approval.ts';
 import { runUsage } from '../src/commands/usage.ts';
 import {
@@ -93,7 +93,7 @@ function addTeam(home: string, spec: TeamSpec, now = BASE_NOW): void {
     for (const acc of spec.accounts) {
       lines.push(`    ${acc.account}:`);
       lines.push('      kind: subscription');
-      lines.push(`      lab: ${acc.lab}`);
+      lines.push('      reserve: 10%');
     }
   }
   lines.push('seats:');
@@ -161,7 +161,6 @@ describe('daily usage digest', () => {
       project: 'alpha',
       entity: 'alpha',
       session: 'sess-alpha',
-      accounts: [{ account: 'secret-claude-acct', lab: 'anthropic' }],
       seats: [
         {
           role: 'orchestrator',
@@ -172,15 +171,14 @@ describe('daily usage digest', () => {
           model: 'Claude Opus',
           version: '5.5',
           launch: 'claude --model opus',
-          account: 'secret-claude-acct',
         },
       ],
     });
 
     saveMachineReadings(
       home,
-      [{ account: 'secret-claude-acct', window: 'weekly', used: 20, left: 80, resets: '96h' }],
-      new Date('2026-12-16T08:00:00Z').getTime(),
+      [{ account: 'anthropic', window: 'weekly', used: 20, left: 80, resets: '96h' }],
+      new Date('2026-12-16T08:02:00Z').getTime(),
     );
 
     let clock = new Date('2026-12-16T07:59:00Z');
@@ -246,7 +244,6 @@ describe('daily usage digest', () => {
       project: 'alpha',
       entity: 'alpha',
       session: 'sess-alpha',
-      accounts: [{ account: 'acct-a', lab: 'anthropic' }],
       seats: [
         {
           role: 'orchestrator',
@@ -257,14 +254,13 @@ describe('daily usage digest', () => {
           model: 'Claude Opus',
           version: '5.5',
           launch: 'claude --model opus',
-          account: 'acct-a',
         },
       ],
     });
     saveMachineReadings(
       home,
-      [{ account: 'acct-a', window: 'weekly', used: 30, left: 70, resets: '96h' }],
-      new Date('2026-12-16T08:00:00Z').getTime(),
+      [{ account: 'anthropic', window: 'weekly', used: 30, left: 70, resets: '96h' }],
+      new Date('2026-12-16T08:12:00Z').getTime(),
     );
 
     const delivered: string[] = [];
@@ -350,17 +346,22 @@ describe('daily usage digest', () => {
       ],
     });
 
+    // Live observations carry private account names — digest must strip account names completely.
     const obs = new Date('2026-12-16T08:02:00Z').getTime();
-    saveMachineReadings(home, [
-      { account: 'alice-private-claude', window: 'weekly', used: 25, left: 75, resets: '96h' },
-      { account: 'bob-private-gemini', window: 'weekly', used: 40, left: 60, resets: '96h' },
-    ], obs);
+    const reset = obs + 96 * 3_600_000;
+    const liveFor = (entity: string) => ({
+      observations: entity === 'alpha'
+        ? [{ account: 'alice-private-claude', window: 'weekly' as const, left: 75, used: 25, resetsAt: reset, resetText: null, observedAt: obs, source: 'status line' as const, seat: 'alpha-lead', margin: null, wall: false }]
+        : [{ account: 'bob-private-gemini', window: 'weekly' as const, left: 60, used: 40, resetsAt: reset, resetText: null, observedAt: obs, source: 'status line' as const, seat: 'beta-lead', margin: null, wall: false }],
+      notes: [],
+    });
 
     const byEntity = new Map<string, string>();
     const chore = createMachineUsageDigest({
       home,
       now: () => BASE_NOW,
       checkIntervalMs: 0,
+      observe: (entity) => liveFor(entity),
       deliver: async (notice) => {
         byEntity.set(notice.entity, notice.text);
         return true;
@@ -394,9 +395,9 @@ describe('daily usage digest', () => {
     const defaultChore = createMachineUsageDigest({ home, now: () => BASE_NOW, checkIntervalMs: 0 });
     await defaultChore.beat();
     await defaultChore.close();
-    const outbox = listOutbox(home);
-    expect(outbox.some((entry) => entry.entity === 'beta' && entry.entity_main === true && entry.text.includes('google'))).toBe(true);
-    expect(outbox.some((entry) => entry.entity === 'beta' && entry.text.includes('anthropic'))).toBe(false);
+    const outbox = waitingAlarms(home);
+    expect(outbox.some((entry) => entry.payload.entity === 'beta' && entry.payload.entity_main === true && entry.payload.text.includes('google'))).toBe(true);
+    expect(outbox.some((entry) => entry.payload.entity === 'beta' && entry.payload.text.includes('anthropic'))).toBe(false);
   });
 
   test('a lab burning faster than its clock (near cap) and a walled lab are flagged using team usage advice', () => {
@@ -448,17 +449,24 @@ describe('daily usage digest', () => {
 
     const nowMs = BASE_NOW.getTime();
     const obsMs = nowMs - 60_000;
+    const resetsAt = nowMs + 126 * 3_600_000;
     // Weekly window = 168h. With 126h left (25% elapsed):
-    // - anthropic at 70% used -> margin = 25 - 70 = -45 <= -10 (near cap / runs out before reset!)
-    // - openai at 10% used -> margin = 25 - 10 = +15 >= +10 (ahead of pace / headroom!)
-    // - google at 100% used -> walled!
-    saveMachineReadings(home, [
-      { account: 'acct-fast', window: 'weekly', used: 70, left: 30, resets: '126h' },
-      { account: 'acct-healthy', window: 'weekly', used: 10, left: 90, resets: '126h' },
-      { account: 'acct-walled', window: 'weekly', used: 100, left: 0, resets: '126h' },
-    ], obsMs);
-
-    const digest = buildEntityUsageDigest({ home, entity: 'alpha', now: BASE_NOW });
+    // - anthropic (acct-fast) at 70% used -> margin = 25 - 70 = -45 <= -10 (near cap / runs out before reset!)
+    // - openai (acct-healthy) at 10% used -> margin = 25 - 10 = +15 >= +10 (ahead of pace / headroom!)
+    // - google (acct-walled) at 100% used -> walled!
+    const digest = buildEntityUsageDigest({
+      home,
+      entity: 'alpha',
+      now: BASE_NOW,
+      live: {
+        observations: [
+          { account: 'acct-fast', window: 'weekly', used: 70, left: 30, resetsAt, resetText: null, observedAt: obsMs, source: 'status line', seat: 'lead', margin: null, wall: false },
+          { account: 'acct-healthy', window: 'weekly', used: 10, left: 90, resetsAt, resetText: null, observedAt: obsMs, source: 'status line', seat: 'worker-1', margin: null, wall: false },
+          { account: 'acct-walled', window: 'weekly', used: 100, left: 0, resetsAt, resetText: null, observedAt: obsMs, source: 'status line', seat: 'tester-1', margin: null, wall: false },
+        ],
+        notes: [],
+      },
+    });
     expect(digest).not.toBeNull();
     if (!digest) throw new Error('expected digest');
 
@@ -490,10 +498,6 @@ describe('daily usage digest', () => {
       project: 'alpha',
       entity: 'alpha',
       session: 'sess-alpha',
-      accounts: [
-        { account: 'acct-anth', lab: 'anthropic' },
-        { account: 'acct-oai', lab: 'openai' },
-      ],
       seats: [
         {
           role: 'orchestrator',
@@ -504,7 +508,6 @@ describe('daily usage digest', () => {
           model: 'Claude Opus',
           version: '5.5',
           launch: 'claude --model opus',
-          account: 'acct-anth',
         },
         {
           role: 'builder',
@@ -514,7 +517,6 @@ describe('daily usage digest', () => {
           model: 'GPT Sol',
           version: '5.6',
           launch: 'codex -m gpt-5.6-sol',
-          account: 'acct-oai',
         },
       ],
     });
@@ -522,8 +524,8 @@ describe('daily usage digest', () => {
     const nowMs = BASE_NOW.getTime();
     const obsMs = nowMs - 60_000;
     saveMachineReadings(home, [
-      { account: 'acct-anth', window: 'weekly', used: 62, left: 38, resets: '100h' },
-      { account: 'acct-oai', window: 'weekly', used: 18, left: 82, resets: '100h' },
+      { account: 'anthropic', window: 'weekly', used: 62, left: 38, resets: '100h' },
+      { account: 'openai', window: 'weekly', used: 18, left: 82, resets: '100h' },
     ], obsMs);
 
     let out = '';
@@ -544,9 +546,11 @@ describe('daily usage digest', () => {
     expect(digest).not.toBeNull();
     if (!digest) throw new Error('expected digest');
 
+    expect(parsed.quota.labs.length).toBe(2);
     for (const usageLab of parsed.quota.labs) {
       const digestLab = digest.labs.find((l) => l.lab === usageLab.lab);
       expect(digestLab, `missing lab ${usageLab.lab}`).toBeDefined();
+      expect(usageLab.accounts[0]!.windows.length).toBeGreaterThan(0);
       const usageWin = usageLab.accounts[0]!.windows[0]!;
       const digestWin = digestLab!.windows.find((w) => w.window === usageWin.window)!;
       expect(digestLab!.state).toBe(usageLab.state);

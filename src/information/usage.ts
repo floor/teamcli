@@ -19,7 +19,7 @@ import { defaultBudgets } from '../file/validate.ts';
 import type { Io } from '../io.ts';
 import { collapseNotes, renderTable } from '../output/index.ts';
 import { teamConfigRecordPath } from '../registry/team-config-store.ts';
-import { teamIdOf } from '../registry/teams.ts';
+import { readTeams, teamIdOf } from '../registry/teams.ts';
 import { labOfSeat, machineAccountsByEntityOf, machineAccountsOf, machineCreditsOf, machinePlansOf, ownerEntityOf, payingAccountOf, payingPoolOf, type MachineCredit } from './machine-accounts.ts';
 import { readMachineReadings, type MachineReading } from './machine-readings.ts';
 import { overridesInForceOf, quotaWith, type ProfileOverride } from '../profiles/overrides.ts';
@@ -724,11 +724,46 @@ function approvedSessionOf(text: string, root: string, home: string): string | n
  * declarations, but no seat row, vendor or pane from it reaches a report. Omitted (a test's own
  * call), nothing is filtered — the fixture's teams are all live by construction.
  */
-export function machineUsage(home: string, now: number, view: UsageView, sessions?: SessionLiveness, running?: RunningModels): MachineUsage {
+export function machineUsage(
+  home: string,
+  now: number,
+  view: UsageView,
+  sessions?: SessionLiveness,
+  running?: RunningModels,
+  filter?: { entity?: string },
+): MachineUsage {
   const machineAccounts = machineAccountsOf(home);
   const plans = machinePlansOf(home);
   const credits = machineCreditsOf(home);
   const readings = readMachineReadings(home);
+  const entityFilter = filter?.entity;
+  const entityTeamsByKey = new Map<string, { root: string; session: string }>();
+  const otherEntityKeys = new Set<string>();
+  if (entityFilter !== undefined) {
+    try {
+      for (const record of Object.values(readTeams(home))) {
+        const key = realKey(record.root);
+        if (record.entity === entityFilter) {
+          entityTeamsByKey.set(key, { root: record.root, session: record.session });
+        } else {
+          otherEntityKeys.add(key);
+        }
+      }
+    } catch {
+      // Registry unreadable: fall back to checking each team config below.
+    }
+  }
+  const belongsToEntity = (root: string, key: string): boolean => {
+    if (entityFilter === undefined) return true;
+    if (entityTeamsByKey.has(key)) return true;
+    if (otherEntityKeys.has(key)) return false;
+    try {
+      const loaded = readTeamConfig(root, { home });
+      return loaded.ok && loaded.team.entity === entityFilter;
+    } catch {
+      return false;
+    }
+  };
   const folder = storesFolder(home);
   let names: string[];
   try {
@@ -752,7 +787,9 @@ export function machineUsage(home: string, now: number, view: UsageView, session
     try {
       record = readApproval(store);
     } catch (error) {
-      entries.push({ kind: 'store', text: tildify(error instanceof Error ? error.message : String(error), home) });
+      if (entityFilter === undefined) {
+        entries.push({ kind: 'store', text: tildify(error instanceof Error ? error.message : String(error), home) });
+      }
       continue;
     }
     // A store folder with no record at all is not a team: nothing was ever approved in it.
@@ -760,6 +797,7 @@ export function machineUsage(home: string, now: number, view: UsageView, session
     const root = record.approval.root;
     const key = realKey(root);
     if (seen.has(key)) continue;
+    if (!belongsToEntity(root, key)) continue;
     seen.add(key);
     const usage = projectUsage(root, { home, now, restricted, ...(running === undefined ? {} : { running }) });
     if (!existsSync(root)) {
@@ -777,7 +815,17 @@ export function machineUsage(home: string, now: number, view: UsageView, session
     entries.push(entry);
     asked.set(entry, usage.session ?? approvedSessionOf(record.file, root, home));
   }
-  if (view.mine !== null && !seen.has(realKey(view.mine))) {
+  if (entityFilter !== undefined) {
+    for (const [key, registered] of entityTeamsByKey) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const usage = projectUsage(registered.root, { home, now, restricted, ...(running === undefined ? {} : { running }) });
+      const entry: TeamEntry = { kind: 'team', root: registered.root, usage };
+      entries.push(entry);
+      asked.set(entry, usage.session ?? registered.session);
+    }
+  }
+  if (view.mine !== null && !seen.has(realKey(view.mine)) && belongsToEntity(view.mine, realKey(view.mine))) {
     const usage = projectUsage(view.mine, { home, now, restricted, ...(running === undefined ? {} : { running }) });
     const entry: TeamEntry = { kind: 'team', root: view.mine, usage };
     entries.push(entry);
@@ -832,10 +880,13 @@ export function machineUsage(home: string, now: number, view: UsageView, session
       if (!slot.carried.includes(team)) slot.carried.push(team);
     }
   }
-  // A subscription is machine-wide even before the first team is approved.
-  for (const account of machineAccounts) {
-    const slot = labSlot(declarationOf.get(account)?.lab ?? account);
-    if (!slot.accounts.has(account)) slot.accounts.set(account, { account, kind: 'subscription', declaring: [] });
+  // A subscription is machine-wide even before the first team is approved, unless scoped to one
+  // entity (an entity digest must never pull in another entity's machine-level accounts).
+  if (entityFilter === undefined) {
+    for (const account of machineAccounts) {
+      const slot = labSlot(declarationOf.get(account)?.lab ?? account);
+      if (!slot.accounts.has(account)) slot.accounts.set(account, { account, kind: 'subscription', declaring: [] });
+    }
   }
   const accountNames = new Set<string>();
   const built: MachineLab[] = [...labs.entries()]
@@ -863,9 +914,23 @@ export function machineUsage(home: string, now: number, view: UsageView, session
   for (const lab of built) {
     if (lab.accounts.length === 0 && lab.carried.length > 0) accountNames.add(lab.lab);
   }
+  const entityAccountNames = new Set<string>(accountNames);
+  if (entityFilter !== undefined) {
+    for (const team of teams) {
+      for (const seat of team.usage.seatAccounts) {
+        entityAccountNames.add(seat.account);
+        if (seat.declaredAccount !== undefined) entityAccountNames.add(seat.declaredAccount);
+      }
+      for (const account of team.usage.quotaAccounts) entityAccountNames.add(account);
+    }
+  }
+  const filteredReadings = entityFilter === undefined
+    ? readings
+    : readings.filter((reading) => entityAccountNames.has(reading.account));
   return {
     home,
-    machineAccounts, plans, credits, readings,
+    machineAccounts: entityFilter === undefined ? machineAccounts : [...entityAccountNames].filter((name) => machineAccounts.includes(name)),
+    plans, credits, readings: filteredReadings,
     teams,
     stores: entries.filter((entry): entry is StoreEntry => entry.kind === 'store').map((entry) => entry.text),
     counts: { teams: entries.length, labs: labs.size, accounts: accountNames.size },
@@ -2317,7 +2382,7 @@ function seatFiguresText(block: ReportTeamBlock): string[] {
 /** The pace word a line carries (§ 3-S3): one decimal always, in used points per hour — never a
  *  bare integer — or the tool's own words when there is no pace to read. A line with no figure at
  *  all (`unknown`) carries no word: there is nothing to pace. */
-function paceWord(pace: number | null): string {
+export function paceWord(pace: number | null): string {
   return pace === null ? 'pace not known' : `pace ${pace.toFixed(1)}%/h`;
 }
 
