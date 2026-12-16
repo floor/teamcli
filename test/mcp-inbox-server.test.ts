@@ -1096,6 +1096,36 @@ describe('inbox startup diagnostics are observations, never placement', () => {
     return JSON.parse(readFileSync(join(at.root, '.agents', 'team.state.json'), 'utf8')).sessions[SESSION].seats.lead.inbox_startup;
   }
 
+  test('a refused detached native attempt retains only a bounded parent metadata chain', async () => {
+    const at = place();
+    try {
+      const io = testIo(at.root); io.env = {};
+      const chain = [{ pid: 800, name: '/synthetic/bun' }, { pid: 900, name: 'agy' },
+        { pid: 1, name: 'init' }];
+      io.callerSources = (): CallerSources => ({ ancestors: () => chain, agents: () => [],
+        paneRootPid: () => null, env: {}, stdinIsTTY: false, processStartOf: pid => pid === 1 ? null : pid * 10 });
+      expect(await runMcpServe({ seat: 'lead', session: SESSION }, io,
+        { lines: (async function* () {})(), write() {} }, { home: at.home, supervisorPid: 800 })).toBe(2);
+      expect(startup(at).reason).toContain('outside herdr');
+      expect(startup(at).parents).toEqual([
+        { pid: 800, ppid: 900, name: 'bun', birth: 8000 },
+        { pid: 900, ppid: 1, name: 'agy', birth: 9000 },
+        { pid: 1, ppid: null, name: 'init', birth: null },
+      ]);
+      const long = Array.from({ length: 12 }, (_, i) => ({ pid: 100 + i, name: 'synthetic' }));
+      io.callerSources = (): CallerSources => ({ ancestors: () => long, agents: () => [],
+        paneRootPid: () => null, env: {}, stdinIsTTY: false, processStartOf: () => null });
+      await runMcpServe({ seat: 'lead', session: SESSION }, io,
+        { lines: (async function* () {})(), write() {} }, { home: at.home });
+      expect(startup(at).parents).toHaveLength(8);
+      long[2]!.name = '/synthetic/herdr';
+      await runMcpServe({ seat: 'lead', session: SESSION }, io,
+        { lines: (async function* () {})(), write() {} }, { home: at.home });
+      expect(startup(at).parents).toHaveLength(3);
+      expect(existsSync(listenerPath(at.dropDir('lead')))).toBe(false);
+    } finally { at.cleanup(); }
+  });
+
   test('a permanent placement refusal retains its exact pre-bind reason and exit code', async () => {
     const at = place();
     try {

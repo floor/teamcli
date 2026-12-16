@@ -2255,7 +2255,22 @@ export async function runMcpServe(
   let startup: ReturnType<typeof inboxStartup> | undefined;
   try {
     const code = await runMcpServeAttempt(options, io, streams, host, deps,
-      (dir, session, seat) => { startup = inboxStartup(dir, session, seat, host.build ?? buildIdentity(), options.epoch, host.supervisorPid); },
+      (dir, session, seat) => {
+        startup = inboxStartup(dir, session, seat, host.build ?? buildIdentity(), options.epoch, host.supervisorPid, () => {
+          if (io.caller !== undefined) return null;
+          const sources = io.callerSources?.(session) ?? processCallerSources(io, session);
+          const chain = sources.ancestors();
+          if (chain === null) return null;
+          const parents: NonNullable<import('./startup.ts').InboxStartup['parents']> = [];
+          for (const [at, parent] of chain.slice(0, 8).entries()) {
+            const name = parent.name.split(/[\\/]/).at(-1)!.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 128);
+            parents.push({ pid: parent.pid, ppid: chain[at + 1]?.pid ?? null, name,
+              birth: sources.processStartOf?.(parent.pid) ?? null });
+            if (name === 'herdr') break;
+          }
+          return parents;
+        });
+      },
       (phase, reason, code) => startup?.note(phase, reason, code));
     if (code === 0) startup?.note('ended', undefined, 0);
     return code;

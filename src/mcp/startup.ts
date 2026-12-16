@@ -13,6 +13,8 @@ export type InboxStartup = {
   bound_at?: string;
   reason?: string;
   exit_code?: number;
+  /** Refusal evidence only, nearest parent first. Never arguments, environment or authority. */
+  parents?: Array<{ pid: number; ppid: number | null; name: string; birth: number | null }>;
   version: string;
   head: string | null;
 };
@@ -20,7 +22,7 @@ export type InboxStartup = {
 /** Best-effort, one bounded record per declared seat. A predecessor cannot replace a newer
  * attempt's diagnostic. Recording a requested seat confers no authority to read that seat. */
 export function inboxStartup(dir: string, session: string, seat: string, build: BuildIdentity,
-  epoch?: string, supervisor?: number) {
+  epoch?: string, supervisor?: number, parents?: () => InboxStartup['parents'] | null) {
   const started = new Date().toISOString();
   let record: InboxStartup = { authority: 'none', pid: process.pid, started_at: started, at: started,
     phase: 'starting', version: build.version, head: build.head,
@@ -38,6 +40,12 @@ export function inboxStartup(dir: string, session: string, seat: string, build: 
     delete record.exit_code;
     if (clean !== undefined) record.reason = clean;
     if (code !== undefined) record.exit_code = code;
+    if ((phase === 'refused' || phase === 'failed') && record.parents === undefined) {
+      try {
+        const chain = parents?.();
+        if (chain !== undefined && chain !== null) record.parents = chain.slice(0, 8);
+      } catch { /* Missing process metadata never changes the refusal or its exit. */ }
+    }
     try {
       // Evidence is best-effort: a busy state lock must not consume the MCP handshake deadline.
       // A later observation retries the same evidence instead of treating a missed write as saved.
