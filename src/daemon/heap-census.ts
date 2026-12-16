@@ -59,7 +59,10 @@ export type ChoresActivePhase = {
 export type ChoresPhaseGrowth = {
   phase: ChoresPhaseName;
   root: string | null;
+  /** Non-overlapping runs whose memory deltas are attributed to this bucket. */
   runs: number;
+  /** Runs that overlapped another instrumented phase and were excluded from delta attribution. */
+  overlappingRuns?: number;
   heapUsedDeltaBytes: number;
   rssDeltaBytes: number;
   maxHeapDeltaBytes: number;
@@ -74,6 +77,12 @@ export type ProcessHeapCensus = {
   heapSizeBytes: number;
   heapCapacityBytes: number;
   extraMemoryBytes: number;
+  /** `process.memoryUsage().arrayBuffers`: JS ArrayBuffer backing stores counted in `extraMemoryBytes`. */
+  arrayBuffersBytes?: number;
+  /** `max(0, extraMemoryBytes - arrayBuffersBytes)`: out-of-line JS string buffers and other JSC extra memory. */
+  extraNonArrayBufferBytes?: number;
+  /** Native allocator live bytes (`mimalloc.malloc_normal.current + malloc_huge.current`), when exposed. */
+  mallocBytes?: number;
   objectCount: number;
   topTypes: HeapTypeCount[];
 };
@@ -99,12 +108,20 @@ export type DaemonHeapCensus = {
   chores: ChoresChildHeapCensus[];
 };
 
+type BunJscMimallocBucket = {
+  current?: unknown;
+};
+
 type BunJscHeapStats = {
   heapSize?: unknown;
   heapCapacity?: unknown;
   extraMemorySize?: unknown;
   objectCount?: unknown;
   objectTypeCounts?: unknown;
+  mimalloc?: {
+    malloc_normal?: BunJscMimallocBucket;
+    malloc_huge?: BunJscMimallocBucket;
+  };
 };
 
 type BunJscModule = {
@@ -184,7 +201,17 @@ export function collectHeapCensus(
     topTypes.sort((a, b) => b.count - a.count || a.type.localeCompare(b.type));
     if (topTypes.length > HEAP_CENSUS_TOP_TYPES) topTypes.length = HEAP_CENSUS_TOP_TYPES;
   }
-  const rssBytes = Math.max(0, Math.floor(process.memoryUsage().rss));
+  const mem = process.memoryUsage();
+  const rssBytes = Math.max(0, Math.floor(mem.rss));
+  const arrayBuffersBytes = nonNegInt(mem.arrayBuffers);
+  const extraNonArrayBufferBytes = arrayBuffersBytes === null
+    ? undefined
+    : Math.max(0, extraMemoryBytes - arrayBuffersBytes);
+  const mallocNormal = nonNegInt(raw.mimalloc?.malloc_normal?.current);
+  const mallocHuge = nonNegInt(raw.mimalloc?.malloc_huge?.current);
+  const mallocBytes = mallocNormal !== null || mallocHuge !== null
+    ? (mallocNormal ?? 0) + (mallocHuge ?? 0)
+    : undefined;
   return {
     pid: process.pid,
     at: now().toISOString(),
@@ -192,6 +219,9 @@ export function collectHeapCensus(
     heapSizeBytes,
     heapCapacityBytes,
     extraMemoryBytes,
+    ...(arrayBuffersBytes === null ? {} : { arrayBuffersBytes }),
+    ...(extraNonArrayBufferBytes === undefined ? {} : { extraNonArrayBufferBytes }),
+    ...(mallocBytes === undefined ? {} : { mallocBytes }),
     objectCount,
     topTypes,
   };
@@ -227,6 +257,16 @@ export function readProcessHeapCensus(raw: unknown): ProcessHeapCensus | null {
     if (safeType === null || count === null) return null;
     topTypes.push({ type: safeType, count });
   }
+  const arrayBuffersBytes = row.arrayBuffersBytes === undefined ? undefined : nonNegInt(row.arrayBuffersBytes);
+  const extraNonArrayBufferBytes = row.extraNonArrayBufferBytes === undefined ? undefined : nonNegInt(row.extraNonArrayBufferBytes);
+  const mallocBytes = row.mallocBytes === undefined ? undefined : nonNegInt(row.mallocBytes);
+  if (
+    arrayBuffersBytes === null
+    || extraNonArrayBufferBytes === null
+    || mallocBytes === null
+  ) {
+    return null;
+  }
   return {
     pid: row.pid as number,
     at: row.at,
@@ -234,6 +274,9 @@ export function readProcessHeapCensus(raw: unknown): ProcessHeapCensus | null {
     heapSizeBytes,
     heapCapacityBytes,
     extraMemoryBytes,
+    ...(arrayBuffersBytes === undefined ? {} : { arrayBuffersBytes }),
+    ...(extraNonArrayBufferBytes === undefined ? {} : { extraNonArrayBufferBytes }),
+    ...(mallocBytes === undefined ? {} : { mallocBytes }),
     objectCount,
     topTypes,
   };
@@ -273,6 +316,7 @@ export function topChoresPhaseGrowth(
       b.heapUsedDeltaBytes - a.heapUsedDeltaBytes
       || b.rssDeltaBytes - a.rssDeltaBytes
       || b.maxHeapDeltaBytes - a.maxHeapDeltaBytes
+      || (b.overlappingRuns ?? 0) - (a.overlappingRuns ?? 0)
       || a.phase.localeCompare(b.phase)
       || (a.root ?? '').localeCompare(b.root ?? ''),
   );
@@ -295,12 +339,14 @@ export function readChoresPhaseGrowth(raw: unknown): ChoresPhaseGrowth[] | null 
       root = safe;
     }
     const runs = nonNegInt(entry.runs);
+    const overlappingRuns = entry.overlappingRuns === undefined ? 0 : nonNegInt(entry.overlappingRuns);
     const heapUsedDeltaBytes = finiteInt(entry.heapUsedDeltaBytes);
     const rssDeltaBytes = finiteInt(entry.rssDeltaBytes);
     const maxHeapDeltaBytes = nonNegInt(entry.maxHeapDeltaBytes);
     if (
       runs === null
-      || runs <= 0
+      || overlappingRuns === null
+      || (runs === 0 && overlappingRuns === 0)
       || heapUsedDeltaBytes === null
       || rssDeltaBytes === null
       || maxHeapDeltaBytes === null
@@ -312,6 +358,7 @@ export function readChoresPhaseGrowth(raw: unknown): ChoresPhaseGrowth[] | null 
       phase: entry.phase as ChoresPhaseName,
       root,
       runs,
+      ...(overlappingRuns > 0 || entry.overlappingRuns !== undefined ? { overlappingRuns } : {}),
       heapUsedDeltaBytes,
       rssDeltaBytes,
       maxHeapDeltaBytes,
@@ -399,11 +446,20 @@ function signedMb(bytes: number): string {
 
 function formatPhaseGrowth(growth: readonly ChoresPhaseGrowth[]): string {
   return growth
-    .map(
-      (g) =>
-        `${g.phase}${g.root === null ? '' : `@${g.root}`} (runs=${String(g.runs)} heap=${signedMb(g.heapUsedDeltaBytes)} rss=${signedMb(g.rssDeltaBytes)} maxHeap=${signedMb(g.maxHeapDeltaBytes)})`,
-    )
+    .map((g) => {
+      const overlap = (g.overlappingRuns ?? 0) > 0 ? ` overlap=${String(g.overlappingRuns)}` : '';
+      return `${g.phase}${g.root === null ? '' : `@${g.root}`} (runs=${String(g.runs)}${overlap} heap=${signedMb(g.heapUsedDeltaBytes)} rss=${signedMb(g.rssDeltaBytes)} maxHeap=${signedMb(g.maxHeapDeltaBytes)})`;
+    })
     .join(', ');
+}
+
+function formatExtraBreakdown(h: ProcessHeapCensus): string {
+  const parts: string[] = [];
+  if (h.extraNonArrayBufferBytes !== undefined) parts.push(`nonAB=${mb(h.extraNonArrayBufferBytes)}`);
+  if (h.arrayBuffersBytes !== undefined) parts.push(`ab=${mb(h.arrayBuffersBytes)}`);
+  const detail = parts.length > 0 ? ` (${parts.join(' ')})` : '';
+  const malloc = h.mallocBytes === undefined ? '' : ` malloc=${mb(h.mallocBytes)}`;
+  return `extra=${mb(h.extraMemoryBytes)}${detail}${malloc}`;
 }
 
 function formatTopTypes(topTypes: readonly HeapTypeCount[]): string {
@@ -419,7 +475,7 @@ export function formatHeapCensusLines(census: DaemonHeapCensus): string[] {
   } else {
     const d = census.daemon;
     lines.push(
-      `heap daemon (pid ${String(d.pid)}): heap=${mb(d.heapSizeBytes)} cap=${mb(d.heapCapacityBytes)} extra=${mb(d.extraMemoryBytes)} rss=${mb(d.rssBytes)} objects=${String(d.objectCount)}`,
+      `heap daemon (pid ${String(d.pid)}): heap=${mb(d.heapSizeBytes)} cap=${mb(d.heapCapacityBytes)} ${formatExtraBreakdown(d)} rss=${mb(d.rssBytes)} objects=${String(d.objectCount)}`,
     );
     lines.push(`  top ${String(d.topTypes.length)} types: ${formatTopTypes(d.topTypes)}`);
   }
@@ -439,7 +495,7 @@ export function formatHeapCensusLines(census: DaemonHeapCensus): string[] {
     }
     const h = child.heap;
     lines.push(
-      `heap chores ${child.group} [${child.mode}${teamTag}${pidTag}]: heap=${mb(h.heapSizeBytes)} cap=${mb(h.heapCapacityBytes)} extra=${mb(h.extraMemoryBytes)} rss=${mb(h.rssBytes)} objects=${String(h.objectCount)} | active: ${phasesText}`,
+      `heap chores ${child.group} [${child.mode}${teamTag}${pidTag}]: heap=${mb(h.heapSizeBytes)} cap=${mb(h.heapCapacityBytes)} ${formatExtraBreakdown(h)} rss=${mb(h.rssBytes)} objects=${String(h.objectCount)} | active: ${phasesText}`,
     );
     lines.push(`  top ${String(h.topTypes.length)} types: ${formatTopTypes(h.topTypes)}`);
     if (child.phaseGrowth !== undefined && child.phaseGrowth.length > 0) {

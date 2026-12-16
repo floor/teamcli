@@ -573,4 +573,265 @@ describe('daemon heap census', () => {
     expect(await runDaemon(['restart', '--heap'], badIo, { home })).toBe(2);
     expect(badIo.err).toContain('--heap belongs to status');
   }, 15_000);
+
+  test('overlapping phases are excluded from delta attribution and counted separately in overlappingRuns', async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const frames: ChoresChildMessage[] = [];
+    let buf = '';
+    stdout.setEncoding('utf8');
+    stdout.on('data', (chunk: string) => {
+      buf += chunk;
+      let nl = buf.indexOf('\n');
+      while (nl !== -1) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        nl = buf.indexOf('\n');
+        if (line.trim() === '') continue;
+        const parsed = parseChoresFrame(line);
+        const msg = parsed === null ? null : readChildMessage(parsed);
+        if (msg !== null) frames.push(msg);
+      }
+    });
+
+    let releaseFallback!: () => void;
+    let releaseHealth!: () => void;
+    let fallbackStarted!: () => void;
+    let healthStarted!: () => void;
+    const onFallbackStarted = new Promise<void>((r) => { fallbackStarted = r; });
+    const onHealthStarted = new Promise<void>((r) => { healthStarted = r; });
+    let fallbackCalls = 0;
+    let healthCalls = 0;
+    const retain: string[] = [];
+
+    const childDone = serveChoresChild({
+      config: {
+        version: 1,
+        home: '/fixture/home',
+        beatMs: 60_000,
+        sliceMs: 50,
+        since: '2026-12-16T08:00:00.000Z',
+        routes: [{ root: '/fixture/root/alpha', team: 'team-alpha', session: 'alpha-dev' }],
+        seatHealth: true,
+      },
+      stdin,
+      stdout,
+      pass: async () => {
+        fallbackCalls += 1;
+        if (fallbackCalls === 1) {
+          fallbackStarted();
+          await new Promise<void>((r) => { releaseFallback = r; });
+          // Allocate 4 MB of strings while seat-health is overlapping
+          for (let i = 0; i < 256; i += 1) retain.push(`A${String(i)}_`.padEnd(16_384, 'x'));
+        }
+        return [];
+      },
+      sidebar: async () => [],
+      presence: { run: async () => ({ proofs: [], notes: [] }) },
+      watchdog: {
+        seats: async () => {
+          healthCalls += 1;
+          if (healthCalls === 1) {
+            healthStarted();
+            await new Promise<void>((r) => { releaseHealth = r; });
+          }
+          return [];
+        },
+        restart: async () => ({ kind: 'failed' }),
+        lead: () => {},
+      },
+      markerCacheStats: () => ({ read: 0, reused: 0, cached: 0 }),
+    });
+
+    const waitForFrame = async <T extends ChoresChildMessage['type']>(
+      type: T,
+      count: number,
+    ): Promise<Extract<ChoresChildMessage, { type: T }>> => {
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        const matches = frames.filter((f): f is Extract<ChoresChildMessage, { type: T }> => f.type === type);
+        if (matches.length >= count) return matches[count - 1]!;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      throw new Error(`timed out waiting for ${type} #${String(count)}`);
+    };
+
+    await waitForFrame('ready', 1);
+    // Trigger tick 1: starts both fallback and seat-health concurrently (overlapping!)
+    stdin.write(`${JSON.stringify({ type: 'tick', id: 't1', at: '2026-12-16T08:00:05.000Z' })}\n`);
+    await Promise.all([onFallbackStarted, onHealthStarted]);
+    releaseFallback();
+    await new Promise((r) => setTimeout(r, 30));
+    releaseHealth();
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Query census: both fallback and seat-health overlapped, so NEITHER attributed the 4 MB delta.
+    stdin.write(`${JSON.stringify({ type: 'heap-census', id: 'c1', at: '2026-12-16T08:00:10.000Z' })}\n`);
+    const c1 = await waitForFrame('heap-census-result', 1);
+    const fb1 = c1.phaseGrowth?.find((g) => g.phase === 'fallback' && g.root === 'team-alpha');
+    const sh1 = c1.phaseGrowth?.find((g) => g.phase === 'seat-health' && g.root === 'team-alpha');
+    expect(fb1).toBeDefined();
+    expect(sh1).toBeDefined();
+    expect(fb1!.runs).toBe(0);
+    expect(fb1!.overlappingRuns).toBe(1);
+    expect(fb1!.heapUsedDeltaBytes).toBe(0);
+    expect(sh1!.runs).toBe(0);
+    expect(sh1!.overlappingRuns).toBe(1);
+    expect(sh1!.heapUsedDeltaBytes).toBe(0);
+    expect(sh1!.maxHeapDeltaBytes).toBe(0);
+
+    // Format lines show overlap=1
+    const formatted = formatHeapCensusLines({
+      at: c1.at,
+      daemon: null,
+      chores: [{
+        group: 'team-alpha',
+        mode: 'per-root',
+        teams: ['team-alpha'],
+        pid: process.pid,
+        state: 'answered',
+        heap: c1.heap,
+        activePhases: c1.activePhases,
+        phaseGrowth: c1.phaseGrowth,
+      }],
+    });
+    expect(formatted.join('\n')).toContain('overlap=1');
+    expect(formatted.join('\n')).toContain('nonAB=');
+    expect(formatted.join('\n')).toContain('ab=');
+
+    void retain.length;
+    stdin.write(`${JSON.stringify({ type: 'stop', why: 'done' })}\n`);
+    stdin.end();
+    await childDone;
+  }, 15_000);
+
+  test('hosted watch loop passes appear in activePhases and record into phaseGrowth', async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const frames: ChoresChildMessage[] = [];
+    let buf = '';
+    stdout.setEncoding('utf8');
+    stdout.on('data', (chunk: string) => {
+      buf += chunk;
+      let nl = buf.indexOf('\n');
+      while (nl !== -1) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        nl = buf.indexOf('\n');
+        if (line.trim() === '') continue;
+        const parsed = parseChoresFrame(line);
+        const msg = parsed === null ? null : readChildMessage(parsed);
+        if (msg !== null) frames.push(msg);
+      }
+    });
+
+    let emitPassStart!: (root: string, at: Date) => void;
+    let emitPassEnd!: (root: string, at: Date) => void;
+
+    const childDone = serveChoresChild({
+      config: {
+        version: 1,
+        home: '/fixture/home',
+        beatMs: 60_000,
+        sliceMs: 50,
+        since: '2026-12-16T08:00:00.000Z',
+        routes: [{
+          root: '/fixture/root/alpha',
+          team: 'team-alpha',
+          session: 'alpha-dev',
+          watch: { teamFile: '/fixture/root/alpha/.agents/team.yaml', presence: false },
+        }],
+      },
+      stdin,
+      stdout,
+      pass: async () => [],
+      sidebar: async () => [],
+      presence: { run: async () => ({ proofs: [], notes: [] }) },
+      watchFactory: (input) => {
+        emitPassStart = (r, at) => input.passStart?.(r, at);
+        emitPassEnd = (r, at) => input.passEnd?.(r, at);
+        return {
+          beat: () => {},
+          fault: () => {},
+          stop: async () => {},
+        };
+      },
+      markerCacheStats: () => ({ read: 0, reused: 0, cached: 0 }),
+    });
+
+    const waitForFrame = async <T extends ChoresChildMessage['type']>(
+      type: T,
+      count: number,
+    ): Promise<Extract<ChoresChildMessage, { type: T }>> => {
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        const matches = frames.filter((f): f is Extract<ChoresChildMessage, { type: T }> => f.type === type);
+        if (matches.length >= count) return matches[count - 1]!;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      throw new Error(`timed out waiting for ${type} #${String(count)}`);
+    };
+
+    await waitForFrame('ready', 1);
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Start a hosted watch pass and verify it shows up in activePhases
+    emitPassStart('/fixture/root/alpha', new Date('2026-12-16T08:00:01.000Z'));
+    stdin.write(`${JSON.stringify({ type: 'heap-census', id: 'w1', at: '2026-12-16T08:00:02.000Z' })}\n`);
+    const during = await waitForFrame('heap-census-result', 1);
+    expect(during.activePhases.some((p) => p.phase === 'watch' && p.root === 'team-alpha')).toBe(true);
+
+    // End the hosted watch pass and verify it records an exclusive watch run in phaseGrowth
+    emitPassEnd('/fixture/root/alpha', new Date('2026-12-16T08:00:03.000Z'));
+    stdin.write(`${JSON.stringify({ type: 'heap-census', id: 'w2', at: '2026-12-16T08:00:04.000Z' })}\n`);
+    const after = await waitForFrame('heap-census-result', 2);
+    expect(after.activePhases).toEqual([]);
+    const watchGrowth = after.phaseGrowth?.find((g) => g.phase === 'watch' && g.root === 'team-alpha');
+    expect(watchGrowth).toBeDefined();
+    expect(watchGrowth!.runs).toBe(1);
+    expect(watchGrowth!.overlappingRuns).toBe(0);
+
+    stdin.write(`${JSON.stringify({ type: 'stop', why: 'done' })}\n`);
+    stdin.end();
+    await childDone;
+  }, 15_000);
+
+  test('collectHeapCensus exposes external-memory breakdown and validates it cleanly', () => {
+    const synthetic = collectHeapCensus(
+      () => new Date('2026-12-16T08:00:00.000Z'),
+      () => ({
+        heapSize: 100 * 1024 * 1024,
+        heapCapacity: 120 * 1024 * 1024,
+        extraMemorySize: 80 * 1024 * 1024,
+        objectCount: 200_000,
+        objectTypeCounts: { string: 150_000 },
+        mimalloc: {
+          malloc_normal: { current: 24 * 1024 * 1024 },
+          malloc_huge: { current: 8 * 1024 * 1024 },
+        },
+      }),
+    );
+    expect(synthetic).not.toBeNull();
+    expect(synthetic!.arrayBuffersBytes).toBeGreaterThanOrEqual(0);
+    expect(synthetic!.extraNonArrayBufferBytes).toBe(
+      Math.max(0, 80 * 1024 * 1024 - (synthetic!.arrayBuffersBytes ?? 0)),
+    );
+    expect(synthetic!.mallocBytes).toBe(32 * 1024 * 1024);
+
+    const parsed = readDaemonHeapCensus({
+      at: '2026-12-16T08:00:00.000Z',
+      daemon: synthetic,
+      chores: [],
+    });
+    expect(parsed).not.toBeNull();
+    expect(parsed!.daemon?.mallocBytes).toBe(32 * 1024 * 1024);
+    expect(parsed!.daemon?.extraNonArrayBufferBytes).toBe(synthetic!.extraNonArrayBufferBytes);
+
+    // Reject negative breakdown fields
+    expect(readDaemonHeapCensus({
+      at: '2026-12-16T08:00:00.000Z',
+      daemon: { ...synthetic!, mallocBytes: -1 },
+      chores: [],
+    })).toBeNull();
+  });
 });
