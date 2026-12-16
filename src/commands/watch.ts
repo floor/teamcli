@@ -3852,8 +3852,8 @@ export async function relayConfinedOutboxes(
   team: TeamFile,
   agents: readonly { name: string | null; pane: string }[] | null,
   now: () => Date,
-): Promise<void> {
-  await relayOutboxes(dir, session, team.seats.map((seat) => seat.name), {
+): Promise<number> {
+  return await relayOutboxes(dir, session, team.seats.map((seat) => seat.name), {
     recordedPane: (seat) => readState(dir).sessions[session]?.seats[seat]?.pane,
     // The last pass's live panes; null until a pass has read them, and the relay then checks the
     // pane the state records alone.

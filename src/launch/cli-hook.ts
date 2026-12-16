@@ -113,15 +113,28 @@ function seatFileName(seat: string): boolean {
  *  folder is always one path segment, whatever the name holds (a session name is any string but
  *  `default`: `src/file/sections/session.ts`). Null when the encoded name cannot be a folder,
  *  the filesystem's 255-byte limit; the hook is then simply not installed for that session. */
+/** Bounded cache for the pure deterministic `sessionFolderName` encoding (256 entries,
+ *  matching small per-host cache caps). Avoids repeated UTF-8 byte scans on every outbox/hook lookup. */
+const SESSION_FOLDER_CACHE_MAX = 256;
+const sessionFolderCache = new Map<string, string | null>();
+
 function sessionFolderName(session: string): string | null {
   if (session.length === 0) return null;
+  const cached = sessionFolderCache.get(session);
+  if (cached !== undefined) return cached;
   let encoded = '';
   for (const byte of Buffer.from(session, 'utf8')) {
     const kept = (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5a)
       || (byte >= 0x61 && byte <= 0x7a) || byte === 0x5f || byte === 0x2d;
     encoded += kept ? String.fromCharCode(byte) : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
   }
-  return Buffer.byteLength(encoded) <= 255 ? encoded : null;
+  const result = Buffer.byteLength(encoded) <= 255 ? encoded : null;
+  if (sessionFolderCache.size >= SESSION_FOLDER_CACHE_MAX) {
+    const oldest = sessionFolderCache.keys().next().value;
+    if (oldest !== undefined) sessionFolderCache.delete(oldest);
+  }
+  sessionFolderCache.set(session, result);
+  return result;
 }
 
 /** Where the seats' generated settings files live: TeamCLI's own machine folder, outside every
@@ -171,6 +184,13 @@ export function cliHookLegacySettingsPath(dir: string, session: string, seat: st
   const folder = sessionFolderName(session);
   if (folder === null || !seatFileName(seat)) return null;
   return join(dir, 'hooks', folder, `${seat}.json`);
+}
+
+/** The session folder under `seat-state/` that holds every seat's state and outbox folders for
+ *  one session. Null when the session name cannot be encoded as a single folder segment. */
+export function cliHookSessionDir(dir: string, session: string): string | null {
+  const folder = sessionFolderName(session);
+  return folder === null ? null : join(dir, 'seat-state', folder);
 }
 
 /** The state file the hooks write for one seat in one session. It lives in that seat's own
