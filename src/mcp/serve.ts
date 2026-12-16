@@ -27,6 +27,7 @@ import { followBus, followBusRetrying, type BusFollow } from '../bus/follow.ts';
 import { raiseRefusalEvent } from '../bus/refusals.ts';
 import { callerAncestors, callerOf, callerVerdict, describeCaller, type SeatAtPane } from '../caller.ts';
 import { placementObservation } from './placement-observation.ts';
+import { inboxStartup } from './startup.ts';
 import { holdGitRoots } from '../file/load.ts';
 import { enterRunMemo, leaveRunMemo } from '../run-memo.ts';
 import { readTeamConfigForMail } from '../file/team-config.ts';
@@ -2184,7 +2185,26 @@ export async function runMcpServe(
   host: ServeHost = realServeHost,
   deps: PlacementClock = {},
 ): Promise<number> {
+  let startup: ReturnType<typeof inboxStartup> | undefined;
+  try {
+    const code = await runMcpServeAttempt(options, io, streams, host, deps,
+      (dir, session, seat) => { startup = inboxStartup(dir, session, seat, host.build ?? buildIdentity(), options.epoch, host.supervisorPid); },
+      (phase, reason, code) => startup?.note(phase, reason, code));
+    if (code === 0) startup?.note('ended', undefined, 0);
+    return code;
+  } catch (error) {
+    startup?.note('failed', error instanceof Error ? error.message : 'the inbox worker failed', 1);
+    throw error;
+  }
+}
+
+async function runMcpServeAttempt(options: ServeOptions, io: Io, streams: ServeStreams,
+  host: ServeHost, deps: PlacementClock,
+  begin: (dir: string, session: string, seat: string) => void,
+  note: ReturnType<typeof inboxStartup>['note'],
+): Promise<number> {
   const refuse = (message: string): number => {
+    note('refused', message, 2);
     io.stderr(`team mcp serve: ${message}\n`);
     // The input is closed with every refusal: a reader left open on stdin keeps the process
     // alive, and the client then waits out its whole handshake timeout instead of seeing it end.
@@ -2330,6 +2350,7 @@ export async function runMcpServe(
     firstRead = readOnce();
   }
   const declaredFirst = firstRead.ok ? firstRead.team.seats.find((one) => one.name === seatName) : undefined;
+  if (firstRead.ok && declaredFirst !== undefined) begin(dirname(firstRead.path), firstRead.team.session, declaredFirst.name);
   const pendingChannel = declaredFirst === undefined || !firstRead.ok ? false
     : seatTakesChannel(firstRead.team, declaredFirst, firstRead.root, host.home, dirname(firstRead.path))
       || (options.epoch === undefined && !replacement
@@ -2360,6 +2381,7 @@ export async function runMcpServe(
     pending: (line) => handleLine(line, pending),
     onRefusal: (why) => {
       unplacedWhy = why;
+      note('waiting', why);
     },
     deps,
   });
@@ -2567,6 +2589,7 @@ export async function runMcpServe(
   }
   const remoteReplies = new Set<Promise<void>>();
   let inputClosed = false;
+  note('bound');
   try {
     // The line the placement wait left owed is the first one served here.
     let next = placed.first();
