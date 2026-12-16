@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { runForget } from '../src/commands/forget.ts';
 import { runDaemon, type DaemonCommandSources } from '../src/commands/daemon.ts';
 import { daemonHealth, notifyDaemonRootRemoved, type DaemonHealth } from '../src/daemon/health.ts';
+import { readDaemonState } from '../src/daemon/state.ts';
 import { startMachineDaemon, type HostedWatchExtras } from '../src/daemon/host.ts';
 import { eventLogSettingsFor } from '../src/bus/log-settings.ts';
 import { busListening, startBus, type StartBusInput, type StartBusResult } from '../src/bus/server.ts';
@@ -682,11 +683,17 @@ describe('one machine daemon hosts the existing send and bus endpoints in one pr
     try {
       const socket = join(root, '.agents', 'bus.sock');
       unlinkSync(socket);
-      // The beat notices the socket is gone and starts the bus again. Health is written after
-      // that start, so the record a reader sees is the bus answering, not the gap in between.
+      // Health reads the saved endpoint row before probing. Fence this restart and its actual
+      // listener first, then its saved row, rather than pairing the old serving row with the
+      // replacement socket while recovery is still in flight.
       await waitFor(async () => {
-        const rootState = (await daemonHealth(home)).roots[0];
-        return rootState?.bus === 'serving' && rootState.why === null && existsSync(socket);
+        if (!readFileSync(daemonLogPath(home), 'utf8').includes('bus restarted')) return false;
+        if (!(await busListening(root))) return false;
+        const saved = readDaemonState(home);
+        if (saved.kind !== 'ok') return false;
+        const rootState = saved.state.roots.find((row) => row.root === root);
+        return rootState?.bus === 'serving' && rootState.why === null
+          && rootState.busFailedAt === null && rootState.busWhy === null && existsSync(socket);
       }, 15_000);
 
       const health = await daemonHealth(home);
