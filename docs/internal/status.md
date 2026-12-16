@@ -58,7 +58,7 @@ not walk up, and `--file` is the owner's, so a seat in a child folder cannot aim
     team beacon, session "beacon"
       SEAT           STATE    MODEL            PANE   REACH
       claude-keeper  missing  Claude Opus 5.5  -      drop
-      claude-beacon  working  Claude Opus 5.5  w1:p1  socket
+      claude-beacon  working  Claude Opus 5.5  pane-a  socket
 
 The columns are the seat, its state, the model, the pane, and REACH: the first eligible leg in
 send's resolved read-only plan. The word is `channel`, `socket`, `native`, `session`,
@@ -213,7 +213,7 @@ here.
 | `<name>: a temporary seat is recorded and is not running` | `team remove <name>` |
 | `no watch has run for this session` | `team watch --session <s>` |
 | `the watch's last pass was <n> minutes ago` | `team watch --session <s>` |
-| `an unnamed <cli> (w1:p2) is running and is not in the file` | add the seat to the file, or close it |
+| `an unnamed <cli> (pane-a-2) is running and is not in the file` | add the seat to the file, or close it |
 | `worktree <task>: its setup failed` | `team worktree remove <task>` |
 | `the protected checkout "." is on "x", not on "main"` | `the owner switches it back: git -C . switch main` |
 | `approved before records were signed`, or the case a refused record names | `the live file is what the commands read` |
@@ -383,7 +383,7 @@ $ team status ; echo "exit $?"
 team beacon, session "beacon"
   SEAT           STATE    MODEL            PANE   REACH
   claude-keeper  missing  Claude Opus 5.5  -      drop
-  claude-beacon  working  Claude Opus 5.5  w1:p1  socket
+  claude-beacon  working  Claude Opus 5.5  pane-a  socket
 budgets:
   openai  session  left 40%  used 60%  resets in 44m  -  read 2m ago  estimated  fresh
   openai  daily  left 70%  used 30%  resets not printed  claude-beacon  last seen 40m ago  read from a seat’s status bar (fallback)  stale
@@ -421,7 +421,7 @@ $ team status --json ; echo "exit $?"
       "name": "claude-beacon",
       "state": "working",
       "model": "Claude Opus 5.5",
-      "pane": "w1:p1",
+      "pane": "pane-a",
       "seat_state": "working",
       "seat_state_source": "cli"
     }
@@ -490,7 +490,7 @@ The repair names `restart`, the command that starts a seat the file lists and no
 
 ```console
 $ team restart claude-keeper
-team restart: restarted claude-keeper; pane none -> w2:p1
+team restart: restarted claude-keeper; pane none -> pane-b
 ```
 
 Now nothing disagrees:
@@ -499,8 +499,8 @@ Now nothing disagrees:
 $ team status ; echo "exit $?"
 team beacon, session "beacon"
   SEAT           STATE    MODEL            PANE   REACH
-  claude-keeper  idle     Claude Opus 5.5  w2:p1  drop
-  claude-beacon  working  Claude Opus 5.5  w1:p1  socket
+  claude-keeper  idle     Claude Opus 5.5  pane-b  drop
+  claude-beacon  working  Claude Opus 5.5  pane-a  socket
 budgets:
   openai  session  left 40%  used 60%  resets in 44m  -  read 2m ago  estimated  fresh
   openai  daily  left 70%  used 30%  resets not printed  claude-beacon  last seen 40m ago  read from a seat’s status bar (fallback)  stale
