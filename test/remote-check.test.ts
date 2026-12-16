@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { check } from '../src/commands/check.ts';
 import { parseRemoteCheckArgs, runRemoteCheckCommand } from '../src/commands/remote-check.ts';
 import { startMachineDaemon } from '../src/daemon/host.ts';
-import { daemonSocketPath, machineConfigDir } from '../src/daemon/paths.ts';
+import { daemonSocketPath, daemonStatePath, machineConfigDir } from '../src/daemon/paths.ts';
 import { answerDaemonRequest, parseDaemonRequest, type DaemonHealthSnapshot } from '../src/daemon/protocol.ts';
 import { askDaemonRemoteCheck, daemonRemoteCheckRequest } from '../src/daemon/remote-check-client.ts';
 import {
@@ -651,7 +651,7 @@ describe('end-to-end daemon remote-check verb, queueing, and CLI', () => {
     });
     expect(rc).toBe(2);
     expect(directCalled).toBe(false);
-    expect(run.err()).toContain('the machine daemon is not listening');
+    expect(run.err()).toContain('cannot connect to the machine daemon');
     expect(run.err()).toContain('ENOENT');
     expect(run.err()).toContain(daemonSocketPath(fx.home));
     expect(run.err()).toContain('the check server');
@@ -682,11 +682,54 @@ describe('end-to-end daemon remote-check verb, queueing, and CLI', () => {
       const text = run.err() + run.out();
       expect(text).toContain(code);
       expect(text).toContain(daemonSocketPath(fx.home));
-      expect(text).toContain(code === 'ENOENT' || code === 'ECONNREFUSED' ? 'not listening' : 'cannot connect');
+      expect(text).toContain('cannot connect');
       if (denied) expect(text).toContain('sandbox or socket permissions');
       expect(text).not.toContain('the machine daemon is not running');
       expect(direct).toBe(false);
     }
+  });
+
+  test.each(['ECONNREFUSED', 'EPERM', 'EACCES'])('a live record and owned socket distinguish running from unreachable (%s)', async (code) => {
+    const fx = makeFixture();
+    const server = Bun.listen({ unix: daemonSocketPath(fx.home), socket: { data() {} } });
+    stops.push(async () => { server.stop(true); });
+    const heartbeatAt = new Date().toISOString();
+    writeFileSync(daemonStatePath(fx.home), JSON.stringify({
+      format: 1, pid: process.pid, uid: process.getuid!(), since: heartbeatAt, heartbeatAt,
+      startedBy: 'test', version: 'fixture', socket: daemonSocketPath(fx.home), features: { broker: 'absent' }, stuck: [], roots: [],
+    }));
+    for (const json of [false, true]) {
+      let direct = false;
+      const run = makeIo(fx.root, { caller: { kind: 'seat', name: 'worker-1', pane: 'pane-1', session: 'acme' } });
+      expect(await runRemoteCheckCommand(['typecheck', ...(json ? ['--json'] : [])], run.io, {
+        home: fx.home, askDaemon: async () => ({ kind: 'unavailable', code, message: 'synthetic connect refused' }),
+        runOwnerDirect: async () => { direct = true; throw new Error('no direct execution'); },
+      })).toBe(2);
+      const message = json ? JSON.parse(run.out()).error.message : run.err();
+      expect(message).toContain('the machine daemon is running'); expect(message).toContain('this process could not connect');
+      expect(message).toContain(code); expect(message).toContain(String(process.pid)); expect(message).toContain(heartbeatAt);
+      expect(message).toContain('sandbox'); expect(message).not.toContain('not listening'); expect(direct).toBe(false);
+      if (json) expect(JSON.parse(run.out()).error.id).toBe('remote-check.daemon-unavailable');
+    }
+  });
+
+  test.each(['stale', 'future', 'invalid', 'missing-socket', 'regular-file', 'socket-link', 'wrong-socket', 'wrong-owner', 'dead-pid', 'record-link'])('incomplete running evidence stays unknown (%s)', async condition => {
+    const fx = makeFixture();
+    if (condition === 'regular-file') writeFileSync(daemonSocketPath(fx.home), 'not a socket');
+    else if (condition === 'socket-link') symlinkSync(join(fx.home, 'absent.sock'), daemonSocketPath(fx.home));
+    else if (condition !== 'missing-socket') {
+      const server = Bun.listen({ unix: daemonSocketPath(fx.home), socket: { data() {} } });
+      stops.push(async () => { server.stop(true); });
+    }
+    const heartbeatAt = condition === 'invalid' ? 'invalid' : new Date(Date.now() + (condition === 'future' ? 3600000 : condition === 'stale' ? -3600000 : 0)).toISOString();
+    const record = JSON.stringify({ format: 1, pid: condition === 'dead-pid' ? 2147483647 : process.pid,
+      uid: process.getuid!() + (condition === 'wrong-owner' ? 1 : 0), since: new Date().toISOString(), heartbeatAt,
+      startedBy: 'test', version: 'fixture', socket: condition === 'wrong-socket' ? '/synthetic/other.sock' : daemonSocketPath(fx.home), features: { broker: 'absent' }, stuck: [], roots: [] });
+    if (condition === 'record-link') { writeFileSync(join(fx.home, 'state.json'), record); symlinkSync(join(fx.home, 'state.json'), daemonStatePath(fx.home)); }
+    else writeFileSync(daemonStatePath(fx.home), record);
+    const run = makeIo(fx.root, { caller: { kind: 'seat', name: 'worker-1', pane: 'pane-1', session: 'acme' } });
+    expect(await runRemoteCheckCommand(['typecheck'], run.io, { home: fx.home, askDaemon: async () => ({ kind: 'unavailable', code: 'ECONNREFUSED' }) })).toBe(2);
+    expect(run.err()).toContain('running state could not be confirmed'); expect(run.err()).not.toContain('the machine daemon is running'); expect(run.err()).not.toContain('not listening');
   });
 
   test('CLI dispatch prints remote-check usage for `team check remote --help` and `-h`', async () => {
