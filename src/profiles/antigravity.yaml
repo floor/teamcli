@@ -327,15 +327,6 @@ screen:
       live: true
       at_composer: true
   working:
-    # Coordinator-quoted mid-turn tails (2026-12-16): completed tools can be the
-    # last visible rows while the next action is being prepared, with no composer.
-    # Read only the final nonblank row: the same summaries above an idle prompt,
-    # draft, task panel or later prose are historical and must not hold its wake.
-    - any:
-        - '^\s*●\s+Explored [1-9][0-9]* files?(?:\s+\([^\r\n]*\))?\s*$'
-        - '^\s*●\s+Ran [1-9][0-9]* commands?(?:\s+\([0-9]+ failed\))?\s+\(ctrl\+o to expand\)\s*$'
-        - '^\s*… [1-9][0-9]* more actions \([0-9]+ reads, [0-9]+ commands, [0-9]+ tools\) …\s*$'
-      on_footer: true
     - any:
         # Generation indicator
         - '\bGenerating\.\.\.'

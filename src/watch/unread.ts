@@ -2356,7 +2356,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
             // Still doing its own work: give back the wake reservation without spending a
             // retry. The ordinary next pass re-reads both the pane and the drop's admission.
             for (const id of reserved) release(wakePath(dropDir, id));
-            scene.say(`${seat.name}: queued while a turn or background task runs; no wake line was typed`, false);
+            scene.say(`${seat.name}: queued while a background task runs; no wake line was typed`, false);
             continue;
           }
           if (!proofDeferred) await wakeDelivery(false, typed.reason, message.id);

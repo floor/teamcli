@@ -142,7 +142,7 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
       request.from,
       delivered
         ? `${request.seat}: delivered (typed wake) (drop ${String(request.body.length)} characters, typed; ${reason})`
-        : queued ? `${request.seat}: queued while a turn or background task runs; the drop is at ${request.dropPath}`
+        : queued ? `${request.seat}: queued while a background task runs; the drop is at ${request.dropPath}`
         : `${request.seat}: the typed wake did not land (${reason}); the drop is at ${request.dropPath}`,
       deps.now(),
     );
