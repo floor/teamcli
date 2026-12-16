@@ -1767,6 +1767,7 @@ export function subscribeBusOnce(
   options: { deadlineMs?: number; home?: string } = {},
 ): Promise<BusSubscribeOutcome> {
   const deadlineMs = options.deadlineMs ?? BUS_DEADLINE_MS;
+  const home = options.home;
   const full: BusSubscribeRequest = { op: 'subscribe', ...request, follow: false };
   return new Promise((done) => {
     let settled = false;
@@ -1786,7 +1787,7 @@ export function subscribeBusOnce(
         if (buffer.length > MAX_BUS_ANSWER_BYTES) finish({ kind: 'wrong' });
         return;
       }
-      const parsed = parseBusAnswer(buffer.slice(0, at), { root, home: options.home });
+      const parsed = parseBusAnswer(buffer.slice(0, at), { root, home });
       if (!parsed) {
         finish({ kind: 'wrong' });
         return;

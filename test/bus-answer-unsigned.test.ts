@@ -118,7 +118,7 @@ for (const signed of [false, true]) {
       expect(parseBusAnswer(JSON.stringify(answer), world)).not.toBeNull();
       if (signed) {
         const changed = structuredClone(answer);
-        if ('events' in changed) changed.events[0]!.payload.record_id = 'tampered';
+        if (changed.events !== undefined) changed.events[0]!.payload.record_id = 'tampered';
         else changed.event.payload.record_id = 'tampered';
         expect(parseBusAnswer(JSON.stringify(changed), world)).toBeNull();
         const unsigned = JSON.stringify(answer).replace(added.record.signature, '');
