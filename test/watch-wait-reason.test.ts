@@ -149,8 +149,8 @@ describe('hosted watch next wait diagnostics', () => {
             loopSeen = loop;
             do {
               passes++;
-              loop.cycled(new Date(at));
               if (passes === 3) await heldPass;
+              loop.cycled(new Date(at));
               choices++;
             } while (await loop.wait(10_000, { between: true, reason: 'ordinary' }));
             return 0;
@@ -191,6 +191,7 @@ describe('hosted watch next wait diagnostics', () => {
       beat();
       await until(() => watches().at(-1)?.state.nextWaitAt === undefined);
       expect(watches().at(-1)?.state.nextWaitReason).toBeUndefined();
+      expect(watches().at(-1)?.state.cycles).toBe(2); // The nudged third pass is still active, not completed.
       expect(watches()).toHaveLength(beats + choices);
       release();
       await until(() => choices === 3 && watches().at(-1)?.state.nextWaitAt !== undefined);
