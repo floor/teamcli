@@ -305,7 +305,7 @@ describe('the antigravity typed wake: the profile’s own screens gate the keys'
   test('a working pane is never typed into', async () => {
     const pane = wakeFake(() => WORKING);
     const out = await deliverTypedWake(pane.host, 'pane-1', LINE, 'antigravity', FAST);
-    expect(out).toEqual({ delivered: false, typed: false, tries: 0, reason: 'the screen stayed working until the bound; nothing was typed' });
+    expect(out).toEqual({ delivered: false, typed: false, tries: 0, deferred: true, reason: 'the screen stayed working until the bound; nothing was typed' });
     expect(pane.typed).toEqual([]);
     expect(pane.enters).toBe(0);
   });
@@ -324,7 +324,7 @@ describe('the antigravity typed wake: the profile’s own screens gate the keys'
     expect(readScreen('antigravity', interrupt).kind).toBe('working');
     const livePane = wakeFake(() => interrupt);
     const refused = await deliverTypedWake(livePane.host, 'pane-1', LINE, 'antigravity', FAST);
-    expect(refused).toEqual({ delivered: false, typed: false, tries: 0, reason: 'the screen stayed working until the bound; nothing was typed' });
+    expect(refused).toEqual({ delivered: false, typed: false, tries: 0, deferred: true, reason: 'the screen stayed working until the bound; nothing was typed' });
     expect(livePane.prompts).toEqual([]);
     expect(livePane.typed).toEqual([]);
     expect(livePane.enters).toBe(0);
