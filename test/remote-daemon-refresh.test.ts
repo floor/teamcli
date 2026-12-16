@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Caller, CallerSources, Process } from '../src/caller.ts';
@@ -13,12 +13,16 @@ import { defaultMachineName } from '../src/client/owner-pin.ts';
 import { runDaemon } from '../src/commands/daemon.ts';
 import { runProjects, realSources as realProjectSources } from '../src/commands/projects.ts';
 import { runRemoteMain } from '../src/commands/remote-main.ts';
+import { daemonPlannedRestartPath } from '../src/daemon/paths.ts';
+import { readPlannedDaemonRestart } from '../src/daemon/planned-restart.ts';
 import type { ServiceManager, ServicePlan, ServiceProgram } from '../src/daemon/service.ts';
 import { resolveLobby } from '../src/lobby/gate.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
+import { activate, checkActors, floorState, UNREADABLE_ACTORS_ROLLBACK_MS, type FloorActor } from '../src/queue/floor.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { remoteMainSshArgv } from '../src/remote-main/route.ts';
 import { emptySession, updateState } from '../src/state.ts';
+import { messageKeyOf } from '../src/store/keys.ts';
 import { testIo, type TestIo } from './helpers.ts';
 import { seatOwner, type FakeStore } from './helpers/owner-seat.ts';
 
@@ -190,6 +194,57 @@ describe('remote daemon refresh', () => {
     expect(installs[0]!.presence).toBe(true);
     expect(installs[0]!.watch).toBe(true);
     expect(okIo.out).toContain('installed');
+
+    // 1b. Target-machine daemon-refresh writes the planned-restart marker on the target home so
+    //     all four active roots hosted there stay active across > 90 s unreadable state, clears
+    //     the marker once answered, and writes nothing on --dry-run.
+    messageKeyOf(srv.home);
+    const daemonAtFloor: FloorActor = { kind: 'daemon', name: 'daemon', pid: 4242, build: '0.5.26', level: 3 };
+    const hostedRoots = ['root-1', 'root-2', 'root-3', 'root-4'].map((name) => {
+      const root = join(srv.dir, name);
+      mkdirSync(root, { recursive: true });
+      expect(activate(root, { home: srv.home, build: '0.5.26', actors: () => [daemonAtFloor] }).kind).toBe('activated');
+      return root;
+    });
+    const t0 = NOW.getTime();
+    let sawTargetMarker = false;
+    const midStates: string[] = [];
+    const origInstall = service.install.bind(service);
+    service.install = (targetHome, program) => {
+      const marker = readPlannedDaemonRestart(targetHome, t0 + 1_000);
+      sawTargetMarker = marker !== null && marker.reason === 'install';
+      for (const root of hostedRoots) checkActors(root, targetHome, null, t0);
+      for (const root of hostedRoots) {
+        midStates.push(checkActors(root, targetHome, null, t0 + UNREADABLE_ACTORS_ROLLBACK_MS + 20_000).kind);
+      }
+      return origInstall(targetHome, program);
+    };
+    const dryIo = sshIo(srv.home);
+    expect(
+      await runRemoteMain(
+        ['daemon-refresh', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--dry-run'],
+        dryIo,
+        { home: srv.home, now: () => NOW, ownerSeatStore: srv.store, daemon: daemonSources },
+      ),
+      dryIo.err,
+    ).toBe(0);
+    expect(existsSync(daemonPlannedRestartPath(srv.home))).toBe(false);
+
+    const refreshIo = sshIo(srv.home);
+    expect(
+      await runRemoteMain(
+        ['daemon-refresh', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC],
+        refreshIo,
+        { home: srv.home, now: () => NOW, ownerSeatStore: srv.store, daemon: daemonSources },
+      ),
+      refreshIo.err,
+    ).toBe(0);
+    expect(sawTargetMarker).toBe(true);
+    expect(midStates).toEqual(['active', 'active', 'active', 'active']);
+    for (const root of hostedRoots) expect(floorState(root, srv.home).kind).toBe('active');
+    expect(existsSync(daemonPlannedRestartPath(srv.home))).toBe(false);
+    service.install = origInstall;
+    installs.length = 1;
 
     // 2. --for origin (project grand orchestrator) is refused
     const forIo = sshIo(srv.home);
