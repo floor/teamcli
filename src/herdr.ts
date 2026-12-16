@@ -39,6 +39,8 @@ export type HerdrAgent = {
    */
   displayAgent?: string;
   sessionSource?: string;
+  /** Viewport metadata sampled with the inventory, never evidence of the CLI's live state. */
+  viewport?: { offsetFromBottom: number; rows: number };
 };
 
 export type HerdrRun = (args: string[], session?: string) => unknown;
@@ -256,6 +258,7 @@ function agentsOf(result: unknown): HerdrAgent[] | null {
     const source = agent.agent_session as { source?: unknown } | null | undefined;
     const sessionSource = typeof source?.source === 'string' ? source.source : undefined;
     const displayAgent = typeof agent.display_agent === 'string' && agent.display_agent ? agent.display_agent : undefined;
+    const viewport = viewportOf(agent.scroll);
     agents.push({
       name: typeof agent.name === 'string' && agent.name ? agent.name : null,
       agent: typeof agent.agent === 'string' ? agent.agent : null,
@@ -266,9 +269,28 @@ function agentsOf(result: unknown): HerdrAgent[] | null {
       ...(session ? { session } : {}),
       ...(sessionSource === undefined ? {} : { sessionSource }),
       ...(displayAgent ? { displayAgent } : {}),
+      ...(viewport === undefined ? {} : { viewport }),
     });
   }
   return agents;
+}
+
+function viewportOf(value: unknown): HerdrAgent['viewport'] {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { offset_from_bottom: offset, viewport_rows: rows } = value as Record<string, unknown>;
+  return typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0
+    && typeof rows === 'number' && Number.isSafeInteger(rows) && rows > 0
+    ? { offsetFromBottom: offset, rows } : undefined;
+}
+
+/** Read-only metadata for an unrecognised live-bottom screen; never moves the viewport. */
+export function paneViewport(pane: string, session?: string): HerdrAgent['viewport'] {
+  try {
+    const result = run(['pane', 'get', pane], session) as { pane?: { scroll?: unknown } };
+    return viewportOf(result.pane?.scroll);
+  } catch {
+    return undefined;
+  }
 }
 
 // The agents herdr lists, or null when herdr can't be reached.
@@ -492,7 +514,22 @@ export async function sessionSnapshotAsync(session: string, options: HerdrReadOp
     const response = await runAsync(['api', 'snapshot'], session, options) as { snapshot?: unknown } | null;
     const agents = agentsOf(response?.snapshot);
     const workspaces = workspacesOf(response?.snapshot);
-    return agents === null || workspaces === null ? null : { agents, workspaces };
+    if (agents === null || workspaces === null) return null;
+    // The snapshot already carries pane metadata. Reuse it instead of another read per seat.
+    const panes = (response?.snapshot as { panes?: unknown } | undefined)?.panes;
+    if (Array.isArray(panes)) {
+      const byPane = new Map<string, NonNullable<HerdrAgent['viewport']>>();
+      for (const pane of panes) {
+        if (pane === null || typeof pane !== 'object') continue;
+        const viewport = viewportOf(pane.scroll);
+        if (typeof pane.pane_id === 'string' && viewport !== undefined) byPane.set(pane.pane_id, viewport);
+      }
+      for (const agent of agents) {
+        const viewport = byPane.get(agent.pane);
+        if (viewport !== undefined) agent.viewport = viewport;
+      }
+    }
+    return { agents, workspaces };
   } catch {
     return null;
   }
@@ -1929,11 +1966,11 @@ export function setPaneExec(exec: PaneExec | null): void {
   paneExec = exec ?? shellPaneExec;
 }
 
-// The visible-line window `status` and the watch both read: one value, so a report and the watch
+// The live-bottom window `status` and the watch both read: one value, so a report and the watch
 // can't classify different windows of the same pane.
 export const PANE_WINDOW = 14;
 
-// The visible lines of a pane, or null. `session` undefined reaches the caller's own server.
+// The live bottom of a pane, or null. `session` undefined reaches the caller's own server.
 // The lines keep their ANSI styling, CRLF folded to LF: a greyed suggestion and typed text
 // read the same as plain text, and only their styling tells them apart, so the readers that
 // want plain text strip it (`stripSgr`). An herdr without the `--format` option refuses the
@@ -1941,7 +1978,9 @@ export const PANE_WINDOW = 14;
 // unstyled text can never read as dim and the placeholder list alone decides. A herdr that
 // hangs is not asked twice: one timeout reads null.
 function paneReadArgs(pane: string, lines: number, session?: string): string[] {
-  return [...(session ? ['--session', session] : []), 'pane', 'read', pane, '--source', 'visible', '--lines', String(lines)];
+  // Scratch 0.9.5 measurement: at scroll offset 80, visible/40 returned history rows 126-165;
+  // recent/40 kept the current empty composer. Reading never resets the person's scroll.
+  return [...(session ? ['--session', session] : []), 'pane', 'read', pane, '--source', 'recent', '--lines', String(lines)];
 }
 
 export function paneRead(pane: string, lines: number, session?: string): string | null {

@@ -42,8 +42,8 @@ export function directRequestOf(args: readonly string[]): Request | null {
   // without `--format` keeps the CLI.
   const [, , , , e, f, g, h, i] = args;
   if (args.length === 9 && a === 'pane' && b === 'read' && typeof c === 'string' && c !== '' && !c.startsWith('-')
-    && d === '--source' && e === 'visible' && f === '--lines' && /^[0-9]{1,6}$/.test(g ?? '') && h === '--format' && i === 'ansi') {
-    return { method: 'pane.read', params: { pane_id: c, source: 'visible', lines: Number(g), format: 'ansi' } };
+    && d === '--source' && (e === 'visible' || e === 'recent') && f === '--lines' && /^[0-9]{1,6}$/.test(g ?? '') && h === '--format' && i === 'ansi') {
+    return { method: 'pane.read', params: { pane_id: c, source: e, lines: Number(g), format: 'ansi' } };
   }
   return null;
 }
