@@ -39,33 +39,54 @@ export type WatchPassGate = {
   request(root: string, priority: 'nudged' | 'normal', grant: () => void): () => void;
   /** Promotes a still-queued normal request for `root` ahead of non-nudged peers in its class. */
   promote(root: string): void;
+  /** Yields execution at a cooperative slice boundary when a fast/quiet root is waiting, loaning
+   *  the execution turn only to `fastQueue` while keeping `slowQueue` bounded to `maxConcurrent`. */
+  yieldSlice(root: string, signal?: AbortSignal): Promise<void>;
   /** Releases `root`'s active-pass slot (idempotent) and records the finished pass duration for slow classification. */
   release(root: string, durationMs?: number): void;
   /** Live counts for diagnostics and tests. */
-  snapshot(): { active: number; activeSlow: number; queuedFast: number; queuedSlow: number };
+  snapshot(): { active: number; activeSlow: number; paused: number; queuedFast: number; queuedSlow: number };
 };
 
 /**
  * Two-class non-starving fair FIFO concurrency gate for hosted watch passes in a shared chores child.
- * Caps total concurrent passes to `maxConcurrent` (default 2) and caps slow roots (previous pass
- * `>= slowThresholdMs`, default 5 s) to `max(1, maxConcurrent - 1)` (1 when `maxConcurrent === 2`),
- * keeping the remaining slot continuously available for fast/quiet and nudged roots so slow passes
- * never starve quiet-root wake delivery.
+ *
+ * - Caps concurrent in-memory passes from `slowQueue` + `fastQueue` to `maxConcurrent` (default 2,
+ *   mirroring `src/daemon/chores/child.ts:490`) so 5-11 roots never pile up in memory together.
+ * - Allows up to `maxConcurrent` (2) slow roots concurrently so a second slow root never waits
+ *   behind a single multi-minute heavy pass.
+ * - When all `maxConcurrent` slots are occupied by slow passes and a fast/quiet root arrives, the
+ *   running slow passes yield at cooperative slice boundaries (`yieldSlice`), loaning one execution
+ *   turn exclusively to `fastQueue` (never admitting a third slow root into memory) and resuming as
+ *   soon as the fast pass finishes.
  */
 export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPassGate {
   const maxConcurrent = Math.max(1, Math.floor(options.maxConcurrent ?? 2));
   const slowThresholdMs = Math.max(1, Math.floor(options.slowThresholdMs ?? 5_000));
-  const maxSlow = maxConcurrent >= 2 ? maxConcurrent - 1 : 1;
   const now = options.now ?? (() => new Date());
 
-  type ActiveSlot = { startedAtMs: number; slow: boolean };
+  type ActiveSlot = { startedAtMs: number; slow: boolean; paused: boolean };
   type QueuedRequest = { root: string; priority: 'nudged' | 'normal'; grant: () => void; cancelled: boolean };
+  type PausedWaiter = { root: string; resume: () => void; done: boolean };
 
   const active = new Map<string, ActiveSlot>();
   const slowRoots = new Set<string>();
+  const knownFastRoots = new Set<string>();
   const fastQueue: QueuedRequest[] = [];
   const slowQueue: QueuedRequest[] = [];
+  const resumeQueue: PausedWaiter[] = [];
   let draining = false;
+
+  const hasKnownFastWaiting = (): boolean =>
+    fastQueue.some((entry) => !entry.cancelled && knownFastRoots.has(entry.root));
+
+  const countRunning = (): number => {
+    let count = 0;
+    for (const slot of active.values()) {
+      if (!slot.paused) count += 1;
+    }
+    return count;
+  };
 
   const countActiveSlow = (nowMs: number): number => {
     let count = 0;
@@ -98,10 +119,18 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
     try {
       for (;;) {
         let progressed = false;
-        while (active.size < maxConcurrent && fastQueue.length > 0) {
-          const entry = fastQueue.shift()!;
+        // 1. Fast/quiet roots run first. Known-fast roots (already observed < slowThresholdMs) may
+        //    borrow a slot temporarily loaned by a paused slow pass at a slice boundary; unclassified
+        //    cold-start roots obey active.size < maxConcurrent so startup never cascades > maxConcurrent.
+        while (countRunning() < maxConcurrent && fastQueue.length > 0) {
+          const canBorrow = active.size >= maxConcurrent;
+          const idx = canBorrow
+            ? fastQueue.findIndex((item) => !item.cancelled && knownFastRoots.has(item.root))
+            : 0;
+          if (idx === -1) break;
+          const entry = fastQueue.splice(idx, 1)[0]!;
           if (entry.cancelled || active.has(entry.root)) continue;
-          active.set(entry.root, { startedAtMs: now().getTime(), slow: false });
+          active.set(entry.root, { startedAtMs: now().getTime(), slow: false, paused: false });
           progressed = true;
           try {
             entry.grant();
@@ -109,12 +138,23 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
             active.delete(entry.root);
           }
         }
-        while (active.size < maxConcurrent && slowQueue.length > 0) {
-          const nowMs = now().getTime();
-          if (countActiveSlow(nowMs) >= maxSlow) break;
+        // 2. Resume slow passes paused at slice boundaries once no known-fast root is waiting
+        //    (or whenever a running slot is free and nothing else can borrow it).
+        while (!hasKnownFastWaiting() && countRunning() < maxConcurrent && resumeQueue.length > 0) {
+          const waiter = resumeQueue.shift()!;
+          if (waiter.done) continue;
+          const slot = active.get(waiter.root);
+          if (slot !== undefined) slot.paused = false;
+          waiter.done = true;
+          progressed = true;
+          waiter.resume();
+        }
+        // 3. Admit slow roots only while TOTAL in-memory active passes (running + paused) stay
+        //    within maxConcurrent, so a third slow root never enters memory on a yielded slot.
+        while (active.size < maxConcurrent && countRunning() < maxConcurrent && slowQueue.length > 0) {
           const entry = slowQueue.shift()!;
           if (entry.cancelled || active.has(entry.root)) continue;
-          active.set(entry.root, { startedAtMs: nowMs, slow: true });
+          active.set(entry.root, { startedAtMs: now().getTime(), slow: true, paused: false });
           progressed = true;
           try {
             entry.grant();
@@ -133,9 +173,24 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
     const held = active.get(root);
     if (held === undefined) return;
     active.delete(root);
+    // Cancel any stale paused waiter for this root.
+    for (let i = resumeQueue.length - 1; i >= 0; i -= 1) {
+      if (resumeQueue[i]!.root === root) {
+        const w = resumeQueue.splice(i, 1)[0]!;
+        if (!w.done) {
+          w.done = true;
+          w.resume();
+        }
+      }
+    }
     const elapsed = durationMs ?? Math.max(0, now().getTime() - held.startedAtMs);
-    if (elapsed >= slowThresholdMs) slowRoots.add(root);
-    else slowRoots.delete(root);
+    if (elapsed >= slowThresholdMs) {
+      slowRoots.add(root);
+      knownFastRoots.delete(root);
+    } else {
+      slowRoots.delete(root);
+      knownFastRoots.add(root);
+    }
     drain();
   };
 
@@ -168,12 +223,45 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
         return;
       }
     },
+    yieldSlice(root: string, signal?: AbortSignal): Promise<void> {
+      if (signal?.aborted || !hasKnownFastWaiting()) return Promise.resolve();
+      const slot = active.get(root);
+      if (slot === undefined || slot.paused) return Promise.resolve();
+      slot.paused = true;
+      return new Promise<void>((resolve) => {
+        const waiter: PausedWaiter = { root, resume: resolve, done: false };
+        const onAbort = (): void => {
+          if (waiter.done) return;
+          waiter.done = true;
+          const idx = resumeQueue.indexOf(waiter);
+          if (idx !== -1) resumeQueue.splice(idx, 1);
+          const cur = active.get(root);
+          if (cur !== undefined) cur.paused = false;
+          resolve();
+        };
+        if (signal !== undefined) {
+          signal.addEventListener('abort', onAbort, { once: true });
+          const origResume = waiter.resume;
+          waiter.resume = () => {
+            signal.removeEventListener('abort', onAbort);
+            origResume();
+          };
+        }
+        resumeQueue.push(waiter);
+        drain();
+      });
+    },
     release,
     snapshot() {
       const nowMs = now().getTime();
+      let paused = 0;
+      for (const slot of active.values()) {
+        if (slot.paused) paused += 1;
+      }
       return {
         active: active.size,
         activeSlow: countActiveSlow(nowMs),
+        paused,
         queuedFast: fastQueue.filter((e) => !e.cancelled).length,
         queuedSlow: slowQueue.filter((e) => !e.cancelled).length,
       };
@@ -466,6 +554,14 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
           step(substep: WatchSubstep | null) {
             if (stopped || !passActive) return;
             input.onSubstep?.(substep);
+          },
+        }),
+    ...(input.passGate === undefined
+      ? {}
+      : {
+          yieldSlice() {
+            if (stopped || !passActive) return Promise.resolve();
+            return input.passGate!.yieldSlice(input.route.root, controller.signal);
           },
         }),
   };

@@ -1190,6 +1190,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
     try {
       hosted.beat();
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      if (!stopped() && hosted.yieldSlice !== undefined) await hosted.yieldSlice();
     } finally {
       finish();
     }

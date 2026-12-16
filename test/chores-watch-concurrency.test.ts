@@ -25,18 +25,17 @@ function makeTempDir(prefix: string): string {
 }
 
 describe('hosted watch two-class fair concurrency gate and bounded seat-health', () => {
-  test('WatchPassGate caps total active passes at maxConcurrent=2, caps slow roots at 1, and never starves quiet roots', async () => {
+  test('WatchPassGate caps slow passes in memory at maxConcurrent=2, never delays a second slow root behind the first, and yields at slice boundaries so quiet roots never starve', async () => {
     const slowRoots = new Set(['/r/slow-0', '/r/slow-1', '/r/slow-2', '/r/slow-3']);
     const quietRoots = ['/r/quiet-0', '/r/quiet-1', '/r/quiet-2', '/r/quiet-3', '/r/quiet-4', '/r/quiet-5', '/r/quiet-6'];
     const allRoots = [...slowRoots, ...quietRoots];
 
     const gate = createWatchPassGate({ maxConcurrent: 2, slowThresholdMs: 40 });
 
-    let activeTotal = 0;
-    let peakTotal = 0;
     let activeSlow = 0;
-    let peakSlowAfterWarmup = 0;
-    let warmupDone = false;
+    let peakSlow = 0;
+    let runningNow = 0;
+    let peakRunning = 0;
 
     const passCount = new Map<string, number>();
     const quietWakeLatenciesMs: number[] = [];
@@ -49,15 +48,15 @@ describe('hosted watch two-class fair concurrency gate and bounded seat-health',
         route: { root, team: root.slice(3), session: root.slice(3), seats: ['worker-1'] },
         passGate: gate,
         onPassStart: () => {
-          activeTotal += 1;
-          if (activeTotal > peakTotal) peakTotal = activeTotal;
+          runningNow += 1;
+          if (runningNow > peakRunning) peakRunning = runningNow;
           if (isSlow) {
             activeSlow += 1;
-            if (warmupDone && activeSlow > peakSlowAfterWarmup) peakSlowAfterWarmup = activeSlow;
+            if (activeSlow > peakSlow) peakSlow = activeSlow;
           }
         },
         onPassEnd: () => {
-          activeTotal -= 1;
+          runningNow -= 1;
           if (isSlow) activeSlow -= 1;
         },
         run: async (loop) => {
@@ -66,8 +65,16 @@ describe('hosted watch two-class fair concurrency gate and bounded seat-health',
             if (loop.signal.aborted) break;
             const n = (passCount.get(root) ?? 0) + 1;
             passCount.set(root, n);
-            // Slow roots hold active work for 120ms; quiet roots finish in 4ms.
-            await new Promise((r) => setTimeout(r, isSlow ? 120 : 4));
+            if (isSlow) {
+              // Slow root runs 6 x 20ms slices = 120ms, yielding cooperatively between slices.
+              for (let s = 0; s < 6; s += 1) {
+                await new Promise((r) => setTimeout(r, 20));
+                if (loop.signal.aborted) break;
+                await loop.yieldSlice?.();
+              }
+            } else {
+              await new Promise((r) => setTimeout(r, 4));
+            }
             if (loop.signal.aborted) break;
             loop.cycled(new Date());
             if (!(await loop.wait(isSlow ? 10 : 500, { between: true }))) break;
@@ -94,12 +101,8 @@ describe('hosted watch two-class fair concurrency gate and bounded seat-health',
       }
       expect([...slowRoots].every((r) => (passCount.get(r) ?? 0) >= 1)).toBe(true);
 
-      // Let any in-flight warmup pass settle so we measure steady-state slow concurrency.
-      await new Promise((r) => setTimeout(r, 160));
-      warmupDone = true;
-
-      // While all 4 slow roots keep requesting 120ms passes, nudge quiet roots repeatedly
-      // and measure end-to-end wake-to-pass-start latency.
+      // While 2 slow roots run concurrently across 120ms passes, nudge quiet roots repeatedly
+      // and verify slice-boundary yielding keeps quiet-root wake latency well under a slow pass.
       for (let round = 0; round < 5; round += 1) {
         const target = quietRoots[round % quietRoots.length]!;
         const beforeCount = passCount.get(target) ?? 0;
@@ -120,14 +123,66 @@ describe('hosted watch two-class fair concurrency gate and bounded seat-health',
     }
 
     const worstQuietLatencyMs = Math.max(...quietWakeLatenciesMs);
-    expect(peakTotal).toBeLessThanOrEqual(2);
-    expect(peakSlowAfterWarmup).toBeLessThanOrEqual(1);
-    // Quiet roots must never wait behind a 120ms slow pass (slot 2 stays open for fast/nudged roots).
+    // In-memory slow passes stay bounded to maxConcurrent=2 (never all 4 at once).
+    expect(peakSlow).toBeLessThanOrEqual(2);
+    // Quiet roots preempt at the next 20ms slice boundary and never wait for a 120ms slow pass.
     expect(worstQuietLatencyMs).toBeLessThan(80);
     expect(gate.snapshot().active).toBe(0);
+    expect(gate.snapshot().paused).toBe(0);
     expect(gate.snapshot().queuedFast).toBe(0);
     expect(gate.snapshot().queuedSlow).toBe(0);
   }, 15_000);
+
+  test('second slow root starts immediately alongside a long-running first slow root (no multi-minute head-of-line block)', async () => {
+    const gate = createWatchPassGate({ maxConcurrent: 2, slowThresholdMs: 30 });
+    let releaseSlow1!: () => void;
+    const holdSlow1 = new Promise<void>((r) => { releaseSlow1 = r; });
+
+    // Pre-classify both roots as slow by completing one 50ms pass each.
+    let release1!: () => void;
+    gate.request('/r/slow-a', 'normal', () => { release1 = () => gate.release('/r/slow-a', 200); });
+    release1!();
+    let release2!: () => void;
+    gate.request('/r/slow-b', 'normal', () => { release2 = () => gate.release('/r/slow-b', 200); });
+    release2!();
+
+    // Now slow-a enters a long pass; slow-b becomes due right after and must start immediately.
+    let slowAStarted = false;
+    let slowBStartedAt: number | null = null;
+    const wA = createHostedWatch({
+      route: { root: '/r/slow-a', team: 'slow-a', session: 'slow-a', seats: ['worker-1'] },
+      passGate: gate,
+      run: async (loop) => {
+        slowAStarted = true;
+        await holdSlow1;
+        if (!loop.signal.aborted) {
+          loop.cycled(new Date());
+          await loop.wait(60_000, { between: true });
+        }
+        return 0;
+      },
+    });
+    expect(slowAStarted).toBe(true);
+
+    const t0 = Date.now();
+    const wB = createHostedWatch({
+      route: { root: '/r/slow-b', team: 'slow-b', session: 'slow-b', seats: ['worker-1'] },
+      passGate: gate,
+      run: async (loop) => {
+        slowBStartedAt = Date.now() - t0;
+        loop.cycled(new Date());
+        await loop.wait(60_000, { between: true });
+        return 0;
+      },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(slowBStartedAt).not.toBeNull();
+    expect(slowBStartedAt!).toBeLessThan(30);
+
+    releaseSlow1();
+    await Promise.all([wA.stop('done'), wB.stop('done')]);
+    expect(gate.snapshot().active).toBe(0);
+  });
 
   test('WatchPassGate releases slots cleanly on fault() and stop() without leaking or hanging', async () => {
     const gate = createWatchPassGate({ maxConcurrent: 1, slowThresholdMs: 50 });

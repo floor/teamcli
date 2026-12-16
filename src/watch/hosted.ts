@@ -32,6 +32,9 @@ export type HostedLoop = {
   nudge?(): void;
   /** Records the pass's current allowlisted substep for the opt-in heap census; null clears it. */
   step?(substep: WatchSubstep | null): void;
+  /** Called at cooperative slice boundaries (`yieldBeat`) so a long slow pass can temporarily
+   *  yield execution to a queued fast/quiet root without admitting another slow pass into memory. */
+  yieldSlice?(): Promise<void>;
 };
 
 /**

@@ -569,6 +569,13 @@ async function runAuthoritativeHost(
       ...(loop.paced === undefined ? {} : { paced: (seconds: number, ordinarySeconds?: number) => loop.paced?.(seconds, ordinarySeconds) }),
       // A nudge ends the wait early; the wait above still asks the authority before the pass.
       ...(loop.nudge === undefined ? {} : { nudge: () => loop.nudge?.() }),
+      ...(loop.step === undefined ? {} : { step: (substep) => loop.step?.(substep) }),
+      ...(loop.yieldSlice === undefined ? {} : {
+        yieldSlice: async () => {
+          if (loss.signal.aborted) return;
+          await loop.yieldSlice?.();
+        },
+      }),
       standby(why) {
         // A standing-down watch emits nothing from here on.
         setEffects('blocked');
