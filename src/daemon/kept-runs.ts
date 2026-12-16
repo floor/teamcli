@@ -9,7 +9,7 @@ import { readStateFile, writeStateFile } from '../file-write.ts';
 import { ownSizeRoot, scanOwnedFolderSizes } from './disk-pressure.ts';
 import { HYGIENE_ENTRY_LIMIT, HYGIENE_TOP_LEVEL_LIMIT, HYGIENE_TURN_MS } from './disk-hygiene.ts';
 type Ledger = { day: string; id: string; text: string; sent: boolean };
-export function createKeptRunsNotice(input: { home: string; now?: () => Date; notify: (notice: {id: string; text: string}) => Promise<boolean> }) {
+export function createKeptRunsNotice(input: { home: string; now?: () => Date; liveScratch?: () => ReadonlySet<string>; notify: (notice: {id: string; text: string}) => Promise<boolean> }) {
   const root = join(input.home, 'worktrees', 'teamcli-runs'), dir = join(input.home, '.config', 'team'), path = join(dir, 'kept-runs.json');
   const now = input.now ?? (() => new Date());
   let listing: Dir | null = null, stamp: { dev: number; ino: number } | null = null;

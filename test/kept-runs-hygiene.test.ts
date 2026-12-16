@@ -26,3 +26,16 @@ test('linked run roots are not traversed and failed daily delivery retries the s
   for (let i = 0; i < 4; i++) await service.pass(); success = true; await service.pass(); service.close();
   expect(ids.length).toBeGreaterThan(1); expect(new Set(ids).size).toBe(1); expect(existsSync(join(outside, 'untouched'))).toBe(true);
 });
+
+test('an unrecorded removed seat scratch is named daily while a known live binding is excluded', async () => {
+  const { home } = fixture(), scratch = join(home, '.config', 'team', 'seat-tmp');
+  mkdirSync(scratch, { recursive: true, mode: 0o700 });
+  const unknown = 'a'.repeat(20), live = 'b'.repeat(20);
+  mkdirSync(join(scratch, unknown)); mkdirSync(join(scratch, live));
+  writeFileSync(join(scratch, unknown, 'kept'), 'without end proof');
+  const messages: string[] = [];
+  const service = createKeptRunsNotice({ home, liveScratch: () => new Set([live]), notify: async n => { messages.push(n.text); return true; } });
+  for (let i = 0; i < 10; i++) await service.pass(); service.close();
+  expect(messages.length).toBe(1); expect(messages[0]).toContain(join(scratch, unknown)); expect(messages[0]).not.toContain(join(scratch, live));
+  expect(messages[0]).toContain('1 seat temporary folders'); expect(existsSync(join(scratch, unknown, 'kept'))).toBe(true);
+});
