@@ -4,6 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { profileFor } from '../src/profiles/index.ts';
+import { launchCommand, cliWordList } from '../src/profiles/profile.ts';
 import { runMcpServe, type ServeHost } from '../src/mcp/serve.ts';
 import { startMachineDaemon } from '../src/daemon/host.ts';
 import { machineConfigDir } from '../src/daemon/paths.ts';
@@ -36,10 +38,11 @@ function world() {
   const caller = { kind: 'seat' as const, name: 'lead', session: 'synthetic-check', pane: 'pane-lead' };
   const run = async (args: unknown, options: { before?: () => void; ask?: typeof askDaemonRemoteCheck; lines?: AsyncIterable<string>; write?: (reply: any) => void } = {}) => {
     const replies: any[] = []; const io = testIo(root, caller);
+    let answered!: () => void; const answer = new Promise<void>(resolve => { answered = resolve; });
     const host = { home, build: { version: '0.0.0-fixture', build: 'fixture', builtAt: 0, head: null }, remoteCheck: { askDaemon: options.ask ?? ask } } as ServeHost;
     const code = await runMcpServe({ seat: 'lead', session: 'synthetic-check' }, io, {
-      lines: options.lines ?? (async function* () { yield JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'initialize', params: {} }); options.before?.(); yield request(1, args); })(),
-      write: line => { const reply = JSON.parse(line); replies.push(reply); options.write?.(reply); },
+      lines: options.lines ?? (async function* () { yield JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'initialize', params: {} }); options.before?.(); yield request(1, args); await answer; })(),
+      write: line => { const reply = JSON.parse(line); replies.push(reply); if (reply.id === 1) answered(); options.write?.(reply); },
     }, host);
     expect(code, io.err).toBe(0); return replies.find(reply => reply.id === 1)?.result;
   };
@@ -107,4 +110,16 @@ test('the daemon still refuses foreign worktrees and escaped test files through 
   const outside = join(w.base, 'outside.ts'); writeFileSync(outside, 'export {};'); symlinkSync(outside, join(w.root, 'test', 'escape.test.ts'));
   const escaped = await w.run({ check: 'test', worktree: w.root, files: ['test/escape.test.ts'] }, { ask: askDaemonRemoteCheck });
   expect(escaped.isError).toBe(true); expect(text(escaped)).toContain('outside'); expect(executions).toBe(0);
+});
+
+
+test('managed launch supplies a supported long tool timeout without auto-approving checks', () => {
+  const profile = profileFor('codex')!;
+  const place = { seat: 'worker', session: 'synthetic', command: '/synthetic/bun', entry: '/synthetic/team.ts' };
+  const line = launchCommand(profile, 'codex', 'Synthetic rules', undefined, place);
+  expect(cliWordList('codex', line)).toContain('mcp_servers.team_inbox.tool_timeout_sec=660');
+  expect(line).not.toContain('tools.remote_check.approval_mode');
+  const explicit = launchCommand(profile, "codex -c 'mcp_servers.team_inbox.tool_timeout_sec=900'", 'Synthetic rules', undefined, place);
+  expect(cliWordList('codex', explicit)).toContain('mcp_servers.team_inbox.tool_timeout_sec=900');
+  expect(explicit).not.toContain('tool_timeout_sec=660');
 });
