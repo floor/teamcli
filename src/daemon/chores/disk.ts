@@ -75,7 +75,8 @@ export function createMachineDiskHygiene(input: DiskHygieneInput) {
         let remaining = HYGIENE_ENTRY_LIMIT;
         // One machine turn shares the 2s/2048-node budget. Rotate the two
         // destructive queues so a large retired tree cannot starve the trash.
-        const runs = await kept.pass({ deadline, limit: Math.min(256, remaining) }); remaining -= runs.visited;
+        // Reserve half the existing 2048-node budget for cleanup/alarms.
+        const runs = await kept.pass({ deadline, limit: Math.floor(remaining / 2) }); remaining -= runs.visited;
         const alerts = await pressure.pass({ deadline, limit: remaining }); remaining -= alerts.visited;
         if (runs.failed > 0) note('disk hygiene: kept-run notice or inventory remains pending');
         if (alerts.failed > 0) note('disk hygiene: disk alarm remains pending; the next beat retries its recorded episode');
