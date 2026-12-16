@@ -431,6 +431,8 @@ export interface StatusJson {
     effort_mismatch?: true;
     last_active?: string | null;
     pane: string;
+    reach?: import('../send/reach.ts').DeliveryReach;
+    reach_reason?: string;
     screen_view?: { source: 'recent'; offset_from_bottom: number; viewport_rows: number };
     launch_line?: string | null;
     /** The seat's own reading (src/labels/state.ts), the table's STATE and SOURCE columns.
@@ -1100,6 +1102,8 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
           ...(extra ? { effort: extra.effort, last_active: extra.last_active } : {}),
           ...effortByName.get(row.name),
           pane: row.pane,
+          ...(row.reach === undefined ? {} : { reach: row.reach }),
+          ...(row.reachReason === undefined ? {} : { reach_reason: row.reachReason }),
           ...(viewports.has(row.name) ? { screen_view: { source: 'recent' as const,
             offset_from_bottom: viewports.get(row.name)!.offsetFromBottom, viewport_rows: viewports.get(row.name)!.rows } } : {}),
           ...(extra ? { launch_line: extra.launch_line } : {}),
@@ -1481,7 +1485,7 @@ function render(
             row.state,
             row.model,
             row.pane,
-            row.reach ?? 'typed',
+            row.reach ?? 'unknown',
             // `!` marks the seat a message cannot wake while it is idle; the notes say why.
             wake === undefined ? '-' : wakeCell(wake),
           ];

@@ -240,10 +240,10 @@ describe('team status', () => {
   test('a team that matches its file reads clean, hides stopped seats by default, shows them under --all, and exits 0', async () => {
     const { code, out } = await status();
     expect(out).toContain('team acme-web, session "acme-web"');
-    expect(out).toContain('  SEAT                     STATE          MODEL                                   PANE   REACH  WAKE');
-    // An unread screen keeps the declared display marked declared and unread together; herdr's word stands.
-    expect(out).toMatch(new RegExp(`codex-acme\\s+ready, parked\\s+GPT-6 Sol \\(declared, unread\\)\\s+${paneOf(built(), 'codex-acme')}\\s+typed\\s+typed-wake`));
-    expect(out).toMatch(new RegExp(`claude-coordinator-acme\\s+working\\s+Claude Opus 5\\.5\\s+${paneOf(built(), 'claude-coordinator-acme')}\\s+typed\\s+!pull-on-turn`));
+    expect(out).toContain('  SEAT                     STATE          MODEL                                   PANE   REACH   WAKE');
+    // An unread screen keeps the declared display marked declared and unread together; the terminal host's word stands.
+    expect(out).toMatch(new RegExp(`codex-acme\\s+ready, parked\\s+GPT-6 Sol \\(declared, unread\\)\\s+${paneOf(built(), 'codex-acme')}\\s+native\\s+typed-wake`));
+    expect(out).toMatch(new RegExp(`claude-coordinator-acme\\s+working\\s+Claude Opus 5\\.5\\s+${paneOf(built(), 'claude-coordinator-acme')}\\s+drop\\s+!pull-on-turn`));
     expect(out).toMatch(/codex-acme\s+ready, parked/);
     expect(out).not.toMatch(/grok-acme\s+stopped/);
     const all = await status('--all');
@@ -279,8 +279,8 @@ describe('team status', () => {
     expect(await runStatus(['--file', file], io, { ...sources, home })).toBe(1);
     // The class is the same word, flagged; the notes say what the class cannot: the inbox will
     // serve the drop on the seat's next turn, and it has been waiting five minutes.
-    expect(io.out).toMatch(new RegExp(`codex-acme\\s+ready, parked\\s+GPT-6 Sol \\(declared, unread\\)\\s+${paneOf(built(), 'codex-acme')}\\s+typed\\s+typed-wake \\(inbox, unread 5m\\)`));
-    expect(io.out).toMatch(new RegExp(`${paneOf(built(), 'claude-coordinator-acme')}\\s+typed\\s+!pull-on-turn\\n`));
+    expect(io.out).toMatch(new RegExp(`codex-acme\\s+ready, parked\\s+GPT-6 Sol \\(declared, unread\\)\\s+${paneOf(built(), 'codex-acme')}\\s+native\\s+typed-wake \\(inbox, unread 5m\\)`));
+    expect(io.out).toMatch(new RegExp(`${paneOf(built(), 'claude-coordinator-acme')}\\s+drop\\s+!pull-on-turn\\n`));
 
     const jsonIo = testIo(dir, { kind: 'owner' });
     expect(await runStatus(['--file', file, '--json'], jsonIo, { ...sources, home })).toBe(1);
@@ -288,6 +288,7 @@ describe('team status', () => {
     expect(row.seat_wake).toEqual({
       class: 'typed-wake', wakeable: true, conversation: false, endpoint: false,
       listener: true, unread: 1, oldest_unread_seconds: 300,
+      unread_messages: [{ id: drop, from: 'lead', ts: new Date(NOW.getTime() - 5 * 60_000).toISOString() }],
     });
 
     // An old plain-text drop is never served: it does not ring the unread count, and is said apart.
@@ -1079,10 +1080,10 @@ describe('team status', () => {
     // carries the seat's own reading beside it, seat_state/seat_state_source — the expanded
     // table's STATE and SOURCE columns — and no `blind` key here: every row reads a word.
     expect(doc.rows).toEqual([
-      { name: 'claude-coordinator-acme', state: 'working', state_text: 'working', seat_condition: { state: 'working', reason: null, reason_text: null, since: null }, seat_state: 'idle', seat_state_source: 'cli', seat_wake: PULL_ONLY, model: 'Claude Opus 5.5', pane: paneOf(built(), 'claude-coordinator-acme') },
-      { name: 'codex-acme', state: 'idle (screen not recognised), parked', seen: true, state_text: 'ready, parked', seat_condition: { state: 'unknown', reason: 'unread', reason_text: 'idle; its input box was not read', since: null }, seat_state: 'idle', seat_state_source: 'herdr', seat_wake: TYPED_WAKE, model: 'GPT-6 Sol (declared, unread)', pane: paneOf(built(), 'codex-acme') },
-      { name: 'deepseek-acme', state: 'done (screen not recognised)', seen: false, state_text: 'ready', seat_condition: { state: 'unknown', reason: 'unread', reason_text: 'idle; its input box was not read', since: null }, seat_state: 'done', seat_state_source: 'herdr', seat_wake: PULL_ONLY, model: 'DeepSeek V4.1 Flash (declared, unread)', pane: paneOf(built(), 'deepseek-acme') },
-      { name: 'deepseek-acme-2', state: 'idle (screen not recognised)', seen: true, state_text: 'ready', seat_condition: { state: 'unknown', reason: 'unread', reason_text: 'idle; its input box was not read', since: null }, seat_state: 'idle', seat_state_source: 'herdr', seat_wake: PULL_ONLY, model: 'DeepSeek V4.1 Flash (declared, unread)', pane: paneOf(built(), 'deepseek-acme-2') },
+      { name: 'claude-coordinator-acme', reach: 'drop', state: 'working', state_text: 'working', seat_condition: { state: 'working', reason: null, reason_text: null, since: null }, seat_state: 'idle', seat_state_source: 'cli', seat_wake: PULL_ONLY, model: 'Claude Opus 5.5', pane: paneOf(built(), 'claude-coordinator-acme') },
+      { name: 'codex-acme', reach: 'native', state: 'idle (screen not recognised), parked', seen: true, state_text: 'ready, parked', seat_condition: { state: 'unknown', reason: 'unread', reason_text: 'idle; its input box was not read', since: null }, seat_state: 'idle', seat_state_source: 'herdr', seat_wake: TYPED_WAKE, model: 'GPT-6 Sol (declared, unread)', pane: paneOf(built(), 'codex-acme') },
+      { name: 'deepseek-acme', reach: 'drop', state: 'done (screen not recognised)', seen: false, state_text: 'ready', seat_condition: { state: 'unknown', reason: 'unread', reason_text: 'idle; its input box was not read', since: null }, seat_state: 'done', seat_state_source: 'herdr', seat_wake: PULL_ONLY, model: 'DeepSeek V4.1 Flash (declared, unread)', pane: paneOf(built(), 'deepseek-acme') },
+      { name: 'deepseek-acme-2', reach: 'drop', state: 'idle (screen not recognised)', seen: true, state_text: 'ready', seat_condition: { state: 'unknown', reason: 'unread', reason_text: 'idle; its input box was not read', since: null }, seat_state: 'idle', seat_state_source: 'herdr', seat_wake: PULL_ONLY, model: 'DeepSeek V4.1 Flash (declared, unread)', pane: paneOf(built(), 'deepseek-acme-2') },
     ]);
   });
 
@@ -1522,6 +1523,7 @@ describe('a pane that no longer holds the process team launched', () => {
     // even while herdr still lists the agent in the pane.
     expect(doc.rows.find((row: { name: string }) => row.name === 'codex-acme')).toEqual({
       name: 'codex-acme',
+      reach: 'native',
       state: 'missing',
       state_text: 'exited',
       seat_condition: { state: 'exited', reason: null, reason_text: null, since: null },
@@ -1596,6 +1598,7 @@ describe('a pane that no longer holds the process team launched', () => {
     // threshold the stale record is blind, which counts as not working.
     expect(doc.rows.find((row: { name: string }) => row.name === 'codex-acme')).toEqual({
       name: 'codex-acme',
+      reach: 'native',
       state: 'restored, not launched by team',
       state_text: 'unknown',
       seat_condition: { state: 'unknown', reason: null, reason_text: null, since: null },

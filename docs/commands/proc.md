@@ -200,8 +200,8 @@ $ team proc list --json
 $ team status
 team beacon, session "beacon"
   SEAT           STATE  MODEL            PANE   REACH  WAKE
-  claude-keeper  ready  Claude Opus 5.5  pane1  typed  !pull-on-turn
-  claude-desk    ready  Claude Opus 5.5  pane2  typed  !pull-on-turn
+  claude-keeper  ready  Claude Opus 5.5  pane1  drop   !pull-on-turn
+  claude-desk    ready  Claude Opus 5.5  pane2  drop   !pull-on-turn
 note: watch: pane pane9, pid 4242, last heartbeat 0s ago
 note: proc release-build: claude-desk since 2026-10-04T09:00:00.000Z, pid 4243
 note: proc release-watch: owner since 2026-10-04T09:00:00.000Z
@@ -209,7 +209,7 @@ no differences
 ```
 
 The seats table's REACH column is the word for the channel a send would take to reach each seat —
-`socket` or `typed` — and its WAKE column the delivery class a send measures, `!` marking a seat
+the resolved leg (`channel`, `socket`, `native`, `session`, `headless-resume`, `webhook`, `typed` or `drop`), or `unknown` with a reason — and its WAKE column the delivery class a send measures, `!` marking a seat
 a message cannot wake while it is idle; [team status](status.md) explains both.
 
 A second seat may not take a live name. The record stays where it is:

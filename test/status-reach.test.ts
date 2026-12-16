@@ -1,10 +1,6 @@
-// How a send would reach each seat, as `team status` shows it: the word is `socket` only while the
-// send's own gate admits the seat's socket — the receiving session's launch-effective settings
-// declare `crossSessionInbound: accept`, the team file authorizes the route, its box holds no
-// unconfirmed frame, and the pane carries a live session socket — and `typed` otherwise: another
-// CLI, a launch that does not admit the frame, a pane that is gone or one the terminal host could
-// not read. The plain table prints it in its own REACH column, with the WAKE cell after it; the
-// JSON row keeps the published shape it always had, and adds the seat's wakeability as `seat_wake`.
+// REACH predicts the first eligible leg of the resolved sender walk; the existing socket
+// evidence still decides whether that leg can be selected. WAKE remains a separate reading.
+// Status never dials or types to make this prediction.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,6 +11,11 @@ import type { TeamFile } from '../src/file/types.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import type { HerdrAgent, PaneProcesses } from '../src/herdr.ts';
 import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
+import { writeListener } from '../src/mcp/inbox.ts';
+import { activate } from '../src/queue/floor.ts';
+import { seatMailDirIn } from '../src/queue/mail-tree.ts';
+import { upsertProject } from '../src/registry/projects.ts';
+import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { declaredInboundOf, heldSocketPath, recordHeldSocket } from '../src/send/inbound.ts';
 import type { Standing } from '../src/store/store.ts';
 import { emptySession, updateState } from '../src/state.ts';
@@ -125,6 +126,63 @@ test('a claude-code seat whose launch admits a socket, and whose pane carries on
   expect(found?.reach).toBe('socket');
 });
 
+function setFixtureOrder(order: string[]): void {
+  const text = readFileSync(file, 'utf8').replace('    name: claude-coordinator-acme\n',
+    `    name: claude-coordinator-acme\n    delivery_order: [${order.join(', ')}]\n`);
+  writeFileSync(file, text);
+  const checked = validateTeamFile(text);
+  if (!checked.ok) throw new Error('the ordered fixture does not validate');
+  team = checked.team;
+  standing = verifiedOf(team, text, dir, NOW);
+}
+
+function eligibleSocket(): void {
+  optInSocket('claude-coordinator-acme');
+  declareSeat('claude-coordinator-acme');
+  writeFileSync(join(socks, `${String(SESSION_PID)}.sock`), '');
+}
+
+test('a live eligible socket excluded by the resolved order reads drop', () => {
+  eligibleSocket(); setFixtureOrder(['drop']);
+  expect(rows(coordinatorLive()).find(row => row.name === 'claude-coordinator-acme')?.reach).toBe('drop');
+});
+
+test('an inherited project drop-only order also excludes an otherwise live socket', () => {
+  eligibleSocket();
+  upsertProject(home, 'fixture', { name: 'Fixture', teams: [teamIdOf(dir)], deliveryOrder: ['drop'], at: NOW.toISOString() });
+  upsertTeam(home, teamIdOf(dir), { project: team.project, session: 'acme-web', root: dir, projectId: 'fixture' });
+  expect(rows(coordinatorLive()).find(row => row.name === 'claude-coordinator-acme')?.reach).toBe('drop');
+});
+
+test('an unreadable delivery chain reads unknown with a reason, never an eligible socket', async () => {
+  eligibleSocket();
+  upsertProject(home, 'fixture', { name: 'Fixture', teams: [teamIdOf(dir)] });
+  writeFileSync(join(home, '.config', 'team', 'projects.yaml'), 'projects: [invalid\n');
+  const found = rows(coordinatorLive()).find(row => row.name === 'claude-coordinator-acme');
+  const reason = found?.reachReason;
+  if (typeof reason !== 'string') throw new Error('the unknown route needs a string reason');
+  expect(found?.reach).toBe('unknown');
+  expect(reason).toContain('project');
+  const table = await status(coordinatorLive());
+  expect(cellOf(table.out, 'claude-coordinator-acme', 'REACH')).toBe('unknown');
+  expect(table.out).toContain('reach unknown');
+  const json = JSON.parse((await status(coordinatorLive(), '--json')).out);
+  expect(json.rows.find((row: { name: string }) => row.name === 'claude-coordinator-acme'))
+    .toMatchObject({ reach: 'unknown', reach_reason: reason });
+});
+
+test('the active adapter uses channel or drop instead of an eligible socket', () => {
+  eligibleSocket(); setFixtureOrder(['socket', 'drop']);
+  expect(activate(dir, { home, build: 'fixture', actors: () => [{ kind: 'daemon', name: 'fixture-daemon', pid: process.pid, build: 'fixture', level: 3 }] }).kind).toBe('activated');
+  const read = () => rows(coordinatorLive()).find(row => row.name === 'claude-coordinator-acme')?.reach;
+  expect(read()).toBe('drop');
+  const dropDir = seatMailDirIn(join(dir, '.agents'), 'acme-web', 'claude-coordinator-acme');
+  mkdirSync(dropDir, { recursive: true });
+  expect(writeListener(dropDir, { v: 1, seat: 'claude-coordinator-acme', session: 'acme-web', root: dir,
+    cli: 'claude-code', pid: process.pid, ts: new Date().toISOString(), channel: true, level: 3 })).toBe(true);
+  expect(read()).toBe('channel');
+});
+
 // The two folders discovery walks: the temp folder's own and `/tmp/cc-socks`, where this Mac's
 // sessions were seen to write while `tmpdir()` answered the per-user folder.
 test('a socket that sits only in the fallback folder also reads socket', () => {
@@ -135,28 +193,28 @@ test('a socket that sits only in the fallback folder also reads socket', () => {
   expect(found?.reach).toBe('socket');
 });
 
-test('a claude-code seat with no socket file in its pane reads typed', () => {
+test('a claude-code seat with no socket file in its pane reads drop', () => {
   const found = rows(live({ 'w1:p1': processes(SESSION_PID) })).find((row) => row.name === 'claude-coordinator-acme');
-  expect(found?.reach).toBe('typed');
+  expect(found?.reach).toBe('drop');
 });
 
-test('a socket with no accepting declaration behind it reads typed: the word is the send\'s own gate', () => {
+test('a socket with no accepting declaration behind it reads drop: the word is the send\'s own gate', () => {
   // The pane carries a live socket, but the seat's effective settings declare nothing, so the send
   // would never dial it. Status must not promise the route the walk refuses.
   writeFileSync(join(socks, `${String(SESSION_PID)}.sock`), '');
   const found = rows(coordinatorLive()).find((row) => row.name === 'claude-coordinator-acme');
-  expect(found?.reach).toBe('typed');
+  expect(found?.reach).toBe('drop');
 });
 
-test('a seat whose settings declare hold reads typed though its pane carries a socket', () => {
+test('a seat whose settings declare hold reads drop though its pane carries a socket', () => {
   declareSeat('claude-coordinator-acme', 'hold');
   writeFileSync(join(socks, `${String(SESSION_PID)}.sock`), '');
   const found = rows(coordinatorLive()).find((row) => row.name === 'claude-coordinator-acme');
-  expect(found?.reach).toBe('typed');
+  expect(found?.reach).toBe('drop');
 });
 
-test('a seat whose box held a frame reads typed until its declaration is re-confirmed', () => {
-  // The send would not dial again on the same word, so the row says `typed`; rewriting the
+test('a seat whose box held a frame reads drop until its declaration is re-confirmed', () => {
+  // The send would not dial again on the same word, so the row says `drop`; rewriting the
   // declaration (or restarting the host) is what puts the socket back in reach.
   const settings = declareSeat('claude-coordinator-acme');
   const seatRoute = route();
@@ -167,18 +225,18 @@ test('a seat whose box held a frame reads typed until its declaration is re-conf
   recordHeldSocket(heldSocketPath(seatRoute.dir, 'acme-web', seat), declaration, NOW);
   writeFileSync(join(socks, `${String(SESSION_PID)}.sock`), '');
   const found = rows(coordinatorLive()).find((row) => row.name === seat);
-  expect(found?.reach).toBe('typed');
+  expect(found?.reach).toBe('drop');
 });
 
-test('a pane herdr could not read, and a pane it never listed, read typed', () => {
+test('a pane the terminal host could not read, and a pane it never listed, read drop', () => {
   const found = rows(live({ 'w1:p1': null })).filter((row) => row.name === 'claude-coordinator-acme' || row.name === 'deepseek-acme');
-  expect(found.map((row) => row.reach)).toEqual(['typed', 'typed']);
+  expect(found.map((row) => row.reach)).toEqual(['drop', 'drop']);
 });
 
-test('a seat that is not a Claude Code one is typed even with a live socket in its pane', () => {
+test('a Codex seat predicts its native route rather than another CLI socket', () => {
   writeFileSync(join(socks, `${String(CODEX_PID)}.sock`), '');
   const found = rows(live({ 'w2:p1': processes(CODEX_PID) })).find((row) => row.name === 'codex-acme');
-  expect(found?.reach).toBe('typed');
+  expect(found?.reach).toBe('native');
 });
 
 test('a stopped seat with no pane is typed', () => {
@@ -187,7 +245,7 @@ test('a stopped seat with no pane is typed', () => {
   expect(found?.reach).toBe('typed');
 });
 
-const sources = (current: Live): StatusSources => ({ live: () => current, branch: () => 'main', standing: () => standing, now: () => NOW });
+const sources = (current: Live): StatusSources => ({ home, live: () => current, branch: () => 'main', standing: () => standing, now: () => NOW });
 
 async function status(current: Live, ...argv: string[]) {
   const io = testIo(dir, { kind: 'owner' });
@@ -208,19 +266,18 @@ test('the plain table prints each active seat\'s reach under its own header, and
   // The scene carries differences (agents the state never launched), so the table is what is
   // pinned here, not the exit code. Stopped seats are hidden from the default table.
   const { out } = await status(live({ 'w1:p1': processes(SESSION_PID) }));
-  expect(cellOf(out, 'claude-coordinator-acme', 'REACH')).toBe('typed');
-  expect(cellOf(out, 'codex-acme', 'REACH')).toBe('typed');
+  expect(cellOf(out, 'claude-coordinator-acme', 'REACH')).toBe('drop');
+  expect(cellOf(out, 'codex-acme', 'REACH')).toBe('native');
   expect(out.split('\n').find((candidate) => candidate.trimStart().startsWith('grok-acme '))).toBeUndefined();
 });
 
-test('--json keeps the reach word out of the rows: it is the plain table\'s alone', async () => {
+test('--json carries the same predicted reach as the table', async () => {
   const { out } = await status(live({ 'w1:p1': processes(SESSION_PID) }), '--json');
   const doc = JSON.parse(out) as { rows: Record<string, unknown>[] };
-  // The published keys stand, the seat's own readings riding beside them additively; `reach`
-  // never crosses over, and no row here is blind (each reads a word), so no `blind` key either.
-  // A seat quiet on herdr's own word also carries `seen` beside `state`.
+  // REACH is the shared sender plan's prediction in both renderings.
   for (const row of doc.rows) {
-    expect(Object.keys(row).filter((key) => key !== 'seen').sort()).toEqual(['model', 'name', 'pane', 'seat_condition', 'seat_state', 'seat_state_source', 'seat_wake', 'state', 'state_text']);
+    expect(typeof row.reach).toBe('string');
+    expect(Object.keys(row).filter((key) => key !== 'seen').sort()).toEqual(['model', 'name', 'pane', 'reach', 'seat_condition', 'seat_state', 'seat_state_source', 'seat_wake', 'state', 'state_text']);
     if ('seen' in row) expect(typeof row.seen).toBe('boolean');
   }
 });

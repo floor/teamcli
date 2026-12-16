@@ -108,10 +108,10 @@ Every tabular block prints an **uppercase column header row** above its data row
 ```text
   SEAT           STATE    MODEL            PANE   REACH
   claude-keeper  working  Claude Opus 5.5  w1:p1  socket
-  codex-acme     idle     GPT Sol 6        w2:p1  typed
+  codex-acme     idle     GPT Sol 6        w2:p1  native
 ```
 
-  - The fifth column is explicitly titled **`REACH`** (`socket` or `typed`), never an unlabelled trailing word.
+  - The fifth column is explicitly titled **`REACH`** (the first eligible resolved sender leg, or `unknown`), never an unlabelled trailing word.
   - Seats with `state === "stopped"` are omitted by default and shown only when `--all` is passed.
 - **`team status --all` (11-column expanded registry table)**:
 

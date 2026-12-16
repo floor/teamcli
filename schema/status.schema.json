@@ -169,8 +169,16 @@
                 "type": "string",
                 "enum": [
                   "socket",
-                  "typed"
-                ]
+                  "typed",
+                  "drop",
+                  "channel",
+                  "native",
+                  "session",
+                  "headless-resume",
+                  "webhook",
+                  "unknown"
+                ],
+                "description": "First currently eligible leg in the resolved sender plan; a prediction, not a delivery receipt."
               },
               "seen": {
                 "type": "boolean",
@@ -406,6 +414,10 @@
               },
               "start_cwd": {
                 "type": "string"
+              },
+              "reach_reason": {
+                "type": "string",
+                "description": "Why the receiving delivery plan could not be read or has no eligible leg."
               }
             }
           }

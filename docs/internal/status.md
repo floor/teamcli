@@ -57,29 +57,22 @@ not walk up, and `--file` is the owner's, so a seat in a child folder cannot aim
 
     team beacon, session "beacon"
       SEAT           STATE    MODEL            PANE   REACH
-      claude-keeper  missing  Claude Opus 5.5  -      typed
+      claude-keeper  missing  Claude Opus 5.5  -      drop
       claude-beacon  working  Claude Opus 5.5  w1:p1  socket
 
-The columns are the seat, its state, the model, the pane, and the word for whether the send's socket
-leg is eligible — `socket` while it is, `typed` when it is not. The word is read with the send's own readings, not a separate one: its gate
-(`socketIneligibleReason` in `src/send/inbound.ts`) and its choice of address (`socketAddressOf` in
-`src/send/address.ts`) — `socket` only while the seat is a `cli: claude-code` one, the receiving
-session's launch-effective settings declare `crossSessionInbound: accept`, the team file authorizes
-the route (its `inbound: accept`, or the generated settings file this build writes onto a launch it
-started), its box holds no frame the declaration has not since re-confirmed, and the address the
-walk would dial — the registry's recorded socket where a send resolves the seat's agent record, the
-pane's own processes otherwise — is no older than that declaration; `typed` otherwise — another CLI,
-a launch that does not admit the frame, a pane that is gone, one the terminal host could not read,
-or a recorded socket the walk would find stale. A temporary seat is not in the file: its agent
-record is its identity and address, and its declaration is the generated settings file its launch
-left, read exactly as a send reads them. The two readers cannot disagree while both read the same
-resolved registry home and the same snapshot: a row never promises a socket the walk would refuse.
-Past that snapshot the row is a reading, not a promise — the send's own admission checks, an
-earlier leg that succeeds, a size limit, or a socket that vanishes after the read are its findings
-to make. No path opens a cross-session socket directly; `--wait` writes the
-signed record through the receiving seat's delivery walk and awaits a reply record on the thread.
-The word is read from the processes the comparison already holds, so no extra terminal-host call is
-made; the seat's own files and the agent record a send would resolve are read from disk.
+The columns are the seat, its state, the model, the pane, and REACH: the first eligible leg in
+send's resolved read-only plan. The word is `channel`, `socket`, `native`, `session`,
+`headless-resume`, `webhook`, `typed` or `drop`; unreadable planning gives `unknown` and a reason.
+The planner (`permittedEventLegs` / `resolveWalkOrder`) honors inherited delivery order and adapter
+precedence. An eligible socket excluded by that order is never the prediction. Active Claude
+adapters select their proven channel listener or the drop leg.
+
+A socket still needs the existing declaration, held-frame, process and address proof
+(`socketLegOf`). Status reuses its process snapshot and reads the seat's own settings and registry
+record; it never dials, types or adds a pane read. The JSON row publishes the same `reach` and an
+optional `reach_reason`. This is a prediction of the first attempt: send still applies its own
+admission and message-size checks, and a later transport failure can move it to another leg.
+
 The state is one word of the closed set in `src/status/state-reading.ts` (`STATE_WORDS`): the
 terminal host's word as `working` or `ready`; `blocked: <reason>` for a wall, an error or a dialog;
 `draft <age>` for a person's text in the box; `exited` for a pane back at its shell; `not running`
@@ -389,7 +382,7 @@ never reported — that one too comes from the status line, so its row marks it 
 $ team status ; echo "exit $?"
 team beacon, session "beacon"
   SEAT           STATE    MODEL            PANE   REACH
-  claude-keeper  missing  Claude Opus 5.5  -      typed
+  claude-keeper  missing  Claude Opus 5.5  -      drop
   claude-beacon  working  Claude Opus 5.5  w1:p1  socket
 budgets:
   openai  session  left 40%  used 60%  resets in 44m  -  read 2m ago  estimated  fresh
@@ -506,7 +499,7 @@ Now nothing disagrees:
 $ team status ; echo "exit $?"
 team beacon, session "beacon"
   SEAT           STATE    MODEL            PANE   REACH
-  claude-keeper  idle     Claude Opus 5.5  w2:p1  typed
+  claude-keeper  idle     Claude Opus 5.5  w2:p1  drop
   claude-beacon  working  Claude Opus 5.5  w1:p1  socket
 budgets:
   openai  session  left 40%  used 60%  resets in 44m  -  read 2m ago  estimated  fresh

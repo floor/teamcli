@@ -20,6 +20,7 @@ import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
 import { lobbyDir, resolveLobby } from '../src/lobby/gate.ts';
 import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import type { DeliveryReach } from '../src/send/reach.ts';
 import { emptySession, type SessionState } from '../src/state.ts';
 import { compare, type Live } from '../src/status/compare.ts';
 import { NOW, fake, owner, world, type World } from './send-native-fixtures.ts';
@@ -114,7 +115,7 @@ function reachOf(
   made: World,
   seat: string,
   options: { state?: SessionState } = {},
-): 'socket' | 'typed' | undefined {
+): DeliveryReach | undefined {
   const loaded = readTeamConfig(made.root, { home: made.home });
   if (!loaded.ok) throw new Error('the fixture team file does not load');
   const live: Live = {

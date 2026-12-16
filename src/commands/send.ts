@@ -7492,6 +7492,8 @@ async function deliverSocketFrame(
 export type PermittedEventLegs = {
   /** Read-only inspection of the same walk a sender uses, when requested. */
   walk?: readonly WalkLeg[];
+  /** The sender's existing dry-plan eligibility, only for the final chosen walk. */
+  candidates?: readonly LegReport[];
   adapterRoot?: boolean;
   missingListener?: boolean;
   channel: boolean;
@@ -7523,9 +7525,12 @@ export function permittedEventLegs(input: {
   now: () => Date;
   build?: () => BuildIdentity;
   inspectWalk?: boolean;
+  /** A recorded temporary recipient has no declared team row. */
+  cli?: string;
 }): PermittedEventLegs {
   const declared = input.team.seats.find((one) => one.name === input.seat);
-  if (declared === undefined) return { channel: false, socket: false, why: 'the team file names no such seat' };
+  const cli = input.cli ?? declared?.cli;
+  if (cli === undefined) return { channel: false, socket: false, why: 'the team file names no such seat' };
   const read = resolveSeatOverrides({ home: input.home, root: input.root, seat: input.seat });
   if (!read.ok) return { channel: false, socket: false, why: `its settings record cannot be read (${read.why})` };
   let rawChain: DeliveryChain;
@@ -7549,7 +7554,7 @@ export function permittedEventLegs(input: {
     home: input.home,
     session: input.session,
     seat: input.seat,
-    cli: declared.cli,
+    cli,
     declared,
     team: input.team,
     rawChain,
@@ -7557,7 +7562,13 @@ export function permittedEventLegs(input: {
     now: input.now,
     ...(input.build === undefined ? {} : { build: input.build }),
   });
-  const inspection = input.inspectWalk ? { walk: plan.chosen, adapterRoot: plan.adapterRoot, missingListener: plan.missingListener } : {};
+  const inspection = input.inspectWalk ? {
+    walk: plan.chosen, adapterRoot: plan.adapterRoot, missingListener: plan.missingListener,
+    candidates: dryDeliveryPlan({ walk: plan.chosen, order: plan.order, cli, declaredOrder: plan.declaredOrder,
+      human: plan.human, channelReason: null,
+      socketReason: socketIneligibleReason(cli, plan.socketWord, plan.inbound, plan.heldStanding, true),
+      webhookReason: plan.webhookReason, handoffEligible: false }),
+  } : {};
   if (plan.human) return { ...inspection, channel: false, socket: false, pointer: false, why: 'its pane is a human\'s' };
   // The protected panes take no key, and wait for their hook or a pull:
   // - the entity's main orchestrator, which runs in the owner's pane by design: the orchestrator
@@ -7572,14 +7583,14 @@ export function permittedEventLegs(input: {
   const channel = plan.chosen.includes('channel');
   const socket = plan.chosen.includes('socket');
   const watchPointer = pointer && (plan.adapterRoot
-    || (plan.typedWake !== null && (declared.watchWake ?? profileFor(declared.cli)?.watchWake) === true));
+    || (plan.typedWake !== null && (declared?.watchWake ?? profileFor(cli)?.watchWake) === true));
   const directWake = plan.chosen.some((leg) => {
     if (leg === 'socket') return plan.socketNow;
     if (leg === 'webhook') return plan.webhookReason === null;
     return leg !== 'drop';
   });
   if (watchPointer || directWake) return { ...inspection, channel, socket, pointer };
-  const reason = declared.cli === 'claude-code'
+  const reason = cli === 'claude-code'
     ? plan.channelFailed ?? plan.channelSkip ?? 'its resolved delivery order has no wake route'
     : 'its resolved delivery order has no wake route';
   return { ...inspection, channel, socket, pointer, noLiveRoute: reason };

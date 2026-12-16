@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { fileURLToPath } from 'node:url';
 import { plainText } from '../src/launch/plain.ts';
 import {
   buildActionSchemaSpec,
@@ -16,6 +17,7 @@ import {
   jsonError,
   pluralCount,
   projectContextLine,
+  publishCommandOutputSchema,
   renderActionSummary,
   renderDeprecationWarnings,
   renderDifference,
@@ -299,6 +301,19 @@ describe('src/output/ — JSON envelope, error writer, and schema validation', (
     expect(doc.schema).toEqual({ name: 'team.status', version: 1 });
     const parsed = assertMatchesOutputSchema(JSON.stringify(doc), STATUS_OUTPUT_SCHEMA);
     expect(parsed).toEqual(doc);
+  });
+
+  test('status schema accepts every resolved reach leg and an unknown reason', () => {
+    expect(publishCommandOutputSchema(fileURLToPath(new URL('..', import.meta.url)), STATUS_OUTPUT_SCHEMA, 'check').ok).toBe(true);
+    for (const reach of ['socket', 'typed', 'drop', 'channel', 'native', 'session', 'headless-resume', 'webhook', 'unknown']) {
+      const doc = jsonEnvelope('team.status', {
+        format: 1 as const, project: 'beacon', session: 'beacon',
+        rows: [{ name: 'worker', state: 'idle', model: 'model', pane: 'pane', reach,
+          ...(reach === 'unknown' ? { reach_reason: 'the delivery chain cannot be read' } : {}) }],
+        notes: [], differences: [], summary: { differences: 0, owner_differences: 0 }, notice: null,
+      });
+      expect(assertMatchesOutputSchema<typeof doc>(JSON.stringify(doc), STATUS_OUTPUT_SCHEMA)).toEqual(doc);
+    }
   });
 
   test('buildActionSchemaSpec validates an action envelope', () => {
