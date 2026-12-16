@@ -1,9 +1,16 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { linkSync, mkdirSync, renameSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, linkSync, mkdirSync, renameSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { logLine } from '../src/log.ts';
 import { LOG_FILE } from '../src/state.ts';
+import { updateState } from '../src/state.ts';
+import { recordLeadChurn, recentLeadChurn } from '../src/config/staffing-limits.ts';
+import { runSend } from '../src/commands/send.ts';
+import { runReply } from '../src/commands/reply.ts';
+import { plantRecord, recordDir } from '../src/commands/messages.ts';
+import { recordAt, testIo } from './helpers.ts';
+import { world, fake, NOW as MAIL_NOW } from './send-native-fixtures.ts';
 
 describe('the log is evidence, never a decision', () => {
   let dir: string;
@@ -51,5 +58,60 @@ describe('the log is evidence, never a decision', () => {
   test('a `.agents` that is a file is dropped, never thrown', () => {
     writeFileSync(agents(), 'not a directory\n');
     expect(() => logLine(agents(), 'watch', 'watch', 'readings: unread')).not.toThrow();
+  });
+
+  test('rotation accounts for the incoming line and keeps three complete segments', () => {
+    mkdirSync(agents());
+    const path = join(agents(), LOG_FILE), previous = 'x'.repeat(999_990);
+    writeFileSync(path, previous);
+    logLine(agents(), 'send', 'lead', 'a new evidence line');
+    expect(statSync(path).size).toBeLessThanOrEqual(1_000_000);
+    expect(readFileSync(`${path}.1`, 'utf8')).toBe(previous);
+    for (let n = 0; n < 3; n++) {
+      writeFileSync(path, 'x'.repeat(1_000_000));
+      logLine(agents(), 'send', 'lead', `next segment ${n}`);
+    }
+    expect(existsSync(`${path}.2`)).toBe(true);
+    expect(existsSync(`${path}.3`)).toBe(false);
+  });
+
+  test('an already over-cap log recovers on its next write and readers retain the prior evidence', () => {
+    const now = new Date('2026-12-16T03:40:00.000Z');
+    recordLeadChurn(agents(), 'add', 'lead', 'worker', now);
+    const path = join(agents(), LOG_FILE), prior = readFileSync(path, 'utf8');
+    writeFileSync(path, prior + ' '.repeat(1_000_013 - Buffer.byteLength(prior)));
+    logLine(agents(), 'send', 'lead', 'fresh evidence after rotation', now);
+    expect(readFileSync(path, 'utf8')).toContain('fresh evidence after rotation');
+    expect(statSync(path).size).toBeLessThan(1_000_000);
+    expect(readFileSync(`${path}.1`, 'utf8')).toStartWith(prior);
+    expect(recentLeadChurn(agents(), now)).toBe(1);
+  });
+
+  test('send and reply still write their signed drops when logging and its warning sink both fail', async () => {
+    for (const command of ['send', 'reply']) {
+      const made = world(['drop']);
+      try {
+        updateState(made.dir, state => { state.sessions.acme = { seats: { helper: { stage: 'ready', pane: 'pane-helper' }, lead: { stage: 'ready', pane: 'pane-lead-1' } }, worktrees: {} }; });
+        const answered = 'a1000000-0000-4000-8000-000000000001';
+        const response = 'a1000000-0000-4000-8000-000000000002';
+        if (command === 'reply') plantRecord(made.home, made.root, 'acme', 'helper', answered, 'synthetic question', { from: 'lead', at: MAIL_NOW.toISOString() });
+        const path = join(made.dir, LOG_FILE);
+        if (existsSync(path)) renameSync(path, join(made.root, 'earlier-evidence.log'));
+        mkdirSync(path);
+        const io = testIo(made.root, { kind: 'seat', name: 'helper', pane: 'pane-helper', session: 'acme' });
+        let code: number | undefined, error: string | undefined;
+        const stderr = spyOn(process.stderr, 'write').mockImplementation(() => { throw new Error('synthetic warning sink failure'); });
+        try {
+          code = command === 'send'
+            ? await runSend(['lead', 'synthetic send'], io, fake(made))
+            : await runReply([answered, 'synthetic reply'], io, { home: made.home, now: () => MAIL_NOW, newId: () => response, send: fake(made) });
+        } catch (caught) { error = String(caught); }
+        finally { stderr.mockRestore(); }
+        expect({ command, code, error, refusal: io.err }).toMatchObject({ command, code: 0, error: undefined });
+        const drops = recordDir(made.root, 'acme', 'lead');
+        const records = readdirSync(drops).filter(name => /^[a-f0-9]{8}-[a-f0-9-]+$/.test(name));
+        expect(records.some(name => recordAt(join(drops, name)).payload.body.includes(`synthetic ${command}`))).toBe(true);
+      } finally { made.cleanup(); }
+    }
   });
 });
