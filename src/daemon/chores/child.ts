@@ -37,7 +37,9 @@ import type { RestartReady } from '../../seat-health/restart.ts';
 import {
   collectHeapCensus,
   sanitizeHeapTeamLabel,
+  topChoresPhaseGrowth,
   type ChoresActivePhase,
+  type ChoresPhaseGrowth,
   type ChoresPhaseName,
 } from '../heap-census.ts';
 import {
@@ -239,19 +241,55 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
   const lastPresencePublicationNote = new Map<string, string>();
   /** Currently executing chores phases, keyed by phase + route, for opt-in heap census. */
   const activePhases = new Map<string, ChoresActivePhase>();
+  /** Cumulative per-`(phase, root)` `heapUsed`/RSS deltas since child start (bounded to 256 buckets). */
+  const phaseGrowth = new Map<string, ChoresPhaseGrowth>();
+  const recordPhaseDelta = (
+    phase: ChoresPhaseName,
+    teamLabel: string | null,
+    beforeHeap: number,
+    beforeRss: number,
+  ): void => {
+    const after = process.memoryUsage();
+    const dHeap = Math.trunc(after.heapUsed - beforeHeap);
+    const dRss = Math.trunc(after.rss - beforeRss);
+    const bucketKey = `${phase}:${teamLabel ?? ''}`;
+    const existing = phaseGrowth.get(bucketKey);
+    const at = now().toISOString();
+    if (existing !== undefined) {
+      existing.runs += 1;
+      existing.heapUsedDeltaBytes += dHeap;
+      existing.rssDeltaBytes += dRss;
+      if (dHeap > existing.maxHeapDeltaBytes) existing.maxHeapDeltaBytes = dHeap;
+      existing.lastAt = at;
+      return;
+    }
+    if (phaseGrowth.size >= 256) return;
+    phaseGrowth.set(bucketKey, {
+      phase,
+      root: teamLabel,
+      runs: 1,
+      heapUsedDeltaBytes: dHeap,
+      rssDeltaBytes: dRss,
+      maxHeapDeltaBytes: Math.max(0, dHeap),
+      lastAt: at,
+    });
+  };
   const withActivePhase = <T>(
     key: string,
     phase: ChoresPhaseName,
     team: string | null | undefined,
     fn: () => Promise<T>,
   ): Promise<T> => {
+    const teamLabel = sanitizeHeapTeamLabel(team);
+    const before = process.memoryUsage();
     activePhases.set(key, {
       phase,
-      root: sanitizeHeapTeamLabel(team),
+      root: teamLabel,
       startedAt: now().toISOString(),
     });
     return fn().finally(() => {
       activePhases.delete(key);
+      recordPhaseDelta(phase, teamLabel, before.heapUsed, before.rss);
     });
   };
   /** Where the next round-robin turn starts. */
@@ -738,16 +776,19 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
         withChildRoot(message.root, () => runPresence(message));
       } else if (message.type === 'watch-beat') {
         const route = config.routes.find((item) => item.root === message.root);
+        const teamLabel = sanitizeHeapTeamLabel(route?.team);
         const phaseKey = `watch:${message.root}`;
+        const before = process.memoryUsage();
         activePhases.set(phaseKey, {
           phase: 'watch',
-          root: sanitizeHeapTeamLabel(route?.team),
+          root: teamLabel,
           startedAt: now().toISOString(),
         });
         try {
           watch?.beat(message.root, new Date(message.at), message.presence);
         } finally {
           activePhases.delete(phaseKey);
+          recordPhaseDelta('watch', teamLabel, before.heapUsed, before.rss);
         }
       } else if (message.type === 'heap-census') {
         const heap = collectHeapCensus(now);
@@ -757,6 +798,7 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
           at: now().toISOString(),
           heap,
           activePhases: [...activePhases.values()],
+          phaseGrowth: topChoresPhaseGrowth(phaseGrowth.values()),
         });
       } else if (message.type === 'watch-fault') {
         watch?.fault(message.root, message.why);

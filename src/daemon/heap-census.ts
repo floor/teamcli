@@ -7,6 +7,9 @@ import { createRequire } from 'node:module';
 /** Maximum number of object types reported per process, sorted by count descending. */
 export const HEAP_CENSUS_TOP_TYPES = 40;
 
+/** Maximum number of `(phase, root)` growth entries reported per chores child, sorted by retained growth descending. */
+export const HEAP_CENSUS_TOP_PHASES = 10;
+
 /**
  * Source: 2026-12-16 Bun 1.4.5 benchmark on a 1.23 GB (35.5M object) live JS heap:
  * `bun:jsc` `heapStats()` took 863.2 ms median / 1,016.5 ms max with +0.75 MB RSS delta.
@@ -49,6 +52,20 @@ export type ChoresActivePhase = {
   startedAt: string;
 };
 
+/**
+ * Cumulative retained memory growth observed across runs of one `(phase, root)` pair inside a chores child.
+ * Counts and allowlisted/sanitized labels only — never object contents or filesystem paths.
+ */
+export type ChoresPhaseGrowth = {
+  phase: ChoresPhaseName;
+  root: string | null;
+  runs: number;
+  heapUsedDeltaBytes: number;
+  rssDeltaBytes: number;
+  maxHeapDeltaBytes: number;
+  lastAt: string;
+};
+
 /** One process's opt-in heap census: numeric sizes, total object count, and top 40 JSC type counts. */
 export type ProcessHeapCensus = {
   pid: number;
@@ -72,6 +89,8 @@ export type ChoresChildHeapCensus = {
   why?: string;
   heap: ProcessHeapCensus | null;
   activePhases: ChoresActivePhase[];
+  /** Top `(phase, root)` pairs by retained `heapUsed`/RSS growth since child start (up to 10). */
+  phaseGrowth?: ChoresPhaseGrowth[];
 };
 
 export type DaemonHeapCensus = {
@@ -122,6 +141,11 @@ function sanitizeTypeName(raw: string): string | null {
 function nonNegInt(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
   return Math.floor(value);
+}
+
+function finiteInt(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return Math.trunc(value);
 }
 
 /**
@@ -239,6 +263,64 @@ export function readChoresActivePhases(raw: unknown): ChoresActivePhase[] | null
   return phases;
 }
 
+/** Ranks `(phase, root)` growth entries by retained `heapUsed` delta descending, capped at 10. */
+export function topChoresPhaseGrowth(
+  entries: Iterable<ChoresPhaseGrowth>,
+  limit: number = HEAP_CENSUS_TOP_PHASES,
+): ChoresPhaseGrowth[] {
+  const ranked = [...entries].sort(
+    (a, b) =>
+      b.heapUsedDeltaBytes - a.heapUsedDeltaBytes
+      || b.rssDeltaBytes - a.rssDeltaBytes
+      || b.maxHeapDeltaBytes - a.maxHeapDeltaBytes
+      || a.phase.localeCompare(b.phase)
+      || (a.root ?? '').localeCompare(b.root ?? ''),
+  );
+  if (ranked.length > limit) ranked.length = limit;
+  return ranked;
+}
+
+export function readChoresPhaseGrowth(raw: unknown): ChoresPhaseGrowth[] | null {
+  if (!Array.isArray(raw) || raw.length > HEAP_CENSUS_TOP_PHASES) return null;
+  const rows: ChoresPhaseGrowth[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const entry = item as Record<string, unknown>;
+    if (typeof entry.phase !== 'string' || !CHORES_PHASE_SET.has(entry.phase)) return null;
+    let root: string | null = null;
+    if (entry.root !== null && entry.root !== undefined) {
+      if (typeof entry.root !== 'string') return null;
+      const safe = sanitizeHeapTeamLabel(entry.root);
+      if (safe === null) return null;
+      root = safe;
+    }
+    const runs = nonNegInt(entry.runs);
+    const heapUsedDeltaBytes = finiteInt(entry.heapUsedDeltaBytes);
+    const rssDeltaBytes = finiteInt(entry.rssDeltaBytes);
+    const maxHeapDeltaBytes = nonNegInt(entry.maxHeapDeltaBytes);
+    if (
+      runs === null
+      || runs <= 0
+      || heapUsedDeltaBytes === null
+      || rssDeltaBytes === null
+      || maxHeapDeltaBytes === null
+    ) {
+      return null;
+    }
+    if (typeof entry.lastAt !== 'string' || !Number.isFinite(Date.parse(entry.lastAt))) return null;
+    rows.push({
+      phase: entry.phase as ChoresPhaseName,
+      root,
+      runs,
+      heapUsedDeltaBytes,
+      rssDeltaBytes,
+      maxHeapDeltaBytes,
+      lastAt: entry.lastAt,
+    });
+  }
+  return rows;
+}
+
 export function readChoresChildHeapCensus(raw: unknown): ChoresChildHeapCensus | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const row = raw as Record<string, unknown>;
@@ -268,6 +350,12 @@ export function readChoresChildHeapCensus(raw: unknown): ChoresChildHeapCensus |
   }
   const activePhases = readChoresActivePhases(row.activePhases);
   if (activePhases === null) return null;
+  let phaseGrowth: ChoresPhaseGrowth[] | undefined;
+  if (row.phaseGrowth !== undefined) {
+    const parsedGrowth = readChoresPhaseGrowth(row.phaseGrowth);
+    if (parsedGrowth === null) return null;
+    phaseGrowth = parsedGrowth;
+  }
   return {
     group,
     mode: row.mode,
@@ -277,6 +365,7 @@ export function readChoresChildHeapCensus(raw: unknown): ChoresChildHeapCensus |
     ...(why === undefined ? {} : { why }),
     heap,
     activePhases,
+    ...(phaseGrowth === undefined ? {} : { phaseGrowth }),
   };
 }
 
@@ -301,6 +390,20 @@ export function readDaemonHeapCensus(raw: unknown): DaemonHeapCensus | null {
 
 function mb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function signedMb(bytes: number): string {
+  const value = bytes / (1024 * 1024);
+  return `${value >= 0 ? '+' : ''}${value.toFixed(1)} MB`;
+}
+
+function formatPhaseGrowth(growth: readonly ChoresPhaseGrowth[]): string {
+  return growth
+    .map(
+      (g) =>
+        `${g.phase}${g.root === null ? '' : `@${g.root}`} (runs=${String(g.runs)} heap=${signedMb(g.heapUsedDeltaBytes)} rss=${signedMb(g.rssDeltaBytes)} maxHeap=${signedMb(g.maxHeapDeltaBytes)})`,
+    )
+    .join(', ');
 }
 
 function formatTopTypes(topTypes: readonly HeapTypeCount[]): string {
@@ -339,6 +442,9 @@ export function formatHeapCensusLines(census: DaemonHeapCensus): string[] {
       `heap chores ${child.group} [${child.mode}${teamTag}${pidTag}]: heap=${mb(h.heapSizeBytes)} cap=${mb(h.heapCapacityBytes)} extra=${mb(h.extraMemoryBytes)} rss=${mb(h.rssBytes)} objects=${String(h.objectCount)} | active: ${phasesText}`,
     );
     lines.push(`  top ${String(h.topTypes.length)} types: ${formatTopTypes(h.topTypes)}`);
+    if (child.phaseGrowth !== undefined && child.phaseGrowth.length > 0) {
+      lines.push(`  top ${String(child.phaseGrowth.length)} phase growth: ${formatPhaseGrowth(child.phaseGrowth)}`);
+    }
   }
   return lines;
 }
