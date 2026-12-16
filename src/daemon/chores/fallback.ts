@@ -1,4 +1,4 @@
-import { compactFallbackArchive } from '../../send/fallback-archive.ts';
+import { compactFallbackArchiveSliced } from '../../send/fallback-archive.ts';
 import { historyPath } from '../../send/history.ts';
 import { dirname } from 'node:path';
 // The fallback sweep as one of the child's chores.
@@ -231,7 +231,7 @@ export function createFallbackPass(
     }
     const notes = passNotes(entry, drops);
     if (housekeeping && entry.why === null && !slices.stopping()) {
-      const archived = compactFallbackArchive(dirname(historyPath(route.team, route.root, config.home)));
+      const archived = await compactFallbackArchiveSliced(dirname(historyPath(route.team, route.root, config.home)), slices);
       if (archived.compacted > 0) notes.push(`fallback archive: compacted ${String(archived.compacted)} files; replay proofs retained`);
       if (archived.reason !== null) notes.push(`fallback archive: ${archived.reason}`);
     }
