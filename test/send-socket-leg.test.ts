@@ -7,7 +7,9 @@ import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { runSend } from '../src/commands/send.ts';
+import { permittedEventLegs, runSend } from '../src/commands/send.ts';
+import { readTeamConfig } from '../src/file/team-config.ts';
+import { reachFromPlan } from '../src/send/reach.ts';
 import { cliHookSettings, cliHookSettingsPath, installCliHooks } from '../src/launch/cli-hook.ts';
 import { seatLockPath } from '../src/launch/seat-lock.ts';
 import { lobbyDir, resolveLobby } from '../src/lobby/gate.ts';
@@ -30,6 +32,25 @@ let cleanup: () => void = () => {};
 afterEach(() => {
   cleanup();
   cleanup = () => {};
+});
+
+for (const socket of [false, true]) test(`reach, dry send and live send share the ${socket ? 'socket' : 'drop-only'} plan`, async () => {
+  const made = world(socket ? ['socket', 'drop'] : ['drop']);
+  cleanup = made.cleanup;
+  declare(made, 'accept');
+  const loaded = readTeamConfig(made.root, { home: made.home });
+  if (!loaded.ok) throw new Error('the synthetic team must load');
+  const plan = permittedEventLegs({ dir: made.dir, root: made.root, home: made.home, session: 'acme',
+    seat: 'lead', team: loaded.team, now: () => NOW, inspectWalk: true });
+  expect(reachFromPlan(plan, true).reach).toBe(socket ? 'socket' : 'drop');
+  const host = fake(made);
+  for (const dry of [true, false]) {
+    const io = owner(made.root);
+    await runSend(['lead', 'synthetic route parity', '--json', ...(dry ? ['--dry-run'] : [])], io, host);
+    const doc = JSON.parse(io.out) as { delivery: { leg: string }[] };
+    expect(doc.delivery.map(row => row.leg)).toEqual(socket ? ['socket', 'drop'] : ['drop']);
+  }
+  expect(host.frames).toHaveLength(socket ? 1 : 0);
 });
 
 /** The receiving seat's declaration at the launch's own settings path, and the socket its pane

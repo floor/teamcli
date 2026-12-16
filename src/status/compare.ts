@@ -1,4 +1,6 @@
 import { waitIsOver } from '../launch/waiting-state.ts';
+import { permittedEventLegs } from '../commands/send.ts';
+import { reachFromPlan, type DeliveryReach } from '../send/reach.ts';
 import { seatExitOf } from '../launch/exit-record.ts';
 import { catalogueHasNoEffort, type ModelCatalogue } from '../config/model-catalogue.ts';
 import { WATCH_MISSING_REPAIR } from '../daemon/watch_display.ts';
@@ -86,10 +88,9 @@ export type Row = {
   /** It looks idle, and nothing this pass read proved its box empty. */
   unread?: true;
   start_cwd?: string;
-  /** How a send would reach this seat: over the session's socket in its pane, else typed. Set
-   *  only when the caller named the route's files (`ReachRoute`); a caller with no readings to
-   *  make leaves it off rather than guessing one. */
-  reach?: 'socket' | 'typed';
+  /** First eligible leg in the sender's resolved walk, checked against this pass's socket proof. */
+  reach?: DeliveryReach;
+  reachReason?: string;
 };
 
 /** What reading a row's reach needs beyond the comparison: the receiving team's state folder and
@@ -1045,24 +1046,9 @@ export function compare(
     }
   }
 
-  // How a send would reach each seat, read by the send's OWN readings: its gate
-  // (`socketIneligibleReason` in src/send/inbound.ts) and its address choice (`socketAddressOf`
-  // in src/send/address.ts). `socket` only while a send to the seat would be dialed: the
-  // receiving session's launch-effective settings declare `crossSessionInbound: accept`, the team
-  // file authorizes that route (its `inbound: accept`, or this build's generated settings file on
-  // the line), its box holds no unconfirmed frame, and the address the walk would pick — the
-  // registry's recorded one where the store holds it, else the pane's own socket — is live for
-  // the declaration (`inboundIsLive`'s age check). `typed` for every other row: another CLI, a
-  // launch whose files do not admit the frame, a pane that is gone or the terminal host could not
-  // read, an address the walk would find stale, or a temporary seat no send can resolve. The
-  // identity is the one a plain-name send resolves: the seat's agent record when the team has a
-  // registry record, else the file's own seat. The store is the run's own resolved home (`home`,
-  // or the default home when a caller left it out): an omission reads the default store, never an
-  // empty one. A temporary seat has no file line, so its record is its whole identity and its
-  // declaration is read with no launch — exactly the send's read.
-  // Reading only the CLI and a pane socket promised the socket leg on launches the walk never
-  // dialed and picked an address it would not; the two readers must agree on the same store and
-  // the same snapshot. No extra terminal-host call: the reading is the row's own pane.
+  // REACH is the first eligible leg in the sender's resolved walk, not socket capability.
+  // Use its existing read-only planner for order/adapter rules and this pass's process/address
+  // proof for the socket. Nothing dials, types or asks the terminal host for another reading.
   if (route !== undefined) {
     const home = route.home ?? homedir();
     const agentOf = seatRecordsOf(home, route.root, team);
@@ -1074,10 +1060,11 @@ export function compare(
       if (declared === undefined && agent === null) {
         // A temporary seat is not in the file: with no record behind it a send has no identity to
         // address and refuses, so there is no route to promise.
-        row.reach = 'typed';
+        row.reach = 'unknown';
+        row.reachReason = 'the temporary seat has no recorded recipient';
         continue;
       }
-      row.reach = socketLegOf({
+      const socket = socketLegOf({
         seat: row.name,
         declared,
         agent,
@@ -1086,7 +1073,16 @@ export function compare(
         root: route.root,
         session,
         sockets: seatSocketDirs(home, route.root, session, row.name, sockets),
-      }).reach;
+      });
+      const plan = permittedEventLegs({ dir: route.dir, root: route.root, home, session,
+        seat: row.name, team, now: () => now, inspectWalk: true,
+        ...(agent?.cli === undefined ? {} : { cli: agent.cli }) });
+      const reading = reachFromPlan(plan, socket.reach === 'socket');
+      row.reach = reading.reach;
+      if (reading.reason !== undefined) {
+        row.reachReason = reading.reason;
+        notes.push(`${row.name}: reach unknown (${reading.reason})`);
+      }
     }
   }
 

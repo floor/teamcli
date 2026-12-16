@@ -298,26 +298,19 @@ are padded on the cleaned text, so a value can never move the cursor, paint the 
 second line. `--json` is the one text not cleaned: the document carries each string as it was read,
 escaped where JSON requires it, for a parser rather than a terminal.
 
-Every row of the seats table ends with the word for whether the send's socket leg is eligible for
-that seat. The word is read with the send's own readings — its gate and its choice of address — so,
-over the same resolved registry home and the same snapshot, the table never promises a route the
-send would refuse: `socket` only while the seat is a `claude-code` one,
-the receiving session's launch-effective settings declare `crossSessionInbound: accept`, the
-team file authorizes the route (its `inbound: accept`, or the generated settings file this build
-writes onto a launch it started), its box holds no frame the declaration has not since re-confirmed,
-and the address the send would dial — the registry's recorded socket where the store holds the
-seat's agent record, the pane's own processes otherwise — is no older than that declaration; and
-`typed` otherwise — another CLI, a launch that does not admit the frame, a pane that is gone, one
-the terminal host could not read, a recorded socket the walk would find stale. A temporary seat has
-no file line: its agent record is its identity and address, and its declaration is the generated
-settings file its launch left, read exactly as a send reads them. Past that snapshot the row is a
-reading, not a promise: the send's own admission checks, an earlier leg that succeeds, a size
-limit, or a socket that vanishes after the read are its findings to make. No path opens a
-cross-session socket directly; `--wait` writes the signed record through the receiving seat's
-delivery walk and awaits a reply record on the thread. The word is read from the processes the
-comparison already holds, so no extra terminal-host call is made; the seat's own files and the
-agent record a send would resolve are read from disk. `--json` rows carry no such word: `reach` is
-the plain table's alone.
+REACH is the first currently eligible leg in the same read-only delivery plan used by send:
+`channel`, `socket`, `native`, `session`, `headless-resume`, `webhook`, `typed` or `drop`.
+A live socket excluded by the resolved delivery order reads `drop` when that is the only
+remaining leg. Active Claude adapters read `channel` when their listener is proven and
+`drop` otherwise, even if a socket still stands. The socket's declaration, held-frame,
+address and process checks still apply; leg membership alone never proves it usable.
+
+An unreadable settings or delivery-chain record reads `unknown`, with its reason in a note.
+The plan honors inherited and signed settings and the sender's adapter overrides. No socket
+is dialed, no input is typed, and the processes already read for the status pass are reused.
+This predicts which leg would be tried first at that instant; admission, message size and a
+later transport failure still belong to the send itself. The JSON rows carry the same `reach`
+word and an optional `reach_reason` when the prediction is unknown.
 
 Every row ends with the WAKE cell, the delivery class a send measures — `push`, `between-turns`,
 `typed-wake`, `pull-on-turn` or `none` — marked with `!` when the seat cannot be woken while it is

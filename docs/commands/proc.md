@@ -209,7 +209,7 @@ no differences
 ```
 
 The seats table's REACH column is the word for the channel a send would take to reach each seat —
-`socket` or `typed` — and its WAKE column the delivery class a send measures, `!` marking a seat
+the resolved leg (`channel`, `socket`, `native`, `session`, `headless-resume`, `webhook`, `typed` or `drop`), or `unknown` with a reason — and its WAKE column the delivery class a send measures, `!` marking a seat
 a message cannot wake while it is idle; [team status](status.md) explains both.
 
 A second seat may not take a live name. The record stays where it is:
