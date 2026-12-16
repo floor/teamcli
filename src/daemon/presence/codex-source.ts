@@ -32,7 +32,8 @@
 import { readRecordedCodexEndpoint } from './endpoint-record.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmodSync, mkdirSync, renameSync, writeFileSync } from '../../host/guarded-fs.ts';
+import { chmodSync, renameSync, writeFileSync } from '../../host/guarded-fs.ts';
+import { OWN_FOLDER_MODE, makeOwnFolder } from '../../own-folder.ts';
 import { basename, join } from 'node:path';
 import { resolveCodexDaemonPolicy, type CodexDaemonResolution } from '../../policy/codex-daemon.ts';
 import { findAgent } from '../../registry/agents.ts';
@@ -500,7 +501,7 @@ function writeDiagnostic(input: Internals): void {
   const paths = presencePaths(input.stateDir, input.target.session, input.target.seat);
   if (paths === null) return;
   try {
-    mkdirSync(paths.root, { recursive: true });
+    makeOwnFolder(paths.root, OWN_FOLDER_MODE);
     const body = JSON.stringify({
       v: 1,
       session: input.target.session,

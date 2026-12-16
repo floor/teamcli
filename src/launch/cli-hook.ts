@@ -36,7 +36,8 @@ import { isLite } from '../lite.ts';
 import { launchAccountFor } from '../launchers/accounts.ts';
 import { claudeDesktopDeny, claudeDesktopSettings } from './desktop-control.ts';
 import { closeSync, constants, lstatSync, readFileSync, readSync, realpathSync, type Stats } from 'node:fs';
-import { fchmodSync, lutimesSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
+import { fchmodSync, lutimesSync, openSync, renameSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
+import { OWN_FOLDER_MODE, makeOneFolder, makeOwnFolder, octalMode, systemFolderOps, tightenOwnFolder, type FolderOps } from '../own-folder.ts';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -526,28 +527,79 @@ function mine(held: Stats): boolean {
   return process.getuid === undefined || held.uid === process.getuid();
 }
 
-function ensureFolderReason(path: string, label: string): string | null {
-  const held = lstatOrNull(path);
-  if (held === null) {
+/** A folder the writer keeps: made at `0700` when absent (one `mkdir`, never wider than asked),
+ *  and otherwise a real directory of this user's at `0700`. On Linux only, an existing real
+ *  directory of this account that is group-writable and not world-writable (legacy umask 002,
+ *  e.g. `0775`/`0770`) is tightened to `0700` via fd-verified `fchmod` (`src/own-folder.ts`);
+ *  on macOS (where ACLs do not follow mode bits), or for `0755`, `0777`, links, files, or another
+ *  owner, it is never changed and refuses with the folder path and role-named repair step. */
+export function ensureCliHookFolder(
+  path: string,
+  ops: FolderOps = systemFolderOps,
+  label = 'folder',
+): { ok: true; tightened?: string } | { ok: false; why: string } {
+  const uid = ops.uid();
+  const owned = (st: Stats): boolean => uid === undefined || st.uid === uid;
+  const where = shellQuote(path);
+  const modeRefusal = (mode: number): { ok: false; why: string } => ({
+    ok: false,
+    why: `${label} ${path} mode is ${octalMode(mode)}, expected 0700; the account owner must inspect it, run chmod 700 ${where}${ops.platform === 'darwin' ? ` (and chmod -N ${where} if an ACL is set)` : ''}, and then retry the restart`,
+  });
+  let held = ops.lstat(path);
+  let made = false;
+  if (held === undefined) {
     try {
-      mkdirSync(path, { mode: 0o700 });
-      return null;
+      made = makeOneFolder(path, OWN_FOLDER_MODE, ops);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      return `${label} could not be created${code ? ` (${code})` : ''}`;
+      return { ok: false, why: `${label} ${path} could not be created${code ? ` (${code})` : ''}` };
+    }
+    held = ops.lstat(path);
+    if (held === undefined) return { ok: false, why: `${label} ${path} disappeared immediately after creation` };
+  }
+  if (!held.isDirectory()) {
+    return {
+      ok: false,
+      why: `${label} ${path} is ${held.isSymbolicLink() ? 'a symbolic link' : 'not a directory'}; the account owner must replace it with a real 0700 directory and then retry the restart`,
+    };
+  }
+  if (!owned(held)) {
+    return {
+      ok: false,
+      why: `${label} ${path} is not owned by this user; the account owner must take ownership with mode 0700 and then retry the restart`,
+    };
+  }
+  if (made) {
+    if ((held.mode & 0o7777 & ~OWN_FOLDER_MODE) !== 0) {
+      return { ok: false, why: `${label} ${path} was made with mode 0700 but has mode ${octalMode(held.mode)}` };
+    }
+    if ((held.mode & 0o777) !== OWN_FOLDER_MODE) return modeRefusal(held.mode);
+    return { ok: true };
+  }
+  let tightened: string | undefined;
+  if ((held.mode & 0o777) !== OWN_FOLDER_MODE) {
+    const note = tightenOwnFolder(path, 0o077, ops);
+    if (note !== null) {
+      tightened = note;
+      held = ops.lstat(path);
+      if (held === undefined) return { ok: false, why: `${label} ${path} disappeared after tightening` };
+      if (!held.isDirectory()) {
+        return {
+          ok: false,
+          why: `${label} ${path} is ${held.isSymbolicLink() ? 'a symbolic link' : 'not a directory'}; the account owner must replace it with a real 0700 directory and then retry the restart`,
+        };
+      }
+      if (!owned(held)) {
+        return {
+          ok: false,
+          why: `${label} ${path} is not owned by this user; the account owner must take ownership with mode 0700 and then retry the restart`,
+        };
+      }
     }
   }
-  if (!held.isDirectory()) return `${label} is not a directory`;
-  if (!mine(held)) return `${label} is not owned by this user`;
   const mode = held.mode & 0o777;
-  if (mode !== 0o700) return `${label} mode is ${mode.toString(8).padStart(4, '0')}, expected 0700`;
-  return null;
-}
-
-/** A folder the writer keeps: made at `0700` when absent, and otherwise a real directory of this
- *  user's at that exact mode — a link, a file, another owner or a wider mode refuses the install. */
-function ensureFolder(path: string): boolean {
-  return ensureFolderReason(path, 'folder') === null;
+  if (mode !== OWN_FOLDER_MODE) return modeRefusal(mode);
+  return tightened === undefined ? { ok: true } : { ok: true, tightened };
 }
 
 /** Whether the file already holds exactly this text, read without following a link. False on
@@ -880,15 +932,34 @@ function writeCliHooks(
   const folder = sessionFolderName(session);
   if (folder === null) return failAll('the session name cannot form a settings folder');
   // The settings files go under TeamCLI's machine folder, each level the owner's alone (0700);
-  // the hooks' own state files stay in the project state folder, which the seat's sandbox grants.
+  // create missing parents above cliHooksHome() (e.g. ~/.config/team on a fresh account) at 0700
+  // before ensuring each hooks folder. The hooks' own state files stay in the project state folder,
+  // which the seat's sandbox grants.
+  if (!hooksInProject()) {
+    const parent = dirname(cliHooksHome());
+    if (lstatOrNull(parent) === null) {
+      try {
+        makeOwnFolder(parent, OWN_FOLDER_MODE);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return failAll(`hooks parent folder ${parent} could not be prepared (${message})`);
+      }
+    }
+  }
+  const ensureAndLog = (path: string, label: string): string | null => {
+    const result = ensureCliHookFolder(path, systemFolderOps, label);
+    if (!result.ok) return result.why;
+    if (result.tightened !== undefined) logLine(dir, 'launch', 'team', result.tightened);
+    return null;
+  };
   for (const each of hooksFoldersFor(dir, folder)) {
-    const problem = ensureFolderReason(each, 'hooks folder');
+    const problem = ensureAndLog(each, 'hooks folder');
     if (problem !== null) return failAll(problem);
   }
-  const seatStateParentProblem = ensureFolderReason(join(dir, 'seat-state'), 'seat-state folder');
+  const seatStateParentProblem = ensureAndLog(join(dir, 'seat-state'), 'seat-state folder');
   if (seatStateParentProblem !== null) return failAll(seatStateParentProblem);
   const states = join(dir, 'seat-state', folder);
-  const statesProblem = ensureFolderReason(states, 'session seat-state folder');
+  const statesProblem = ensureAndLog(states, 'session seat-state folder');
   if (statesProblem !== null) return failAll(statesProblem);
   const guarded = guard !== undefined && commandGuardAvailable();
   const home = guard?.home ?? homedir();
@@ -903,7 +974,7 @@ function writeCliHooks(
       if (refusals !== undefined) refusals[seat] = 'the seat-state path could not be formed';
       continue;
     }
-    const seatDirProblem = ensureFolderReason(dirname(statePath), 'seat-state folder');
+    const seatDirProblem = ensureAndLog(dirname(statePath), 'seat-state folder');
     if (seatDirProblem !== null) {
       if (refusals !== undefined) refusals[seat] = seatDirProblem;
       continue;
@@ -1353,8 +1424,13 @@ function readHookFile(path: string): CliHookReading | null {
  *  effort: a folder that cannot be made or a move that fails leaves the file where it was, and
  *  the reading stands either way. */
 function claimLegacyState(older: string, path: string): void {
+  const seatDir = dirname(path);
+  const sessionDir = dirname(seatDir);
+  const seatStateDir = dirname(sessionDir);
   try {
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    for (const folder of [seatStateDir, sessionDir, seatDir]) {
+      if (!ensureCliHookFolder(folder).ok) return;
+    }
     renameSync(older, path);
   } catch {
     // The reading has already happened; the file is left for the next reader.

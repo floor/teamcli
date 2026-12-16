@@ -9,7 +9,8 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { writeStateFile } from '../src/file-write.ts';
-import { cliHookSettingsPath, installCliHooks, readCliHook } from '../src/launch/cli-hook.ts';
+import { cliHookSettingsPath, ensureCliHookFolder, installCliHooks, readCliHook } from '../src/launch/cli-hook.ts';
+import { systemFolderOps, type FolderOps } from '../src/own-folder.ts';
 import { applyConfinementToLaunch, claudeConfinementSettingsPath } from '../src/launch/confinement.ts';
 import { managedPermissionsPath } from '../src/launch/managed-permissions.ts';
 import { acquireLockAt } from '../src/launch/seat-lock.ts';
@@ -63,7 +64,7 @@ describe('hooks, seat-state, and generated Claude settings creation modes', () =
       ));
 
       const settings = landed.worker;
-      expect(settings).toBe(cliHookSettingsPath(dir, SESSION, 'worker'));
+      expect(settings).toBe(cliHookSettingsPath(dir, SESSION, 'worker')!);
       expect(modeOf(join(home, '.config', 'team'))).toBe(0o700);
       expect(modeOf(hooksHome)).toBe(0o700);
       expect(modeOf(dirname(settings!))).toBe(0o700);
@@ -174,7 +175,7 @@ describe('existing hooks/seat-state folder mode policy (own-folder.ts rule)', ()
     );
 
     if (process.platform === 'linux') {
-      expect(landed.worker).toBe(cliHookSettingsPath(dir, SESSION, 'worker'));
+      expect(landed.worker).toBe(cliHookSettingsPath(dir, SESSION, 'worker')!);
       expect(modeOf(hooksHome)).toBe(0o700);
       expect(modeOf(seatState)).toBe(0o700);
     } else {
@@ -192,6 +193,7 @@ describe('existing hooks/seat-state folder mode policy (own-folder.ts rule)', ()
       chmodSync(hooksHome, mode);
       process.env.TEAM_HOOKS_HOME = hooksHome;
 
+      const refusals: Record<string, string> = {};
       const landed = installCliHooks(
         dir,
         SESSION,
@@ -199,9 +201,55 @@ describe('existing hooks/seat-state folder mode policy (own-folder.ts rule)', ()
         { project: SESSION, root, home },
         root,
         null,
+        undefined,
+        refusals,
       );
       expect(landed, mode.toString(8)).toEqual({});
       expect(modeOf(hooksHome)).toBe(mode);
+      expect(refusals.worker).toContain(hooksHome);
+      expect(refusals.worker).toContain(`0${mode.toString(8)}`);
+      expect(refusals.worker).toContain('chmod 700');
+      expect(refusals.worker).toContain('account owner');
     }
+  });
+
+  test('ensureCliHookFolder tightens 0775 on linux, refuses 0775 on darwin with repair step, and handles concurrent EEXIST', () => {
+    const { base } = fresh();
+    const linuxDir = join(base, 'linux-hooks');
+    mkdirSync(linuxDir, { mode: 0o700 });
+    chmodSync(linuxDir, 0o775);
+    const linuxOps: FolderOps = { ...systemFolderOps, platform: 'linux' };
+    const linuxRes = ensureCliHookFolder(linuxDir, linuxOps, 'hooks folder');
+    expect(linuxRes.ok).toBe(true);
+    if (linuxRes.ok) expect(linuxRes.tightened).toContain('0775');
+    expect(modeOf(linuxDir)).toBe(0o700);
+
+    const darwinDir = join(base, 'darwin-hooks');
+    mkdirSync(darwinDir, { mode: 0o700 });
+    chmodSync(darwinDir, 0o775);
+    const darwinOps: FolderOps = { ...systemFolderOps, platform: 'darwin' };
+    const darwinRes = ensureCliHookFolder(darwinDir, darwinOps, 'hooks folder');
+    expect(darwinRes.ok).toBe(false);
+    if (!darwinRes.ok) {
+      expect(darwinRes.why).toContain(darwinDir);
+      expect(darwinRes.why).toContain('mode is 0775, expected 0700');
+      expect(darwinRes.why).toContain('the account owner');
+      expect(darwinRes.why).toContain('chmod 700');
+      expect(darwinRes.why).toContain('chmod -N');
+      expect(darwinRes.why).toContain('retry the restart');
+    }
+    expect(modeOf(darwinDir)).toBe(0o775);
+
+    const racedDir = join(base, 'raced-hooks');
+    const raceOps: FolderOps = {
+      ...systemFolderOps,
+      mkdir: (path, mode) => {
+        // Another process creates the folder at 0700 right before our mkdir runs.
+        mkdirSync(path, { mode });
+        throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
+      },
+    };
+    expect(ensureCliHookFolder(racedDir, raceOps, 'hooks folder')).toEqual({ ok: true });
+    expect(modeOf(racedDir)).toBe(0o700);
   });
 });
