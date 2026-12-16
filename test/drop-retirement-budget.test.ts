@@ -30,7 +30,7 @@ test('dense retirement resumes under turn budgets and preserves the complete ret
   const w=fixture(), cursor={};let clock=0,turns=0;const actual=new Set<string>();
   const input={root:w.root,home:w.home,at:NOW,olderThanMs:30*86400000,archiveOlderThanMs:365*86400000,limit:10_000,
     cursor,turnBudgetMs:2000,entryBudget:1024,byteBudget:4*1024*1024,turnClock:()=>++clock,
-    sliceClock:()=>clock,slices:{sliceMs:20,stopping:()=>false,yield:async()=>true}};
+    sliceClock:()=>++clock,slices:{sliceMs:20,stopping:()=>false,yield:async()=>true}};
   let pending=true;
   while(pending&&turns<1000){const start=clock;const result=await retireDropsSliced(input as DropRetirementInput & typeof input);
     expect(result.refused).toBeNull();
