@@ -774,3 +774,24 @@ describe('team restart closes the seat orphans before its launch', () => {
     }
   });
 });
+
+for (const callerSession of ['other-session', SESSION, undefined]) {
+  for (const dry of [true, false]) {
+    test(`up orphan keep scope: ${callerSession ?? 'unknown session'}, ${dry ? 'dry' : 'live'}`, async () => {
+      const world = upWorld();
+      const io = testIo(root, { kind: 'owner' });
+      io.env.HERDR_PANE_ID = 'pane-orphan-1';
+      if (callerSession !== undefined) io.env.HERDR_SESSION = callerSession;
+      await runUp(dry ? ['--dry-run'] : [], io, world.sources);
+      const kept = callerSession !== 'other-session';
+      if (dry) {
+        expect(io.out.includes('workspace close ws-orphan-1')).toBe(!kept);
+        expect(world.closed).toEqual([]);
+      } else {
+        expect(world.closed.includes('ws-orphan-1'), io.out + io.err).toBe(!kept);
+      }
+      if (dry) expect(io.out).toContain('workspace close ws-orphan-2');
+      else expect(world.closed).toContain('ws-orphan-2');
+    });
+  }
+}

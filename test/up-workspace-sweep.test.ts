@@ -741,3 +741,51 @@ test('an ordinary up never offers a labelled leftover', async () => {
   const { made } = await restoreWithLeftover('~/Code/acme\n❯\n', false);
   expect(made.trace.closed).toEqual([]);
 });
+
+// A pane id is local to its terminal-host session. These metadata hints are synthetic;
+// the owner fixture remains the authority, and the hints only protect cleanup.
+for (const command of ['up', 'remove'] as const) {
+  for (const callerSession of ['other-session', SESSION, undefined]) {
+    for (const dry of [true, false]) {
+      test(`${command} cleanup scopes the caller pane to ${callerSession ?? 'an unknown session'} (${dry ? 'dry' : 'live'})`, async () => {
+        setup(teamText({ worker: command === 'up' ? 'stopped' : 'declared' }));
+        seedWatch(); recordReady();
+        const made = makeWorld({ panes: {
+          [PANE]: { process: { shell: RECORDED.shell, foreground: [RECORDED.shell] } },
+        } });
+        const io = testIo(root, { kind: 'owner' });
+        io.env.HERDR_PANE_ID = PANE;
+        if (callerSession !== undefined) io.env.HERDR_SESSION = callerSession;
+        const kept = callerSession !== 'other-session';
+        let code: number;
+        if (command === 'up') {
+          code = await runUp(dry ? ['--dry-run'] : [], io, made.sources);
+        } else {
+          const launch = made.sources.launch!;
+          const sources: RemoveSources = {
+            home, alive: () => false, sessionRunning: () => true, agents: () => [],
+            screen: () => ({ kind: 'idle' }), screenText: () => undefined, status: () => 'idle',
+            foreground: () => [], foregroundCwd: () => null,
+            processes: launch.processInfo, workspacePanes: launch.workspacePanes,
+            now: () => NOW, sleep: async () => {},
+            launch: { typeText: () => { throw new Error('cleanup must not type'); },
+              sendKey: () => { throw new Error('cleanup must not send keys'); }, pressEnter: () => false,
+              agentPanes: launch.agentPanes, closeWorkspace: launch.closeWorkspace,
+              stopSession: () => false, deleteSession: () => false, kill: () => false,
+              sleep: async () => {}, now: () => NOW },
+          };
+          code = await runRemove(['worker', ...(dry ? ['--dry-run'] : [])], io, sources);
+        }
+        expect(code, io.out + io.err).toBe(0);
+        expect(made.trace.closed).toEqual(dry || kept ? [] : [SPACE]);
+        if (dry) {
+          expect(seatState()?.pane).toBe(PANE);
+          expect(io.out.includes('holds the pane this command runs in')).toBe(kept);
+        } else {
+          expect((io.out + io.err).includes('holds the pane this command runs in')).toBe(kept);
+        }
+        expect(made.trace.runs).toEqual([]);
+      });
+    }
+  }
+}

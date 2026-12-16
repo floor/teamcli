@@ -1021,3 +1021,31 @@ describe('a launch whose line did not carry the rules', () => {
     expect(said.join('')).toContain('rules not typed: its rules ride only a launch');
   });
 });
+
+for (const kind of ['sweep', 'close-leftover', 'close-orphan'] as const) {
+  for (const callerSession of ['other-session', 'target-session', null]) {
+    test(`executor ${kind} keeps the caller only in ${callerSession ?? 'an unknown session'}`, async () => {
+      const closed: string[] = [];
+      const said: string[] = [];
+      const pane = 'fixture-old-pane'; const workspace = 'fixture-old-space';
+      const host: Host = {
+        callerPane: { pane, session: callerSession },
+        startServer: () => false, sessionUp: () => false, createWorkspace: () => null,
+        paneRun: () => false, typeLine: () => { throw new Error('cleanup must not type'); },
+        renameAgent: () => false, closeWorkspace: (_session, id) => { closed.push(id); return true; },
+        stopSession: () => false, kill: () => false, agentPanes: () => [pane],
+        classify: () => 'free', sleep: async () => {}, now: () => 0, allow: () => null,
+        record() {}, running() {}, drop() {}, say: text => said.push(text), log() {},
+        workspacePanes: () => [pane], processInfo: () => ({ shell: 100, foreground: [100] }),
+        agentList: () => [], paneText: () => '$ ', paneCwd: () => '/fixture',
+        workspaces: () => [{ id: workspace, label: 'worker' }],
+        seatStates: () => kind === 'close-leftover' ? { worker: { stage: 'ready', pane: 'fixture-new-pane' } } : {},
+      };
+      const operation = kind === 'close-orphan'
+        ? { do: kind, seat: 'worker', workspace, panes: [pane], label: 'worker', folder: '/fixture' }
+        : { do: kind, seat: 'worker', workspace, pane, cli: 'claude-code' };
+      await executePlan([{ kind: 'run', argv: [], do: operation }], 'target-session', host);
+      expect(closed, said.join('')).toEqual(callerSession === 'other-session' ? [workspace] : []);
+    });
+  }
+}
