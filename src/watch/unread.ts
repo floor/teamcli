@@ -1276,6 +1276,7 @@ async function offerLastResortPointer(
     let spent = false;
     const started = Date.now();
     const typed = await wake(pane, line, seat.cli, scene.session, {
+      receipt: () => verifiedWakeRead({ home, root: scene.root, session: scene.session, seat: seat.name, id: oldest.id }),
       emptyBoxOnly: true,
       beforeEachKey: async () => accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), nowMs) === undefined
         && await paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),

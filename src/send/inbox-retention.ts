@@ -1,3 +1,5 @@
+import { closeWakeDeliveryAfterRead } from './wake-delivery-close.ts';
+import { verifiedWakeRead } from './wake-read.ts';
 // Moves settled inbox mail out of the live seat folder.
 //
 // A read and an acknowledgement are different. A read receipt — including one that names the
@@ -701,7 +703,7 @@ export function archiveSeatInbox(input: {
  *  receipt is left as it is, including a channel read; a receipt that is itself the ack (`team
  *  ack`'s own, `read_by: ack`) needs no note. The note is the evidence a later archive pass
  *  looks for. */
-export function writeExplicitAck(input: {
+type ExplicitAckInput = {
   folder: string;
   id: string;
   to: string;
@@ -710,7 +712,17 @@ export function writeExplicitAck(input: {
   home: string;
   key: KeyObject;
   at: string;
-}): boolean {
+};
+
+export function writeExplicitAck(input: ExplicitAckInput): boolean {
+  const written = writeExplicitAckInner(input);
+  if (written && verifiedWakeRead({ ...input, seat: input.to }, input.folder)) {
+    closeWakeDeliveryAfterRead(input.root, input.session, input.to, input.id);
+  }
+  return written;
+}
+
+function writeExplicitAckInner(input: ExplicitAckInput): boolean {
   hostedCommit('writeExplicitAck');
   const path = ackNotePath(input.folder, input.id);
   const context: StatusContext = { to: input.to, root: input.root, session: input.session };
