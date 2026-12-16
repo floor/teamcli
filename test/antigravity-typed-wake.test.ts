@@ -13,7 +13,10 @@ import { listUnread } from '../src/mcp/inbox.ts';
 import { profileFor } from '../src/profiles/index.ts';
 import { readHistory } from '../src/send/history.ts';
 import { deliverTypedWake, type TypedWakeHost } from '../src/send/typed-wake.ts';
-import { readBox, readScreen, screenData, screenWord, type Screen } from '../src/watch/screen.ts';
+import { hasBackgroundWork, readBox, readScreen, screenData, screenWord, type Screen } from '../src/watch/screen.ts';
+import { sanitisedScreenTail } from '../src/watch/pass.ts';
+import { seatReadingOf } from '../src/watch/seat-notice.ts';
+import type { SeatObservation } from '../src/watch/check.ts';
 import { fake, filed, owner, world } from './send-native-fixtures.ts';
 import { recordBody } from './helpers.ts';
 import { withoutSendId } from './helpers/output.ts';
@@ -616,5 +619,199 @@ describe('team send: the antigravity typed wake', () => {
     expect(pane.typed).toEqual([]);
     expect(pane.enters).toBe(0);
     expect(existsSync(join(made.dir, 'send-drops', 'acme', 'agy'))).toBe(false);
+  });
+});
+
+describe('antigravity Gemini 4 Neon wide and narrow/cut idle footers (cases a, b, c)', () => {
+  // Profile-derived wide and narrow screens for Gemini 4 Neon:
+  // (a) unframed / single-rule idle prompt with whole or pane-width-cut footer (`auto · Gemini 4 Ne…`);
+  // (b) framed background-task panel whose narrow pane clips `· N task(s) · /tasks` or wraps the footer;
+  // (c) framed two-rule idle prompt with whole, clipped, or wrapped `auto · Gemini 4 Ne…` footer.
+  // Captured 163-column agy 1.5.31 idle frame with a compound-duration timer panel between the
+  // second and third horizontal rules (neutralised from the 2026-12-16 live capture).
+  const RULE_163 = '─'.repeat(163);
+  const AGY_1531_TIMER_PANEL = [
+    '  Synthetic turn complete. Standing by.',
+    '',
+    RULE_163,
+    '>',
+    RULE_163,
+    '  ● [00:59:37] 1m 30s timer running',
+    RULE_163,
+    '? for shortcuts                                                                                                    auto · Gemini 4 Neon · high · 1 task(s) · /tasks',
+  ].join('\n');
+
+  const AGY_NEON_WIDE = [
+    '  Synthetic check complete.',
+    '────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────',
+    '>',
+    '────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────',
+    '? for shortcuts                                                                              auto · Gemini 4 Neon · high',
+  ].join('\n');
+
+  const AGY_NEON_NARROW_FRAMED = [
+    '  Synthetic check complete.',
+    '──────────────────────────────────────────────',
+    '>',
+    '──────────────────────────────────────────────',
+    '? for shortcuts          auto · Gemini 4 Ne…',
+  ].join('\n');
+
+  const AGY_NEON_NARROW_WRAPPED = [
+    '  Synthetic check complete.',
+    '────────────────────────────────────────',
+    '>',
+    '────────────────────────────────────────',
+    '? for shortcuts',
+    'auto · Gemini 4 Ne…',
+  ].join('\n');
+
+  const AGY_NEON_UNFRAMED_WIDE = [
+    '  Synthetic check complete.',
+    '>',
+    '? for shortcuts                                                                              auto · Gemini 4 Neon · high',
+  ].join('\n');
+
+  const AGY_NEON_UNFRAMED_NARROW = [
+    '  Synthetic check complete.',
+    '>',
+    '? for shortcuts          auto · Gemini 4 Ne…',
+  ].join('\n');
+
+  const AGY_NEON_SINGLE_RULE_NARROW = [
+    '  Synthetic check complete.',
+    '>',
+    '──────────────────────────────────────────────',
+    '? for shortcuts          auto · Gemini 4 Ne…',
+  ].join('\n');
+
+  const AGY_NEON_UNFRAMED_TASKS_NARROW = [
+    '>',
+    '  ● [00:00:00] 1m timer running',
+    '? for shortcuts          auto · Gemini 4 Ne…',
+  ].join('\n');
+
+  const AGY_NEON_PANEL_NARROW_CUT = [
+    '  Inbox is clear; standing by.',
+    '──────────────────────────────────────────────',
+    '>',
+    '──────────────────────────────────────────────',
+    '  ● [00:00:00] cron (every hour) running',
+    '──────────────────────────────────────────────',
+    '? for shortcuts          auto · Gemini 4 Ne…',
+  ].join('\n');
+
+  const AGY_NEON_PANEL_WRAPPED = [
+    '  Inbox is clear; standing by.',
+    '────────────────────────────────────────',
+    '>',
+    '────────────────────────────────────────',
+    '  ● [00:00:00] cron (every hour) running',
+    '────────────────────────────────────────',
+    '? for shortcuts',
+    'auto · Gemini 4 Ne…',
+  ].join('\n');
+
+  const AGY_NEON_WORKING_CUT = [
+    '  Synthetic step in progress.',
+    '──────────────────────────────────────────────',
+    '>',
+    '──────────────────────────────────────────────',
+    'esc to cancel            auto · Gemini 4 Ne…',
+  ].join('\n');
+
+  const AGY_NEON_WORKING_UNFRAMED_CUT = [
+    '>',
+    'esc to cancel            auto · Gemini 4 Ne…',
+  ].join('\n');
+
+  const AGY_NEON_WORKING_WRAPPED = [
+    '────────────────────────────────────────',
+    '>',
+    '────────────────────────────────────────',
+    'esc to cancel',
+    'auto · Gemini 4 Ne…',
+  ].join('\n');
+
+  const AGY_NEON_WORKING_UNFRAMED_WRAPPED = [
+    '>',
+    'esc to cancel',
+    'auto · Gemini 4 Ne…',
+  ].join('\n');
+
+  function idleObservation(raw: string): SeatObservation {
+    const screen = readScreen('antigravity', raw);
+    return {
+      name: 'lead',
+      seat: { cli: 'antigravity', model: 'Gemini Neon', version: '4', display: 'Gemini 4 Neon' },
+      rule: undefined,
+      agent: undefined,
+      herdr: true,
+      screen,
+      ...(screen.kind === 'unknown' ? { screenTail: sanitisedScreenTail(raw) } : {}),
+      cli: 'antigravity',
+      vendor: 'google',
+      account: 'google',
+      quota: [],
+      identity: 'same',
+      launcher: false,
+      continuity: 'other',
+      running: true,
+      recorded: 'ready',
+      quiet: true,
+      working: false,
+      prompt: false,
+      lead: true,
+      parked: false,
+      stopped: false,
+      attention: null,
+      dialogText: null,
+      model: null,
+      history: { lastWorking: undefined, idleSince: undefined },
+      liveness: { idle_lead_seconds: 300, idle_owner_seconds: 900, blind_after_seconds: 120 },
+      queued: false,
+    };
+  }
+
+  test('wide and narrow/cut Gemini 4 Neon idle screens read as idle and never fire the unknown-screen stuck notice', async () => {
+    const idleFrames: ReadonlyArray<readonly [name: string, frame: string]> = [
+      ['1.5.31 163-col timer panel', AGY_1531_TIMER_PANEL],
+      ['wide framed', AGY_NEON_WIDE],
+      ['narrow framed cut footer', AGY_NEON_NARROW_FRAMED],
+      ['narrow framed wrapped footer', AGY_NEON_NARROW_WRAPPED],
+      ['unframed wide', AGY_NEON_UNFRAMED_WIDE],
+      ['unframed narrow cut footer', AGY_NEON_UNFRAMED_NARROW],
+      ['single closing rule narrow cut footer', AGY_NEON_SINGLE_RULE_NARROW],
+      ['unframed task panel narrow cut footer', AGY_NEON_UNFRAMED_TASKS_NARROW],
+      ['framed task panel narrow cut footer', AGY_NEON_PANEL_NARROW_CUT],
+      ['framed task panel wrapped footer', AGY_NEON_PANEL_WRAPPED],
+    ];
+
+    for (const [name, frame] of idleFrames) {
+      expect(readScreen('antigravity', frame).kind, name).toBe('idle');
+      const reading = seatReadingOf(idleObservation(frame), new Set());
+      expect(reading, name).toEqual({ kind: 'idle' });
+      const pane = wakeFake((_read, enters) => (enters > 0 ? AGY_NEON_WORKING_CUT : frame));
+      const out = await deliverTypedWake(pane.host, 'pane-1', LINE, 'antigravity', FAST);
+      expect(out, name).toMatchObject({ delivered: true, typed: true, tries: 1 });
+      expect(pane.prompts, name).toEqual([LINE]);
+    }
+    // Compound timer duration (`1m 30s timer`) is recurring/timer wait, not one-shot background work.
+    expect(hasBackgroundWork('antigravity', AGY_1531_TIMER_PANEL)).toBe(false);
+    expect(readScreen('antigravity', AGY_1531_TIMER_PANEL)).toEqual({ kind: 'idle' });
+  });
+
+  test('drafts under narrow/cut Gemini 4 Neon frames stay unsent and working/cancel footers never read as idle', () => {
+    for (const frame of [AGY_NEON_NARROW_FRAMED, AGY_NEON_UNFRAMED_NARROW, AGY_NEON_SINGLE_RULE_NARROW, AGY_NEON_PANEL_NARROW_CUT]) {
+      const draft = frame.replace(/^>$/m, '> draft text');
+      expect(readScreen('antigravity', draft).kind).toBe('unsent');
+      expect(readBox('antigravity', draft)).toMatchObject({ first: 'draft text', rows: [] });
+    }
+
+    expect(readScreen('antigravity', AGY_NEON_WORKING_CUT).kind).toBe('working');
+    expect(readScreen('antigravity', AGY_NEON_WORKING_UNFRAMED_CUT).kind).toBe('working');
+    // Wrapped cancel footers must fail closed (never read as idle).
+    expect(readScreen('antigravity', AGY_NEON_WORKING_WRAPPED).kind).not.toBe('idle');
+    expect(readScreen('antigravity', AGY_NEON_WORKING_UNFRAMED_WRAPPED).kind).not.toBe('idle');
   });
 });

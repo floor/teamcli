@@ -7,9 +7,10 @@ test('the measured 1.5.30 ready screen is inside the shared tested-version gate'
   const profile = profileFor('antigravity');
   if (profile === null) throw new Error('Antigravity profile missing');
   expect(versionVerdict('1.5.30', profile.tested)).toBe('tested');
+  expect(versionVerdict('1.5.31', profile.tested)).toBe('tested');
   const ready = readFileSync(new URL('./fixtures/antigravity/1.5.30/idle-high.txt', import.meta.url), 'utf8');
   expect(readScreen('antigravity', ready).kind).toBe('idle');
-  expect(versionVerdict('1.5.31', profile.tested)).toBe('newer');
+  expect(versionVerdict('1.5.32', profile.tested)).toBe('newer');
   expect(versionVerdict('1.2.15', profile.tested)).toBe('older');
 });
 

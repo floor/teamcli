@@ -280,7 +280,7 @@ describe('supported AGY releases and dev mode', () => {
     const { sources, closed } = harness('antigravity');
     const io = testIo(root, OWNER);
     io.env = { TEAMCLI_DEV_MODE: '1' };
-    const code = await runReload(['worker'], io, { ...sources, version: () => '1.5.30' });
+    const code = await runReload(['worker'], io, { ...sources, version: () => '1.5.31' });
     expect(code, io.err).toBe(0);
     expect(closed).toEqual(['worker-ws']);
     expect(io.err).toBe('');
@@ -291,25 +291,25 @@ describe('supported AGY releases and dev mode', () => {
     {
       cli: 'antigravity' as const,
       printed: '1.2.15',
-      said: 'worker: agy 1.2.15 is older than the tested 1.2.16 to 1.5.30; '
+      said: 'worker: agy 1.2.15 is older than the tested 1.2.16 to 1.5.31; '
         + 'its ready screen may not be recognised, so nothing closed',
     },
     {
       cli: 'antigravity' as const,
-      printed: '1.5.31',
-      said: 'worker: agy 1.5.31 is newer than the tested 1.2.16 to 1.5.30; '
+      printed: '1.5.32',
+      said: 'worker: agy 1.5.32 is newer than the tested 1.2.16 to 1.5.31; '
         + 'its ready screen may not be recognised, so nothing closed',
     },
     {
       cli: 'antigravity' as const,
-      printed: '1.5.30.1',
-      said: 'worker: agy 1.5.30.1 is newer than the tested 1.2.16 to 1.5.30; '
+      printed: '1.5.31.1',
+      said: 'worker: agy 1.5.31.1 is newer than the tested 1.2.16 to 1.5.31; '
         + 'its ready screen may not be recognised, so nothing closed',
     },
     {
       cli: 'antigravity' as const,
       printed: '1.6.0',
-      said: 'worker: agy 1.6.0 is newer than the tested 1.2.16 to 1.5.30; '
+      said: 'worker: agy 1.6.0 is newer than the tested 1.2.16 to 1.5.31; '
         + 'its ready screen may not be recognised, so nothing closed',
     },
     {

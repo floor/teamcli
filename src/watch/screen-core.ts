@@ -1675,6 +1675,28 @@ function sameRulePair(top: string | null, bottom: string | null): boolean {
   return top.length === bottom.length && /^▄+$/.test(top) && /^▀+$/.test(bottom);
 }
 
+const CANCEL_FOOTER = /^\s*esc to cancel\b/i;
+
+/** Match a footer panel's status at the tail of `lines`, allowing either a single line directly
+ *  below `above` or a narrow-pane footer wrapped onto two consecutive non-blank lines. Returns
+ *  the first line index of the matched status (and the joined text), or null. */
+function matchFooterPanelStatus(
+  lines: string[],
+  composer: Extract<ScreenData['composer'], { mode: 'two-rules-footer-below' }>,
+  statusEnd: number,
+  minStart: number,
+): { start: number; text: string } | null {
+  const panel = composer.footerPanel;
+  if (panel === undefined || statusEnd < minStart) return null;
+  const single = lines[statusEnd] ?? '';
+  if (panel.status.test(single)) return { start: statusEnd, text: single };
+  if (statusEnd - 1 < minStart) return null;
+  const prev = lines[statusEnd - 1] ?? '';
+  if (!prev.trim() || ruleRun(composer, prev) !== null || composer.prompt.test(prev) || panel.row.test(prev)) return null;
+  const wrapped = `${prev.trimEnd()} ${single.trimStart()}`;
+  return panel.status.test(wrapped) ? { start: statusEnd - 1, text: wrapped } : null;
+}
+
 function twoRulesBottom(lines: string[], composer: Extract<ScreenData['composer'], { mode: 'two-rules-footer-below' }>, tick: () => boolean): number | 'stop' {
   let status = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -1684,7 +1706,9 @@ function twoRulesBottom(lines: string[], composer: Extract<ScreenData['composer'
     const rule = ruleRun(composer, line);
     if (rule === null) continue;
     const panel = composer.footerPanel;
-    if (panel === undefined || status !== i + 1 || !panel.status.test(lines[status] ?? '')) return i;
+    if (panel === undefined) return i;
+    const matched = matchFooterPanelStatus(lines, composer, status, i + 1);
+    if (matched === null || matched.start !== i + 1) return i;
 
     // A panel may end at the last rule. Skip it only when every intervening row is its own
     // and the rule above it matches the one below it. Otherwise the normal frame read decides.
@@ -1711,21 +1735,27 @@ function twoRules(lines: string[], styled: string[], composer: Extract<ScreenDat
       break;
     }
   }
-  if (bottom < 0 && composer.footerPanel?.unframed === true) {
-    // The captured short tail has no frame: one prompt immediately above the declared task
-    // rows, then the status as its last nonblank row. Any other row keeps it unreadable.
+  if ((bottom < 0 || top < 0) && composer.footerPanel?.unframed === true) {
+    // A cropped or single-rule tail: one prompt immediately above zero or more declared task
+    // rows (and optional single closing rule), then the status as its last nonblank line(s).
+    // Any other row keeps it unreadable, and a cancel footer never reads as idle.
     let status = lines.length - 1;
     while (status >= 0 && !(lines[status] ?? '').trim()) status--;
     const panel = composer.footerPanel;
-    if (!panel.status.test(lines[status] ?? '')) return { kind: 'unknown' };
-    let input = status - 1;
+    const minStart = bottom >= 0 ? bottom + 1 : 0;
+    const matched = matchFooterPanelStatus(lines, composer, status, minStart);
+    if (matched === null) return { kind: 'unknown' };
+    if (bottom >= 0 && matched.start !== bottom + 1) return { kind: 'unknown' };
+    let input = bottom >= 0 ? bottom - 1 : matched.start - 1;
     while (input >= 0 && panel.row.test(lines[input] ?? '')) {
       if (tick()) return { kind: 'stop' };
       input--;
     }
-    if (input === status - 1 || input < 0 || !composer.prompt.test(lines[input] ?? '')) return { kind: 'unknown' };
+    if (input < 0 || !composer.prompt.test(lines[input] ?? '')) return { kind: 'unknown' };
     const typed = (lines[input] ?? '').replace(composer.prompt, '').trim();
-    return { kind: typed === '' ? 'idle' : 'unsent', from: input, input, rows: [] };
+    const isIdle = placeholder(typed, composer, lines[input] ?? '', styled[input]);
+    if (isIdle && CANCEL_FOOTER.test(matched.text)) return { kind: 'unknown' };
+    return { kind: isIdle ? 'idle' : 'unsent', from: input, input, rows: [] };
   }
   if (top < 0 || bottom < 0) return { kind: 'unknown' };
   // The two rules of one box are drawn at one width (53 columns in unsent.txt, 54 in
@@ -1740,9 +1770,12 @@ function twoRules(lines: string[], styled: string[], composer: Extract<ScreenDat
   const input = top + 1;
   if (input >= bottom || !composer.prompt.test(lines[input] ?? '')) return { kind: 'unknown' };
   let footer = false;
+  let cancelFooter = false;
   for (let i = bottom + 1; i < lines.length; i++) {
     if (tick()) return { kind: 'stop' };
-    if (composer.footers.some((pattern) => pattern.test(lines[i] ?? ''))) footer = true;
+    const row = lines[i] ?? '';
+    if (composer.footers.some((pattern) => pattern.test(row))) footer = true;
+    if (CANCEL_FOOTER.test(row)) cancelFooter = true;
   }
   if (!footer) return { kind: 'unknown' };
   const rows = lines.slice(input + 1, bottom);
@@ -1750,7 +1783,9 @@ function twoRules(lines: string[], styled: string[], composer: Extract<ScreenDat
     return { kind: 'unsent', from: top, input, rows };
   }
   const typed = (lines[input] ?? '').replace(composer.prompt, '').trim();
-  return { kind: placeholder(typed, composer, lines[input] ?? '', styled[input]) ? 'idle' : 'unsent', from: top, input, rows };
+  const isIdle = placeholder(typed, composer, lines[input] ?? '', styled[input]);
+  if (isIdle && cancelFooter) return { kind: 'unknown' };
+  return { kind: isIdle ? 'idle' : 'unsent', from: top, input, rows };
 }
 
 function stripTyped(line: string, composer: { prompt: RegExp; stripSuffix?: RegExp | null }): string {
