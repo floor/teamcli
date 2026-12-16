@@ -90,7 +90,8 @@ describe('lead seat limits: allowed-roles, churn_per_hour, and owner widening co
     });
     expect(bad).not.toBeNull();
     expect(bad!).toContain('allowed-roles');
-    expect(bad!).toContain('owner widens: team policy set --entity acme-ent allowed-roles');
+    expect(bad!).toContain('owner widens: team policy set entity allowed-roles ');
+    expect(bad!).toContain('--entity acme-ent');
   });
 
   test('owner-signed allowed-roles restricts and widens lead config set seats.<seat>.role', async () => {
@@ -104,7 +105,8 @@ describe('lead seat limits: allowed-roles, churn_per_hour, and owner widening co
     const deniedCode = await runConfig(['set', 'seats.worker.role', 'architect'], denied, opts);
     expect(deniedCode, denied.out + denied.err).toBe(2);
     expect(denied.err).toContain('allowed-roles');
-    expect(denied.err).toContain('owner widens: team policy set --entity acme-ent allowed-roles');
+    expect(denied.err).toContain('owner widens: team policy set entity allowed-roles ');
+    expect(denied.err).toContain('--entity acme-ent');
 
     const deniedByIndex = testIo(root, LEAD);
     const idxCode = await runConfig(['set', 'seats.1.role', 'architect'], deniedByIndex, opts);
@@ -172,7 +174,7 @@ describe('lead seat limits: allowed-roles, churn_per_hour, and owner widening co
       home, root, team, seat: { ...worker, effort: 'high' }, now: NOW,
     });
     expect(effortRefusal).toContain('seat-effort-max');
-    expect(effortRefusal).toContain('owner widens: team policy set --entity acme-ent seat-effort-max "builder=high"');
+    expect(effortRefusal).toContain('owner widens: team policy set team seat-effort-max "builder=high"');
 
     // allowed-models
     expect(writePolicySet(home, {
@@ -182,7 +184,8 @@ describe('lead seat limits: allowed-roles, churn_per_hour, and owner widening co
       home, root, team, seat: worker, now: NOW,
     });
     expect(modelRefusal).toContain('allowed-models');
-    expect(modelRefusal).toContain('owner widens: team policy set --entity acme-ent allowed-models');
+    expect(modelRefusal).toContain('owner widens: team policy set entity allowed-models ');
+    expect(modelRefusal).toContain('--entity acme-ent');
 
     // Reset allowed-models to * to test seats/temporary caps
     expect(writePolicySet(home, {
@@ -213,9 +216,12 @@ describe('lead seat limits: allowed-roles, churn_per_hour, and owner widening co
     const leadSeat = team.seats.find((s) => s.name === 'lead')!;
     const worker = team.seats.find((s) => s.name === 'worker')!;
 
-    // (a) Unchanged role (coordinator) on swap (!isAdd) skips allowed-roles, but still enforces seat-effort-max & allowed-models
+    // (a) Unchanged role (coordinator) on swap (!isAdd) skips allowed-roles, but still enforces seat-effort-max & explicit allowed-models
     expect(writePolicySet(home, {
       level: 'team', target: teamIdOf(root), teamRoot: root, name: 'seat-effort-max', value: 'coordinator=low',
+    }, { now: NOW }).ok).toBe(true);
+    expect(writePolicySet(home, {
+      level: 'entity', target: 'acme-ent', name: 'allowed-models', value: ['claude-opus-5-5'],
     }, { now: NOW }).ok).toBe(true);
     const effortStillChecked = checkStaffingLimits({
       home, root, team, baselineTeam: team, seat: { ...leadSeat, effort: 'high' }, now: NOW, isAdd: false,
