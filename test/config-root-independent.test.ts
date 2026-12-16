@@ -74,12 +74,12 @@ function place(options: { git: boolean }): Place {
 }
 
 function configSources(at: Place) {
-  return { home: at.home, env: { ...process.env, TEAM_CONFIG_SOURCE: 'registry' }, now: () => NOW, ownerSeatStore: at.store };
+  return { home: at.home, env: { ...process.env, TEAM_CONFIG_SOURCE: 'registry' }, now: () => NOW, ownerSeatStore: at.store, present: false };
 }
 
 function addSources(at: Place) {
   // The launch guard reads this injected load, one per core, under the start limit.
-  return { ...realSources, home: at.home, ownerSeatStore: at.store, now: () => NOW, machine: () => ({ ...unreadMachine(), loadPerCore: 1 }) };
+  return { ...realSources, home: at.home, ownerSeatStore: at.store, present: false, now: () => NOW, machine: () => ({ ...unreadMachine(), loadPerCore: 1 }) };
 }
 
 function requestId(text: string): string {
