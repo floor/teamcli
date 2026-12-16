@@ -477,6 +477,9 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   if ('why' in folder) return fail('swap.target', folder.why);
   const next = { ...nextBase, cwd: folder.cwd, mode: folder.mode };
   delete next.cwdOutside;
+  // The rewrite below writes cwd explicitly. Its in-memory declaration must describe those
+  // same bytes, rather than carry the previous declaration's omitted-cwd marker.
+  delete next.cwdDefaulted;
   const fields = { ...recipe, cwd: folder.cwd, mode: folder.mode };
   let before: string;
   try { before = readTeamText(path, { home, command: 'swap' }); }
