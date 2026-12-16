@@ -579,6 +579,34 @@ describe('team up closes the seat orphans before its launch', () => {
     expect(log?.workspace).toBe('ws-old');
   });
 
+  test.each(['load', 'budget'] as const)('a named cold up refused by %s leaves its orphaned workspaces untouched', async (gate) => {
+    const sceneWorld = scene(null);
+    for (const [pane, entry] of sceneWorld.panes) {
+      if (pane === 'pane-lead') continue;
+      if (!ORPHANS.includes(entry.workspace)) {
+        sceneWorld.panes.delete(pane);
+        sceneWorld.workspaces.delete(entry.workspace);
+      } else {
+        entry.process.foreground = [entry.process.shell];
+        entry.screen = '~/synthetic\n❯ ';
+        entry.agent = false;
+      }
+    }
+    updateState(dir, state => { delete state.sessions[SESSION]!.seats[SEAT]; });
+    const before = readState(dir).sessions[SESSION]?.seats;
+    const world = upWorld(sceneWorld);
+    let readings = 0;
+    world.sources.machine = () => ({ loadPerCore: gate === 'load' && readings++ > 0 ? 3.5 : 0.1,
+      memoryFree: 62, diskFree: 120e9, swapTotal: 8e9, swapFree: 4e9, swapUsed: 4e9 });
+    if (gate === 'budget') world.sources.seatBudget = () => ({ kind: 'refuse', why: 'synthetic budget refusal' });
+    const io = testIo(root, { kind: 'owner' });
+    expect(await runUp([SEAT], io, world.sources), io.out + io.err).toBe(1);
+    expect(io.out + io.err).toContain(gate === 'load' ? 'load' : 'synthetic budget refusal');
+    expect(world.closed).toEqual([]);
+    expect(world.events).toEqual([]);
+    expect(readState(dir).sessions[SESSION]?.seats).toEqual(before);
+  });
+
   test('an orphan that changed since the plan is left, with why', async () => {
     const world = upWorld();
     const io = testIo(root, { kind: 'owner' });
