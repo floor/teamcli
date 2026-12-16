@@ -340,14 +340,15 @@ function makeRestartHarness(root: string, home: string, oldScreen: string, newSc
 
   const downLaunch: DownLaunch = {
     typeText: () => true,
+    sendKey: () => true,
     pressEnter: () => true,
-    shellBack: () => oldShelled,
-    closeWorkspace,
     agentPanes: () => agents().map((a) => a.pane),
+    closeWorkspace,
     stopSession: () => true,
-    sessionUp: () => true,
+    deleteSession: () => true,
     kill: () => true,
     sleep: async (ms) => { now += ms; },
+    now: () => new Date(now),
     stopIo: stopIoFor(join(root, '.agents'), {
       running: (pane) => (pane === 'fixture-pane-worker-old' ? !oldShelled : newPanes.has(pane)),
       end: (pane) => { if (pane === 'fixture-pane-worker-old') oldShelled = true; },
