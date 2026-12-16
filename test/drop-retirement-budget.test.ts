@@ -1,10 +1,12 @@
 // A dense store, synthetic signing keys, and an injected turn clock: no live data or pane.
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { retireDropsSliced, type DropRetirementInput } from '../src/send/drop-retention.ts';
+import { retireDropsSliced, verifyDropArchive, type DropRetirementInput } from '../src/send/drop-retention.ts';
 import { signRecord, signReceiptPayload } from '../src/send/record.ts';
+import { createFallbackStats } from '../src/diagnostics/fallback-stats.ts';
 import { messageKeyOf } from '../src/store/keys.ts';
 const owned: string[] = [];
 afterEach(() => { for (const dir of owned.splice(0)) rmSync(dir, {recursive:true,force:true}); });
@@ -24,23 +26,42 @@ function fixture() {
   }
   expect(readdirSync(folder)).toHaveLength(5500); expect(bytes).toBeGreaterThan(20_000_000);expect(bytes).toBeLessThan(23_000_000);
   for(const name of readdirSync(folder))expect(statSync(join(folder,name)).size).toBeLessThanOrEqual(8192);
-  return {root,home,folder,retired,kept};
+  return {root,home,folder,retired,kept,bytes};
 }
 test('dense retirement resumes under turn budgets and preserves the complete retired and retained sets',async()=>{
-  const w=fixture(), cursor={};let clock=0,turns=0;const actual=new Set<string>();
+  // This flag is only for running these same set assertions against the exact old source.
+  const reference=process.env.TEAM_DROP_REFERENCE==='1';
+  const w=fixture(), cursor=reference?undefined:{};let clock=0,turns=0;const actual=new Set<string>();
+  let maxClock=0,maxEntries=0,maxBytes=0,totalBytes=0,maxWallMs=0;
+  const verifiedNames=new Set<string>(),manifested=new Set<string>();
   const input={root:w.root,home:w.home,at:NOW,olderThanMs:30*86400000,archiveOlderThanMs:365*86400000,limit:10_000,
     cursor,turnBudgetMs:2000,entryBudget:1024,byteBudget:4*1024*1024,turnClock:()=>++clock,
     sliceClock:()=>++clock,slices:{sliceMs:20,stopping:()=>false,yield:async()=>true}};
   let pending=true;
-  while(pending&&turns<1000){const start=clock;const result=await retireDropsSliced(input as DropRetirementInput & typeof input);
+  while(pending&&turns<1000){const start=clock,wall=performance.now();
+    const stats=createFallbackStats(NOW.toISOString(),2000);
+    const result=await stats.run(()=>retireDropsSliced(input as DropRetirementInput & typeof input));
+    maxWallMs=Math.max(maxWallMs,performance.now()-wall);
+    const rows=stats.reading().phases;
+    const entries=rows.reduce((n,row)=>n+row.entriesVisited,0),bytes=rows.reduce((n,row)=>n+row.bytesRead,0);
+    maxEntries=Math.max(maxEntries,entries);maxBytes=Math.max(maxBytes,bytes);totalBytes+=bytes;maxClock=Math.max(maxClock,clock-start);
     expect(result.refused).toBeNull();
     // The injected clock catches the old whole-pass driver without relying on machine speed.
-    expect(clock-start).toBeLessThanOrEqual(2050);
-    for(const family of result.archived)expect(actual.has(family.id)).toBe(false),actual.add(family.id);
+    if(!reference){expect(clock-start).toBeLessThanOrEqual(2050);expect(entries).toBeLessThanOrEqual(1024);expect(bytes).toBeLessThanOrEqual(4*1024*1024);}
+    const archive=join(w.root,'.agents/send-drops/.archive',NOW.toISOString().slice(0,10));
+    if(existsSync(archive))for(const name of readdirSync(archive))if(name.startsWith('manifest-')&&!verifiedNames.has(name)){
+      const verified=verifyDropArchive(JSON.parse(readFileSync(join(archive,name),'utf8')),messageKeyOf(w.home));
+      expect(verified).not.toBeNull();for(const family of verified!.families)manifested.add(family.id);verifiedNames.add(name);
+    }
+    for(const family of result.archived){expect(actual.has(family.id)).toBe(false);expect(manifested.has(family.id)).toBe(true);actual.add(family.id);}
     pending=(result as typeof result & {pending?:boolean}).pending===true;turns++;
   }
-  expect(turns).toBeGreaterThan(1);expect(turns).toBeLessThan(1000);
+  if(!reference)expect(turns).toBeGreaterThan(1);expect(turns).toBeLessThan(1000);
+  expect(totalBytes).toBeLessThan(w.bytes*2);
   expect([...actual].sort()).toEqual(w.retired);
   expect(readdirSync(w.folder).filter(n=>!n.includes('.')).sort()).toEqual(w.kept);
   for(const id of w.kept)expect(readFileSync(join(w.folder,id),'utf8')).toContain('"signature"');
+  const digest=(ids:string[])=>createHash('sha256').update(ids.sort().join('\n')).digest('hex');
+  console.log(JSON.stringify({reference,fixtureFiles:5500,fixtureBytes:w.bytes,turns,maxClock,maxEntries,maxBytes,totalBytes,maxWallMs,
+    retired:actual.size,kept:w.kept.length,retiredDigest:digest([...actual]),keptDigest:digest(w.kept)}));
 },120_000);
