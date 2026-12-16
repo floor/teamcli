@@ -15,6 +15,11 @@ import type { TeamFile } from '../src/file/types.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import type { HerdrAgent, PaneProcesses } from '../src/herdr.ts';
 import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
+import { writeListener } from '../src/mcp/inbox.ts';
+import { activate } from '../src/queue/floor.ts';
+import { seatMailDirIn } from '../src/queue/mail-tree.ts';
+import { upsertProject } from '../src/registry/projects.ts';
+import { teamIdOf } from '../src/registry/teams.ts';
 import { declaredInboundOf, heldSocketPath, recordHeldSocket } from '../src/send/inbound.ts';
 import type { Standing } from '../src/store/store.ts';
 import { emptySession, updateState } from '../src/state.ts';
@@ -125,6 +130,52 @@ test('a claude-code seat whose launch admits a socket, and whose pane carries on
   expect(found?.reach).toBe('socket');
 });
 
+function setFixtureOrder(order: string[]): void {
+  const text = readFileSync(file, 'utf8').replace('    name: claude-coordinator-acme\n',
+    `    name: claude-coordinator-acme\n    delivery_order: [${order.join(', ')}]\n`);
+  writeFileSync(file, text);
+  const checked = validateTeamFile(text);
+  if (!checked.ok) throw new Error('the ordered fixture does not validate');
+  team = checked.team;
+  standing = verifiedOf(team, text, dir, NOW);
+}
+
+function eligibleSocket(): void {
+  optInSocket('claude-coordinator-acme');
+  declareSeat('claude-coordinator-acme');
+  writeFileSync(join(socks, `${String(SESSION_PID)}.sock`), '');
+}
+
+test('a live eligible socket excluded by the resolved order reads drop', () => {
+  eligibleSocket(); setFixtureOrder(['drop']);
+  expect(rows(coordinatorLive()).find(row => row.name === 'claude-coordinator-acme')?.reach).toBe('drop');
+});
+
+test('an inherited project drop-only order also excludes an otherwise live socket', () => {
+  eligibleSocket();
+  upsertProject(home, 'fixture', { name: 'Fixture', teams: [teamIdOf(dir)], deliveryOrder: ['drop'], at: NOW.toISOString() });
+  expect(rows(coordinatorLive()).find(row => row.name === 'claude-coordinator-acme')?.reach).toBe('drop');
+});
+
+test('an unreadable delivery chain reads unknown with a reason, never an eligible socket', () => {
+  eligibleSocket();
+  for (const id of ['one', 'two']) upsertProject(home, id, { name: id, teams: [teamIdOf(dir)], at: NOW.toISOString() });
+  const found = rows(coordinatorLive()).find(row => row.name === 'claude-coordinator-acme');
+  expect(found).toMatchObject({ reach: 'unknown', reachReason: expect.stringContaining('project') });
+});
+
+test('the active adapter uses channel or drop instead of an eligible socket', () => {
+  eligibleSocket(); setFixtureOrder(['socket', 'drop']);
+  expect(activate(dir, { home, build: 'fixture', actors: () => [] }).kind).toBe('activated');
+  const read = () => rows(coordinatorLive()).find(row => row.name === 'claude-coordinator-acme')?.reach;
+  expect(read()).toBe('drop');
+  const dropDir = seatMailDirIn(join(dir, '.agents'), 'acme-web', 'claude-coordinator-acme');
+  mkdirSync(dropDir, { recursive: true });
+  expect(writeListener(dropDir, { v: 1, seat: 'claude-coordinator-acme', session: 'acme-web', root: dir,
+    cli: 'claude-code', pid: process.pid, ts: new Date().toISOString(), channel: true, level: 3 })).toBe(true);
+  expect(read()).toBe('channel');
+});
+
 // The two folders discovery walks: the temp folder's own and `/tmp/cc-socks`, where this Mac's
 // sessions were seen to write while `tmpdir()` answered the per-user folder.
 test('a socket that sits only in the fallback folder also reads socket', () => {
@@ -187,7 +238,7 @@ test('a stopped seat with no pane is typed', () => {
   expect(found?.reach).toBe('typed');
 });
 
-const sources = (current: Live): StatusSources => ({ live: () => current, branch: () => 'main', standing: () => standing, now: () => NOW });
+const sources = (current: Live): StatusSources => ({ home, live: () => current, branch: () => 'main', standing: () => standing, now: () => NOW });
 
 async function status(current: Live, ...argv: string[]) {
   const io = testIo(dir, { kind: 'owner' });
@@ -213,14 +264,13 @@ test('the plain table prints each active seat\'s reach under its own header, and
   expect(out.split('\n').find((candidate) => candidate.trimStart().startsWith('grok-acme '))).toBeUndefined();
 });
 
-test('--json keeps the reach word out of the rows: it is the plain table\'s alone', async () => {
+test('--json carries the same predicted reach as the table', async () => {
   const { out } = await status(live({ 'w1:p1': processes(SESSION_PID) }), '--json');
   const doc = JSON.parse(out) as { rows: Record<string, unknown>[] };
-  // The published keys stand, the seat's own readings riding beside them additively; `reach`
-  // never crosses over, and no row here is blind (each reads a word), so no `blind` key either.
-  // A seat quiet on herdr's own word also carries `seen` beside `state`.
+  // REACH is the shared sender plan's prediction in both renderings.
   for (const row of doc.rows) {
-    expect(Object.keys(row).filter((key) => key !== 'seen').sort()).toEqual(['model', 'name', 'pane', 'seat_condition', 'seat_state', 'seat_state_source', 'seat_wake', 'state', 'state_text']);
+    expect(typeof row.reach).toBe('string');
+    expect(Object.keys(row).filter((key) => key !== 'seen').sort()).toEqual(['model', 'name', 'pane', 'reach', 'seat_condition', 'seat_state', 'seat_state_source', 'seat_wake', 'state', 'state_text']);
     if ('seen' in row) expect(typeof row.seen).toBe('boolean');
   }
 });
