@@ -70,7 +70,7 @@ test('one large top-level entry resumes inside its payload and keeps info until 
   const w = fixture(), tree = add(w, 'tree', OLD, true);
   for (let i = 0; i < 80; i++) writeFileSync(join(tree, 'file-' + i), 'synthetic');
   const p = purge(w, { limit: 16 }); const first = await p.pass();
-  expect(first.visited).toBeLessThanOrEqual(16); expect(first.removed).toBeGreaterThan(0); expect(first.pending).toBe(true);
+  expect(first.visited).toBeLessThanOrEqual(16); expect(first.removed, JSON.stringify(first)).toBeGreaterThan(0); expect(first.pending).toBe(true);
   expect(existsSync(join(w.info, 'tree.trashinfo'))).toBe(true);
   let turns = 1;
   while (existsSync(tree) && turns++ < 30) { const result = await p.pass(); expect(result.visited).toBeLessThanOrEqual(16); }
