@@ -164,13 +164,13 @@ describe('the append index hydrates from the sealed indexes', () => {
     expect(reads.files).toBe(1);
     expect(reads.bytes).toBe(openBytes);
 
-    // The next append reads only the bytes the first one added to the open segment.
+    // The own append advanced its checked catalog under the event lock. A new
+    // key needs no source scan, prefix hash or selected-original lookup.
     resetAppendIndexReads();
     const second = append(world, 'fresh-key-2');
     expect(second.record.payload.seq).toBe(before + 2);
     const tail = appendIndexReads();
-    expect(tail.files).toBe(1);
-    expect(tail.bytes).toBeLessThan(1_000);
+    expect(tail).toEqual({ files: 0, lines: 0, bytes: 0 });
   });
 
   test('a duplicate inside a sealed segment is answered from its own line', () => {
@@ -297,7 +297,9 @@ describe('the append index hydrates from the sealed indexes', () => {
     expect(replay.record.payload.seq).toBe(real.record.payload.seq);
     const reads = appendIndexReads();
     expect(reads.files).toBe(1);
-    expect(reads.lines).toBe(2);
+    // The active catalog knows the newest sequence; only the real candidate
+    // needs eventAt. Decoy metadata does not cause another payload read.
+    expect(reads.lines).toBe(1);
     expect(reads.bytes).toBeGreaterThanOrEqual(openBytes);
     expect(reads.bytes).toBeLessThan(openBytes + 2_048);
     expect(reads.bytes).toBeLessThan(sealedBytes);
