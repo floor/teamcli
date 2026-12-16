@@ -29,8 +29,10 @@ import { legStep } from '../../send/steps.ts';
 import { typedPaneRefusal } from '../../send/main-pane-fallback.ts';
 import { isWakeStuckInBox, type TypedWakeHost, type TypedWakeResult } from '../../send/typed-wake.ts';
 import {
+  clearWakeHold,
   clearWakeResult,
   markWake,
+  recordWakeHold,
   releaseWake,
   wakeMarkAt,
   wakePath,
@@ -221,11 +223,16 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
     const seatDrops = seatMailDirIn(request.dir, request.session, request.seat);
     if (!walk.delivered) {
       const reason = walk.blocked !== undefined ? formatSeatBlocked(walk.blocked) : walk.reason;
+      const at = deps.now().toISOString();
       if (walk.deferred === true && !walk.typed) {
-        writeWakeResult(resultPath, { id: request.id, at: deps.now().toISOString(), outcome: 'queued', reason });
+        writeWakeResult(resultPath, { id: request.id, at, outcome: 'queued', reason });
+        recordWakeHold(seatDrops, { kind: 'deferred', reason: `background task running (${reason})`, at });
         releaseWake(marker);
         await record(reason, false, ms, walk);
         return { outcome: 'queued', reason };
+      }
+      if (walk.blocked !== undefined && !walk.typed) {
+        recordWakeHold(seatDrops, { kind: 'screen', reason, at });
       }
       // Recognition can fail before or after paste. The existing episode notice reaches the
       // lead, or the entity main when the affected seat is the lead itself.
@@ -235,16 +242,17 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
       // A key that went out, with no proof the line is still unsent, may already have been
       // submitted. The reservation stays, and a second request for this id cannot reserve it.
       if (submissionUnproven(walk)) {
-        writeWakeResult(resultPath, { id: request.id, at: deps.now().toISOString(), outcome: 'failed', reason });
+        writeWakeResult(resultPath, { id: request.id, at, outcome: 'failed', reason });
         await record(reason, false, ms, walk);
         return { outcome: 'failed', reason };
       }
-      writeWakeResult(resultPath, { id: request.id, at: deps.now().toISOString(), outcome: 'failed', reason });
+      writeWakeResult(resultPath, { id: request.id, at, outcome: 'failed', reason });
       releaseWake(marker);
       await record(reason, false, ms, walk);
       return { outcome: 'failed', reason };
     }
     clearUnrecognisedScreen(seatDrops);
+    clearWakeHold(seatDrops);
     recordDeliveredBody({ dropDir: seatDrops, id: request.id, root: request.root, session: request.session, seat: request.seat, home: request.home, wake: request.line, via: 'typed' });
     clearWakeResult(resultPath);
     markWake(marker, {

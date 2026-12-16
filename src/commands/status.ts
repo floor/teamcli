@@ -30,7 +30,7 @@ import { hostedWatchNotes, hostedWatchRunning, watchRepairOf } from '../daemon/w
 import { pendingGreenSlices } from '../tasks/green-slices.ts';
 import { idleWorkReport } from '../watch/idle-work.ts';
 import { MailPass } from '../watch/mail-pass.ts';
-import { seatMailDirIn } from '../queue/mail-tree.ts';
+import { seatListingDirs, seatMailDirIn } from '../queue/mail-tree.ts';
 import { wakeHoldOf } from '../watch/wake-limit.ts';
 import { readCiWaits, realProbe, seatCiWait } from '../ci/wait-record.ts';
 import { heldSendNotes } from '../send/held-reports.ts';
@@ -106,6 +106,55 @@ import { blindDifferences, renderSeatsTable, seatRegistryRows, type SeatRegistry
 import { readBacklogDepth, readQueueDepths, type QueueDepths } from '../queues.ts';
 import { expiryPhrase } from '../client/duration-policy.ts';
 import { waitOrStop } from '../wait.ts';
+import { readWakeHold, readWakeResult, readWakeTry, wakeMarkAt, wakePath, wakeResultPath } from '../send/wake-marker.ts';
+import { isIdleByDesignSeat, skipsAllTypedWakes } from '../send/idle-by-design.ts';
+
+function typedWakeStatusReason(dropDir: string, oldestId: string | undefined, declared?: Seat): string {
+  const dirs = seatListingDirs(dropDir);
+  if (oldestId !== undefined) {
+    for (const one of dirs) {
+      const mark = wakeMarkAt(wakePath(one, oldestId));
+      if (mark === null) continue;
+      if (mark.state === 'sent') {
+        return mark.evidence === 'typed-wake' || mark.evidence === 'typed' || mark.evidence === undefined
+          ? `a typed wake was delivered at ${mark.at}, not yet read`
+          : `a wake (${mark.evidence}) was recorded at ${mark.at}, not yet read`;
+      }
+      if (mark.state === 'blocked') {
+        return `blocked at ${mark.at}${mark.screen ? ` (screen ${mark.screen})` : ''}`;
+      }
+      if (mark.state === 'reserved') {
+        return `a wake attempt is reserved since ${mark.at}`;
+      }
+    }
+  }
+  const hold = readWakeHold(dropDir);
+  if (hold !== null) {
+    return `held: ${hold.reason} since ${hold.since}`;
+  }
+  if (oldestId !== undefined) {
+    for (const one of dirs) {
+      const retry = readWakeTry(one, oldestId);
+      if (retry !== null) {
+        return retry.reason ?? 'last wake retry did not deliver';
+      }
+    }
+    for (const one of dirs) {
+      const result = readWakeResult(wakeResultPath(one, oldestId), oldestId);
+      if (result !== null) {
+        return result.outcome === 'queued'
+          ? `held: ${result.reason} since ${result.at}`
+          : result.reason;
+      }
+    }
+  }
+  if (isIdleByDesignSeat(declared)) {
+    return skipsAllTypedWakes(declared)
+      ? 'watch and typed wakes are skipped (idle-by-design seat)'
+      : `watch wakes are skipped (idle-by-design role: ${declared?.role ?? 'unknown'}); explicit team send wakes on demand`;
+  }
+  return 'no wake attempt recorded';
+}
 
 /** The machine-wide live reading `--project` takes: the sessions `team list --seats` lists, and
  *  the roster it reads for a running one. It is a slice of that command's own `ListSources`, so
@@ -1038,8 +1087,9 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
       const age = reading.wake.oldest_unread_seconds;
       if (age === null || age < windowSeconds) continue;
       const typed = reading.wake.class === 'typed-wake';
+      const oldestId = reading.wake.unread_messages?.[0]?.id;
       const waits = typed
-        ? 'no typed wake has delivered it yet; a busy or drafted composer keeps it in the bus inbox'
+        ? typedWakeStatusReason(seatMailDirIn(dir, session, name), oldestId, row)
         : reading.words.replace(/^queued; /, '');
       const retry = reading.watchWake && !typed ? " the watch's typed retry has not delivered for it;" : '';
       const count = reading.wake.unread === null ? '' : `${String(reading.wake.unread)} unread; `;
