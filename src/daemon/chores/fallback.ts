@@ -1,6 +1,7 @@
 import { compactFallbackArchiveSliced } from '../../send/fallback-archive.ts';
 import { historyPath } from '../../send/history.ts';
 import { dirname } from 'node:path';
+import { readTeamConfig } from '../../file/team-config.ts';
 // The fallback sweep as one of the child's chores.
 //
 // The daemon's beat used to run this on its own loop; it now belongs to whichever process hosts
@@ -171,8 +172,22 @@ export function createFallbackPass(
     const startedAt = at.getTime();
     const housekeeping = previous !== undefined && startedAt - previous >= FALLBACK_STORE_PASS_MS;
     if (previous === undefined) lastStorePass.set(route.root, startedAt);
-    const given: SweepRoot | string =
+    let given: SweepRoot | string =
       route.teamFile === undefined ? route.root : { root: route.root, team: route.teamFile };
+    // Validate a bare route through the same reader as the sweep before touching its store.
+    // Hosted routes already carry the daemon's validated declaration.
+    if (housekeeping && typeof given === 'string') {
+      const loaded = readTeamConfig(given, { home: config.home });
+      if (loaded.ok) given = { root: loaded.root, team: loaded.team };
+    }
+    // Drain both archive folders before other housekeeping can consume the whole deadline.
+    // This bounded turn still finishes an in-flight durable pack before yielding. Escalation,
+    // inbox and retirement retain their admission and their own cooperative slice boundaries.
+    const archived = housekeeping && typeof given !== 'string' && !slices.stopping()
+      ? await compactFallbackArchiveSliced(
+        dirname(historyPath(route.team, route.root, config.home)), slices,
+        {deadline: passStarted + FALLBACK_HOUSEKEEPING_TURN_MS},
+      ) : null;
     // The pass runs under the child's own slice budget: the sweep's work items are taken a slice
     // at a time and the child's yield is awaited at each boundary, so a store walk answers the
     // heartbeat and a presence nudge instead of holding the loop until it finishes. A stop ends
@@ -236,6 +251,10 @@ export function createFallbackPass(
       }
     }
     const notes = passNotes(entry, drops);
+    if (archived !== null) {
+      if (archived.compacted > 0) notes.push(`fallback archive: compacted ${String(archived.compacted)} files; replay proofs retained`);
+      if (archived.reason !== null) notes.push(`fallback archive: ${archived.reason}`);
+    }
     if (housekeeping && entry.why === null && route.teamFile !== undefined && !slices.stopping()) {
       try {
         const pass = await inboxArchivePass({
@@ -253,16 +272,6 @@ export function createFallbackPass(
       } catch (error) {
         notes.push(`drops archive: the daily run stopped (${error instanceof Error ? error.message : String(error)})`);
       }
-    }
-    // Run compaction last so a large archive cannot consume the turn before
-    // daily inbox work gets a chance. Its deadline includes the preceding work.
-    if (housekeeping && entry.why === null && !slices.stopping()) {
-      const archived = await compactFallbackArchiveSliced(
-        dirname(historyPath(route.team, route.root, config.home)), slices,
-        {deadline: passStarted + FALLBACK_HOUSEKEEPING_TURN_MS},
-      );
-      if (archived.compacted > 0) notes.push(`fallback archive: compacted ${String(archived.compacted)} files; replay proofs retained`);
-      if (archived.reason !== null) notes.push(`fallback archive: ${archived.reason}`);
     }
     if (housekeeping && !slices.stopping()) {
       // A slow housekeeping turn must not spend its own next cooldown while
