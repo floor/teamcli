@@ -90,7 +90,8 @@ export function typedWakeBudgetMs(cli: string): number {
       + MAX_WITHDRAW_PRESSES * (clearKeys * call + WAKE_ENTER_SETTLE_MS);
     // An exact own pointer has two initial reads, then a read before each clear key and one
     // after each round. Only Codex enters this branch; other lines use ordinary take-back.
-    const pointer = call + WAKE_ENTER_SETTLE_MS + call
+    const pointer = LINE_SETTLE_LOOKS * (WAKE_ENTER_SETTLE_MS + call) // unknown redraw before take-back
+      + call + WAKE_ENTER_SETTLE_MS + call
       + MAX_OWN_POINTER_CLEAR_ROUNDS * (clearKeys * (call + call) + WAKE_ENTER_SETTLE_MS + call);
     withdrawal = cli === 'codex' ? Math.max(ordinary, pointer) : ordinary;
   }
@@ -142,8 +143,8 @@ export type TypedWakeResult = {
   /** How many Enters were pressed. */
   tries: number;
   reason: string;
-  /** True when the wake refused on a screen its profile could place no rule on (`unknown`) before
-   *  any line was typed: the caller tells the seat's lead (src/send/unrecognised-screen.ts). */
+  /** True when an unrecognised screen prevented confirmation, before or after typing:
+   *  the caller publishes the existing once-per-episode capture notice. */
   unrecognised?: true;
   /** The agy background task is still running; no key was sent and no failed attempt is owed. */
   deferred?: true;
@@ -225,10 +226,13 @@ export type TypedWakeOptions = {
    *  that reads as an empty idle prompt takes a key. No return or survey key, no Enter into a line
    *  already there, no wait on a busy screen, and no clear key takes a line back out. */
   emptyBoxOnly?: true;
+  /** A bound Codex lead may withdraw only the canonical pointer THIS attempt typed. Requires
+   * a per-key ownership proof. Does not grant draft clearing or owner-pane fallback cleanup. */
+  withdrawOwnTypedLine?: true;
 };
 
 /** The two marks one walk observed, filled in as its reads show them. */
-type WakeMarks = { submittedAt?: number; workingAt?: number; lineWritten?: true; stuckInBox?: true };
+type WakeMarks = { submittedAt?: number; workingAt?: number; lineWritten?: true; stuckInBox?: true; unrecognised?: true };
 
 /** One word for the screen a read showed, for a reason line: the screen reading, or `unreadable`
  *  when the pane could not be read at all. */
@@ -564,10 +568,12 @@ export async function deliverTypedWake(
   const fenced = options.beforeFirstKey === undefined && options.beforeEachKey === undefined && options.receipt === undefined ? host : keyFenced(host, options.beforeFirstKey, options.beforeEachKey, options.receipt);
   const walked = await walkTypedWake(fenced, pane, line, cli, options, marks);
   const result = options.receipt?.() ? { ...walked, delivered: true, reason: RECEIPT_REASON } : walked;
-  const { lineWritten, stuckInBox: markedStuck, ...rest } = marks;
+  const { lineWritten, stuckInBox: markedStuck, unrecognised, ...rest } = marks;
   // The watch never leaves its own text in a composer: a line this wake wrote and did not see
   // submitted (or a receipt that came while it still sat) is taken back out of the box.
-  const back = options.emptyBoxOnly !== true && options.past === undefined && lineWritten === true
+  const cleanupAllowed = options.emptyBoxOnly !== true || (options.withdrawOwnTypedLine === true
+    && cli === 'codex' && ownPointerSeat(line) !== null && options.beforeEachKey !== undefined);
+  const back = cleanupAllowed && options.past === undefined && lineWritten === true
     && ((!result.delivered && rest.submittedAt === undefined) || result.reason === RECEIPT_REASON)
     ? await withoutReceiptGates(fenced, () => withdrawLine(fenced, pane, cli, line, options.enterSettleMs ?? WAKE_ENTER_SETTLE_MS))
     : null;
@@ -581,6 +587,7 @@ export async function deliverTypedWake(
     ...result,
     ...(back === null ? {} : { reason: `${result.reason}; ${back.note}` }),
     ...rest,
+    ...(!result.delivered && unrecognised === true ? { unrecognised: true as const } : {}),
     ...(options.reportLine === true && written ? { lineWritten: true as const } : {}),
     ...(options.reportStuck === true && stuck ? { stuckInBox: true as const } : {}),
   };
@@ -622,7 +629,7 @@ async function withdrawLine(
   settleMs: number,
 ): Promise<{ removed: boolean; note: string } | null> {
   if (cli === 'codex' && ownPointerSeat(line) !== null) {
-    return clearLeftoverWake(host, pane, cli, [line], { settleMs });
+    return clearLeftoverWake(host, pane, cli, [line], { settleMs, rereadUnknown: true });
   }
   const profile = profileFor(cli);
   const input = profile?.input ?? null;
@@ -691,7 +698,7 @@ export async function clearLeftoverWake(
   pane: string,
   cli: string,
   lines: readonly string[],
-  options: { settleMs?: number; beforeEachKey?: () => boolean | Promise<boolean>; claim?: (line: string) => boolean; emptyRows?: true; exitClear?: true } = {},
+  options: { settleMs?: number; beforeEachKey?: () => boolean | Promise<boolean>; claim?: (line: string) => boolean; emptyRows?: true; exitClear?: true; rereadUnknown?: true } = {},
 ): Promise<LeftoverClear | null> {
   const settleMs = options.settleMs ?? WAKE_ENTER_SETTLE_MS;
   const profile = profileFor(cli);
@@ -709,7 +716,20 @@ export async function clearLeftoverWake(
     && (cli === 'codex' && ownPointerSeat(line) !== null
       ? holdsOwnPointer(cli, line, screen)
       : boxHoldsText(cli, line, screen) || (options.emptyRows === true && boxHoldsTextAndEmptyRows(cli, line, screen)));
-  const first = await host.read(pane);
+  let first = await host.read(pane);
+  // Reuse the bounded echo-settle allowance, not a guessed new screen grammar. No key is
+  // pressed on an unknown frame. A recovered frame must still pass every exact-text and
+  // ownership check below; another person's draft never becomes a cleanup candidate.
+  if (options.rereadUnknown === true && cli === 'codex') {
+    for (let look = 0; look < LINE_SETTLE_LOOKS && (first === null || readScreen(cli, first).kind === 'unknown'); look++) {
+      await host.wait(settleMs);
+      first = await host.read(pane);
+    }
+    if (first === null || readScreen(cli, first).kind === 'unknown') return {
+      line: lines[0] ?? '', removed: false, pressed: false,
+      note: 'the screen is still unrecognised; the exact input cannot be proved, so no withdrawal key was pressed; capture needed',
+    };
+  }
   const line = lines.find((one) => sitting(first, one));
   if (line === undefined) return null;
   await host.wait(settleMs);
@@ -1113,6 +1133,7 @@ async function walkTypedWake(
       };
     }
     const kind = readScreen(cli, screen).kind;
+    if (lineTyped && kind === 'unknown') marks.unrecognised = true;
     if (kind === 'working') {
       if (tries === 0) {
         return { delivered: false, typed: putKeys(), tries, reason: 'a working screen showed before any Enter, so the line was not submitted by this wake; no Enter was pressed' };

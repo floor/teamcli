@@ -11,6 +11,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeRuntimeMailboxRecord } from '../bus/owner.ts';
+import { entityOrchestratorOf } from '../bus/seats.ts';
+import { readTeams, teamIdOf, type TeamRecord } from '../registry/teams.ts';
+import { queueAlarm } from '../alarms/outbox.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { reserveWake as reserveMarker } from './wake-marker.ts';
 import { mkdirSync, unlinkSync } from '../host/guarded-fs.ts';
@@ -27,8 +30,8 @@ export type UnrecognisedScreenInput = {
   home: string;
   seat: string;
   pane: string;
-  /** The seat's lead (the team's orchestrator, else its operator); no notice when there is none,
-   *  or when the seat is its own lead. */
+  /** The seat's lead (the team's orchestrator, else its operator). When it is this seat, the
+   * entity main receives the notice instead; an unresolved entity route remains refused. */
   lead: string;
   at: Date;
   /** For a test only: runs after the notice's record landed, before the marker is marked. */
@@ -49,7 +52,7 @@ export function leadOfRoot(root: string, home: string): string {
 
 /** The notice's whole text: names only, never anything read off the pane. */
 export function unrecognisedScreenText(seat: string, pane: string): string {
-  return `${seat} (pane ${pane}): screen not recognised, capture needed. A wake found a screen its profile cannot place, so nothing was typed; the seat's mail waits in its inbox for the next try.`;
+  return `${seat} (pane ${pane}): screen not recognised, capture needed. The wake could not be confirmed; its mail waits in its inbox. Any unsubmitted wake text is withdrawn only when its exact contents and pane ownership can be proved; no Enter is sent on an unrecognised screen.`;
 }
 
 /** The episode marker's record: when the episode began and the notice's own record id. It is
@@ -74,7 +77,24 @@ function episodeOf(path: string): EpisodeMark | null {
  *  id, which writes it when a writer was cut off before it landed and answers `existing`
  *  otherwise, so the lead gets one record per episode. */
 export function noteUnrecognisedScreen(input: UnrecognisedScreenInput): boolean {
-  if (input.lead === '' || input.lead === input.seat) return false;
+  if (input.lead === '') return false;
+  let target = { root: input.root, session: input.session, seat: input.lead };
+  let remote: TeamRecord | undefined;
+  if (input.lead === input.seat) {
+    // The affected lead cannot receive its own recovery notice. Use the same entity-main
+    // resolver and signed alarm outbox as other seat-status notices, without opening panes.
+    try {
+      const teams = readTeams(input.home), id = teamIdOf(input.root);
+      const main = entityOrchestratorOf(teams, id);
+      if (main !== null) {
+        if (main.root === input.root && main.session === input.session && main.seat === input.seat) return false;
+        target = main;
+      } else {
+        remote = teams[id];
+        if (remote?.entity == null) return false;
+      }
+    } catch { return false; }
+  }
   const marker = unrecognisedScreenPath(input.dropDir);
   let episode: EpisodeMark;
   if (existsSync(marker)) {
@@ -91,13 +111,22 @@ export function noteUnrecognisedScreen(input: UnrecognisedScreenInput): boolean 
     episode = { at: input.at.toISOString(), id: `unrecognised-screen-${input.seat}-${String(input.at.getTime())}` };
     if (!reserveMarker(marker, { ...episode, state: 'reserved', seat: input.seat, pane: input.pane })) return false;
   }
+  if (remote !== undefined && remote.entity !== null) {
+    const queued = queueAlarm(input.home, {
+      id: episode.id, entity: remote.entity, entity_main: true, project: remote.project, seat: input.seat,
+      text: unrecognisedScreenText(input.seat, input.pane), at: episode.at, session: input.session,
+      ...(remote.projectId === null ? {} : { in_project: remote.projectId }),
+    });
+    input.afterPublish?.();
+    return queued === 'queued';
+  }
   const wrote = writeRuntimeMailboxRecord({
-    root: input.root,
+    root: target.root,
     home: input.home,
-    to: input.lead,
+    to: target.seat,
     id: episode.id,
     text: unrecognisedScreenText(input.seat, input.pane),
-    session: input.session,
+    session: target.session,
     at: episode.at,
     once: true,
   });

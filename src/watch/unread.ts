@@ -2301,7 +2301,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         let proofDeferred = false;
         let typed = await scene.sources.typedWake?.(pane, typedLine, seat.cli, scene.session, {
           receipt,
-          ...(leadSeam ? { emptyBoxOnly: true as const } : {}),
+          ...(leadSeam ? { emptyBoxOnly: true as const, ...(seat.cli === 'codex' ? { withdrawOwnTypedLine: true as const } : {}) } : {}),
           beforeEachKey: async () => {
             // The newest proof decides: a refusal the wake asked again and that passed now is not
             // the wake's reason, and does not strand the pointer.

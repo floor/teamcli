@@ -2,7 +2,9 @@
 // reservation was cut off before its record landed is published again under the same id.
 import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { waitingAlarms } from '../src/alarms/outbox.ts';
 import { seatMailDirIn } from '../src/queue/mail-tree.ts';
 import { clearUnrecognisedScreen, noteUnrecognisedScreen, unrecognisedScreenPath } from '../src/send/unrecognised-screen.ts';
 import { world, type World } from './send-native-fixtures.ts';
@@ -21,6 +23,32 @@ function scene(): { made: World; dropDir: string; notices: () => string[] } {
 }
 
 const AT = new Date('2026-11-20T21:13:00.000Z');
+
+for (const remote of [false, true]) {
+  test(`an unrecognised lead notifies its entity main once (${remote ? 'remote alarm' : 'local mailbox'})`, () => {
+    const { made, dropDir } = scene();
+    upsertTeam(made.home, teamIdOf(made.root), { root: made.root, project: 'acme', session: 'acme', entity: 'synthetic-entity' });
+    const mainRoot = join(dirname(made.root), 'entity-main');
+    if (!remote) {
+      mkdirSync(join(mainRoot, '.agents'), { recursive: true });
+      upsertTeam(made.home, teamIdOf(mainRoot), { root: mainRoot, project: 'synthetic-entity', session: 'main', entity: 'synthetic-entity',
+        roster: [{ seat: 'coordinator', agent: 'synthetic-agent', role: 'orchestrator', leads: true }] });
+    }
+    const input = { dropDir, root: made.root, home: made.home, session: 'acme', seat: 'helper', pane: 'synthetic-pane', lead: 'helper', at: AT };
+    expect(noteUnrecognisedScreen(input)).toBe(true);
+    expect(noteUnrecognisedScreen(input)).toBe(false);
+    if (remote) {
+      const alarms = waitingAlarms(made.home);
+      expect(alarms).toHaveLength(1);
+      expect(alarms[0]!.payload.entity_main).toBe(true);
+      expect(alarms[0]!.payload.entity).toBe('synthetic-entity');
+    } else {
+      const folder = join(mainRoot, '.agents/messages/coordinator');
+      expect(existsSync(folder)).toBe(true);
+      expect(readdirSync(folder).filter(name => name.startsWith('unrecognised-screen-helper-'))).toHaveLength(1);
+    }
+  });
+}
 
 test('an episode whose reservation stands without its record is published by the next pass, once', () => {
   const { made, dropDir, notices } = scene();
