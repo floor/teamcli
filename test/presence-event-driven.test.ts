@@ -1,12 +1,15 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startMachineDaemon, type MachineDaemon } from '../src/daemon/host.ts';
 import { PRESENCE_HEALTH_GRACE_MS } from '../src/daemon/presence/health.ts';
 import type { PresenceHeldStep } from '../src/daemon/presence/held.ts';
+import { presenceId } from '../src/daemon/presence/contract.ts';
 import type { PresenceIngester } from '../src/daemon/presence/ingest.ts';
+import { createNativeFeed } from '../src/daemon/presence/native-feed.ts';
 import { presencePaths, stagePresenceRecord } from '../src/daemon/presence/spool.ts';
 import { emptySession, updateState } from '../src/state.ts';
 import { messageKeyOf } from '../src/store/keys.ts';
@@ -397,5 +400,57 @@ describe('event-driven daemon presence hosting', () => {
     const afterError = started.daemon.health().roots?.[0]?.presence;
     expect(afterError?.healthy).toBe(false);
     expect(afterError?.why).toBe('no presence step finished inside the liveness window');
+  });
+
+  test('native-feed lease marker writes atomically without fsync while pending cursor writes keep fsync', () => {
+    const w = makeWorld({ createPresenceDir: true, binding: 'prs_000000000001' });
+    const feed = createNativeFeed({
+      stateDir: w.stateDir,
+      session: 'acme',
+      project: 'acme',
+      root: w.root,
+      home: w.home,
+      seats: ['worker'],
+      daemonOwner: 'a'.repeat(32),
+    });
+    const fsyncSpy = spyOn(fs, 'fsyncSync');
+    try {
+      // Initial step writes status-feed.json lease marker without fsyncSync.
+      feed.step();
+      expect(fsyncSpy).toHaveBeenCalledTimes(0);
+
+      const markerPath = join(presencePaths(w.stateDir, 'acme', 'worker')!.root, 'status-feed.json');
+      expect(existsSync(markerPath)).toBe(true);
+      const first = JSON.parse(readFileSync(markerPath, 'utf8')) as { expires: number };
+
+      // Lease refresh rewrites status-feed.json atomically without fsyncSync.
+      feed.refreshMarkers(first.expires - 500);
+      expect(fsyncSpy).toHaveBeenCalledTimes(0);
+      const renewed = JSON.parse(readFileSync(markerPath, 'utf8')) as { expires: number };
+      expect(renewed.expires).toBeGreaterThan(first.expires);
+
+      // Staging a real status-spool receipt + cursor persistence MUST still call fsyncSync.
+      const paths = presencePaths(w.stateDir, 'acme', 'worker')!;
+      const spoolDir = join(paths.root, 'status-spool');
+      mkdirSync(spoolDir, { recursive: true, mode: 0o700 });
+      const ts = new Date().toISOString();
+      const id = presenceId(ts)!;
+      writeFileSync(join(spoolDir, `${id}.json`), `${JSON.stringify({
+        v: 1,
+        id,
+        ts,
+        session: 'acme',
+        seat: 'worker',
+        binding: 'prs_000000000001',
+        epoch: null,
+        source: 'claude-hook',
+        reason: 'missing_context',
+      })}\n`);
+      feed.step();
+      expect(fsyncSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      fsyncSpy.mockRestore();
+      feed.close();
+    }
   });
 });

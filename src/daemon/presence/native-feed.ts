@@ -1,6 +1,7 @@
 // Default-off native feed. Production has no trusted turn/lane/gate registration yet:
 // adapters may refuse, but no payload can enroll itself. Every emitted gate is unknown.
-import { constants, closeSync, fstatSync, fsyncSync, lstatSync, readSync, readdirSync, realpathSync } from 'node:fs';
+import * as fs from 'node:fs';
+import { constants, closeSync, fstatSync, lstatSync, readSync, readdirSync, realpathSync } from 'node:fs';
 import { mkdirSync, openSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from '../../host/guarded-fs.ts';
 import { randomBytes } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
@@ -39,11 +40,13 @@ function boundedJson(path: string): unknown {
   } finally { closeSync(fd); }
 }
 
-function atomicJson(path: string, value: unknown): void {
+function atomicJson(path: string, value: unknown, options?: { sync?: boolean }): void {
   const temporary = `${path}.new.${randomBytes(8).toString('hex')}`;
   const fd = openSync(temporary, 'wx', 0o600);
-  try { writeFileSync(fd, `${JSON.stringify(value)}\n`); fsyncSync(fd); }
-  finally { closeSync(fd); }
+  try {
+    writeFileSync(fd, `${JSON.stringify(value)}\n`);
+    if (options?.sync !== false) fs.fsyncSync(fd);
+  } finally { closeSync(fd); }
   renameSync(temporary, path);
 }
 
@@ -350,7 +353,9 @@ export function createNativeFeed(input: {
           mkdirSync(entry.root, { recursive: true, mode: 0o700 });
           const nextExpires = nowMs + MARKER_VALID_MS;
           const marker: Marker = { v: 1, binding: entry.binding, epoch: entry.epoch, owner, daemon: input.daemonOwner, expires: nextExpires };
-          atomicJson(entry.marker, marker);
+          // Lease marker fails closed when absent or expired (nativeHookEnabled); atomic rename
+          // without fsync avoids per-seat synchronous disk flushes every 2 s.
+          atomicJson(entry.marker, marker, { sync: false });
           entry.expires = nextExpires;
         } catch { /* best-effort; full step will repair on next event */ }
       }
@@ -396,7 +401,7 @@ export function createNativeFeed(input: {
             mkdirSync(one.root, { recursive: true, mode: 0o700 });
             expires = nowMs + MARKER_VALID_MS;
             const marker: Marker = { v: 1, ...held, owner, daemon: input.daemonOwner, expires };
-            atomicJson(one.marker, marker);
+            atomicJson(one.marker, marker, { sync: false });
           }
           owned.set(seat, identity.binding);
           ownedMarkers.set(seat, { binding: held.binding, epoch: held.epoch, expires, root: one.root, marker: one.marker });
