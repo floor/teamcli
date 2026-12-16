@@ -59,7 +59,7 @@ import { quotaSeat, accountQuotaHold, quotaRefusalOf } from '../quota/account-ho
 import { tokenMark } from '../quota/out-of-tokens.ts';
 import { getTeam, readTeams, teamIdOf } from '../registry/teams.ts';
 import { isReadOrCleared, readRecord, RECEIPT_STATUSES, sameFolder, verifyRecord, type StatusContext } from '../send/record.ts';
-import { readState, type PauseRecord } from '../state.ts';
+import { readStateShared, type PauseRecord } from '../state.ts';
 import { messageKeyState } from '../store/keys.ts';
 import { minutes } from './check.ts';
 import { DIALOG_RENOTIFY_MS, dialogEpisodeId } from './checks/prompt-escalation.ts';
@@ -604,7 +604,7 @@ function openWorkOnDisk(
   let briefId: string | undefined;
   let supersededBriefs: ReadonlySet<string> = new Set();
   try {
-    const state = readState(agentsDir);
+    const state = readStateShared(agentsDir);
     const sessionState = state.sessions[session];
     briefId = sessionState?.briefs?.[seatName]?.id;
     supersededBriefs = new Set(sessionState?.briefs?.[seatName]?.superseded ?? []);
@@ -1088,7 +1088,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
   function isTeamPaused(): boolean {
     if (input.root === undefined) return false;
     try {
-      return readState(join(input.root, '.agents')).pause !== undefined;
+      return readStateShared(join(input.root, '.agents')).pause !== undefined;
     } catch {
       return false;
     }
@@ -1163,7 +1163,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     // the whole team from ever reading idle.
     const dir = input.root === undefined ? undefined : join(input.root, '.agents');
     const pauses = input.seatPauses === undefined
-      ? (dir === undefined ? undefined : readState(dir).seat_pauses)
+      ? (dir === undefined ? undefined : readStateShared(dir).seat_pauses)
       : input.seatPauses();
     const members = team.seats.filter((seat) => seat.human !== true && seat.stopped !== true && seat.parked !== true
       && pauses?.[seat.name] === undefined && states.has(seat.name));

@@ -38,7 +38,7 @@ import { resolveCodexDaemonPolicy, type CodexDaemonResolution } from '../../poli
 import { findAgent } from '../../registry/agents.ts';
 import { recordedSeatSession } from '../../registry/resume.ts';
 import { teamIdOf } from '../../registry/teams.ts';
-import { readState, readStateShared } from '../../state.ts';
+import { readStateShared } from '../../state.ts';
 import {
   isPresenceBinding,
   type PresenceEvent,
@@ -1086,7 +1086,7 @@ export function codexPresenceTarget(input: {
   }
   let state;
   try {
-    state = readState(input.stateDir);
+    state = readStateShared(input.stateDir);
   } catch {
     return { kind: 'unproven', why: 'the team state is unreadable; the managed binding cannot be verified' };
   }

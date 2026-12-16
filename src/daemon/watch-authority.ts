@@ -39,7 +39,7 @@ import { dirname } from 'node:path';
 import { activateDeadPaneWatchAsync, paneProcessesOnce, realWatchSources, releaseSettledPaneReads, watchTakeoverVerdictAsync, type WatchSources } from '../commands/watch.ts';
 import type { PaneProcesses } from '../herdr.ts';
 import type { BrokerWorkSource } from '../idle_work.ts';
-import { emptySession, LockBusyError, pidAlive, readState, updateState } from '../state.ts';
+import { emptySession, LockBusyError, pidAlive, readStateShared, updateState } from '../state.ts';
 import { createWatchHost, type WatchHostReport } from '../watch/authority-lifecycle.ts';
 import { sameTeamBinding } from '../watch/binding.ts';
 import type { WorkPush } from '../watch/dispatch.ts';
@@ -147,7 +147,7 @@ type BindingReading =
 function readBinding(stateDir: string, session: string, teamFile: string): BindingReading {
   let recorded: { file: string; pane?: string } | undefined;
   try {
-    recorded = readState(stateDir).sessions[session]?.watchdog;
+    recorded = readStateShared(stateDir).sessions[session]?.watchdog;
   } catch (error) {
     return { kind: 'refused', why: `the session state cannot be read: ${textOf(error)}` };
   }
@@ -215,7 +215,7 @@ async function paneHolderWatch(
   if (holder.pid === undefined || !Number.isInteger(holder.pid) || holder.pid <= 0) return undefined;
   let record: { pid?: number; heartbeat: string; pane?: string; epoch?: string } | undefined;
   try {
-    record = readState(stateDir).sessions[session]?.watch;
+    record = readStateShared(stateDir).sessions[session]?.watch;
   } catch {
     return undefined;
   }

@@ -44,7 +44,7 @@ import {
   type PendingNativeFallbackLeg,
 } from '../send/pending.ts';
 import { markTaken } from '../send/taken.ts';
-import { readState } from '../state.ts';
+import { readStateShared } from '../state.ts';
 import type { RetryScene } from './retry.ts';
 import { readScreen } from './screen.ts';
 import { mailTreeOf, seatMailDirIn } from '../queue/mail-tree.ts';
@@ -88,7 +88,7 @@ function paneIdentityProblem(
     return 'the seat is back at its shell; nothing was typed';
   }
   try {
-    const state = readState(toDir);
+    const state = readStateShared(toDir);
     const seatState = state.sessions[session]?.seats[seatName];
     if (seatState?.pane !== undefined && seatState.pane !== pane) {
       return `the seat's recorded pane is ${seatState.pane}, not ${pane}; nothing was typed`;

@@ -19,7 +19,7 @@ import {
 import { profileFor } from '../profiles/profile.ts';
 import { withResume } from '../profiles/profile.ts';
 import { recordedSeatSession } from '../registry/resume.ts';
-import { readState } from '../state.ts';
+import { readStateShared } from '../state.ts';
 import { reconcileStatusWithScreen } from '../watch/status-events.ts';
 import { readScreen } from '../watch/screen.ts';
 import { readPolicyChain } from '../policy/sources.ts';
@@ -105,7 +105,7 @@ export async function observeRoute(route: HealthRoute, host: SeatHealthHost): Pr
 
 function presenceOf(route: HealthRoute, seat: string): string | null {
   try {
-    const state = readState(route.stateDir ?? route.root);
+    const state = readStateShared(route.stateDir ?? route.root);
     const at = state.sessions[route.session]?.seats[seat]?.last_active;
     return typeof at === 'string' ? at : null;
   } catch {
@@ -115,7 +115,7 @@ function presenceOf(route: HealthRoute, seat: string): string | null {
 
 function sessionOf(route: HealthRoute, seat: HealthSeat): { kind: 'bound'; id: string } | { kind: 'none' | 'refused'; why: string } {
   try {
-    const state = readState(route.stateDir ?? route.root);
+    const state = readStateShared(route.stateDir ?? route.root);
     const row = state.sessions[route.session]?.seats[seat.name];
     const read = recordedSeatSession({
       home: route.home,
