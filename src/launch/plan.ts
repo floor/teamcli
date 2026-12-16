@@ -221,6 +221,9 @@ export type Op =
       channelDropped?: true;
       /** This record is a refusal: the run exits 1 even when the stored stage stays ready. */
       held?: boolean;
+      /** A retained native seat can predate the private mail leaf. Provision only that leaf
+       * through the launch's guarded creator; this never grants a running sandbox anything. */
+      mailDirectory?: string;
     }
   | {
       do: 'idle';
@@ -1564,6 +1567,7 @@ export function upPlan(input: UpInput): Step[] {
           seat: seat.name,
           record: { kind: 'ready' },
           detail: `  already ready; left as it is${seat.restartNote ? `; ${seat.restartNote}` : ''}\n`,
+          ...(profile.cli === 'codex' && input.stateDir !== undefined ? { mailDirectory: input.stateDir } : {}),
         },
       });
       continue;

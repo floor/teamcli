@@ -1884,6 +1884,15 @@ export async function executePlan(
 
     if (step.kind === 'skip') {
       if (op?.do === 'record' && op.seat) {
+        if (op.mailDirectory !== undefined) {
+          if (!guardRestore(op.seat)) return;
+          try { prepareSeatMailDirectory(op.mailDirectory, session, op.seat); }
+          catch {
+            held = true;
+            final(op.seat, { kind: 'left out', reason: 'its private seat-state mail folder could not be proved; the running seat was left as it is' });
+            return;
+          }
+        }
         if (op.held) held = true;
         if (op.launched) {
           recordSeat(op.seat, {
