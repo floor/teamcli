@@ -149,7 +149,7 @@ function operatorWorld() {
   const w = world(), entityRoot = join(w.base, 'entity'), root = join(entityRoot, 'repo');
   const worktrees = join(entityRoot, 'worktrees'), briefs = join(worktrees, 'briefs');
   mkdirSync(root, { recursive: true });
-  mkdirSync(briefs, { recursive: true }); mkdirSync(join(w.home, '.config/team'), { recursive: true });
+  mkdirSync(briefs, { recursive: true }); mkdirSync(join(w.home, '.config/team'), { recursive: true, mode: 0o700 });
   writeFileSync(join(w.home, '.config/team/entities.yaml'), `acme:\n  root: ${entityRoot}\n  worktrees: ${worktrees}\n`);
   expect(git(root, ['init', '--quiet']).code).toBe(0);
   const team = { entity: 'acme', project: 'demo', operator: 'builder', workspace: { mode: 'shared' },
