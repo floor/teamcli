@@ -211,7 +211,8 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
         await record(walk.reason, false, ms, walk);
         return { outcome: 'queued', reason: walk.reason };
       }
-      // An unrecognised screen, refused before any key: the seat's lead hears it once.
+      // Recognition can fail before or after paste. The existing episode notice reaches the
+      // lead, or the entity main when the affected seat is the lead itself.
       if (walk.unrecognised === true) {
         noteUnrecognisedScreen({ dropDir: seatDrops, root: request.root, session: request.session, home: request.home, seat: request.seat, pane: found.pane, lead: leadOfRoot(request.root, request.home), at: deps.now() });
       }

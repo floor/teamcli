@@ -30,8 +30,8 @@ export type UnrecognisedScreenInput = {
   home: string;
   seat: string;
   pane: string;
-  /** The seat's lead (the team's orchestrator, else its operator); no notice when there is none,
-   *  or when the seat is its own lead. */
+  /** The seat's lead (the team's orchestrator, else its operator). When it is this seat, the
+   * entity main receives the notice instead; an unresolved entity route remains refused. */
   lead: string;
   at: Date;
   /** For a test only: runs after the notice's record landed, before the marker is marked. */
