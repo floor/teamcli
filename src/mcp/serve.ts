@@ -1,4 +1,5 @@
 import { isMailTool, MAIL_TOOL_SCHEMAS, runInboxMail, type MailContext } from './mail-tools.ts';
+import { REMOTE_CHECK_TOOL, REMOTE_CHECK_TOOL_SCHEMA, runInboxRemoteCheck, type RemoteCheckContext } from './remote-check.ts';
 import { permittedEventLegs, realHost as realSendHost, type SendHost } from '../commands/send.ts';
 import { carriedPointer, carrierDeliveryOf, recordDeliveredBody } from '../send/readable-wake.ts';
 // `team mcp serve`: one seat's inbox, spoken to its CLI as MCP over stdio.
@@ -170,6 +171,8 @@ export type ServeHost = {
   home: string;
   /** Synthetic delivery host for inline-mail command tests; production uses team send's host. */
   send?: SendHost;
+  /** Synthetic daemon transport only; production uses the ordinary daemon socket client. */
+  remoteCheck?: Pick<RemoteCheckContext, 'askDaemon'>;
   build?: BuildIdentity;
   installed?: () => InstallIdentity;
   restart?: (installed: InstallIdentity, epoch: string | undefined) => void | Promise<void>;
@@ -194,6 +197,8 @@ const PLACEMENT_REFRESHING = 'the terminal host placement is being refreshed; tr
 
 type Serving = {
   mail?: MailContext;
+  remoteCheck?: RemoteCheckContext;
+  remoteCheckCalls?: Map<RequestId, AbortController>;
   project: string;
   seat: string;
   session: string;
@@ -270,6 +275,7 @@ function toolList(serving: Serving): unknown[] {
     },
   ];
   tools.push(...MAIL_TOOL_SCHEMAS);
+  if (serving.remoteCheck !== undefined) tools.push(REMOTE_CHECK_TOOL_SCHEMA);
   if (serving.channel) {
     tools.push({
       name: 'ack',
@@ -1305,7 +1311,7 @@ async function callToolTalky(name: string, args: unknown, serving: Serving): Pro
 }
 
 /** One `tools/call` body. Tool faults are results with `isError`, not JSON-RPC errors. */
-function callTool(params: unknown, serving: Serving): unknown {
+function callTool(params: unknown, serving: Serving, signal?: AbortSignal): unknown {
   // A server that lost its seat, or whose launch was superseded, serves nothing: every tool —
   // list, read and receipt alike — refuses before it touches the inbox.
   const stale = serving.alive?.();
@@ -1314,6 +1320,9 @@ function callTool(params: unknown, serving: Serving): unknown {
   const named = params as Record<string, unknown>;
   const name = named.name;
   const args = named.arguments;
+  if (name === REMOTE_CHECK_TOOL) return serving.remoteCheck === undefined
+    ? toolError('the inbox server cannot prove its bound seat; nothing was run')
+    : runInboxRemoteCheck(args, serving.remoteCheck, signal);
   if (isMailTool(name)) return serving.mail === undefined ? toolError('the inbox server cannot prove its bound seat; nothing was written') : runInboxMail(name, args, serving.mail);
   if (isTalkyCarrierEnabled({ home: serving.home, root: serving.root, team: serving.team, env: serving.env ?? process.env }) && typeof name === 'string') {
     return callToolTalky(name, args, serving);
@@ -1469,8 +1478,8 @@ function inboxTail(serving: Serving, readId: string): string {
 
 /** One line in, at most one line out. Notifications and blank lines write nothing. */
 export function handleLine(line: string, serving: Serving): string | null;
-export function handleLine(line: string, serving: Serving, prepare: (() => Promise<void>) | undefined): string | null | Promise<string>;
-export function handleLine(line: string, serving: Serving, prepare?: () => Promise<void>): string | null | Promise<string> {
+export function handleLine(line: string, serving: Serving, prepare: (() => Promise<void>) | undefined): string | null | Promise<string | null>;
+export function handleLine(line: string, serving: Serving, prepare?: () => Promise<void>): string | null | Promise<string | null> {
   const text = line.trim();
   if (text === '') return null;
   let message: unknown;
@@ -1493,7 +1502,13 @@ export function handleLine(line: string, serving: Serving, prepare?: () => Promi
   if (typeof method !== 'string') return hasId ? failure(id, -32600, 'Invalid Request') : null;
   // A notification (no id): nothing the client asked to be answered. `notifications/initialized`
   // is the one every client sends after the handshake.
-  if (!hasId) return null;
+  if (!hasId) {
+    if (method === 'notifications/cancelled' && typeof record.params === 'object' && record.params !== null) {
+      const cancelled = (record.params as Record<string, unknown>).requestId;
+      if (typeof cancelled === 'string' || typeof cancelled === 'number') serving.remoteCheckCalls?.get(cancelled)?.abort();
+    }
+    return null;
+  }
   switch (method) {
     case 'initialize': {
       // The channel capability is declared only when the seat's launch enabled it. No
@@ -1513,8 +1528,14 @@ export function handleLine(line: string, serving: Serving, prepare?: () => Promi
     case 'tools/list':
       return answer(id, { tools: toolList(serving) });
     case 'tools/call': {
-      const invoke = (): string | Promise<string> => {
-        const result = callTool(record.params, serving);
+      const remote = typeof record.params === 'object' && record.params !== null
+        && (record.params as Record<string, unknown>).name === REMOTE_CHECK_TOOL;
+      if (remote && serving.remoteCheckCalls?.has(id)) return failure(id, -32600, 'A remote check with this request id is already pending');
+      const controller = remote ? new AbortController() : undefined;
+      if (controller !== undefined) serving.remoteCheckCalls?.set(id, controller);
+      const invoke = (): string | null | Promise<string | null> => {
+        const result = callTool(record.params, serving, controller?.signal);
+        if (controller !== undefined) return Promise.resolve(result).then(resolved => controller.signal.aborted ? null : answer(id, resolved)).finally(() => serving.remoteCheckCalls?.delete(id));
         return result instanceof Promise ? result.then((resolved) => answer(id, resolved)) : answer(id, result);
       };
       return prepare === undefined ? invoke() : prepare().then(invoke);
@@ -2493,6 +2514,8 @@ export async function runMcpServe(
   };
   const serving: Serving = {
     mail,
+    remoteCheck: { ...mail, active: new Set(), ...host.remoteCheck },
+    remoteCheckCalls: new Map(),
     project: team.project,
     seat: seat.name,
     session: team.session,
@@ -2542,19 +2565,39 @@ export async function runMcpServe(
     releaseGitRoots();
     return refuse('the inbox listener marker could not be written');
   }
+  const remoteReplies = new Set<Promise<void>>();
+  let inputClosed = false;
   try {
     // The line the placement wait left owed is the first one served here.
     let next = placed.first();
     for (;;) {
       const result = await next;
       if (result.done === true) break;
-      const reply = await handleLine(result.value, serving, placement?.prepare);
-      if (reply !== null) streams.write(reply);
+      // Long checks must not hold inbox reads or cancellation behind their daemon wait.
+      // Other tools retain their existing sequential ordering.
+      let remote = false;
+      try {
+        const message = JSON.parse(result.value);
+        remote = message?.method === 'tools/call' && message?.params?.name === REMOTE_CHECK_TOOL;
+      } catch { /* The ordinary parser returns the protocol error below. */ }
+      if (remote) {
+        const pending = Promise.resolve(handleLine(result.value, serving, placement?.prepare)).then(reply => {
+          if (!inputClosed && reply !== null) streams.write(reply);
+        });
+        remoteReplies.add(pending);
+        void pending.then(() => remoteReplies.delete(pending), () => remoteReplies.delete(pending));
+      } else {
+        const reply = await handleLine(result.value, serving, placement?.prepare);
+        if (reply !== null) streams.write(reply);
+      }
       // The call just answered ran this build's code; the next one runs the installed build's.
       if (notice()) break;
       next = lines.next();
     }
   } finally {
+    inputClosed = true;
+    for (const controller of serving.remoteCheckCalls?.values() ?? []) controller.abort();
+    await Promise.allSettled(remoteReplies);
     stopChannel?.();
     placement?.stop();
     releaseGitRoots();
