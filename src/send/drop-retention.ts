@@ -1750,6 +1750,9 @@ export function* dropRetirementSteps(
       fallbackCheck('drop-retirement-limit', candidates.length > passLimit, passLimit);
       const chosen = candidates.slice(0, passLimit);
       const namesBySeat = new Map<string, { generation: number; names: string[] }>();
+      // Destination handles belong to seats, not batches. Reopening them for every small
+      // transaction would multiply retained descriptors while a cursor waits between turns.
+      const destHeldBySeat = new Map<string, HeldDir>();
       // Cursor callers commit small independent batches. Each is durable before a budget pause.
       // One-shot callers keep their original transaction and report shape.
       for (let batchAt = 0; batchAt < chosen.length;) {
@@ -1778,11 +1781,11 @@ export function* dropRetirementSteps(
 
       // Phase 2: Open and hold destination archive directories (`O_RDONLY | O_DIRECTORY | O_NOFOLLOW`)
       // and hash every source file before moving anything.
-      const openedDateDir = openSubdirChain(atFfi, sendDropsHeld, [DROP_ARCHIVE_DIR, date], true, openedFds);
-      if (!openedDateDir.ok) return fail(openedDateDir.reason);
-      archiveDateHeld = openedDateDir.dir;
-
-      const destHeldBySeat = new Map<string, HeldDir>();
+      if (archiveDateHeld === null) {
+        const openedDateDir = openSubdirChain(atFfi, sendDropsHeld, [DROP_ARCHIVE_DIR, date], true, openedFds);
+        if (!openedDateDir.ok) return fail(openedDateDir.reason);
+        archiveDateHeld = openedDateDir.dir;
+      }
       for (const item of selected) {
         const seatKey = `${item.session}/${item.seat}`;
         if (destHeldBySeat.has(seatKey)) continue;
