@@ -1417,7 +1417,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   // runs the old CLI.
   const next = input.next ?? declared;
   const clockNow = () => (typeof sources.now === 'function' ? sources.now() : now());
-  const quotaHoldOf = () => accountQuotaHold(home, quotaSeat(root, session, next), clockNow().getTime());
+  const quotaHoldOf = () => accountQuotaHold(home, quotaSeat(root, session, next), clockNow().getTime(), { current: declared });
   const quotaHold = quotaHoldOf();
   if (quotaHold !== undefined) return { kind: 'not-ready', message: accountQuotaWords(quotaHold) };
   if (input.allowGrokAdoption && next.cli === 'grok') {

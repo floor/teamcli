@@ -7,17 +7,26 @@ import type { Reset } from '../watch/screen.ts';
 import type { WakeRefusal } from './wake-refusal.ts';
 import { resetInstant } from './limit-reset.ts';
 
-type QuotaSeat = { name: string; account?: string; vendor?: string; root: string; session: string };
-export type AccountQuotaHold = { account: string; shared: boolean; since: number; reset: Reset | null; until: number | null; probeAt?: number };
+type QuotaSeat = { name: string; account?: string; vendor?: string; cli?: string; root: string; session: string };
+export type AccountQuotaHold = {
+  account: string;
+  shared: boolean;
+  since: number;
+  reset: Reset | null;
+  until: number | null;
+  probeAt?: number;
+  vendor?: string;
+  cli?: string;
+};
 
 type State = { v: 2; hold?: AccountQuotaHold; releasedAt?: number; walls: Record<string, string>; working: Record<string, { at: number; launch: string }> };
 export const ACCOUNT_PROBE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
-export function quotaSeat<T extends { name: string; account?: string; vendor?: string }>(
+export function quotaSeat<T extends { name: string; account?: string; vendor?: string; cli?: string }>(
   root: string, session: string, seat: T,
 ): T & QuotaSeat;
-export function quotaSeat(root: string, session: string, seat: { name: string; account?: string; vendor?: string } | undefined): QuotaSeat | undefined;
-export function quotaSeat(root: string, session: string, seat: { name: string; account?: string; vendor?: string } | undefined): QuotaSeat | undefined {
+export function quotaSeat(root: string, session: string, seat: { name: string; account?: string; vendor?: string; cli?: string } | undefined): QuotaSeat | undefined;
+export function quotaSeat(root: string, session: string, seat: { name: string; account?: string; vendor?: string; cli?: string } | undefined): QuotaSeat | undefined {
   return seat === undefined ? undefined : { ...seat, root, session };
 }
 
@@ -29,11 +38,20 @@ function seatKey(seat: QuotaSeat): string {
   return digest([seat.root, seat.session, seat.name]);
 }
 
+function legacySeatHoldFolder(home: string, seat: QuotaSeat): string {
+  return join(home, '.config', 'team', 'quota-holds', digest(['seat', seat.root, seat.session, seat.name]));
+}
+
 function holdFolder(home: string, seat: QuotaSeat): string {
-  const key = seat.account === undefined
-    ? digest(['seat', seat.root, seat.session, seat.name])
-    : digest(['account', seat.account]);
-  return join(home, '.config', 'team', 'quota-holds', key);
+  if (seat.account !== undefined) {
+    return join(home, '.config', 'team', 'quota-holds', digest(['account', seat.account]));
+  }
+  const parts = ['seat', seat.root, seat.session, seat.name];
+  if (seat.vendor !== undefined) {
+    parts.push(seat.vendor);
+    if (seat.cli !== undefined) parts.push(seat.cli);
+  }
+  return join(home, '.config', 'team', 'quota-holds', digest(parts));
 }
 
 function readState(folder: string): State {
@@ -43,6 +61,8 @@ function readState(folder: string): State {
     if (state.v === 2 && state.walls && state.working
       && (hold === undefined || (typeof hold.account === 'string' && Number.isFinite(hold.since)
         && Math.abs(hold.since) <= 8.64e15 && (hold.until === null || Number.isFinite(hold.until))
+        && (hold.vendor === undefined || typeof hold.vendor === 'string')
+        && (hold.cli === undefined || typeof hold.cli === 'string')
         && (hold.reset === null || (typeof hold.reset?.value === 'string'
           && (hold.reset.kind === 'at' || hold.reset.kind === 'in')))))) return state;
   } catch { /* No readable hold has been recorded. */ }
@@ -65,9 +85,46 @@ function active(state: State, now: number): AccountQuotaHold | undefined {
   return hold !== undefined && (hold.until === null || now < hold.until) ? hold : undefined;
 }
 
-/** Only an explicitly named account is shared. An undeclared hold belongs to one seat. */
-export function accountQuotaHold(home: string | undefined, seat: QuotaSeat | undefined, now: number): AccountQuotaHold | undefined {
-  return home === undefined || seat === undefined ? undefined : active(readState(holdFolder(home, seat)), now);
+function legacyHoldMatches(
+  hold: AccountQuotaHold,
+  seat: QuotaSeat,
+  current?: Pick<QuotaSeat, 'vendor' | 'cli'>,
+): boolean {
+  if (hold.vendor !== undefined) {
+    if (seat.vendor !== hold.vendor) return false;
+    return hold.cli === undefined || seat.cli === undefined || seat.cli === hold.cli;
+  }
+  const recordedVendor = current !== undefined ? current.vendor : seat.vendor;
+  if (recordedVendor !== undefined && seat.vendor !== recordedVendor) return false;
+  const recordedCli = current !== undefined ? current.cli : seat.cli;
+  if (recordedCli !== undefined && seat.cli !== undefined && seat.cli !== recordedCli) return false;
+  return true;
+}
+
+function activeLegacyHold(
+  home: string,
+  seat: QuotaSeat,
+  now: number,
+  current?: Pick<QuotaSeat, 'vendor' | 'cli'>,
+): { folder: string; hold: AccountQuotaHold } | undefined {
+  if (seat.account !== undefined || seat.vendor === undefined) return undefined;
+  const folder = legacySeatHoldFolder(home, seat);
+  const hold = active(readState(folder), now);
+  if (hold === undefined || !legacyHoldMatches(hold, seat, current)) return undefined;
+  return { folder, hold };
+}
+
+/** Only an explicitly named account is shared. An undeclared hold belongs to one seat's vendor and CLI. */
+export function accountQuotaHold(
+  home: string | undefined,
+  seat: QuotaSeat | undefined,
+  now: number,
+  options?: { current?: Pick<QuotaSeat, 'vendor' | 'cli'> },
+): AccountQuotaHold | undefined {
+  if (home === undefined || seat === undefined) return undefined;
+  const direct = active(readState(holdFolder(home, seat)), now);
+  if (direct !== undefined) return direct;
+  return activeLegacyHold(home, seat, now, options?.current)?.hold;
 }
 
 function resetKey(reset: Reset | null): string {
@@ -91,7 +148,30 @@ export function recordAccountQuotaHold(home: string, seat: QuotaSeat, reset: Res
     if (before?.until === null) return;
     if (before !== undefined && resetKey(before.reset) === resetKey(reset)) return;
     if (until !== null && (until <= now || (before?.until !== undefined && before.until >= until))) return;
-    state.hold = { account: seat.account ?? seat.name, shared: seat.account !== undefined, since: now, reset: until === null ? null : reset, until };
+    state.hold = {
+      account: seat.account ?? seat.name,
+      shared: seat.account !== undefined,
+      since: now,
+      reset: until === null ? null : reset,
+      until,
+      ...(seat.account === undefined && seat.vendor !== undefined ? { vendor: seat.vendor } : {}),
+      ...(seat.account === undefined && seat.cli !== undefined ? { cli: seat.cli } : {}),
+    };
+  });
+}
+
+/** Stamp a pre-fix vendorless seat-only hold with the outgoing declaration's vendor and CLI after
+ *  a swap commits, so post-swap readers admit the new vendor while a swap back stays held. */
+export function stampLegacySeatQuotaHold(home: string | undefined, seat: QuotaSeat | undefined, now: number): void {
+  if (home === undefined || seat === undefined || seat.account !== undefined || seat.vendor === undefined) return;
+  const folder = legacySeatHoldFolder(home, seat);
+  const current = active(readState(folder), now);
+  if (current === undefined || current.vendor !== undefined) return;
+  update(folder, (state) => {
+    const hold = active(state, now);
+    if (hold === undefined || hold.vendor !== undefined) return;
+    hold.vendor = seat.vendor;
+    if (seat.cli !== undefined) hold.cli = seat.cli;
   });
 }
 
@@ -102,7 +182,11 @@ export function accountQuotaProbeDue(hold: AccountQuotaHold, now: number): boole
 /** The account lock makes the first-key or native-push permission one shared daily slot. */
 export function claimAccountQuotaProbe(home: string, seat: QuotaSeat, since: number, now: number): boolean {
   try {
-    return update(holdFolder(home, seat), (state) => {
+    const primary = holdFolder(home, seat);
+    const target = active(readState(primary), now) !== undefined
+      ? primary
+      : activeLegacyHold(home, seat, now)?.folder ?? primary;
+    return update(target, (state) => {
       const current = active(state, now);
       if (current?.since !== since || !accountQuotaProbeDue(current, now)) return false;
       current.probeAt = now;
@@ -120,18 +204,36 @@ function release(state: State, now: number): void {
 }
 
 export function clearAccountQuotaHold(home: string, seat: QuotaSeat, now: number): AccountQuotaHold | undefined {
-  const folder = holdFolder(home, seat);
-  if (active(readState(folder), now) === undefined) return undefined;
-  return update(folder, (state) => {
-    const current = active(state, now);
-    if (current !== undefined) release(state, now);
-    return current;
-  });
+  const primary = holdFolder(home, seat);
+  let cleared: AccountQuotaHold | undefined;
+  if (active(readState(primary), now) !== undefined) {
+    cleared = update(primary, (state) => {
+      const current = active(state, now);
+      if (current !== undefined) release(state, now);
+      return current;
+    });
+  }
+  const legacy = activeLegacyHold(home, seat, now);
+  if (legacy !== undefined) {
+    const clearedLegacy = update(legacy.folder, (state) => {
+      const current = active(state, now);
+      if (current !== undefined && legacyHoldMatches(current, seat)) {
+        release(state, now);
+        return current;
+      }
+      return undefined;
+    });
+    cleared ??= clearedLegacy;
+  }
+  return cleared;
 }
 
 /** A turn on a held seat must be seen working and then finish at a clean prompt. */
 export function observeAccountQuotaTurn(home: string, seat: QuotaSeat, phase: 'working' | 'idle' | 'failed', now: number, launch = ''): boolean {
-  const folder = holdFolder(home, seat);
+  const primary = holdFolder(home, seat);
+  const folder = readState(primary).hold !== undefined
+    ? primary
+    : activeLegacyHold(home, seat, now)?.folder ?? primary;
   const source = seatKey(seat);
   const previous = readState(folder);
   const known = previous.working[source];
@@ -156,7 +258,11 @@ export function quotaRefusalOf<T extends WakeRefusal & { since: number }>(
   home: string | undefined, seat: QuotaSeat | undefined, refusal: T | undefined,
 ): T | undefined {
   if (home === undefined || seat === undefined || refusal?.quota !== true) return refusal;
-  const cleared = readState(holdFolder(home, seat)).releasedAt;
+  const direct = readState(holdFolder(home, seat)).releasedAt;
+  const legacy = seat.account === undefined && seat.vendor !== undefined
+    ? readState(legacySeatHoldFolder(home, seat)).releasedAt
+    : undefined;
+  const cleared = direct !== undefined && legacy !== undefined ? Math.max(direct, legacy) : (direct ?? legacy);
   return cleared !== undefined && refusal.since <= cleared ? undefined : refusal;
 }
 

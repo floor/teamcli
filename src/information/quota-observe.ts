@@ -100,7 +100,7 @@ export async function observeQuota(machine: MachineUsage, view: UsageView, sourc
       const reader = usageReaderForSeat(seat.cli, seat.account);
       if (reader !== undefined) readers.add(reader);
       const target: SeatTarget = { seat: seat.seat, account: seat.account, ...(seat.pool ? { pool: seat.pool } : {}), cli: seat.cli };
-      const scope = quotaSeat(team.root, session, { name: seat.seat, vendor: seat.vendor, ...(seat.declaredAccount === undefined ? {} : { account: seat.declaredAccount }) });
+      const scope = quotaSeat(team.root, session, { name: seat.seat, vendor: seat.vendor, cli: seat.cli, ...(seat.declaredAccount === undefined ? {} : { account: seat.declaredAccount }) });
       const accountHold = accountQuotaHold(machine.home, scope, now);
       const noteHold = (hold: { reset: Reset | null; since: number }): void => {
         const reset = hold.reset === null ? null : `${hold.reset.kind} ${hold.reset.value}`;
