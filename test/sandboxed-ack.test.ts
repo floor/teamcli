@@ -1,6 +1,6 @@
 // Model only the sandbox's file grants; no live seat, sandbox, pane or CLI is used.
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { type CallerSources } from '../src/caller.ts';
 import { runAck } from '../src/commands/ack.ts';
@@ -25,6 +25,9 @@ function fixture() {
   const w = world(null); made.push(w);
   const home = join(dirname(w.root), 'isolated-home');
   mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
+  mkdirSync(join(home, '.config', 'team', 'lobby'), { mode: 0o700 });
+  const file = join(w.dir, 'team.yaml');
+  writeFileSync(file, readFileSync(file, 'utf8').replaceAll(w.home, home));
   const cwd = join(dirname(w.root), 'private-worktree'); mkdirSync(cwd);
   updateState(w.dir, (state) => {
     state.sessions.acme = { seats: { helper: { stage: 'ready', pane: 'pane-self' }, native: { stage: 'ready', pane: 'pane-peer' } }, worktrees: {} };
