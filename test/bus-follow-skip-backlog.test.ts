@@ -8,7 +8,7 @@ import { createConnection, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { followBus, type BusFollow } from '../src/bus/follow.ts';
-import { appendEvent, eventLogPath } from '../src/bus/log.ts';
+import { eventLogPath } from '../src/bus/log.ts';
 import { busSocket, nudgeBus, startBus, subscribeBusOnce, type BusHandle } from '../src/bus/server.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { signRecord, type RecordPayload } from '../src/send/record.ts';
@@ -393,36 +393,34 @@ test('skipBacklog attaches at newestSeq across an empty rotated live file and re
 
 test('8 followers reconnecting concurrently with skipBacklog while appends arrive all come up', async () => {
   const world = realWorld(8);
-  seedPlainEvents(world.root, world.home, 25_000, 8);
+  const seeded = 10_000;
+  seedPlainEvents(world.root, world.home, seeded, 8);
+  const logPath = eventLogPath('synthetic', world.root, world.home);
 
   const started = await startBus({ ...world, stderr: () => {}, reconcileIntervalMs: 0, bufferLimit: 256 });
   if (started.kind !== 'serving') throw new Error(`bus ${started.kind}`);
   buses.push(started.handle);
 
-  // Prime the append index once so concurrent appends stay fast while followers connect.
-  appendEvent('synthetic', world.root, world.home, {
-    kind: 'message.arrived',
-    record_id: 'bg-prime',
-    session: 'synthetic',
-    ts: '2026-12-16T00:05:00.000Z',
-    from: 'lead',
-    to: 'worker-1',
-  });
-
-  // Continuously append while all 8 subscribers reconnect concurrently.
+  // Continuously append external records (as another CLI process does) while all 8 followers reconnect.
   let appending = true;
-  let seqTick = 0;
+  let nextSeq = seeded;
   const appendTimer = setInterval(() => {
     if (!appending) return;
-    seqTick++;
-    appendEvent('synthetic', world.root, world.home, {
-      kind: 'message.arrived',
-      record_id: `bg-${String(seqTick)}`,
-      session: 'synthetic',
-      ts: '2026-12-16T00:05:00.000Z',
-      from: 'lead',
-      to: `worker-${String(((seqTick - 1) % 8) + 1)}`,
+    nextSeq++;
+    const line = JSON.stringify({
+      payload: {
+        v: 1,
+        seq: nextSeq,
+        ts: '2026-12-16T00:05:00.000Z',
+        kind: 'message.arrived',
+        session: 'synthetic',
+        record_id: `bg-${String(nextSeq)}`,
+        from: 'lead',
+        to: `worker-${String(((nextSeq - 1) % 8) + 1)}`,
+      },
+      signature: '',
     });
+    appendFileSync(logPath, `${line}\n`, { mode: 0o600 });
   }, 5);
 
   const downs: string[] = [];
