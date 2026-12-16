@@ -2637,7 +2637,8 @@ export function modelDeclarationPreset(choice: ShippedChoice): { preset: string 
     if ('why' in recipe || recipe.vendor !== vendor) continue;
     const profile = profileFor(recipe.cli);
     if (profile === null) continue;
-    const resolved = resolveModelOverride(profile, choice.version === undefined ? choice.model : `${choice.model} ${choice.version}`, choice.version, vendor);
+    const resolved = resolveModelOverride(profile, `${recipe.model} ${recipe.version}`, recipe.version, vendor)
+      ?? resolveModelOverride(profile, choice.model, choice.version, vendor);
     if (resolved === null || vendorForProfileModel(recipe.cli, resolved.model, resolved.vendor, profile.vendors) !== vendor
       || resolved.model !== recipe.model || resolved.version !== recipe.version) continue;
     matches.push(preset);
