@@ -2563,6 +2563,43 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       return { kind: 'continuity', message: `${name}: its conversation ${resumed ?? ''} could not be resumed, so continuity failed; the seat was stopped and no fresh conversation was started` };
     }
     let afterwards = readState(dir).sessions[session]?.seats[name];
+    // A loaded conversation belongs to the incarnation-owned endpoint, independently of
+    // whether its screen is recognised as idle. Bind before the ready-only return so an
+    // unread startup footer cannot strand a running resume without native presence. Keep
+    // every endpoint/record/write fence; an unfinished replacement restored its predecessor
+    // above and must never bind that older launch on the replacement's behalf.
+    let bindWhy: string | null = null;
+    if (
+      !bindings.unfinished(name)
+      && afterwards !== undefined
+      && nativePushBindingFor(launching.cli) === 'conversation'
+      && inspectRecordedCodexEndpoint(afterwards.codex_endpoint, afterwards.presence_binding).kind === 'ok'
+      && recordedSeatSession({
+        home,
+        root,
+        herdrSession: session,
+        seat: launching,
+        state: afterwards,
+      }).kind !== 'bound'
+      && sources.codexThreads !== undefined
+    ) {
+      const bound = await bindCodexSeatThread({
+        home,
+        root,
+        dir,
+        session,
+        seat: launching,
+        state: afterwards,
+        read: sources.codexThreads,
+      });
+      if (bound.kind === 'bound') {
+        afterwards = readState(dir).sessions[session]?.seats[name] ?? afterwards;
+        logLine(dir, input.command, who, `${name}: its Codex endpoint holds thread ${bound.id}; bound as the seat's session`, sources.now());
+      } else {
+        bindWhy = bound.why;
+        logLine(dir, input.command, who, `${name}: no thread was bound from its Codex endpoint (${bound.why})`, sources.now());
+      }
+    }
     const launchedOk = !bindings.unfinished(name) && !report.held && !report.dropped.includes(name) && afterwards?.stage === 'ready' && !report.serverFailed;
     if (!launchedOk || !afterwards?.pane) {
       const naming = report.namingFailures?.[name];
@@ -2599,45 +2636,6 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         const said = `${name}: the unsent text could not be pasted back (${why}); its copy is at ${draftCopy}`;
         noteIo.stdout(`${plainLine(said)}\n`);
         logLine(dir, input.command, who, said, sources.now());
-      }
-    }
-    // A managed Codex seat's conversation is owned by the app-server its launch started: herdr
-    // names no session for a fresh managed pane, so the state and the seat's record can both name
-    // none while the endpoint holds the thread its runtime queue is addressed by. When the
-    // records do not bind a conversation, read the endpoint's own loaded threads and bind the one
-    // it proves to both records, so a send right after the restart is addressed to a real
-    // conversation rather than falling to a pull. A read that proves nothing — no thread, several,
-    // or an endpoint that does not answer — leaves the records as they were, and the result below
-    // says pull-only with the binder's own reason: none, several or unreadable.
-    let bindWhy: string | null = null;
-    if (
-      afterwards !== undefined
-      && nativePushBindingFor(launching.cli) === 'conversation'
-      && inspectRecordedCodexEndpoint(afterwards.codex_endpoint, afterwards.presence_binding).kind === 'ok'
-      && recordedSeatSession({
-        home,
-        root,
-        herdrSession: session,
-        seat: launching,
-        state: afterwards,
-      }).kind !== 'bound'
-      && sources.codexThreads !== undefined
-    ) {
-      const bound = await bindCodexSeatThread({
-        home,
-        root,
-        dir,
-        session,
-        seat: launching,
-        state: afterwards,
-        read: sources.codexThreads,
-      });
-      if (bound.kind === 'bound') {
-        afterwards = readState(dir).sessions[session]?.seats[name] ?? afterwards;
-        logLine(dir, input.command, who, `${name}: its Codex endpoint holds thread ${bound.id}; bound as the seat's session`, sources.now());
-      } else {
-        bindWhy = bound.why;
-        logLine(dir, input.command, who, `${name}: no thread was bound from its Codex endpoint (${bound.why})`, sources.now());
       }
     }
     if (afterwards === undefined || afterwards.pane === undefined) {

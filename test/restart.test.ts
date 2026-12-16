@@ -4534,7 +4534,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
 
   // Synthetic rows quoted in the corrected restart report: 134 spaces separate the hints.
   // Unicode/spaced controls retain their existing readings; no abbreviation is product chrome.
-  test.each([' ' .repeat(134), '…', '    '])('a resume warning footer keeps its endpoint conversation (%s)', async (gap) => {
+  test.each([' '.repeat(134), '…', '    '])('a resume warning footer keeps its endpoint conversation (%s)', async (gap) => {
     const THREAD = '019a0000-aaaa-7bbb-8ccc-ddddeeeeffff';
     const BINDING = 'prs_fedcba987654';
     const { fixture, run } = seeded({
