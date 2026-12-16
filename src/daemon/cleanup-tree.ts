@@ -25,11 +25,11 @@ export class CleanupRoot {
   constructor(home: string, root: string, uid = process.getuid?.()) {
     this.home = home; this.uid = uid;
     const physical = realpathSync(home), part = relative(physical, resolve(root));
-    if (!part || part === '..' || part.startsWith('..' + sep) || isAbsolute(part)) refusal();
+    if (!part || part === '..' || part.startsWith('..' + sep) || isAbsolute(part)) throw new CleanupRefusal('cleanup root is outside the account');
     this.path = join(physical, part);
     for (let at = this.path; ; at = dirname(at)) {
       const st = lstatSync(at);
-      if (!folder(st, uid) || (at === this.path && (st.mode & 0o077) !== 0)) refusal();
+      if (!folder(st, uid) || (at === this.path && (st.mode & 0o077) !== 0)) throw new CleanupRefusal(`cleanup boundary is not owned and private: ${at} (mode ${(st.mode & 0o777).toString(8)})`);
       this.chain.push({ path: at, stat: st });
       if (at === physical) break;
       if (dirname(at) === at) refusal();
@@ -44,7 +44,7 @@ export class CleanupRoot {
     if (this.closed) refusal();
     for (const row of this.chain) {
       const st = lstatSync(row.path);
-      if (!folder(st, this.uid) || (row.path === this.path && (st.mode & 0o077) !== 0) || !same(st, row.stat)) refusal();
+      if (!folder(st, this.uid) || (row.path === this.path && (st.mode & 0o077) !== 0) || !same(st, row.stat)) throw new CleanupRefusal(`cleanup boundary changed: ${row.path}`);
     }
     if (!same(fstatSync(this.fd), this.chain[0]!.stat)) refusal();
   }
