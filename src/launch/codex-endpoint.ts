@@ -58,7 +58,7 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { execProcessToolSync, execProcessToolAwaited } from '../process-tools-adapter.ts';
 import { syncChildTimeout, type ChildOptions } from '../child.ts';
 import { createHash, randomBytes } from 'node:crypto';
-import { sessionList } from '../herdr.ts';
+import { sessionList, stripTerminalHostEnvironment } from '../herdr.ts';
 import { closeSync, fstatSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { chmodSync, fchmodSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
 import { tmpdir } from 'node:os';
@@ -591,7 +591,7 @@ export function managedCodexEnvironment(
   inherited: NodeJS.ProcessEnv,
   target: Record<string, string> = {},
 ): NodeJS.ProcessEnv {
-  return { ...Object.fromEntries(Object.entries(inherited).filter(([key]) => !key.startsWith('HERDR_'))), ...target };
+  return { ...stripTerminalHostEnvironment(inherited), ...target };
 }
 
 function spawnAppServer(input: { url: string; cwd?: string; config?: string[]; env?: Record<string, string> }): { pid: number } | null {
