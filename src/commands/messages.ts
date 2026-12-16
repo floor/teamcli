@@ -2,6 +2,7 @@ import { readPulledOrigin } from '../remote-main/pull.ts';
 import { fallbackEntries, fallbackLstatSync, fallbackOpendirSync } from '../diagnostics/fallback-stats.ts';
 import { directoryEntriesSteps } from '../file/directory-snapshot.ts';
 import { finishReadSteps } from '../file/read-steps.ts';
+import { FALLBACK_STEP_CHUNK_ENTRIES } from '../send/fallback-events.ts';
 import { copyFor } from '../queue/handover.ts';
 import { isStampedPayload } from '../send/record.ts';
 // `team messages`: verify a record that is already waiting, publish the read receipt that proves
@@ -265,10 +266,17 @@ function mailCandidateFields(
 // Legacy `.agents/messages/<seat>/` streaming & compact unacked cache.
 // Never inserts legacy folders into `directory-snapshot.ts`'s shared 65,536-name cache,
 // and never builds >32k Dirent/name arrays or Sets during a cold or changed scan.
-// Caps match `directory-snapshot.ts` (`MAX_FOLDERS = 256`) and `UNACKED_STAMP_CACHE_BYTES` (2 MiB).
-const LEGACY_CHUNK_ENTRIES = 64;
+// Sources for bounds & sizing:
+// - Yield cadence: `FALLBACK_STEP_CHUNK_ENTRIES` (64, `src/send/fallback-events.ts`, same as
+//   `src/file/directory-snapshot.ts:13-14`).
+// - Folder cap: `MAX_FOLDERS = 256` (`src/file/directory-snapshot.ts:12`).
+// - Byte cap: `UNACKED_STAMP_CACHE_BYTES` (2 MiB, matching `MARKER_CACHE_BYTES_PER_ROOT`).
+// - Entry byte estimate: UTF-16 at 2 bytes per JS code unit plus `UNACKED_ENTRY_OVERHEAD_BYTES`
+//   (256 B, shared with `cacheUnackedEntry` below and `estimatePassRecordBytes` in `mail-pass.ts:172`).
 const LEGACY_FOLDER_CACHE_LIMIT = 256;
 const LEGACY_FOLDER_CACHE_BYTES = 2 * 1024 * 1024;
+const UTF16_BYTES_PER_UNIT = 2;
+const UNACKED_ENTRY_OVERHEAD_BYTES = 256;
 
 type LegacyFolderCacheEntry = {
   stamp: string;
@@ -280,6 +288,11 @@ type LegacyFolderCacheEntry = {
 const legacyRootSeatsCache = new Map<string, { stamp: string; seats: readonly string[] }>();
 const legacyFolderUnackedCache = new Map<string, LegacyFolderCacheEntry>();
 let legacyFolderUnackedBytes = 0;
+
+function unackedMessageChars(item: UnackedMessage): number {
+  return item.id.length + item.to.length + item.at.length + item.from.length
+    + (item.from_id?.length ?? 0) + item.body.length + (item.subject?.length ?? 0);
+}
 
 function legacyDirStampOf(dir: string): string | null {
   try {
@@ -303,11 +316,8 @@ function forgetLegacyFolder(seatDir: string): void {
 function cacheLegacyFolder(seatDir: string, stamp: string, scope: string, unacked: readonly UnackedMessage[]): void {
   forgetLegacyFolder(seatDir);
   let chars = seatDir.length + stamp.length + scope.length;
-  for (const item of unacked) {
-    chars += item.id.length + item.to.length + item.at.length + item.from.length
-      + (item.from_id?.length ?? 0) + item.body.length + (item.subject?.length ?? 0);
-  }
-  const bytes = chars * 2 + unacked.length * 128 + 256;
+  for (const item of unacked) chars += unackedMessageChars(item);
+  const bytes = chars * UTF16_BYTES_PER_UNIT + (unacked.length + 1) * UNACKED_ENTRY_OVERHEAD_BYTES;
   if (bytes > LEGACY_FOLDER_CACHE_BYTES) return;
   while (
     legacyFolderUnackedCache.size >= LEGACY_FOLDER_CACHE_LIMIT
@@ -348,7 +358,7 @@ function* legacySeatNamesSteps(messagesDir: string): Generator<void, readonly st
       fallbackEntries();
       seen += 1;
       if (NAME.test(entry.name)) seats.push(entry.name);
-      if (seen % LEGACY_CHUNK_ENTRIES === 0) yield;
+      if (seen % FALLBACK_STEP_CHUNK_ENTRIES === 0) yield;
     }
   } finally {
     reader.closeSync();
@@ -402,7 +412,7 @@ function* legacyCandidatesSteps(root: string): Generator<void, Candidate[], void
             if (regular) seatCandidates.push({ store: 'legacy', seat, id, path });
           }
         }
-        if (seen % LEGACY_CHUNK_ENTRIES === 0) yield;
+        if (seen % FALLBACK_STEP_CHUNK_ENTRIES === 0) yield;
       }
     } finally {
       reader.closeSync();
@@ -508,11 +518,8 @@ function cacheUnackedEntry(path: string, stamp: string, scope: string, value: Un
     unackedStampCache.delete(path);
   }
   let chars = path.length + stamp.length + scope.length;
-  if (value !== null) {
-    chars += value.id.length + value.to.length + value.at.length + value.from.length
-      + (value.from_id?.length ?? 0) + value.body.length + (value.subject?.length ?? 0);
-  }
-  const bytes = chars * 2 + 256;
+  if (value !== null) chars += unackedMessageChars(value);
+  const bytes = chars * UTF16_BYTES_PER_UNIT + UNACKED_ENTRY_OVERHEAD_BYTES;
   if (bytes > UNACKED_STAMP_CACHE_BYTES) return;
   while (
     unackedStampCache.size >= UNACKED_STAMP_CACHE_LIMIT
@@ -669,7 +676,7 @@ function* scanLegacySeatUnackedSteps(
           }
         }
       }
-      if (seen % LEGACY_CHUNK_ENTRIES === 0) yield;
+      if (seen % FALLBACK_STEP_CHUNK_ENTRIES === 0) yield;
     }
   } finally {
     reader.closeSync();
