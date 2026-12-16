@@ -74,7 +74,7 @@ test('only a private, unlinked generated Claude settings file can be extended', 
   const w = world(); const settings = join(w.base, 'settings.json');
   const before = '{"hooks":{"Stop":[]},"permissions":{"defaultMode":"dontAsk"}}\n';
   writeFileSync(settings, before, { mode: 0o600 });
-  expect(grantCliHookDirectories(settings, { readOnly: [w.vault], readWrite: [] })).toBe(true);
+  expect(grantCliHookDirectories(settings, { readOnly: [w.vault], readWrite: [] }, { root: w.root, session: 'synthetic', seat: 'worker' })).toBe(true);
   const after = JSON.parse(readFileSync(settings, 'utf8'));
   expect(after.hooks).toEqual({ Stop: [] });
   expect(after.permissions.allow).toContain(`Read(/${w.vault}/**)`);

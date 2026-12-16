@@ -16,7 +16,7 @@ import { ensureStateDirectory } from '../file-write.ts';
 import { cliHookStatePath } from './cli-hook.ts';
 
 export type LaunchDirectories = { readOnly: string[]; readWrite: string[] };
-export type LaunchDirectoryRequest = LaunchDirectories & { home: string; settingsPath?: string; notes?: string[]; seatStateDir?: string };
+export type LaunchDirectoryRequest = LaunchDirectories & { home: string; settingsBinding?: { root: string; session: string; seat: string }; settingsPath?: string; notes?: string[]; seatStateDir?: string };
 
 /** The existing confined-caller proof and mail relay use this one writable leaf. Never grant
  * its session folder or team-state parent: their sandbox refusal is part of that proof. */

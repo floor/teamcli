@@ -23,7 +23,8 @@
 import { guardHookProblem, guardProblemWords } from './guard-check.ts';
 import { claudeOwnPermissions, GEMINI_OWN_INBOX_POLICY, mergeClaudeSeatSettings, readSeatSettings } from './seat-permissions.ts';
 import { seatTempOf } from './seat-temp.ts';
-import { addedManagedPermissions, holdManagedPermissionRecord, permissionFileIdentity, permissionTextHash, readManagedPermissions, withoutManagedPermissions, writeManagedPermissions } from './managed-permissions.ts';
+import { addedManagedPermissions, holdManagedPermissionRecord, managedPermissionBinding, permissionFileIdentity, permissionTextHash, readManagedPermissions, withoutManagedPermissions, writeManagedPermissions } from './managed-permissions.ts';
+import type { ManagedPermissions, PermissionBinding } from './managed-permissions.ts';
 import { acquireLockAt } from './seat-lock.ts';
 import { claudeDirectorySettings, type LaunchDirectories } from './allowed-dirs.ts';
 import { logLine } from '../log.ts';
@@ -930,15 +931,20 @@ function writeClaudeManagedSettings(path: string, generatedText: string, home: s
     const current = lstatOrNull(path);
     if (held === null ? current !== null : current === null || current.dev !== held.dev || current.ino !== held.ino || current.nlink !== 1
       || current.size !== held.size || current.mtimeMs !== held.mtimeMs || current.ctimeMs !== held.ctimeMs) return false;
-    writeManagedPermissions(binding, { identity: permissionFileIdentity(path), owned: previous,
-      pending: { before: permissionTextHash(priorText), after: permissionTextHash(text), next } });
-    if (!writeSettings(path, text) || settingsBefore(path)?.text !== text) return false;
-    writeManagedPermissions(binding, { identity: permissionFileIdentity(path), owned: next });
-    return true;
+    return writeManagedSettingsPair(binding, priorText, text, previous, next);
   } catch {
     logLine(join(root, '.agents'), 'launch', seat, 'its managed permission record could not be verified or written; generated settings were not installed', new Date());
     return false;
   } finally { lock.release(); }
+}
+
+function writeManagedSettingsPair(binding: PermissionBinding, before: string, text: string, previous: ManagedPermissions, next: ManagedPermissions): boolean {
+  if (Buffer.byteLength(text) > MAX_SETTINGS_BYTES) return false;
+  writeManagedPermissions(binding, { identity: permissionFileIdentity(binding.settings), owned: previous,
+    pending: { before: permissionTextHash(before), after: permissionTextHash(text), next } });
+  if (!writeSettings(binding.settings, text) || settingsBefore(binding.settings)?.text !== text) return false;
+  writeManagedPermissions(binding, { identity: permissionFileIdentity(binding.settings), owned: next });
+  return true;
 }
 
 /** The shipped settings with `allow` added to their `permissions.allow`, or the allow alone when
@@ -960,18 +966,30 @@ function withAdditionalDirectories(settings: Record<string, unknown> | undefined
 
 /** Extend only the launcher's private generated file. A custom/linked/shared settings file
  * is never rewritten to make a directory reachable. Called after actual folder preparation. */
-export function grantCliHookDirectories(path: string, directories: LaunchDirectories): boolean {
+export function grantCliHookDirectories(path: string, directories: LaunchDirectories, context?: { root: string; session: string; seat: string }): boolean {
   const stat = lstatOrNull(path);
   if (stat === null || !stat.isFile() || !mine(stat) || stat.nlink !== 1 || (stat.mode & 0o077) !== 0) return false;
-  const before = settingsBefore(path);
-  if (before === null) return false;
-  let settings: unknown;
-  try { settings = JSON.parse(before.text); } catch { return false; }
-  if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) return false;
-  const fresh = lstatOrNull(path);
-  if (fresh === null || fresh.dev !== stat.dev || fresh.ino !== stat.ino || fresh.nlink !== 1) return false;
-  try { return writeSettings(path, `${JSON.stringify(claudeDirectorySettings(settings as Record<string, unknown>, directories), null, 2)}\n`); }
-  catch { return false; }
+  const lock = acquireLockAt(`${path}.permissions-lock`, dirname(path));
+  if (!('release' in lock)) return false;
+  try {
+    const before = settingsBefore(path);
+    if (before === null) return false;
+    const inherited = managedPermissionBinding(path);
+    const source = context ?? inherited;
+    if (source === null || source === undefined || (inherited !== null && (source.root !== inherited.root
+      || source.session !== inherited.session || source.seat !== inherited.seat))) return false;
+    const binding: PermissionBinding = { settings: path, root: source.root, session: source.session, seat: source.seat, writer: 'launch-directories' };
+    const previous = readManagedPermissions(binding, before.text);
+    const base = withoutManagedPermissions(readSeatSettings(before.text), previous, []);
+    const generated = claudeDirectorySettings(base, directories);
+    const next = addedManagedPermissions(base, generated);
+    const text = `${JSON.stringify(generated, null, 2)}\n`;
+    const fresh = lstatOrNull(path);
+    if (fresh === null || fresh.dev !== stat.dev || fresh.ino !== stat.ino || fresh.nlink !== 1
+      || fresh.size !== stat.size || fresh.mtimeMs !== stat.mtimeMs || fresh.ctimeMs !== stat.ctimeMs) return false;
+    return writeManagedSettingsPair(binding, before.text, text, previous, next);
+  } catch { return false; }
+  finally { lock.release(); }
 }
 
 /** Whether a Claude Code seat launches in `default` or `dontAsk` permission mode (as opposed to
@@ -1000,7 +1018,9 @@ export function holdSeatSettings(dir: string, session: string, seat: string): ()
   if (path === null) return () => true;
   const absent = lstatOrNull(path) === null;
   const held = absent ? null : settingsBefore(path);
-  const restoreOwnership = holdManagedPermissionRecord(path);
+  const restoreHooks = holdManagedPermissionRecord(path);
+  const restoreDirectories = holdManagedPermissionRecord(path, 'launch-directories');
+  const restoreOwnership = () => restoreHooks() && restoreDirectories();
   return () => {
     const lock = acquireLockAt(`${path}.permissions-lock`, dirname(path));
     if (!('release' in lock)) return false;

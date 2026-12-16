@@ -2459,6 +2459,7 @@ export function upPlan(input: UpInput): Step[] {
         : operatorLaunchDirectories(input.home, input.root, input.team, seat.name);
       const directoryAccess = input.home === undefined || input.team === undefined || !['claude-code', 'codex', 'grok'].includes(profile.cli) ? undefined : {
         ...vaultLaunchDirectories(input.home, input.root, input.team), home: input.home,
+        settingsBinding: { root: input.root, session, seat: seat.name },
         readWrite: [...(seatTemp === undefined ? [] : [seatTemp.path]), ...operatorDirectories.readWrite],
         notes: operatorDirectories.notes,
         ...(profile.cli !== 'codex' || input.stateDir === undefined ? {} : { seatStateDir: input.stateDir }),
