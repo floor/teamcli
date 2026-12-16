@@ -189,7 +189,7 @@ export const DROP_RETIREMENT_TURN_MS = 2_000;
 export const DROP_RETIREMENT_ENTRY_BUDGET = 4_096;
 export const DROP_RETIREMENT_BYTE_BUDGET = 4 * 1024 * 1024;
 const DROP_TRANSACTION_FAMILIES = 8;
-type TurnControl = { entries: number; bytes: number; atomic: boolean; nextBytes: number; entryLimit: number; byteLimit: number };
+type TurnControl = { entries: number; bytes: number; atomic: boolean; generation: number; nextBytes: number; entryLimit: number; byteLimit: number };
 const retirementTurn = new AsyncLocalStorage<TurnControl>();
 function visitEntry(): void { const turn = retirementTurn.getStore(); if (turn) turn.entries++; }
 
@@ -1749,6 +1749,7 @@ export function* dropRetirementSteps(
       const passLimit = candidates.length > backlogAbove ? Math.max(steadyLimit, backlogLimit) : steadyLimit;
       fallbackCheck('drop-retirement-limit', candidates.length > passLimit, passLimit);
       const chosen = candidates.slice(0, passLimit);
+      const namesBySeat = new Map<string, { generation: number; names: string[] }>();
       // Cursor callers commit small independent batches. Each is durable before a budget pause.
       // One-shot callers keep their original transaction and report shape.
       for (let batchAt = 0; batchAt < chosen.length;) {
@@ -1756,14 +1757,18 @@ export function* dropRetirementSteps(
       if (turn) while (selected.length > 1 && selected.reduce((sum,item) => sum + familyReadBytes(item.seatHeld.path,item.id,item.files),0) > turn.byteLimit) selected.pop();
       batchAt += selected.length;
       if (turn) {
-        const namesBySeat = new Map<string, string[]>();
-        for (const item of selected) if (!namesBySeat.has(item.seatHeld.path)) {
-          namesBySeat.set(item.seatHeld.path, yield* sortedDirEntriesSteps(item.seatHeld.path));
+        // Refresh on each resumed turn, not for every eight-file transaction. Our own moves
+        // only remove live names. Keep per-family inode/change checks and current holds below;
+        // never turn one directory into an O(families * entries) re-list within a turn.
+        for (const item of selected) if (namesBySeat.get(item.seatHeld.path)?.generation !== turn.generation) {
+          const names = yield* sortedDirEntriesSteps(item.seatHeld.path);
+          namesBySeat.set(item.seatHeld.path, {generation:turn.generation,names});
         }
         // A proof or companion changed while this cursor waited: leave that family for the next
         // fresh discovery. Unchanged signed decisions still hold; live claims always win.
         selected = selected.filter(item => currentClaimIn(root, item.session, item.seat)?.id !== item.id
-          && item.proofStamp === familyProofStamp(item.seatHeld.path, item.id, namesBySeat.get(item.seatHeld.path)!));
+          && ['.pending','.taken','.fallback.json'].every(suffix => heldAt(join(item.seatHeld.path,`${item.id}${suffix}`)).kind === 'missing')
+          && item.proofStamp === familyProofStamp(item.seatHeld.path, item.id, namesBySeat.get(item.seatHeld.path)!.names));
         turn.nextBytes = selected.reduce((sum,item) => sum + familyReadBytes(item.seatHeld.path,item.id,item.files),0);
         if (turn.nextBytes > turn.byteLimit) { skip('an archive family exceeds the turn read budget; left in place'); turn.nextBytes=0; continue; }
         yield;
@@ -2400,18 +2405,18 @@ export async function retireDropsSliced(input: SlicedRetirementInput): Promise<D
   const signature = JSON.stringify([input.root,input.home,input.team,retention,input.archiveOlderThanMs,input.limit,input.backlogAbove,input.backlogLimit,publicKey]);
   let work = retirementCursors.get(input.cursor);
   if (work?.busy) throw new Error('the drop retirement cursor already has an active turn');
-  if (work && (work.signature !== signature || work.ffi !== input.atFfi)) {
+  if (work && (work.signature !== signature || work.ffi !== input.atFfi || input.at.getTime() < Date.parse(work.sink.report.at))) {
     retirementTurn.run(work.control, () => work!.steps.return(work!.sink.report));
     retirementCursors.delete(input.cursor); work = undefined;
   }
   if (!work) {
     const sink = {report:{at:input.at.toISOString(),archived:[],reclaimed:[],manifestPath:null,scanned:0,stayed:0,refused:null,skipped:[]} as DropRetirementReport};
-    const control = {entries:0,bytes:0,atomic:false,nextBytes:0,entryLimit,byteLimit};
+    const control = {entries:0,bytes:0,atomic:false,generation:0,nextBytes:0,entryLimit,byteLimit};
     work = {signature,ffi:input.atFfi,steps:dropRetirementSteps(input,sink),sink,control,archived:0,reclaimed:0,scanned:0,stayed:0,skipped:0,busy:false};
     retirementCursors.set(input.cursor,work);
   }
   const held = work; held.busy = true; held.control.entries=0;held.control.bytes=0;
-  held.control.entryLimit=entryLimit;held.control.byteLimit=byteLimit;
+  held.control.entryLimit=entryLimit;held.control.byteLimit=byteLimit;held.control.generation++;
   let pending = true, sliceStart = clock();
   try {
     for (;;) {
