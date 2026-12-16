@@ -1,0 +1,61 @@
+// Generated seat settings only. No CLI process, real home, pane or credential store.
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { cliHookSettingsPath, installCliHooks } from '../src/launch/cli-hook.ts';
+import { seatTempOf } from '../src/launch/seat-temp.ts';
+let base:string,home:string,root:string,dir:string;
+let prior:string|undefined;
+beforeEach(()=>{
+  base=mkdtempSync(join(tmpdir(),'seat-own-allow-'));home=join(base,'home');root=join(base,'root');dir=join(root,'.agents');
+  mkdirSync(dir,{recursive:true});mkdirSync(home,{recursive:true});
+  prior=process.env.TEAM_HOOKS_HOME;process.env.TEAM_HOOKS_HOME='project';
+});
+afterEach(()=>{if(prior===undefined)delete process.env.TEAM_HOOKS_HOME;else process.env.TEAM_HOOKS_HOME=prior;rmSync(base,{recursive:true,force:true});});
+const TOOLS=['ack','inbox_ack','inbox_check','inbox_read'].map(name=>`mcp__team-inbox__${name}`);
+function setup(seat='worker',session='synthetic'){
+  return installCliHooks(dir,session,[{name:seat,cli:'claude-code',launch:'claude',launcher:'claude-code',role:'builder',permissionMode:'default'}],
+    {project:'synthetic',root,home,entity:'synthetic'},root,null);
+}
+function path(seat='worker',session='synthetic'){return cliHookSettingsPath(dir,session,seat)!;}
+function read(seat='worker',session='synthetic'){return JSON.parse(readFileSync(path(seat,session),'utf8'));}
+
+test('Claude setup pre-allows only the four owned inbox operations and the exact recursive seat scratch',()=>{
+  expect(setup().worker).toBe(path());const settings=read();const own=seatTempOf(home,root,'synthetic','worker').path;
+  expect(settings.permissions.allow.filter((rule:string)=>rule.startsWith('mcp__team-inbox__')).sort()).toEqual([...TOOLS].sort());
+  const scratch=settings.permissions.allow.filter((rule:string)=>rule.includes('seat-tmp'));
+  expect(scratch.sort()).toEqual([`Read(/${own}/**)`,`Edit(/${own}/**)`].sort());
+  expect(settings.permissions.additionalDirectories).toContain(own);
+  expect(settings.permissions.additionalDirectories).not.toContain(dirname(own));
+  expect(settings.permissions.allow).not.toContain('mcp__team-inbox__*');
+  expect(settings.permissions.allow).not.toContain('mcp__team-inbox__inbox_send');
+  expect(settings.permissions.allow).not.toContain('mcp__team-inbox__inbox_reply');
+});
+
+test('setup preserves existing permission lists and unrelated settings, and adds no duplicates on a second setup',()=>{
+  const file=path();mkdirSync(dirname(file),{recursive:true});
+  const before={theme:'synthetic',env:{SYNTHETIC_KEEP:'yes'},permissions:{allow:['Read(//preserved/**)'],ask:['Bash(synthetic *)'],deny:['Read(//private/**)']}};
+  writeFileSync(file,JSON.stringify(before),{mode:0o600});
+  setup();const once=read();setup();const twice=read();
+  expect(twice.theme).toBe('synthetic');expect(twice.env.SYNTHETIC_KEEP).toBe('yes');
+  expect(twice.permissions.allow).toContain('Read(//preserved/**)');expect(twice.permissions.ask).toEqual(before.permissions.ask);expect(twice.permissions.deny).toContain('Read(//private/**)');
+  expect(twice.permissions).toEqual(once.permissions);
+  expect(new Set(twice.permissions.allow).size).toBe(twice.permissions.allow.length);
+});
+
+test('different seats and sessions never acquire each other’s scratch or the scratch parent',()=>{
+  setup('worker','synthetic');setup('peer','synthetic');setup('worker','another');
+  const own=seatTempOf(home,root,'synthetic','worker').path;
+  for(const [seat,session]of [['peer','synthetic'],['worker','another']]){
+    const settings=read(seat,session),other=seatTempOf(home,root,session!,seat!).path;
+    expect(settings.permissions.allow).toContain(`Edit(/${other}/**)`);
+    expect(JSON.stringify(settings.permissions)).not.toContain(own);
+    expect(settings.permissions.additionalDirectories).not.toContain(dirname(own));
+  }
+});
+
+test('malformed existing permission lists are refused rather than replaced',()=>{
+  const file=path();mkdirSync(dirname(file),{recursive:true});const text='{"permissions":{"allow":"not a list"}}\n';writeFileSync(file,text,{mode:0o600});
+  expect(setup().worker).toBeUndefined();expect(readFileSync(file,'utf8')).toBe(text);
+});
