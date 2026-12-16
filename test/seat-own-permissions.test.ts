@@ -1,11 +1,12 @@
 // Generated seat settings only. No CLI process, real home, pane or credential store.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { cliHookSettingsPath, installCliHooks } from '../src/launch/cli-hook.ts';
 import { seatTempOf } from '../src/launch/seat-temp.ts';
 import { parseToml } from '../src/launch/toml.ts';
+import { resolveBriefsDir } from '../src/file/briefs.ts';
 import { writeCursorCommandDeny } from '../src/launch/grok-command-deny.ts';
 let base:string,home:string,root:string,dir:string;
 let prior:string|undefined;
@@ -93,4 +94,68 @@ test('Cursor setup merges the four exact tool rules into only the guarded own pr
   expect(JSON.parse(readFileSync(config,'utf8'))).toEqual(once);
   expect(once.theme).toBe(before.theme);expect(once.permissions.deny).toEqual(before.permissions.deny);
   expect(once.permissions.allow).toEqual(['Shell(synthetic)',...['ack','inbox_ack','inbox_check','inbox_read'].map(tool=>`Mcp(team-inbox:${tool})`),`Read(${scratch}/**)`,`Write(${scratch}/**)`]);
+});
+
+function briefsScene() {
+  const entityRoot = join(base, 'entity');
+  root = join(entityRoot, 'repo'); dir = join(root, '.agents');
+  const briefs = join(entityRoot, 'briefs'), outside = join(base, 'outside');
+  for (const folder of [dir, briefs, outside, join(home, '.config/team')]) mkdirSync(folder, { recursive: true });
+  const entityFile = join(home, '.config/team/entities.yaml');
+  const boundary = (folder: string) => writeFileSync(entityFile, `synthetic:\n  root: ${folder}\n`);
+  boundary(entityRoot);
+  const refresh = () => {
+    const result = resolveBriefsDir({ raw: briefs, home, entity: 'synthetic', root,
+      project: 'synthetic', workspaceMode: 'shared', seats: [{ name: 'worker', cli: 'claude-code', cwd: '.' }], mode: 'launch' });
+    const landed = installCliHooks(dir, 'synthetic', [{ name: 'worker', cli: 'claude-code', launcher: 'claude-code',
+      launch: 'claude', role: 'orchestrator', permissionMode: 'default', ...(result.kind === 'ok' ? { briefsDir: result.path } : {}) }],
+      { project: 'synthetic', root, home, entity: 'synthetic' }, root, null);
+    expect(landed.worker).toBe(path());
+    return result;
+  };
+  const revoked = () => {
+    const settings = read();
+    expect(settings.permissions.additionalDirectories).not.toContain(briefs);
+    for (const tool of ['Read', 'Edit', 'Write']) expect(settings.permissions.allow).not.toContain(`${tool}(${briefs}/**)`);
+    expect(settings.permissions.allow).toContain(`Edit(/${seatTempOf(home, root, 'synthetic', 'worker').path}/**)`);
+  };
+  return { briefs, outside, boundary, refresh, revoked };
+}
+
+test('refresh revokes its previous briefs grants when the folder becomes an outside symlink', () => {
+  const scene = briefsScene();
+  expect(scene.refresh().kind).toBe('ok');
+  expect(read().permissions.additionalDirectories).toContain(scene.briefs);
+  renameSync(scene.briefs, `${scene.briefs}.before`);
+  symlinkSync(scene.outside, scene.briefs);
+  expect(scene.refresh().kind).toBe('refused');
+  scene.revoked();
+});
+
+test('refresh revokes its previous briefs grants when the entity boundary excludes them', () => {
+  const scene = briefsScene();
+  expect(scene.refresh().kind).toBe('ok');
+  scene.boundary(root);
+  expect(scene.refresh().kind).toBe('refused');
+  scene.revoked();
+});
+
+test('revoking managed briefs grants preserves a user-added directory, rules, asks and denies', () => {
+  const scene = briefsScene();
+  expect(scene.refresh().kind).toBe('ok');
+  const user = join(base, 'user-granted'); mkdirSync(user);
+  const settings = read();
+  settings.permissions.additionalDirectories.push(user);
+  const userRules = ['Read', 'Edit', 'Write'].map(tool => `${tool}(/${user}/**)`);
+  settings.permissions.allow.push(...userRules);
+  settings.permissions.ask = ['Bash(synthetic *)']; settings.permissions.deny = ['Read(//private/**)'];
+  writeFileSync(path(), JSON.stringify(settings));
+  scene.boundary(root);
+  expect(scene.refresh().kind).toBe('refused');
+  const after = read();
+  expect(after.permissions.additionalDirectories).toContain(user);
+  for (const rule of userRules) expect(after.permissions.allow).toContain(rule);
+  expect(after.permissions.ask).toEqual(settings.permissions.ask);
+  expect(after.permissions.deny).toEqual(settings.permissions.deny);
+  scene.revoked();
 });
