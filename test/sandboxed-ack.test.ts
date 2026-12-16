@@ -123,8 +123,7 @@ test('a linked state leaf refuses before launching and grants no alias', async (
 });
 
 
-test('keeping a ready native-queue seat provisions the private mail leaf an older launch omitted', async () => {
-  const w = fixture();
+async function retainReady(w: Fixture) {
   const team = { entity: 'acme', project: 'acme', workspace: { mode: 'shared' },
     seats: [{ name: 'helper', role: 'implementer', cli: 'codex' }] } as unknown as TeamFile;
   const steps = upPlan({ root: w.root, home: w.home, team, session: 'acme', stateDir: w.dir,
@@ -133,7 +132,6 @@ test('keeping a ready native-queue seat provisions the private mail leaf an olde
       label: 'helper', stopped: false, stage: 'ready', pane: 'pane-self', workspace: 'workspace-self',
       rules: 'Rules.', repairLine: 'repair' }],
   });
-  expect(existsSync(w.own)).toBe(false);
   expect(steps.some(step => step.do?.do === 'launch')).toBe(false);
   const runs: string[] = [], notes: string[] = [];
   const host: Host = {
@@ -143,7 +141,14 @@ test('keeping a ready native-queue seat provisions the private mail leaf an olde
     classify: () => 'working', sleep: async () => {}, now: () => 0, allow: () => null, record: () => {}, running: () => {},
     drop: () => {}, say: line => { notes.push(line); }, log: () => {},
   };
-  await executePlan(steps, 'acme', host);
+  const report = await executePlan(steps, 'acme', host);
+  return { report, runs, notes };
+}
+
+test('keeping a ready native-queue seat provisions the private mail leaf an older launch omitted', async () => {
+  const w = fixture();
+  expect(existsSync(w.own)).toBe(false);
+  const { runs } = await retainReady(w);
   expect(existsSync(w.own)).toBe(true);
   expect(runs).toEqual([]);
   // Provisioning no folder grant must never confer placement on the old sandbox.
@@ -151,4 +156,16 @@ test('keeping a ready native-queue seat provisions the private mail leaf an olde
   plantRecord(w.home, w.root, 'acme', 'helper', MINE, 'synthetic own mail', { from: 'lead', at: NOW.toISOString() });
   expect(await runAck([MINE], io, { home: w.home, now: () => NOW })).toBe(1);
   expect(io.err).toContain('unplaced');
+  // An existing grant for this exact private leaf becomes usable once the leaf exists.
+  const admitted = testIo(w.root); admitted.callerSources = sources(w, [w.own]);
+  expect(await runAck([MINE], admitted, { home: w.home, now: () => NOW })).toBe(0);
+  expect(existsSync(receiptFile(recordDir(w.root, 'acme', 'helper'), MINE, 'read'))).toBe(true);
+});
+
+test('repairing a retained native seat refuses a linked private leaf and leaves its CLI running', async () => {
+  const w = fixture(); symlinkSync(w.peer, w.own);
+  const { report, runs, notes } = await retainReady(w);
+  expect(report.held).toBe(true);
+  expect(runs).toEqual([]);
+  expect(notes.join(' ')).toContain('the running seat was left as it is');
 });
