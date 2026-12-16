@@ -14,6 +14,7 @@ const FORMAT = 'teamcli bus plain-index v1';
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 type Stamp = { ino: number; size: number; mtimeMs: number; ctimeMs: number };
 export type PlainIndex = { format: typeof FORMAT; source: Stamp; head: string; tail: string; bytes: number; index: SealIndex };
+export type PlainMoveProof = { manifest: PlainIndex; source: Stamp; index: Stamp; meta: Stamp };
 type CheckedPlainIndex = { manifest: PlainIndex; path: string; stamp: Stamp; key: string; validated: boolean };
 const checked = new Map<string, CheckedPlainIndex>();
 // 64 reader roots x the ordinary 51 retained slots, with room for rotations.
@@ -66,11 +67,18 @@ export function readPlainIndex(path: string, onRead?: SourceReadObserver): Check
     if (value.format !== FORMAT || value.source === null || typeof value.source !== 'object'
       || value.source.ino !== source.ino || value.source.size !== source.size || value.source.mtimeMs !== source.mtimeMs
       || value.bytes !== source.size || typeof value.head !== 'string' || typeof value.tail !== 'string'
+      || value.head.length !== Math.min(64, source.size) * 2 || value.tail.length !== value.head.length
+      || !/^[a-f0-9]*$/.test(value.head) || !/^[a-f0-9]*$/.test(value.tail)
       || value.index === null || typeof value.index !== 'object' || value.index.bytes !== index.size
       || !Number.isSafeInteger(value.index.lines) || value.index.lines < 1
       || typeof value.index.digest !== 'string' || !/^[a-f0-9]{64}$/.test(value.index.digest)) return null;
-    const fp = fingerprint(path, source, onRead);
-    if (fp === null || fp.head !== value.head || fp.tail !== value.tail || identity(path) !== key) return null;
+    // OFF trusts raw history. An exact publication descriptor proves this
+    // source has not changed; changed/legacy ctime still checks fingerprints.
+    if (!same(value.source, source)) {
+      const fp = fingerprint(path, source, onRead);
+      if (fp === null || fp.head !== value.head || fp.tail !== value.tail) return null;
+    }
+    if (identity(path) !== key) return null;
     return { manifest: value, path: `${path}${PLAIN_INDEX_SUFFIX}`, stamp: stamp(index), key, validated: false };
   } catch { return null; }
   finally { if (fd !== undefined) closeSync(fd); }
@@ -81,12 +89,65 @@ export function rememberPlainIndex(path: string, value: CheckedPlainIndex): void
   value.validated = true; checked.delete(path); checked.set(path, value);
 }
 
-export function movePlainIndexes(from: string, to: string): void {
+export function plainIndexMoveProof(path: string, onRead?: SourceReadObserver): PlainMoveProof | null {
+  const found = readPlainIndex(path, onRead), source = safe(path), index = safe(`${path}${PLAIN_INDEX_SUFFIX}`), meta = safe(`${path}${PLAIN_MANIFEST_SUFFIX}`);
+  if (found === null || source === null || index === null || meta === null || identity(path) !== found.key) return null;
+  return { manifest: found.manifest, source: stamp(source), index: stamp(index), meta: stamp(meta) };
+}
+function moved(a: Stamp, b: Stamp): boolean { return a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs; }
+export function movePlainIndexes(from: string, to: string, proof?: PlainMoveProof | null, onRead?: SourceReadObserver): void {
   for (const suffix of [PLAIN_INDEX_SUFFIX, PLAIN_MANIFEST_SUFFIX]) {
     if (safe(`${from}${suffix}`) === null) continue;
     try { lstatSync(`${to}${suffix}`); if (safe(`${to}${suffix}`) === null) continue; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') continue; }
     renameSync(`${from}${suffix}`, `${to}${suffix}`);
+  }
+  checked.delete(from); checked.delete(to);
+  if (proof == null) return;
+  const source = safe(to), index = safe(`${to}${PLAIN_INDEX_SUFFIX}`), meta = safe(`${to}${PLAIN_MANIFEST_SUFFIX}`);
+  if (source === null || index === null || meta === null || !moved(proof.source, source) || !moved(proof.index, index) || !moved(proof.meta, meta)) return;
+  // Only this guarded, locked rename may refresh the source ctime. A reader
+  // never synthesizes a new identity for a source it merely found on disk.
+  const fp = fingerprint(to, source, onRead);
+  if (fp === null || fp.head !== proof.manifest.head || fp.tail !== proof.manifest.tail) return;
+  try { writeAtomic(`${to}${PLAIN_MANIFEST_SUFFIX}`, `${JSON.stringify({ ...proof.manifest, source: stamp(source) })}\n`); }
+  catch { /* An old descriptor still takes fingerprint/raw fallback. */ }
+}
+
+/** Copy an already validated signed index before OFF rotation invalidates its
+ * signed slot name. The caller verifies the seal, chain, row grammar and source
+ * binding; this copy checks the same index digest and descriptors again. No
+ * source payload parse, per-row JSON serialization, or new signature is needed. */
+export function copyVerifiedPlainIndex(path: string, expected: Stamp, inputPath: string, inputStamp: Stamp, index: SealIndex, onRead?: SourceReadObserver): void {
+  const temporary = `${path}${PLAIN_INDEX_SUFFIX}.${process.pid}.${randomUUID()}.new`;
+  let input: number | undefined, output: number | undefined;
+  try {
+    if (safe(path) === null || safe(inputPath) === null) return;
+    input = openSync(inputPath, constants.O_RDONLY | NOFOLLOW | (constants.O_NONBLOCK ?? 0));
+    if (!same(inputStamp, fstatSync(input))) return;
+    output = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW, 0o600);
+    const buf = Buffer.allocUnsafe(64 * 1024), hash = createHash('sha256'); let bytes = 0;
+    for (;;) {
+      const n = readSync(input, buf, 0, buf.length, null); if (n === 0) break;
+      bytes += n; if (bytes > index.bytes) return; hash.update(buf.subarray(0, n));
+      let at = 0; while (at < n) at += writeSync(output, buf, at, n - at);
+    }
+    const source = safe(path), after = safe(inputPath);
+    if (bytes !== index.bytes || hash.digest('hex') !== index.digest || source === null || !same(expected, source)
+      || after === null || !same(inputStamp, after) || !same(inputStamp, fstatSync(input))) return;
+    const fp = fingerprint(path, source, onRead); if (fp === null) return;
+    for (const suffix of [PLAIN_INDEX_SUFFIX, PLAIN_MANIFEST_SUFFIX]) {
+      try { lstatSync(`${path}${suffix}`); if (safe(`${path}${suffix}`) === null) return; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return; }
+    }
+    closeSync(output); output = undefined;
+    renameSync(temporary, `${path}${PLAIN_INDEX_SUFFIX}`);
+    const manifest: PlainIndex = { format: FORMAT, source: stamp(source), ...fp, bytes: source.size, index };
+    writeAtomic(`${path}${PLAIN_MANIFEST_SUFFIX}`, `${JSON.stringify(manifest)}\n`);
+    checked.delete(path);
+  } finally {
+    if (input !== undefined) closeSync(input); if (output !== undefined) closeSync(output);
+    try { unlinkSync(temporary); } catch { /* Published or never created. */ }
   }
 }
 

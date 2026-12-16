@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
@@ -34,6 +34,12 @@ function world(signing: boolean, plain = false) {
     if (!result.ok) throw new Error(result.why);
   }
   const path = eventLogPath('synthetic', root, home);
+  if (plain) {
+    // Keep these as legacy unindexed fixtures: new rotations now prepare the
+    // cache proactively, but the lazy-backfill/racing-reader controls still
+    // need a closed source with neither derived sidecar present.
+    for (const suffix of ['.plain.index.json', '.plain.index.jsonl']) rmSync(`${path}.1${suffix}`, {force:true});
+  }
   return { root, home, path, segment: `${path}.1` };
 }
 
@@ -110,6 +116,60 @@ test('plain indexes follow their original inode through rotation', () => {
   expect(result.ok).toBe(true);
   // The newly closed .1 may need its first scan; the older .2 must not.
   expect(result.reads.bytes).toBeLessThan(statSync(`${w.path}.2`).size + statSync(`${w.path}.1`).size + statSync(w.path).size);
+});
+
+test('OFF rotation preserves sealed and checked active metadata with zero cold closed-source bytes', () => {
+  const w = world(false);
+  // The old closed file is signed/sealed; the active file has an exact checked
+  // in-process catalog from its append. OFF must preserve both before rename.
+  resetAppendIndexReads();
+  const rotated = appendEvent('synthetic', w.root, w.home, {ts:'2026-12-16T00:00:02Z',kind:'message.arrived',session:'synthetic',record_id:'rotation'},
+    {maxBytes:2000,kept:4,retentionSeconds:0});
+  expect(rotated.ok).toBe(true);
+  // Two source fingerprints per segment (publication and post-rename bind)
+  // are allowed and counted; neither complete payload may be scanned.
+  expect(appendIndexReads().bytes).toBeLessThanOrEqual(2 * 2 * 128);
+  const activeBytes = statSync(w.path).size;
+  const result = freshAppend(w);
+  expect(result.ok).toBe(true);
+  // This includes fingerprint IO. A fully bound post-rename descriptor needs
+  // no source bytes; changed/legacy stamps still take fingerprint/raw fallback.
+  expect(result.reads.bytes).toBe(activeBytes);
+  const opened = openEventBriefCatalog('synthetic', w.root, w.home, {kept:4});
+  expect(opened.ok).toBe(true);
+  if(opened.ok) expect([...opened.catalog.entries()].map(row=>row.record_id)).toEqual(['first','second','rotation','fourth']);
+});
+
+test('a legacy plain descriptor still reads source fingerprints', () => {
+  const w = world(false, true); append(w);
+  const metaPath = `${w.segment}.plain.index.json`, meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+  delete meta.source.ctimeMs; writeFileSync(metaPath, JSON.stringify(meta));
+  const activeBytes = statSync(w.path).size;
+  expect(freshAppend(w)).toEqual({ok:true,reads:expect.objectContaining({bytes:activeBytes+128})});
+});
+
+test('a changed source never reuses a stale exact-stamp plain descriptor', () => {
+  const w = world(false, true); append(w);
+  const before = statSync(w.segment), text = readFileSync(w.segment, 'utf8');
+  writeFileSync(w.segment, text.replace('"first"','"other"'));
+  utimesSync(w.segment, before.atime, new Date(before.mtimeMs+2000));
+  const activeBytes = statSync(w.path).size, result = freshAppend(w);
+  expect(result.ok).toBe(true); expect(result.reads.bytes).toBeGreaterThanOrEqual(activeBytes+before.size);
+  const opened = openEventBriefCatalog('synthetic',w.root,w.home,{kept:4});
+  expect(opened.ok).toBe(true);
+  if(opened.ok) expect([...opened.catalog.entries()].map(row=>row.record_id)).toEqual(['other','second','third','fourth']);
+});
+
+test('a fresh rotating process keeps the raw fallback for an uncached active segment', () => {
+  const w = world(false), activeBytes = statSync(w.path).size;
+  const module = new URL('../src/bus/log.ts',import.meta.url).href;
+  const code = `import {appendEvent,appendIndexReads,resetAppendIndexReads} from ${JSON.stringify(module)};
+    resetAppendIndexReads();const r=appendEvent('synthetic',process.argv[1],process.argv[2],{ts:'2026-12-16T00:00:02Z',kind:'message.arrived',session:'synthetic',record_id:'rotation'},{maxBytes:2000,kept:4,retentionSeconds:0});
+    console.log(JSON.stringify({ok:r.ok,reads:appendIndexReads()}));`;
+  const result = JSON.parse(execFileSync(process.execPath,['--eval',code,w.root,w.home],{encoding:'utf8',env:{PATH:process.env.PATH,HOME:w.home}}));
+  expect(result.ok).toBe(true);
+  expect(result.reads.bytes).toBeGreaterThanOrEqual(activeBytes);
+  expect(result.reads.bytes).toBeLessThanOrEqual(activeBytes+512);
 });
 
 test('ON readers ignore plain indexes rather than accepting unsigned history', () => {
