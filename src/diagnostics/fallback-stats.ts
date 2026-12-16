@@ -8,7 +8,13 @@ export const FALLBACK_PHASES = ['other', 'preflight', 'sweep', 'deferred-notes',
   'proof-listing', 'archive-lookups', 'compaction', 'notes'] as const;
 export type FallbackPhase = typeof FALLBACK_PHASES[number];
 export const FALLBACK_CHECKS = ['slice', 'stop', 'compaction-deadline', 'retirement-limit',
-  'drop-retirement-limit', 'compaction-scan-limit', 'compaction-pack-size'] as const;
+  'drop-retirement-limit', 'compaction-scan-limit', 'compaction-pack-size',
+  'compaction-not-due', 'compaction-route-refused', 'compaction-called', 'compaction-active',
+  'compaction-missing', 'compaction-unchanged', 'compaction-preflight-refused',
+  'compaction-entry-skipped', 'compaction-source-missing', 'compaction-file-refused',
+  'compaction-input-size', 'compaction-episode-lock', 'compaction-pack-lock',
+  'compaction-pack-refused', 'compaction-progress-refused', 'compaction-stop',
+  'compaction-pass-refused', 'compaction-pack-written', 'compaction-proof-removed'] as const;
 export type FallbackCheck = typeof FALLBACK_CHECKS[number];
 export type FallbackPhaseRow = { phase: FallbackPhase; calls: number; wallMs: number; activeMs: number;
   entriesVisited: number; filesRead: number; bytesRead: number; cacheHits: number;

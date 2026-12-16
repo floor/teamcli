@@ -1,4 +1,4 @@
-import { fallbackAsync, fallbackSync, fallbackSteps } from '../../diagnostics/fallback-stats.ts';
+import { fallbackAsync, fallbackSync, fallbackSteps, fallbackCheck } from '../../diagnostics/fallback-stats.ts';
 import { compactFallbackArchiveSliced } from '../../send/fallback-archive.ts';
 import { historyPath } from '../../send/history.ts';
 import { dirname } from 'node:path';
@@ -184,6 +184,8 @@ export function createFallbackPass(
     // Drain both archive folders before other housekeeping can consume the whole deadline.
     // This bounded turn still finishes an in-flight durable pack before yielding. Escalation,
     // inbox and retirement retain their admission and their own cooperative slice boundaries.
+    fallbackCheck('compaction-not-due', !housekeeping);
+    fallbackCheck('compaction-route-refused', housekeeping && typeof given === 'string');
     const archived = housekeeping && typeof given !== 'string' && !slices.stopping()
       ? await fallbackAsync('compaction', () => compactFallbackArchiveSliced(
         dirname(historyPath(route.team, route.root, config.home)), slices,
