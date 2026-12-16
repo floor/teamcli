@@ -10,13 +10,14 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ceilingsOf } from '../approve/approval.ts';
+import { readStateOfPane } from '../commands/down.ts';
 import type { ReadBack, RestartSources } from '../commands/restart.ts';
 import type { RulesOrigin } from '../launch/rules.ts';
 import { hasSeat, rewriteSeatModel, type SeatModelFields } from '../file/lines.ts';
 import type { Problem, Seat, TeamFile } from '../file/types.ts';
 import type { Io } from '../io.ts';
 import { logLine } from '../log.ts';
-import { herdrUnreliable, supportsSessionResume } from '../profiles/profile.ts';
+import { profileFor, supportsSessionResume } from '../profiles/profile.ts';
 import { latestSessionOf } from '../sessions/registry.ts';
 import { stopReading } from '../watch/screen.ts';
 import { readState, type QueuedSwap } from '../state.ts';
@@ -136,27 +137,26 @@ export function observeSwap(
     return { running: false, quiet: false, working: false, prompt: false, unsent: false, broken: false, boundary: false, nativeHeld };
   }
   const cwd = sources.foregroundCwd ? sources.foregroundCwd(session, agent.pane) : null;
+  const rawScreen = sources.screen(session, agent.pane, seat.cli, cwd);
   // A signed-out seat can be swapped away: its own prompt is still there to take the exit.
-  const screen = stopReading(sources.screen(session, agent.pane, seat.cli, cwd));
-  const theirWord = herdrUnreliable(seat.cli);
+  const screen = stopReading(rawScreen);
+  const profile = profileFor(seat.cli);
+  // The same stop decision `down`, `remove` and `restart` apply: a recognised idle prompt survives
+  // a settling `unknown` host word, while unrecognised/scrolled screens, drafts, running turns and
+  // blocking dialogs all hold.
+  const activity = readStateOfPane(agent.status, rawScreen, {
+    cli: seat.cli,
+    foreground: sources.foreground(session, agent.pane),
+    shellBack: sources.shellBack ? sources.shellBack(session, agent.pane) : null,
+    processNames: profile?.processNames ?? [],
+  });
   // Text in the input box is not the boundary the design names: the stop would refuse it as
   // unsent, and a watch that called it a boundary would log an attempt every pass. It is also
   // never the past-deadline pause `swapDue` reads.
-  const unsent = screen.kind === 'unsent';
-  const quiet = !unsent && (theirWord
-    ? screen.kind === 'idle'
-    : agent.status === 'idle' || agent.status === 'done');
-  const working = agent.status === 'working' || screen.kind === 'working';
-  const prompt = screen.kind === 'permission'
-    || screen.kind === 'plan approval'
-    || screen.kind === 'confirmation'
-    || screen.kind === 'login'
-    || screen.kind === 'trust'
-    || screen.kind === 'question'
-    || screen.kind === 'exit question'
-    || screen.kind === 'vendor notice'
-    || screen.kind === 'provider error'
-    || screen.kind === 'rate limit';
+  const unsent = activity.decision === 'unsent';
+  const quiet = activity.decision === 'free' || activity.decision === 'exited';
+  const working = activity.decision === 'working';
+  const prompt = activity.decision === 'blocked';
   // A broken seat cannot finish its task: the two states `provider-error` already reads. It
   // swaps at once rather than waiting for a boundary it may never reach.
   const broken = screen.kind === 'provider error' || screen.kind === 'rate limit';

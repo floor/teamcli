@@ -21,7 +21,7 @@ import { writePolicySet } from '../src/policy/sources.ts';
 import { emptySession, readState, updateState } from '../src/state.ts';
 import { conditionOfRow, readSeatState } from '../src/status/state-reading.ts';
 import { installKey } from '../src/store/keys.ts';
-import { storePath, writeApproval } from '../src/store/store.ts';
+import { approvalStanding, storePath, writeApproval } from '../src/store/store.ts';
 import { enqueueSwap } from '../src/swap/queue.ts';
 import { observeSwap } from '../src/swap/run.ts';
 import { readScreen } from '../src/watch/screen.ts';
@@ -188,7 +188,7 @@ seats:
         processes: { 'pane-lead-1': { shell: 100, foreground: [100, 200] } },
       }),
       branch: () => 'main',
-      standing: () => ({ kind: 'none' }),
+      standing: () => approvalStanding(w.root, w.home),
       now: () => NOW,
       home: w.home,
       daemonHealth: () => null,
