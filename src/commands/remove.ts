@@ -1501,7 +1501,7 @@ export async function stopRunning(input: {
     say: (line) => input.io.stdout(line),
     log: (who, what) => logLine(input.dir, input.logCommand, input.caller, `${who}: ${what}`, sources.now()),
   };
-  await executePlan(steps, session, host);
+  await executePlan(steps, session, host, { exitStateDir: input.dir });
   return stopped && !endpointRefused;
 }
 
@@ -1571,6 +1571,7 @@ export async function sweepVacated(input: {
     ],
     session,
     host,
+    { exitStateDir: input.dir },
   );
 }
 
