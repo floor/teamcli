@@ -453,4 +453,96 @@ describe('event-driven daemon presence hosting', () => {
       feed.close();
     }
   });
+
+  test('a slow durable/chores step past 2 s does not trip no-presence-step-finished, while a hung ingester.step() still does', async () => {
+    const w = makeWorld({ createPresenceDir: true, binding: 'prs_000000000001' });
+    let releaseSlowActivity!: () => void;
+    let activityEntered = false;
+    let hangNextIngest = false;
+    let releaseHungIngest: (() => void) | null = null;
+    let ingestEnteredHung = false;
+
+    const started = await startMachineDaemon({
+      home: w.home,
+      roots: [w.root],
+      startedBy: 'manual',
+      version: '0.5.26-test',
+      presenceHosting: true,
+      presenceEveryMs: 0,
+      restoreSweep: false,
+      selfRestart: false,
+      presenceIngest: () => {
+        let closed = false;
+        return {
+          step: async () => {
+            if (hangNextIngest) {
+              ingestEnteredHung = true;
+              await new Promise<void>((resolve) => { releaseHungIngest = resolve; });
+            }
+            return {
+              ingested: [],
+              rejected: [],
+              stale: [],
+              repaired: [],
+              errors: [],
+              closed,
+              healthy: true,
+              pending: false,
+            };
+          },
+          close: async () => {
+            closed = true;
+            releaseHungIngest?.();
+            return { quiesced: true };
+          },
+          isClosed: () => closed,
+        };
+      },
+      presenceActivity: () => async () => {
+        if (!activityEntered) {
+          activityEntered = true;
+          await new Promise<void>((resolve) => { releaseSlowActivity = resolve; });
+        }
+        return { failed: null, seats: [] };
+      },
+      presencePublish: () => async () => ({ failed: null, seats: [] }),
+      presenceHeld: () => makeHeld(),
+    });
+    expect(started.kind).toBe('serving');
+    if (started.kind !== 'serving') return;
+    daemons.push(started.daemon);
+
+    try {
+      // Pass 1: ingester.step() finished healthy immediately, while durable activity step waits > 2 s.
+      expect(await waitFor(() => activityEntered, 1_000)).toBe(true);
+      await new Promise((r) => setTimeout(r, PRESENCE_HEALTH_GRACE_MS + 300));
+      const duringSlowChores = started.daemon.health().roots?.[0]?.presence;
+      expect(duringSlowChores?.healthy).toBe(true);
+      expect(duringSlowChores?.state).toBe('serving');
+
+      // Release pass 1's slow activity step so pass 1 finishes cleanly.
+      releaseSlowActivity();
+      await new Promise((r) => setTimeout(r, 100));
+
+      // Pass 2: hang inside ingester.step() itself past 2 s -> MUST trip no-presence-step-finished!
+      hangNextIngest = true;
+      const staged = stagePresenceRecord(w.stateDir, {
+        session: 'acme',
+        seat: 'worker',
+        binding: 'prs_000000000001',
+        source: 'runtime-hook',
+        event: 'turn-end',
+        ts: new Date().toISOString(),
+      });
+      expect(staged.kind).toBe('staged');
+      expect(await waitFor(() => ingestEnteredHung, 1_000)).toBe(true);
+      await new Promise((r) => setTimeout(r, PRESENCE_HEALTH_GRACE_MS + 300));
+      const duringHungIngest = started.daemon.health().roots?.[0]?.presence;
+      expect(duringHungIngest?.healthy).toBe(false);
+      expect(duringHungIngest?.why).toBe('no presence step finished inside the liveness window');
+    } finally {
+      releaseSlowActivity?.();
+      releaseHungIngest?.();
+    }
+  }, 15_000);
 });
