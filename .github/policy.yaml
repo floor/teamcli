@@ -8,7 +8,7 @@ identity:
   since: "28f2fb56d5b4aaee51cd73e4b0a34b76dd65e803"
   forbidden_public:
     - "\\bFLO-[0-9]+\\b"
-    - '^(?!(?:Co-authored-by: Claude <noreply@anthropic\.com>|Co-authored-by: Codex <noreply@openai\.com>|Co-authored-by: Cursor Agent <cursoragent@cursor\.com>|Co-authored-by: gemini-code-assist\[bot\] <176961590\+gemini-code-assist\[bot\]@users\.noreply\.github\.com>)(?![\s\S]))[ \t]*[Cc][Oo]-[Aa][Uu][Tt][Hh][Oo][Rr][Ee][Dd]-[Bb][Yy]:'
+    - "^[ \\t]*[Cc][Oo]-[Aa][Uu][Tt][Hh][Oo][Rr][Ee][Dd]-[Bb][Yy]:"
     - "\\bw[0-9A-Z]+:p[0-9]+\\b"
     - "\\bfloor-[0-9a-f]{2}\\b"
     - "\\bOD-(?:20[0-9]{6}-)?[0-9]+\\b"

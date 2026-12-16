@@ -42,6 +42,13 @@ export function vendorCoAuthor(vendor: string): string | null {
   return author === undefined ? null : `Co-authored-by: ${author.name} <${author.email}>`;
 }
 
+/** Exact public vendor co-author trailers, derived from CO_AUTHORS as the single shared source
+ *  for seat rules, `team signature`, and commit/PR forbidden-pattern checks. */
+export const VENDOR_CO_AUTHORS: readonly string[] = Object.values(CO_AUTHORS).map(
+  (author) => `Co-authored-by: ${author.name} <${author.email}>`,
+);
+export const VENDOR_CO_AUTHOR_SET: ReadonlySet<string> = new Set(VENDOR_CO_AUTHORS);
+
 /** The command and rules share one rendering from the current seat record. */
 export function seatSignatures(
   signature: { commits: { template: string }; pullRequests: { template: string } },
