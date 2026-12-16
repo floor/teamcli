@@ -342,7 +342,7 @@ describe('the watch pass raises seat status events', () => {
 });
 
 describe('the pass follows the live pane set', () => {
-  test('a seat that appears between passes gets its own waiter, and the first set is stopped', async () => {
+  test('a seat that appears between passes delivers its status event without starting per-seat waiters', async () => {
     const fixture = makeFixture();
     const waits: string[] = [];
     const statusSource: StatusSource = {
@@ -358,7 +358,7 @@ describe('the pass follows the live pane set', () => {
       fixture,
       [
         scene({ 'crew-lead': 'idle', 'worker-1': 'idle' }),
-        scene({ 'crew-lead': 'idle', 'worker-1': 'idle', 'worker-2': 'idle' }),
+        scene({ 'crew-lead': 'idle', 'worker-1': 'idle', 'worker-2': 'done' }),
       ],
       statusSource,
       [],
@@ -368,10 +368,11 @@ describe('the pass follows the live pane set', () => {
     const io = testIo(fixture.root, { kind: 'owner' });
     expect(await runWatch(['--file', fixture.file], io, sources), io.err).toBe(0);
 
-    // Pass one waited on the two eligible seats; pass two stopped them and waited on all three.
-    expect(waits.filter((name) => name === 'crew-lead')).toHaveLength(2);
-    expect(waits.filter((name) => name === 'worker-1')).toHaveLength(2);
-    expect(waits.filter((name) => name === 'worker-2')).toEqual(['worker-2']);
+    // 6922c7ea43 / src/commands/watch.ts:1601: watch starts no per-seat waiter loop;
+    // status for a seat appearing between passes still lands through the pass observation.
+    expect(waits).toEqual([]);
+    const worker2 = readLog(fixture).events.filter((record) => record.payload.seat === 'worker-2');
+    expect(worker2.map((record) => record.payload.kind)).toEqual(['seat.done']);
   });
 });
 

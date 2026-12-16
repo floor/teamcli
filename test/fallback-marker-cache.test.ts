@@ -15,6 +15,7 @@ import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import {
   escalatedRecordId,
   escalateDue,
+  MARKER_CACHE_ENTRIES_PER_ROOT,
   markerCacheStats,
   markerPathOf,
   noteTransport,
@@ -246,22 +247,40 @@ describe('the fallback marker stamp cache', () => {
     expect(verifiedLog(world)).toHaveLength(2);
   });
 
-  test('a store of settled episodes costs one read each, then only stats', () => {
-    const world = makeWorld();
-    const settled = 3_000;
-    writeSettledMarkers(world, settled);
+  test('settled episodes within the per-root cap cost zero re-reads, and stores past the cap stay bounded', () => {
+    // Within MARKER_CACHE_ENTRIES_PER_ROOT (304a1f986, src/send/fallback-events.ts:1881): zero re-reads.
+    const within = makeWorld();
+    const withinCount = MARKER_CACHE_ENTRIES_PER_ROOT;
+    writeSettledMarkers(within, withinCount);
 
-    const first = escalateDue(world.ctx, { at: new Date(Date.parse(AT) + 1_000) });
-    expect(first.escalated).toHaveLength(0);
-    expect(first.unreadable).toHaveLength(0);
-    expect(first.scanned).toBe(settled);
-    const warm = markerCacheStats();
+    const firstWithin = escalateDue(within.ctx, { at: new Date(Date.parse(AT) + 1_000) });
+    expect(firstWithin.escalated).toHaveLength(0);
+    expect(firstWithin.unreadable).toHaveLength(0);
+    expect(firstWithin.scanned).toBe(withinCount);
+    const warmWithin = markerCacheStats();
 
-    const second = escalateDue(world.ctx, { at: new Date(Date.parse(AT) + 2_000) });
-    expect(second.escalated).toHaveLength(0);
-    expect(second.scanned).toBe(settled);
-    const after = markerCacheStats();
-    expect(after.read - warm.read).toBe(0);
-    expect(after.reused - warm.reused).toBe(settled);
+    const secondWithin = escalateDue(within.ctx, { at: new Date(Date.parse(AT) + 2_000) });
+    expect(secondWithin.escalated).toHaveLength(0);
+    expect(secondWithin.scanned).toBe(withinCount);
+    const afterWithin = markerCacheStats();
+    expect(afterWithin.read - warmWithin.read).toBe(0);
+    expect(afterWithin.reused - warmWithin.reused).toBe(withinCount);
+
+    // Past MARKER_CACHE_ENTRIES_PER_ROOT: the per-root cache stays bounded at the cap (re-reading only the overflow).
+    const overflow = makeWorld();
+    const total = MARKER_CACHE_ENTRIES_PER_ROOT + 200;
+    writeSettledMarkers(overflow, total);
+
+    const firstOver = escalateDue(overflow.ctx, { at: new Date(Date.parse(AT) + 1_000) });
+    expect(firstOver.escalated).toHaveLength(0);
+    expect(firstOver.scanned).toBe(total);
+    const warmOver = markerCacheStats();
+
+    const secondOver = escalateDue(overflow.ctx, { at: new Date(Date.parse(AT) + 2_000) });
+    expect(secondOver.escalated).toHaveLength(0);
+    expect(secondOver.scanned).toBe(total);
+    const afterOver = markerCacheStats();
+    expect(afterOver.reused - warmOver.reused).toBe(MARKER_CACHE_ENTRIES_PER_ROOT);
+    expect(afterOver.read - warmOver.read).toBe(total - MARKER_CACHE_ENTRIES_PER_ROOT);
   });
 });
