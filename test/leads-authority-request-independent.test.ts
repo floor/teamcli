@@ -112,7 +112,7 @@ test('a placed operator config set coordinator --request writes nothing', async 
   const io = testIo(root, operator());
   const code = await runConfig(['set', 'coordinator', 'ops', '--request'], io, { home, now: () => NOW });
   expect(code, io.err + io.out).toBe(1);
-  expect(io.err).toContain("only the owner changes the orchestrator's seat");
+  expect(io.err).toContain("the owner or the entity coordinator changes the orchestrator's seat");
   expect(teamFile(root)).toBe(before);
   expect(teamFile(root)).toContain('coordinator: lead');
 });

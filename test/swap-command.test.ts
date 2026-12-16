@@ -619,7 +619,7 @@ describe('team swap queue', () => {
     const worker: Caller = { kind: 'seat', name: 'worker', pane: 'w1:p2', session: 'acme' };
     const result = await swap(['queue', 'lead'], worker);
     expect(result.code).toBe(1);
-    expect(result.err).toContain('only the owner, the orchestrator or the operator');
+    expect(result.err).toContain('the owner, the entity coordinator, the orchestrator or the operator');
   });
 });
 
@@ -975,7 +975,7 @@ describe('team swap now and --run', () => {
     const lead: Caller = { kind: 'seat', name: 'lead', pane: 'w1:p1', session: 'acme' };
     const result = await swap(['now', 'lead'], lead);
     expect(result.code).toBe(1);
-    expect(result.err).toContain('only the owner forces a swap');
+    expect(result.err).toContain("the owner, the entity coordinator, or the team's lead forces a swap");
   });
 
   test('--run drains the queue at the boundary the seat is at', async () => {
@@ -1112,7 +1112,7 @@ describe('team swap now and --run', () => {
     const world = fakeHerdr();
     const ran = await swap(['--run'], worker, { sources: world.sources });
     expect(ran.code).toBe(1);
-    expect(ran.err).toContain('only the owner, the orchestrator or the operator');
+    expect(ran.err).toContain('the owner, the entity coordinator, the orchestrator or the operator');
   });
 
   test('--run refuses when herdr cannot be read', async () => {

@@ -37,6 +37,7 @@ import { hasJsonFlag, refuse as refuseOutput, writeJson, writeJsonError } from '
 import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
 import { parseSpec } from '../send/resolve.ts';
+import { entityLifecyclePolicyOf } from '../policy/lifecycle.ts';
 import { modelRuleAllows, modelRuleSentence } from '../policy/model-rule.ts';
 import { credentialProbeFor, profileCheckRuns, storeCredentialState, type CredentialProbe } from '../profiles/credentials.ts';
 import { systemSecretStore, type SecretStore } from '../secrets/store.ts';
@@ -416,7 +417,19 @@ async function execute(argv: string[], rawIo: Io, options: SwapCommandOptions): 
   const coordinatorNow = !wouldAdmit && args.values.file === undefined && peeked?.ok === true
     && leadsAuthorityOf(home, peeked.root, now, peeked.team) === 'own-team'
     && entityCoordinatorForTeam(rawIo, { home, root: peeked.root, entity: peeked.team.entity }) !== null;
-  const leadNow = (wouldAdmit || coordinatorNow) && peeked?.ok === true && seatName !== peeked.team.orchestrator;
+  const coordinatorLifecycle = coordinatorNow && peeked?.ok === true
+    ? entityLifecyclePolicyOf(home, peeked.root, now, peeked.team)
+    : null;
+  const coordinatorLeadAllowed = coordinatorNow && coordinatorLifecycle !== null
+    && coordinatorLifecycle.coordinatorLeadManagement === 'on'
+    && (seatName !== peeked.team.orchestrator || coordinatorLifecycle.leadOrchestratorEdit === 'owner-or-coordinator');
+  const leadNow = peeked?.ok === true && (
+    (wouldAdmit && seatName !== peeked.team.orchestrator)
+    || (coordinatorNow && (
+      (seatName !== peeked.team.orchestrator && seatName !== peeked.team.operator)
+      || coordinatorLeadAllowed
+    ))
+  );
   if (wouldAdmit && leadNow && placedCaller !== null && peeked?.ok === true) {
     leadsOwnTeamAdmits({
       caller: placedCaller,
@@ -443,24 +456,29 @@ async function execute(argv: string[], rawIo: Io, options: SwapCommandOptions): 
   const owner = isOwner(walked) || covered || leadNow;
 
   if (sub === 'now' && !covered && !leadNow) {
-    // Forcing a swap of the orchestrator seat stays the owner's. Any other seat is the lead's.
-    const detached = detachedRefusal(walked, { who: 'the owner', where: 'a terminal outside herdr or its own seat' });
+    // Forcing a swap of a sub-team's orchestrator seat stays with the owner or entity coordinator.
+    // Any other seat (operator included) is the lead's or coordinator's.
+    const detached = detachedRefusal(walked, { who: "the owner, the entity coordinator, or the team's lead", where: 'a terminal outside herdr or its own seat' });
     if (detached !== undefined) {
-      refuse(rawIo, io, json, 'swap.detached', plainText(detached), null, undefined, 'owner-only');
+      refuse(rawIo, io, json, 'swap.detached', plainText(detached), null, undefined, 'owner-or-leads');
       return 'detached';
     }
     if (!owner) {
+      const coordPolicyDenied = peeked?.ok === true && coordinatorNow
+        && (seatName === peeked.team.orchestrator || seatName === peeked.team.operator);
       refuse(
         rawIo,
         io,
         json,
         'swap.caller',
-        peeked?.ok === true && (wouldAdmit || coordinatorNow) && seatName === peeked.team.orchestrator
-          ? `only the owner changes the orchestrator's seat; this call is ${describeCaller(walked)}`
-          : `only the owner forces a swap; this call is ${describeCaller(walked)}`,
+        coordPolicyDenied
+          ? `entity policy forbids coordinator swap of ${seatName === peeked.team.orchestrator ? 'the orchestrator' : 'the operator'} seat; this call is ${describeCaller(walked)}`
+          : peeked?.ok === true && wouldAdmit && seatName === peeked.team.orchestrator
+            ? `the owner or the entity coordinator changes the orchestrator's seat; this call is ${describeCaller(walked)}`
+            : `the owner, the entity coordinator, or the team's lead forces a swap; this call is ${describeCaller(walked)}`,
         null,
         undefined,
-        'owner-only',
+        'owner-or-leads',
       );
       return 'caller';
     }
@@ -990,7 +1008,7 @@ async function probeOnThisMachine(
 function verdictRefusal(verdict: CallerVerdict, caller: Caller): string {
   if (verdict.kind === 'no-pane') return noPaneRefusal(verdict.name);
   if (verdict.kind === 'another-pane') return anotherPaneRefusal(verdict.name, verdict.recordedPane);
-  return `only the owner, the orchestrator or the operator queues, runs or cancels a swap; this call is ${describeCaller(caller)}`;
+  return `the owner, the entity coordinator, the orchestrator or the operator queues, runs or cancels a swap; this call is ${describeCaller(caller)}`;
 }
 
 function repairOf(verdict: CallerVerdict): string | null {

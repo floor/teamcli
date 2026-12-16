@@ -674,8 +674,8 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       refuse(io, json, 'remove', {
         id: 'remove.coordinator',
         message: orchestratorByDefault
-          ? `only the owner changes the orchestrator's seat; this call is ${whoText}`
-          : `only the owner removes the orchestrator's or the operator's seat; this call is ${whoText}`,
+          ? `the owner or the entity coordinator changes the orchestrator's seat; this call is ${whoText}`
+          : `the owner or the entity coordinator removes the orchestrator's or the operator's seat; this call is ${whoText}`,
         repair: null,
       });
       // exit: remove.coordinator
@@ -684,7 +684,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     if (caller.kind === 'seat' && caller.name === name) {
       refuse(io, json, 'remove', {
         id: 'remove.swap-self',
-        message: `${name} can't swap its own seat: closing its pane would end this call before the new agent starts; the owner, the granted seat or an approved delegate swaps it`,
+        message: `${name} can't swap its own seat: closing its pane would end this call before the new agent starts; the owner, the entity coordinator, the granted seat or an approved delegate swaps it`,
         repair: null,
       });
       // exit: remove.swap-self
@@ -698,7 +698,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       if (said.kind === 'refused') {
         refuse(io, json, 'remove', {
           id: 'remove.swap-grant',
-          message: `only the owner, the granted seat or an approved delegate swaps the orchestrator's or the operator's seat: ${said.text}`,
+          message: `the owner, the entity coordinator, the granted seat or an approved delegate swaps the orchestrator's or the operator's seat: ${said.text}`,
           repair: null,
         });
         // exit: remove.swap-grant

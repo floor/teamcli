@@ -906,7 +906,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   if (!temporary && orchestratorSeatStaysOwner(team, args.rest[0] ?? '') && ownTeam) {
     refuse(io, json, 'add', {
       id: 'add.coordinator',
-      message: `only the owner changes the orchestrator's seat; this call is ${describeCaller(caller)}`,
+      message: `the owner or the entity coordinator changes the orchestrator's seat; this call is ${describeCaller(caller)}`,
       repair: null,
     });
     // exit: add.coordinator

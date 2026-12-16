@@ -174,19 +174,23 @@ describe('launch edit audit and lead whole-seat unset through remove', () => {
     expect(log).toContain('worker');
   });
 
-  test('operator seat stays owner-reserved for lead config set/unset', async () => {
-    const { root, home, agentsList, removeSources } = makeScene();
+  test('a lead can config set/unset its own operator seat while orchestrator stays protected', async () => {
+    const { root, home, agentsList, removeSources } = makeScene({ workerRunning: false });
     const yamlPath = join(root, '.agents', 'team.yaml');
     writeFileSync(yamlPath, readFileSync(yamlPath, 'utf8').replace('operator: lead', 'operator: worker'));
-    const before = readFileSync(yamlPath, 'utf8');
 
+    // Orchestrator seat stays protected from self-edit by its own lead.
+    const ioOrch = testIo(root, LEAD);
+    expect(await runConfig(['set', 'seats.lead.label', 'hijacked'], ioOrch, { home, now: () => NOW, agents: () => agentsList })).toBe(1);
+
+    // Operator seat is editable and unsettable by its own team lead.
     const ioSet = testIo(root, LEAD);
-    expect(await runConfig(['set', 'seats.worker.label', 'hijacked'], ioSet, { home, now: () => NOW, agents: () => agentsList })).toBe(1);
-    expect(readFileSync(yamlPath, 'utf8')).toBe(before);
+    expect(await runConfig(['set', 'seats.worker.label', 'ops-lead'], ioSet, { home, now: () => NOW, agents: () => agentsList }), ioSet.out + ioSet.err).toBe(0);
+    expect(readFileSync(yamlPath, 'utf8')).toContain('label: ops-lead');
 
-    const ioUnset = testIo(root, LEAD);
-    expect(await runConfig(['unset', 'seats.worker'], ioUnset, { home, now: () => NOW, agents: () => agentsList, remove: removeSources })).toBe(1);
-    expect(readFileSync(yamlPath, 'utf8')).toBe(before);
+    const ioUnsetField = testIo(root, LEAD);
+    expect(await runConfig(['unset', 'seats.worker.label'], ioUnsetField, { home, now: () => NOW, agents: () => agentsList }), ioUnsetField.out + ioUnsetField.err).toBe(0);
+    expect(readFileSync(yamlPath, 'utf8')).not.toContain('label: ops-lead');
   });
 
   test('dev-mode whole-seat unset also routes through remove (refuses busy seat, audits idle removal)', async () => {

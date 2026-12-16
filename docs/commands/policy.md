@@ -159,8 +159,9 @@ defaults stand in and the append path keeps writing.
 `;`-separated entries, `<seat|role|*>=<lab>+<lab>`. A seat name beats a role word, a role beats
 `*`, and a seat no entry names may run any model; labs are vendor words as a seat writes
 `vendor:`, and an entry whose words are all `!lab` refuses those labs instead of allowing them.
-Only the entity may set it — `orchestrator=anthropic; architect=anthropic; *=!anthropic` is one
-rule — and the watch and `team check` carry it out in every team of the entity.
+Only the entity level may hold it — `orchestrator=anthropic; architect=anthropic; *=!anthropic` is one
+rule — the owner, a general-grant holder, or the placed entity main orchestrator sets or unsets it,
+and the watch and `team check` carry it out in every team of the entity.
 `swap-wait-seconds` is how long a queued model swap may wait for its boundary: 1800 seconds
 (30 minutes) when nothing declares it, a shorter word being the tighter one, and a broken seat
 swaps at once.
