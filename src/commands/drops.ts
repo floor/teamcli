@@ -375,7 +375,11 @@ export type DropListing = { kind: 'ok'; rows: DropRow[] } | { kind: 'unreadable'
  * earlier brief is not waiting mail. A receipt at the current claim's own id counts only when it
  * binds that claim, so a read of another delivery never hides the delivery the claim names.
  */
+// Source: matches the existing 4,096-entry cache bound at ~512 B per body-free metadata entry
+// and the 2 MiB per-cache memory ceiling in `src/send/fallback-events.ts` (`MARKER_CACHE_BYTES_PER_ROOT`).
 const DROP_INSPECT_CACHE_LIMIT = 4096;
+const DROP_INSPECT_CACHE_BYTES = 2 * 1024 * 1024;
+type DropSenderClaim = Pick<RecordPayload, 'from' | 'rule' | 'id'> & Partial<Pick<RecordPayload, 'incarnation' | 'brief_sha256'>>;
 const dropInspectCache = new Map<
   string,
   {
@@ -384,9 +388,33 @@ const dropInspectCache = new Map<
     from: string | null;
     fromId: string | null;
     launch: { sha256: string | undefined; incarnation: string | undefined } | null;
-    payload: RecordPayload | null;
+    claim: DropSenderClaim | null;
+    bytes: number;
   }
 >();
+let dropInspectCacheBytes = 0;
+
+/** Materializes a standalone string so a short cached field never pins a multi-KB drop file. */
+function ownedDropText(text: string): string {
+  return text.length === 0 ? '' : Buffer.from(text, 'utf16le').toString('utf16le');
+}
+
+function estimateDropInspectBytes(
+  path: string,
+  stamp: string,
+  keyPrint: string,
+  from: string | null,
+  fromId: string | null,
+  launch: { sha256: string | undefined; incarnation: string | undefined } | null,
+  claim: DropSenderClaim | null,
+): number {
+  const chars = path.length + stamp.length + keyPrint.length
+    + (from?.length ?? 0) + (fromId?.length ?? 0)
+    + (launch?.sha256?.length ?? 0) + (launch?.incarnation?.length ?? 0)
+    + (claim === null ? 0 : claim.from.length + claim.rule.length + claim.id.length
+      + (claim.incarnation?.length ?? 0) + (claim.brief_sha256?.length ?? 0));
+  return chars * 2 + 256;
+}
 
 export function listDrops(dropDir: string, key?: KeyObject, context?: StatusContext): DropListing {
   let names: string[];
@@ -438,38 +466,66 @@ export function listDrops(dropDir: string, key?: KeyObject, context?: StatusCont
         from = cached.from;
         fromId = cached.fromId;
         launch = cached.launch;
-        senderAttribution = key !== undefined && cached.payload !== null
-          ? attributeSenderClaim(cached.payload, { briefClaim: claim })
+        senderAttribution = key !== undefined && cached.claim !== null
+          ? attributeSenderClaim(cached.claim, { briefClaim: claim })
           : 'none';
       } else {
         try {
           const text = readFileSync(path, 'utf8');
           const record = signedRecordOf(parsedJson(text));
-          let verifiedPayload: RecordPayload | null = null;
+          let verifiedClaim: DropSenderClaim | null = null;
           if (record !== null) {
             // The record names its sender in the payload. The key that verified it is the message
             // key; when the folder is read with no key at all, the payload is still what is shown —
             // a record that fails the key it was checked with leaves the sender unknown.
             if (key === undefined || verifyRecord(record, key)) {
-              verifiedPayload = record.payload;
-              from = record.payload.from;
-              fromId = record.payload.from_id;
+              const p = record.payload;
+              from = ownedDropText(p.from);
+              fromId = p.from_id === null ? null : ownedDropText(p.from_id);
+              verifiedClaim = {
+                from,
+                rule: ownedDropText(p.rule),
+                id: ownedDropText(p.id),
+                ...(p.incarnation === undefined ? {} : { incarnation: ownedDropText(p.incarnation) }),
+                ...(p.brief_sha256 === undefined ? {} : { brief_sha256: ownedDropText(p.brief_sha256) }),
+              };
               // Only a record this key verified can be attributed, and only the seat's current
               // general seat brief rests on more than the shared key. A read with no key can show
               // the payload but cannot attribute it.
               senderAttribution = key === undefined
                 ? 'none'
-                : attributeSenderClaim(record.payload, { briefClaim: claim });
-              if (record.payload.from === GENERAL_BRIEF_FROM && record.payload.rule === GENERAL_BRIEF_RULE) {
-                launch = { sha256: record.payload.brief_sha256, incarnation: record.payload.incarnation };
+                : attributeSenderClaim(verifiedClaim, { briefClaim: claim });
+              if (p.from === GENERAL_BRIEF_FROM && p.rule === GENERAL_BRIEF_RULE) {
+                launch = {
+                  sha256: verifiedClaim.brief_sha256,
+                  incarnation: verifiedClaim.incarnation,
+                };
               }
             }
           } else {
-            from = senderOf(text.split('\n', 1)[0] ?? '');
+            const rawFrom = senderOf(text.split('\n', 1)[0] ?? '');
+            from = rawFrom === null ? null : ownedDropText(rawFrom);
           }
           if (stamp !== null && keyPrint !== '') {
-            if (dropInspectCache.size >= DROP_INSPECT_CACHE_LIMIT) dropInspectCache.clear();
-            dropInspectCache.set(path, { stamp, keyPrint, from, fromId, launch, payload: verifiedPayload });
+            const prev = dropInspectCache.get(path);
+            if (prev !== undefined) {
+              dropInspectCacheBytes -= prev.bytes;
+              dropInspectCache.delete(path);
+            }
+            const bytes = estimateDropInspectBytes(path, stamp, keyPrint, from, fromId, launch, verifiedClaim);
+            if (bytes <= DROP_INSPECT_CACHE_BYTES) {
+              while (
+                dropInspectCache.size >= DROP_INSPECT_CACHE_LIMIT
+                || dropInspectCacheBytes + bytes > DROP_INSPECT_CACHE_BYTES
+              ) {
+                const oldest = dropInspectCache.keys().next().value;
+                if (oldest === undefined) break;
+                dropInspectCacheBytes -= dropInspectCache.get(oldest)?.bytes ?? 0;
+                dropInspectCache.delete(oldest);
+              }
+              dropInspectCache.set(path, { stamp, keyPrint, from, fromId, launch, claim: verifiedClaim, bytes });
+              dropInspectCacheBytes += bytes;
+            }
           }
         } catch {
           // The file is still a drop; its sender is unknown.

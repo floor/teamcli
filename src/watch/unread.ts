@@ -110,7 +110,7 @@ import {
   type WakeMark,
 } from '../send/wake-marker.ts';
 import { markPending, pendingDropPath } from '../send/pending.ts';
-import { isRead, isReadOrCleared, readRecord, recordFile, signRecord, verifyRecord, type RecordPayload, type StatusContext } from '../send/record.ts';
+import { isRead, isReadOrCleared, readRecord, recordFile, signRecord, verifiedRecordAt, verifyRecord, type RecordPayload, type StatusContext } from '../send/record.ts';
 import { markTaken } from '../send/taken.ts';
 import { legClassOf, type WalkLeg } from '../send/walk-cascade.ts';
 import { wakeTrigger, wakeWordsFor, type WakeWords } from '../send/wake.ts';
@@ -3523,13 +3523,18 @@ function escalateUnreadAlarm(
   scene: RetryScene, mail: MailPass, dropDir: string, id: string, context: StatusContext,
   home: string, key: KeyObject,
 ): void {
-  const payload = mail.recordAt(recordFile(dropDir, id), id);
+  const path = recordFile(dropDir, id);
+  const payload = mail.recordAt(path, id);
   if (payload === null || payload.to !== context.to || payload.session !== scene.session || payload.root !== scene.root) return;
   const isAlarm = (payload.from === 'daemon' && DAEMON_ALARM_RULES.has(payload.rule))
     || (payload.from === RUNTIME_FROM && payload.rule === IMPORTED_ALARM_RULE);
   if (!isAlarm || !(scene.now.getTime() - Date.parse(payload.at) >= OWNER_ALARM_WAIT_SECONDS * 1000)) return;
   if (isReadOrCleared(dropDir, id, context, key, claimBindingIn(scene.root, scene.session, context.to, id))) return;
-  writeOwnerAlarm(scene, home, context.to, id, payload.body);
+  // MailPass retains only metadata + the single-line wake summary; re-read the rare overdue alarm
+  // record on demand so the owner mailbox receives the exact multi-line body (up to 1,000 chars).
+  const full = verifiedRecordAt(path, id, key);
+  if (full === null || full.to !== context.to || full.session !== scene.session || full.root !== scene.root) return;
+  writeOwnerAlarm(scene, home, context.to, id, full.body);
 }
 
 function writeOwnerAlarm(scene: RetryScene, home: string, seat: string, id: string, text: string): void {

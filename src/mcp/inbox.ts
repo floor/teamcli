@@ -379,9 +379,61 @@ export function removeListener(dropDir: string, pid: number): void {
   }
 }
 
+// Source: matches the existing 4,096-entry cache bound at ~400–500 B per body-free metadata entry
+// and the 2 MiB per-cache memory ceiling in `src/send/fallback-events.ts` (`MARKER_CACHE_BYTES_PER_ROOT`).
 const INBOX_STAMP_CACHE_LIMIT = 4096;
-const pendingMarkerCache = new Map<string, { stamp: string; marker: { from?: string; ts?: string } }>();
-const verifiedRecordCache = new Map<string, { stamp: string; keyPrint: string; id: string; payload: RecordPayload | null }>();
+const PENDING_MARKER_CACHE_BYTES = 1 * 1024 * 1024;
+const INBOX_STAMP_CACHE_BYTES = 2 * 1024 * 1024;
+const pendingMarkerCache = new Map<string, { stamp: string; marker: { from?: string; ts?: string }; bytes: number }>();
+let pendingMarkerCacheBytes = 0;
+const verifiedRecordCache = new Map<string, { stamp: string; keyPrint: string; id: string; payload: RecordPayload | null; bytes: number }>();
+let verifiedRecordCacheBytes = 0;
+
+/** Materializes a standalone string so a short cached substring never pins a multi-KB parent file. */
+function ownedText(text: string): string {
+  return text.length === 0 ? '' : Buffer.from(text, 'utf16le').toString('utf16le');
+}
+
+/** Strips full message `body` (and nested `remote_import` payload) before caching: `probeUnreadWork`
+ *  and `listUnreadSteps` only inspect signed metadata and sender-claim fields, never `body`. */
+function stripRecordBody(payload: RecordPayload): RecordPayload {
+  return {
+    kind: payload.kind,
+    id: ownedText(payload.id),
+    to: ownedText(payload.to),
+    to_id: payload.to_id === null ? null : ownedText(payload.to_id),
+    root: ownedText(payload.root),
+    session: ownedText(payload.session),
+    at: ownedText(payload.at),
+    body: '',
+    from: ownedText(payload.from),
+    from_id: payload.from_id === null ? null : ownedText(payload.from_id),
+    rule: ownedText(payload.rule),
+    thread: ownedText(payload.thread),
+    ...(payload.subject === undefined ? {} : { subject: ownedText(payload.subject) }),
+    ...(payload.message_kind === undefined ? {} : { message_kind: payload.message_kind }),
+    ...(payload.work === undefined ? {} : { work: ownedText(payload.work) }),
+    ...(payload.in_reply_to === undefined ? {} : { in_reply_to: ownedText(payload.in_reply_to) }),
+    ...(payload.remote_reply_to === undefined ? {} : { remote_reply_to: ownedText(payload.remote_reply_to) }),
+    ...(payload.brief_sha256 === undefined ? {} : { brief_sha256: ownedText(payload.brief_sha256) }),
+    ...(payload.incarnation === undefined ? {} : { incarnation: ownedText(payload.incarnation) }),
+    ...(payload.from_client === undefined ? {} : { from_client: payload.from_client }),
+    ...(payload.to_client === undefined ? {} : { to_client: payload.to_client }),
+    ...(payload.lvl === undefined ? {} : { lvl: payload.lvl }),
+  };
+}
+
+function estimateVerifiedCacheBytes(path: string, stamp: string, keyPrint: string, id: string, payload: RecordPayload | null): number {
+  let chars = path.length + stamp.length + keyPrint.length + id.length;
+  if (payload !== null) {
+    chars += payload.id.length + payload.to.length + (payload.to_id?.length ?? 0)
+      + payload.root.length + payload.session.length + payload.at.length
+      + payload.from.length + (payload.from_id?.length ?? 0) + payload.rule.length + payload.thread.length
+      + (payload.subject?.length ?? 0) + (payload.work?.length ?? 0) + (payload.in_reply_to?.length ?? 0)
+      + (payload.remote_reply_to?.length ?? 0) + (payload.brief_sha256?.length ?? 0) + (payload.incarnation?.length ?? 0);
+  }
+  return chars * 2 + 256;
+}
 
 /** The sender and time `team send` left beside the drop, when a marker is there and names it. */
 function markerOf(dropDir: string, id: string): { from?: string; ts?: string } {
@@ -397,12 +449,29 @@ function markerOf(dropDir: string, id: string): { from?: string; ts?: string } {
     const parsed = JSON.parse(text) as { id?: unknown; from?: unknown; ts?: unknown };
     if (parsed.id !== id) return {};
     const marker = {
-      ...(typeof parsed.from === 'string' ? { from: parsed.from } : {}),
-      ...(typeof parsed.ts === 'string' ? { ts: parsed.ts } : {}),
+      ...(typeof parsed.from === 'string' ? { from: ownedText(parsed.from) } : {}),
+      ...(typeof parsed.ts === 'string' ? { ts: ownedText(parsed.ts) } : {}),
     };
     if (stamp !== null) {
-      if (pendingMarkerCache.size >= INBOX_STAMP_CACHE_LIMIT) pendingMarkerCache.clear();
-      pendingMarkerCache.set(pendingPath, { stamp, marker });
+      const prev = pendingMarkerCache.get(pendingPath);
+      if (prev !== undefined) {
+        pendingMarkerCacheBytes -= prev.bytes;
+        pendingMarkerCache.delete(pendingPath);
+      }
+      const bytes = (pendingPath.length + stamp.length + (marker.from?.length ?? 0) + (marker.ts?.length ?? 0)) * 2 + 128;
+      if (bytes <= PENDING_MARKER_CACHE_BYTES) {
+        while (
+          pendingMarkerCache.size >= INBOX_STAMP_CACHE_LIMIT
+          || pendingMarkerCacheBytes + bytes > PENDING_MARKER_CACHE_BYTES
+        ) {
+          const oldest = pendingMarkerCache.keys().next().value;
+          if (oldest === undefined) break;
+          pendingMarkerCacheBytes -= pendingMarkerCache.get(oldest)?.bytes ?? 0;
+          pendingMarkerCache.delete(oldest);
+        }
+        pendingMarkerCache.set(pendingPath, { stamp, marker, bytes });
+        pendingMarkerCacheBytes += bytes;
+      }
     }
     return marker;
   } catch {
@@ -421,10 +490,29 @@ function verifiedPayloadAt(path: string, id: string, key: KeyObject): RecordPayl
   }
   const looked = readRecord(path, id);
   const payload =
-    looked.ok && looked.record !== null && verifyRecord(looked.record, key) ? looked.record.payload : null;
+    looked.ok && looked.record !== null && verifyRecord(looked.record, key)
+      ? stripRecordBody(looked.record.payload)
+      : null;
   if (stamp !== null && keyPrint !== '') {
-    if (verifiedRecordCache.size >= INBOX_STAMP_CACHE_LIMIT) verifiedRecordCache.clear();
-    verifiedRecordCache.set(path, { stamp, keyPrint, id, payload });
+    const prev = verifiedRecordCache.get(path);
+    if (prev !== undefined) {
+      verifiedRecordCacheBytes -= prev.bytes;
+      verifiedRecordCache.delete(path);
+    }
+    const bytes = estimateVerifiedCacheBytes(path, stamp, keyPrint, id, payload);
+    if (bytes <= INBOX_STAMP_CACHE_BYTES) {
+      while (
+        verifiedRecordCache.size >= INBOX_STAMP_CACHE_LIMIT
+        || verifiedRecordCacheBytes + bytes > INBOX_STAMP_CACHE_BYTES
+      ) {
+        const oldest = verifiedRecordCache.keys().next().value;
+        if (oldest === undefined) break;
+        verifiedRecordCacheBytes -= verifiedRecordCache.get(oldest)?.bytes ?? 0;
+        verifiedRecordCache.delete(oldest);
+      }
+      verifiedRecordCache.set(path, { stamp, keyPrint, id, payload, bytes });
+      verifiedRecordCacheBytes += bytes;
+    }
   }
   return payload;
 }

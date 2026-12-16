@@ -20,6 +20,7 @@ import type { KeyObject } from 'node:crypto';
 import { listUnackedMessageSteps, type Candidate as MailCandidate, type UnackedMessage } from '../commands/messages.ts';
 import { listUnread, listUnreadSteps, type InboxMessage } from '../mcp/inbox.ts';
 import { isStampedPayload, recordFile, recordStampAt, verifiedRecordAt, type RecordPayload, type RecordReader } from '../send/record.ts';
+import { messageSummaryOf } from '../settings/message-display.ts';
 import { messageKeyState } from '../store/keys.ts';
 import { seatMailDirIn } from '../queue/mail-tree.ts';
 import { isLite } from '../lite.ts';
@@ -119,6 +120,58 @@ export class MailStartupOrder {
  *  for mail; its presence is read from the folder listing, its contents only when it is there. */
 export const STUCK_MARKER = '.stuck';
 
+// Source: matches `UNACKED_STAMP_CACHE_LIMIT` / `INBOX_STAMP_CACHE_LIMIT` (4,096 entries) and
+// the 2 MiB per-cache ceiling in `src/send/fallback-events.ts` (`MARKER_CACHE_BYTES_PER_ROOT`),
+// preventing concurrent hosted watch passes in a shared chores child from holding unbounded maps.
+const MAIL_PASS_RECORD_CACHE_LIMIT = 4096;
+const MAIL_PASS_RECORD_CACHE_BYTES = 2 * 1024 * 1024;
+
+/** Materializes a standalone string so a bounded summary never pins a multi-KB record body. */
+function ownedPassText(text: string): string {
+  return text.length === 0 ? '' : Buffer.from(text, 'utf16le').toString('utf16le');
+}
+
+/** Keeps signed metadata and only the bounded single-line wake summary (`MESSAGE_SUMMARY_MAX`)
+ *  in per-pass memory; full bodies are never retained across a pass. */
+function compactPassRecord(payload: RecordPayload): RecordPayload {
+  return {
+    kind: payload.kind,
+    id: ownedPassText(payload.id),
+    to: ownedPassText(payload.to),
+    to_id: payload.to_id === null ? null : ownedPassText(payload.to_id),
+    root: ownedPassText(payload.root),
+    session: ownedPassText(payload.session),
+    at: ownedPassText(payload.at),
+    body: ownedPassText(messageSummaryOf(payload.body)),
+    from: ownedPassText(payload.from),
+    from_id: payload.from_id === null ? null : ownedPassText(payload.from_id),
+    rule: ownedPassText(payload.rule),
+    thread: ownedPassText(payload.thread),
+    ...(payload.subject === undefined ? {} : { subject: ownedPassText(payload.subject) }),
+    ...(payload.message_kind === undefined ? {} : { message_kind: payload.message_kind }),
+    ...(payload.work === undefined ? {} : { work: ownedPassText(payload.work) }),
+    ...(payload.in_reply_to === undefined ? {} : { in_reply_to: ownedPassText(payload.in_reply_to) }),
+    ...(payload.remote_reply_to === undefined ? {} : { remote_reply_to: ownedPassText(payload.remote_reply_to) }),
+    ...(payload.brief_sha256 === undefined ? {} : { brief_sha256: ownedPassText(payload.brief_sha256) }),
+    ...(payload.incarnation === undefined ? {} : { incarnation: ownedPassText(payload.incarnation) }),
+    ...(payload.from_client === undefined ? {} : { from_client: payload.from_client }),
+    ...(payload.to_client === undefined ? {} : { to_client: payload.to_client }),
+    ...(payload.lvl === undefined ? {} : { lvl: payload.lvl }),
+  };
+}
+
+function estimatePassRecordBytes(key: string, payload: RecordPayload | null): number {
+  let chars = key.length;
+  if (payload !== null) {
+    chars += payload.id.length + payload.to.length + (payload.to_id?.length ?? 0)
+      + payload.root.length + payload.session.length + payload.at.length + payload.body.length
+      + payload.from.length + (payload.from_id?.length ?? 0) + payload.rule.length + payload.thread.length
+      + (payload.subject?.length ?? 0) + (payload.work?.length ?? 0) + (payload.in_reply_to?.length ?? 0)
+      + (payload.remote_reply_to?.length ?? 0) + (payload.brief_sha256?.length ?? 0) + (payload.incarnation?.length ?? 0);
+  }
+  return chars * 2 + 256;
+}
+
 /** One pass's mail: each drop folder listed once, each record read once, shared by every reader
  *  the pass runs. */
 export class MailPass {
@@ -126,7 +179,8 @@ export class MailPass {
   /** The message key read at the pass's start; null when this home has none, in which case no
    *  record can be verified and every reader answers as it does without a key. */
   private readonly key: KeyObject | null;
-  private readonly records = new Map<string, RecordPayload | null>();
+  private readonly records = new Map<string, { payload: RecordPayload | null; bytes: number }>();
+  private recordBytes = 0;
   private readonly unreadBySeat = new Map<string, InboxMessage[]>();
   /** The raw folder listing each seat's unread was taken from, kept for the pass's readers. */
   private readonly listedBySeat = new Map<string, readonly string[]>();
@@ -142,13 +196,28 @@ export class MailPass {
     this.key = state.kind === 'key' ? state.key : null;
   }
 
-  /** The record's verified payload, read the first time the pass asks for it and kept. */
+  /** The record's verified metadata (with `body` trimmed to the bounded wake summary), read the
+   *  first time the pass asks for it and kept under the pass's entry and byte caps. */
   readonly recordAt: RecordReader = (path, id) => {
     const at = `${path}\u0000${id}`;
     const held = this.records.get(at);
-    if (held !== undefined) return held;
-    const payload = this.key === null ? null : verifiedRecordAt(path, id, this.key);
-    this.records.set(at, payload);
+    if (held !== undefined) return held.payload;
+    const raw = this.key === null ? null : verifiedRecordAt(path, id, this.key);
+    const payload = raw === null ? null : compactPassRecord(raw);
+    const bytes = estimatePassRecordBytes(at, payload);
+    if (bytes <= MAIL_PASS_RECORD_CACHE_BYTES) {
+      while (
+        this.records.size >= MAIL_PASS_RECORD_CACHE_LIMIT
+        || this.recordBytes + bytes > MAIL_PASS_RECORD_CACHE_BYTES
+      ) {
+        const oldest = this.records.keys().next().value;
+        if (oldest === undefined) break;
+        this.recordBytes -= this.records.get(oldest)?.bytes ?? 0;
+        this.records.delete(oldest);
+      }
+      this.records.set(at, { payload, bytes });
+      this.recordBytes += bytes;
+    }
     return payload;
   };
 
@@ -156,7 +225,7 @@ export class MailPass {
    *  payload this pass already holds when it read the record, so one pass opens a record once. A
    *  record the pass has not read, or could not verify, is read for its stamp as before. */
   readonly stampAt = (dropDir: string, id: string): boolean | 'unknown' => {
-    const held = this.records.get(`${recordFile(dropDir, id)}\u0000${id}`);
+    const held = this.records.get(`${recordFile(dropDir, id)}\u0000${id}`)?.payload;
     if (held !== undefined && held !== null && held.id === id) return isStampedPayload(held);
     return recordStampAt(dropDir, id);
   };
@@ -246,7 +315,10 @@ export class MailPass {
 
   /** Seed the pass's unacked list from an external carrier (e.g., TalkyAI). */
   seedUnacked(messages: UnackedMessage[]): void {
-    this.unackedOnce = messages;
+    this.unackedOnce = messages.map((message) => ({
+      ...message,
+      body: ownedPassText(messageSummaryOf(message.body)),
+    }));
   }
 
   /** Every record in the session's drops with no verifying read receipt, listed once for the
@@ -339,7 +411,7 @@ export async function prefetchTalkyUnread(
         at: m.sentAt,
         from: m.from,
         from_id: null,
-        body: m.text,
+        body: ownedPassText(messageSummaryOf(m.text)),
       });
     }
     mail.seedUnread(seat, inbox);
