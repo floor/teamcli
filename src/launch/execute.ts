@@ -1849,6 +1849,7 @@ export async function executePlan(
     return 'settled';
   };
 
+  const retiredScratchChecked = new Set<string>();
   const runStep = async (step: Step, unitSeat?: string): Promise<void> => {
     const op = step.do;
     const seat = op && 'seat' in op ? op.seat : undefined;
@@ -1866,6 +1867,14 @@ export async function executePlan(
     // A vacated workspace's sweep is the same kind of step, for a seat this run settled.
     const leftover = op?.do === 'close-leftover' || op?.do === 'sweep';
     if (seat && dropped.has(seat) && !leftover) return;
+    if (seat && !retiredScratchChecked.has(seat)) {
+      retiredScratchChecked.add(seat);
+      const temp = launches.get(seat)?.seatTemp;
+      if (temp !== undefined) {
+        try { await awaitScratchRetirement(temp); }
+        catch (error) { leftOut(seat, error instanceof Error ? error.message : String(error)); return; }
+      }
+    }
     // A seat settled ready during its idle wait — the owner answered its prompt with
     // `team answer` — has nothing left in the plan: a rename would overwrite the ready stage,
     // and a delivery would send the rules a second time while the first turn is still running.
@@ -4851,17 +4860,7 @@ export async function executePlan(
   });
 
   if (!parallel || hasDownStep) {
-    const retiredScratchChecked = new Set<string>();
-  for (const step of steps) {
-    const action = step.do;
-    if (action && 'seat' in action && !retiredScratchChecked.has(action.seat)) {
-      retiredScratchChecked.add(action.seat);
-      const temp = launches.get(action.seat)?.seatTemp;
-      if (temp !== undefined) {
-        try { await awaitScratchRetirement(temp); }
-        catch (error) { leftOut(action.seat, error instanceof Error ? error.message : String(error)); continue; }
-      }
-    }
+    for (const step of steps) {
       await runStep(step);
     }
   } else {

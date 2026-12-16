@@ -17,7 +17,7 @@ function fixture() {
 test('an ended seat is detached before a successor prepares the stable temp path; cleanup never touches the successor', async () => {
   const w = fixture(), ticket = queueSeatScratchEnd(w); expect(ticket).not.toBeNull();
   const service = createSeatCleanup({ home: w.home, verify: () => true }); closes.push(() => service.close());
-  await service.pass(); expect(existsSync(w.temp.path)).toBe(false);
+  const result = await service.pass(); expect(existsSync(w.temp.path), JSON.stringify(result)).toBe(false);
   prepareSeatTemp(w.temp); writeFileSync(join(w.temp.path, 'successor'), 'live');
   for (let n = 0; n < 4; n++) await service.pass();
   expect(existsSync(join(w.temp.path, 'successor'))).toBe(true);

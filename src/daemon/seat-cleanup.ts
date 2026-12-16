@@ -86,7 +86,7 @@ export function createSeatCleanup(input: { home: string; verify?: (ticket: SeatC
       return this.pass();
     },
     async pass(options: { deadline?: number; limit?: number } = {}) {
-      const report = { detached: 0, removed: 0, visited: 0, held: 0 };
+      const report = { detached: 0, removed: 0, visited: 0, held: 0, refused: [] as string[] };
       if (running || stopping) return report; running = true;
       const deadline = options.deadline ?? Date.now() + HYGIENE_TURN_MS, limit = options.limit ?? HYGIENE_ENTRY_LIMIT;
       try {
@@ -121,7 +121,7 @@ export function createSeatCleanup(input: { home: string; verify?: (ticket: SeatC
             }
             writeStateFile(join(p.acks, ticket.slot + '.json'), JSON.stringify({ id: ticket.id, detached: true }), { root: p.acks });
             removeRecord(input.home, p.queue, entry.name); report.detached++;
-          }, { waitMs: 0 }); } catch { report.held++; }
+          }, { waitMs: 0 }); } catch (error) { report.held++; if (report.refused.length < 64) report.refused.push(error instanceof Error ? error.message : String(error)); }
         }
         while (!stopping && report.visited < limit && Date.now() < deadline) {
           if (current === null) {
