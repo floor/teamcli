@@ -5,6 +5,8 @@
 
 import type { WatchSubstep } from '../daemon/heap-census.ts';
 
+export type WatchWaitReason = 'cut-retry' | 'startup-backlog' | 'nudge' | 'ordinary';
+
 /** What a hosted watch loop reads from its host. */
 export type HostedLoop = {
   /** Aborted when the host stops; a loop that reads it between passes leaves promptly. */
@@ -13,7 +15,7 @@ export type HostedLoop = {
    *  the host stopped — including for a wait registered after the stop. `between` marks the one
    *  wait a nudge may end: the loop's wait between two passes. Every other wait (a settle delay
    *  inside a pass, a sleep on the typing path) runs its full time whatever arrives. */
-  wait(ms: number, options?: { between?: true }): Promise<boolean>;
+  wait(ms: number, options?: { between?: true; reason?: WatchWaitReason }): Promise<boolean>;
   /** One completed pass, at the pass's own clock. */
   cycled(at: Date): void;
   /** The resolved pace and ordinary interval; the host retains the longest pace until completion. */
@@ -59,6 +61,10 @@ export type HostedWatchState = {
   intervalSeconds?: number;
   /** Ordinary configured interval, used as the pass runtime margin; absent in older records. */
   ordinaryIntervalSeconds?: number;
+  /** Eligibility time for the next between-pass wait, not a promise of a shared gate slot. */
+  nextWaitAt?: string;
+  /** The actual wait choice; independent of the longer pace/stall allowance. */
+  nextWaitReason?: WatchWaitReason;
   lastCycleOutcome: 'pass' | 'failed' | null;
   cycles: number;
   failures: number;
@@ -80,6 +86,14 @@ export type HostedWatchState = {
   /** Milliseconds spent waiting at the shared pass gate since `lastCycleAt` (reset on cycle). */
   gateWaitMs?: number;
 };
+
+/** An absent pair is an older record. A partial or malformed pair is not a known wait. */
+export function readWatchWaitFields(entry: Record<string, unknown>): Pick<HostedWatchState, 'nextWaitAt' | 'nextWaitReason'> | null {
+  if (entry.nextWaitAt === undefined && entry.nextWaitReason === undefined) return {};
+  if (typeof entry.nextWaitAt !== 'string' || entry.nextWaitAt === '' || !Number.isFinite(Date.parse(entry.nextWaitAt))) return null;
+  if (!['cut-retry', 'startup-backlog', 'nudge', 'ordinary'].includes(entry.nextWaitReason as string)) return null;
+  return { nextWaitAt: entry.nextWaitAt, nextWaitReason: entry.nextWaitReason as WatchWaitReason };
+}
 
 /** The host half of one hosted watch. */
 export type HostedWatchHandle = {

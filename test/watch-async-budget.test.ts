@@ -158,9 +158,9 @@ function baseSources(world: World, clock: { at: number }, extra: Partial<WatchSo
 function asking(loop: HostedLoop, asked: number[]): HostedLoop {
   return {
     ...loop,
-    wait: (ms) => {
+    wait: (ms, options) => {
       asked.push(ms);
-      return loop.wait(ms);
+      return loop.wait(ms, options);
     },
   };
 }
@@ -279,6 +279,8 @@ describe('a cut pass', () => {
 
     for (let index = 0; index < 6; index += 1) await oneMorePass(hosted, clock);
     expect(hosted.asked).toEqual([5000, 10_000, 20_000, 40_000, 80_000, 120_000, 120_000]);
+    expect(hosted.host.state()).toMatchObject({ nextWaitReason: 'cut-retry',
+      nextWaitAt: new Date(clock.at + 120_000).toISOString() });
     expect(linesMatching(hosted.log, 'the read pass ran out of its 2000 ms budget')).toHaveLength(1);
 
     await hosted.host.stop('test end');
@@ -540,6 +542,8 @@ describe('reads that outlast their pass', () => {
     expect(linesMatching(hosted.log, HELD)).toEqual([]);
     expect(linesMatching(hosted.log, BUDGET)).toEqual([]);
     expect(hosted.asked).toEqual([120_000, 120_000, 120_000]);
+    expect(hosted.host.state()).toMatchObject({ nextWaitReason: 'ordinary',
+      nextWaitAt: new Date(clock.at + 120_000).toISOString() });
     expect(hosted.host.state().cycles).toBe(3);
     expect(pushes.map((request) => request.seat)).toEqual(['worker-1']);
 

@@ -20,7 +20,7 @@
 
 import { routeId, type HostedRoute } from './routes.ts';
 import type { WatchSubstep } from './heap-census.ts';
-import type { HostedLoop, HostedWatchHandle, HostedWatchState } from '../watch/hosted.ts';
+import type { HostedLoop, HostedWatchHandle, HostedWatchState, WatchWaitReason } from '../watch/hosted.ts';
 import { defaultWatch } from '../file/sections/watch.ts';
 
 export type WatchPassGateOptions = {
@@ -425,6 +425,8 @@ export type HostedWatchInput = {
   onBeat?: () => void;
   /** Reports the actual start of each run and its transition to running. */
   onStartupState?: (state: HostedWatchState) => void;
+  /** One read-only report per newly chosen pending wait; never on beats, release or cancellation. */
+  onWaitState?: (state: HostedWatchState) => void;
   /** Runs when a hosted pass finishes one loop turn. */
   onCycle?: (at: Date) => void;
   /** Runs when a hosted pass begins active work (initial start or waking from a between-pass wait). */
@@ -513,6 +515,18 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
   };
   const controller = new AbortController();
   const waiters = new Set<Waiter>();
+  let nextWait: { nextWaitAt: string; nextWaitReason: WatchWaitReason } | null = null;
+  const setNextWait = (due?: number, reason: WatchWaitReason = 'ordinary'): void => {
+    const date = due === undefined ? null : new Date(due);
+    const value = date === null || !Number.isFinite(date.getTime()) ? null
+      : { nextWaitAt: date.toISOString(), nextWaitReason: reason };
+    if (value?.nextWaitAt === nextWait?.nextWaitAt && value?.nextWaitReason === nextWait?.nextWaitReason) return;
+    nextWait = value;
+  };
+  const reportChosenWait = (): void => {
+    if (nextWait === null) return;
+    try { input.onWaitState?.(state()); } catch { /* Reporting cannot change the scheduling decision. */ }
+  };
   let cancelPendingGate: (() => void) | null = null;
   const cancelGate = (): void => {
     const cancel = cancelPendingGate;
@@ -521,6 +535,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
   };
 
   const settleWaiters = (ok: boolean): void => {
+    setNextWait();
     if (!ok) cancelGate();
     for (const waiter of [...waiters]) {
       waiters.delete(waiter);
@@ -548,6 +563,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
     gateWaitAccumMs + (gateWaitStartedAtMs === null ? 0 : Math.max(0, atMs - gateWaitStartedAtMs));
   const startPass = (at: Date): void => {
     if (passActive) return;
+    setNextWait();
     finishGateWait();
     passActive = true;
     passStartedAtMs = at.getTime();
@@ -637,6 +653,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
       // A nudge is answered only at the between-pass wait; a pass's own sleeps keep it pending.
       if (between && nudged) {
         nudged = false;
+        setNextWait(now().getTime(), 'nudge');
         if (input.passGate === undefined) {
           startPass(now());
           return Promise.resolve(true);
@@ -646,10 +663,16 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
             startPass(now());
             resolve(true);
           }, () => resolve(false));
+          reportChosenWait();
         });
       }
       return new Promise<boolean>((resolve) => {
-        waiters.add({ due: now().getTime() + Math.max(0, ms), between, resolve });
+        const due = now().getTime() + Math.max(0, ms);
+        waiters.add({ due, between, resolve });
+        if (between) {
+          setNextWait(due, options?.reason);
+          reportChosenWait();
+        }
       });
     },
     cycled(at) {
@@ -678,6 +701,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
       const between = [...waiters].filter((waiter) => waiter.between);
       if (between.length === 0) {
         if (cancelPendingGate !== null) {
+          setNextWait(now().getTime(), 'nudge');
           input.passGate?.promote(input.route.root);
           return;
         }
@@ -685,6 +709,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
         return;
       }
       for (const waiter of between) waiters.delete(waiter);
+      setNextWait(now().getTime(), 'nudge');
       grantOrQueue('nudged', () => {
         startPass(now());
         for (const waiter of between) waiter.resolve(true);
@@ -930,6 +955,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
       lastCycleAt,
       intervalSeconds,
       ordinaryIntervalSeconds,
+      ...(nextWait ?? {}),
       lastCycleOutcome,
       cycles,
       failures,

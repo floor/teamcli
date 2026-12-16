@@ -2334,6 +2334,10 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
           // A due beat landing inside this route's pass renews the other routes, never this one:
           // the pass can hold this route's state lock in its fold.
           onBeat: () => hostedBeat.midPass(route),
+          onWaitState: (watch) => {
+            status.watch = watch;
+            void writeState();
+          },
           now,
         }),
       });
