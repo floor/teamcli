@@ -1,4 +1,4 @@
-// Slice 2a red/green scenes for FLO-2245 item (2): shared seat-block reading,
+// Seat block and honest send scenes: shared seat-block reading,
 // safety floor for unnumbered choice pairs & usage-wall overlays, Cursor's
 // out-of-usage dialog, deliver.ts fail-closed look(), wake-refusal.ts coverage,
 // honest `team send`, and guarded `typed-wake.ts`. Synthetic captures only.
@@ -146,7 +146,7 @@ function cursorWorld() {
   ]);
 }
 
-describe('FLO-2245 slice 2a: Cursor out-of-usage profile & safety floor', () => {
+describe('seat block: Cursor out-of-usage profile and safety floor', () => {
   test('Cursor out-of-usage modal over a visible composer reads as rate limit (vendor limit), never idle', () => {
     const screen = readScreen('cursor', CURSOR_OUT_OF_USAGE_OVER_COMPOSER);
     expect(screen.kind).toBe('rate limit');
@@ -204,7 +204,7 @@ describe('FLO-2245 slice 2a: Cursor out-of-usage profile & safety floor', () => 
   });
 });
 
-describe('FLO-2245 slice 2a: deliver.ts fail-closed look()', () => {
+describe('seat block: deliver.ts fail-closed look()', () => {
   test('an unknown screen, choice dialog, or Cursor usage dialog is never empty in deliver.ts', () => {
     for (const [label, screen] of [
       ['unknown screen', UNKNOWN_SCREEN],
@@ -236,7 +236,7 @@ describe('FLO-2245 slice 2a: deliver.ts fail-closed look()', () => {
   });
 });
 
-describe('FLO-2245 slice 2a: typed-wake.ts & team send honest refusal', () => {
+describe('seat block: typed-wake.ts and team send honest refusal', () => {
   test('typed-wake sends zero keys on Cursor usage dialog, unnumbered choice pair, and unreadable screen', async () => {
     for (const [label, screen] of [
       ['Cursor out-of-usage', CURSOR_OUT_OF_USAGE_OVER_COMPOSER],
