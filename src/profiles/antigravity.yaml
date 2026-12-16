@@ -338,6 +338,11 @@ screen:
         - '^\s*[●○]\s+Running\b'
         # The turn footer under the box: `Press esc to interrupt generation.`
         - '\bPress esc to interrupt\b'
+      # The captured background-ready tail keeps an old hollow Running row above
+      # later transcript prose. Only the current block beside the composer proves a turn;
+      # task rows below an empty prompt do not. An unreadable composer keeps the cautious
+      # whole-window fallback, and the foreground cancel-footer rule below still stands.
+      at_composer: true
     # 1.5.30 working and plan captures: the cancel footer proves a foreground turn with or
     # without background tasks. The shortcuts footer and task count alone do not.
     - any:
