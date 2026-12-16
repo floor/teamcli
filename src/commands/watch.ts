@@ -47,7 +47,7 @@ import { readProcessParent } from '../process-parent-adapter.ts';
 import { logLine } from '../log.ts';
 import { readBacklogDepth, readQueueDepths } from '../queues.ts';
 import { hasJsonFlag, writeJsonError } from '../output/index.ts';
-import { emptySession, liveHold, readState, updateState } from '../state.ts';
+import { emptySession, liveHold, readState, readStateShared, updateState } from '../state.ts';
 import { waitOrStop } from '../wait.ts';
 import type { Live } from '../status/compare.ts';
 import { readMachine, readMachineAsync, readLoadPerCore, readingsText, unreadMachine } from '../watch/machine.ts';
@@ -1473,7 +1473,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         ? captureModelDriftFences({ dir, root, home: sources.home, session, team })
         : new Map();
       const trustWaits = !foreign && current.ok && current.notice === undefined
-        ? readState(dir).sessions[session]?.seats : undefined;
+        ? readStateShared(dir).sessions[session]?.seats : undefined;
       const observedAt = sources.now().getTime();
       const liveCall = gate.take();
       let live: Live | null = null;
@@ -3065,7 +3065,7 @@ function tellOnce(told: Set<string>, key: string, text: string, tell: (text: str
 }
 
 function noteWorked(dir: string, session: string, live: Live, now: Date): void {
-  const recorded = readState(dir).sessions[session];
+  const recorded = readStateShared(dir).sessions[session];
   if (!recorded) return;
   // Working is herdr's word, or — for a profile herdr cannot report — the seat's own screen:
   // herdr gives such a CLI no word while its turn runs.
@@ -3602,9 +3602,9 @@ async function sendSeatNotices(
       keepRemote: (seat, body, id) => keepSeatNoticeRemote({ home, root, project: team.project, seat, id, text: body, at: now().toISOString() }),
       walled: (seat) => walledSeat(dir, session, seat),
       entity: team.entity,
-      skipIdleUnread: readState(dir).pause !== undefined,
+      skipIdleUnread: readStateShared(dir).pause !== undefined,
       seatRole: (seat) => team.seats.find((one) => one.name === seat)?.role,
-      isHuman: (seat) => team.seats.find((one) => one.name === seat)?.human === true || readState(dir).seat_pauses?.[seat] !== undefined,
+      isHuman: (seat) => team.seats.find((one) => one.name === seat)?.human === true || readStateShared(dir).seat_pauses?.[seat] !== undefined,
       unreadOf: (seat) => directUnreadSummary({ dir, root, home, session, seat, lead: team.orchestrator }),
       toldElsewhere: (seat, cause) => {
         if (cause === 'dialog' && blockNoticeCovered(dir, session, seat)) return true;

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { readState, updateState } from '../state.ts';
+import { readStateShared, updateState } from '../state.ts';
 import { readTeamConfig, resolveTeamConfigSource } from './team-config.ts';
 import { readLaunchedTeam } from './team-text.ts';
 import { listedTeam, withRecordedSession } from './recorded-session.ts';
@@ -127,7 +127,7 @@ export function rememberCurrent(dir: string, path: string, now: Date): void {
 
 function rememberText(dir: string, file: string, now: Date): void {
   try {
-    if (readState(dir).last_valid?.file === file) return;
+    if (readStateShared(dir).last_valid?.file === file) return;
     updateState(dir, (state) => {
       state.last_valid = { read_at: now.toISOString(), file };
     });
@@ -138,7 +138,7 @@ function rememberText(dir: string, file: string, now: Date): void {
 
 function lastValid(dir: string, home: string | undefined, root: string, unfilled?: 'strict' | 'keep'): { team: TeamFile; file: string; readAt: string } | null {
   try {
-    const saved = readState(dir).last_valid;
+    const saved = readStateShared(dir).last_valid;
     if (!saved) return null;
     // The remembered copy is read the way the invalid file was: a team whose lead comes from the
     // default chain still resolves it, so the fallback stays a copy of the same team.
