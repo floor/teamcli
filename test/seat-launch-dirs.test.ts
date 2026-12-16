@@ -146,13 +146,15 @@ test('execution prepares and grants only the own scratch folder before the nativ
 });
 
 function operatorWorld() {
-  const w = world(); const worktrees = join(w.base, 'worktrees'), briefs = join(worktrees, 'briefs');
+  const w = world(), entityRoot = join(w.base, 'entity'), root = join(entityRoot, 'repo');
+  const worktrees = join(entityRoot, 'worktrees'), briefs = join(worktrees, 'briefs');
+  mkdirSync(root, { recursive: true });
   mkdirSync(briefs, { recursive: true }); mkdirSync(join(w.home, '.config/team'), { recursive: true });
-  writeFileSync(join(w.home, '.config/team/entities.yaml'), `acme:\n  root: ${w.base}\n  worktrees: ${worktrees}\n`);
-  expect(git(w.root, ['init', '--quiet']).code).toBe(0);
+  writeFileSync(join(w.home, '.config/team/entities.yaml'), `acme:\n  root: ${entityRoot}\n  worktrees: ${worktrees}\n`);
+  expect(git(root, ['init', '--quiet']).code).toBe(0);
   const team = { entity: 'acme', project: 'demo', operator: 'builder', workspace: { mode: 'shared' },
     seats: [{ name: 'operator', role: 'operator', cli: 'codex' }, { name: 'builder', role: 'implementer', cli: 'codex' }] } as unknown as TeamFile;
-  return { ...w, worktrees, briefs, team };
+  return { ...w, root, entityRoot, worktrees, briefs, team };
 }
 
 test('operator role adds the entity worktrees, Git common directory and only a declared existing briefs folder', () => {
