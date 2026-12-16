@@ -171,6 +171,8 @@ export type DaemonRootRestore = {
 export type DaemonChoresState = {
   /** Fixed-size per-root fallback diagnostics, retained across child replacement until the supervisor ends. */
   fallback?: { last: FallbackPassStats; slowest: FallbackPassStats } | null;
+  /** Explicit-status decoration only; never persisted as a hosting fact. */
+  fallbackError?: string | null;
   mode: 'per-root' | 'shared' | 'inline';
   state: 'starting' | 'ok' | 'late' | 'restarting' | 'inline' | 'stopped';
   pid: number | null;
@@ -272,7 +274,7 @@ export function readDaemonState(home: string, hooks?: DaemonStateHooks): DaemonS
   try {
     const held = fstatSync(fd);
     if (!held.isFile()) return { kind: 'unreadable', why: 'the daemon state record is not a regular file' };
-    if (held.size > 64 * 1024) return { kind: 'unreadable', why: 'the daemon state record exceeds 64 KiB' };
+    if (held.size > DAEMON_STATE_BYTES) return { kind: 'unreadable', why: 'the daemon state record exceeds 64 KiB' };
     hooks?.afterOpen?.();
     let parsed: unknown;
     try {
@@ -601,12 +603,11 @@ function choresOf(raw: unknown): DaemonChoresState | null {
   // The step-5 readings are absent from a record written before them, which reads as "none
   // reported"; a present field in a form this reader cannot trust drops the row.
   let fallback: DaemonChoresState['fallback'] = null;
-  if (entry.fallback !== undefined && entry.fallback !== null) {
-    if (typeof entry.fallback !== 'object' || Array.isArray(entry.fallback)) return null;
+  if (entry.fallback !== null && typeof entry.fallback === 'object' && !Array.isArray(entry.fallback)) {
     const raw = entry.fallback as Record<string, unknown>;
     const last = readFallbackStats(raw.last), slowest = readFallbackStats(raw.slowest);
-    if (last === null || slowest === null) return null;
-    fallback = { last, slowest };
+    // Optional future diagnostics are not a reason to discard the core chores reading.
+    if (last !== null && slowest !== null) fallback = { last, slowest };
   }
   const lastChore = choreOf(entry.lastChore);
   const presence = chorePresenceOf(entry.presence);
@@ -635,17 +636,28 @@ function choresOf(raw: unknown): DaemonChoresState | null {
   };
 }
 
-/** The state record as it stands on disk: pretty JSON, one trailing newline. */
+/** The core record must remain readable by installed readers (2026-12-16 incident). */
+export const DAEMON_STATE_BYTES = 64 * 1024;
+function checkStateSize(text: string): void {
+  if (Buffer.byteLength(text) > DAEMON_STATE_BYTES) throw new Error('the daemon state record exceeds 64 KiB; the previous record was kept');
+}
+
+/** Compact core JSON; detailed diagnostics live in the optional companion file. */
 export function serializeDaemonState(state: DaemonState): string {
-  return `${JSON.stringify(state, null, 2)}\n`;
+  return `${JSON.stringify({ ...state, roots: state.roots.map(root => {
+    if (root.chores === undefined) return root;
+    const { fallback, fallbackError, ...chores } = root.chores;
+    return { ...root, chores };
+  }) })}\n`;
 }
 
 /** Writes the state record atomically, 0600, in a 0700 machine folder. */
 export function writeDaemonState(home: string, state: DaemonState): void {
+  const text = serializeDaemonState(state); checkStateSize(text);
   ensureMachineDir(home);
   const path = daemonStatePath(home);
   const temporary = `${path}.${String(process.pid)}.tmp`;
-  writeFileSync(temporary, serializeDaemonState(state), { mode: 0o600 });
+  writeFileSync(temporary, text, { mode: 0o600 });
   chmodSync(temporary, 0o600);
   renameSync(temporary, path);
   chmodSync(path, 0o600);
@@ -653,6 +665,7 @@ export function writeDaemonState(home: string, state: DaemonState): void {
 
 /** The same atomic write off the event loop, for a caller that must never block on the disk. */
 export async function writeDaemonStateText(home: string, text: string): Promise<void> {
+  checkStateSize(text);
   const dir = machineConfigDir(home);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await chmod(dir, 0o700);

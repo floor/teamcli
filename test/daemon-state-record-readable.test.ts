@@ -2,7 +2,7 @@
 // 64 KiB state-reader ceiling after receiving one bounded stats frame per root.
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runQueues } from '../src/commands/queues.ts';
@@ -10,9 +10,10 @@ import { liveFloorActors } from '../src/queue/floor-actors.ts';
 import { runDaemon } from '../src/commands/daemon.ts';
 import { startMachineDaemon } from '../src/daemon/host.ts';
 import { daemonStatePath } from '../src/daemon/paths.ts';
-import { readDaemonState, writeDaemonState, type DaemonState } from '../src/daemon/state.ts';
+import { readDaemonState, writeDaemonState, writeDaemonStateText, DAEMON_STATE_BYTES, type DaemonState } from '../src/daemon/state.ts';
 import type { ChoresChild, ChoresChildEvent } from '../src/daemon/chores/spawn.ts';
 import { createFallbackStats, fallbackSync, FALLBACK_PHASES } from '../src/diagnostics/fallback-stats.ts';
+import { daemonStatsPath, DAEMON_STATS_BYTES } from '../src/daemon/fallback-stats-store.ts';
 import { testIo } from './helpers.ts';
 
 const AT = '2026-12-16T00:00:00.000Z';
@@ -70,7 +71,7 @@ test('real daemon writer remains readable by text and JSON status with multi-roo
       child.emit({ kind: 'message', message: { type: 'fallback-stats', root, stats } });
     }
     const deadline = Date.now() + 5000;
-    while (!readFileSync(daemonStatePath(home), 'utf8').includes('"fallback"') && !require('node:fs').existsSync(join(home, '.config/team/daemon.stats.json'))) {
+    while (!readFileSync(daemonStatePath(home), 'utf8').includes('"fallback"') && !existsSync(daemonStatsPath(home))) {
       if (Date.now() > deadline) throw new Error('the real heartbeat writer did not persist child statistics');
       await new Promise(resolve => setTimeout(resolve, 10));
     }
@@ -92,6 +93,14 @@ test('real daemon writer remains readable by text and JSON status with multi-roo
     const queues = testIo(roots[0]!, { kind: 'owner' });
     expect(await runQueues(['status'], queues, { home })).toBe(0);
     expect(queues.out).not.toContain('daemon state record');
+    for (const bad of [null, '{invalid', ' '.repeat(DAEMON_STATS_BYTES + 1), JSON.stringify({format:1,pid:process.pid,since:'old',roots:[]})]) {
+      if (bad === null) unlinkSync(daemonStatsPath(home)); else writeFileSync(daemonStatsPath(home), bad);
+      const io = testIo(roots[0]!, { kind: 'owner' });
+      expect(await runDaemon(['status', '--json'], io, { home })).toBe(0);
+      const body = JSON.parse(io.out); expect(body.daemon.state).toBe('running');
+      expect(body.daemon.roots.every((root: {chores: {fallbackError?: string}}) => root.chores.fallbackError === 'stats unavailable')).toBe(true);
+      expect(liveFloorActors(roots[0]!, home)?.[0]?.kind).toBe('daemon');
+    }
   } finally { await started.daemon.close(); rmSync(base, { recursive: true, force: true }); }
 }, 20_000);
 
@@ -102,11 +111,26 @@ test('future optional diagnostics and extra fields never hide the required daemo
     const future = { ...record, futureTop: { value: true }, roots: record.roots.map(root => ({ ...root,
       futureRoot: 'additive', chores: { ...root.chores!, futureChore: true,
         fallback: { last: { ...stats, phases: [...stats.phases, { phase: 'future-phase', value: 1 }] }, slowest: stats } } })) };
-    writeDaemonState(home, future);
+    writeDaemonState(home, record);
+    // Model a newer writer with unfamiliar optional data, without asking this writer to emit it.
+    writeFileSync(daemonStatePath(home), JSON.stringify(future));
     const read = readDaemonState(home); expect(read.kind).toBe('ok');
     if (read.kind === 'ok') expect(read.state.roots[0]!.chores?.state).toBe('ok');
     const broken = { ...future, pid: 'invalid' };
     writeFileSync(daemonStatePath(home), JSON.stringify(broken));
     expect(readDaemonState(home).kind).toBe('unreadable');
   } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+ test('both real state writers refuse oversize before replacing the readable core', async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'dsr-cap-'))), home = join(base, 'h');
+  try {
+    const record = baseRecord(home); writeDaemonState(home, record);
+    const before = readFileSync(daemonStatePath(home), 'utf8');
+    const large = { ...record, version: 'x'.repeat(DAEMON_STATE_BYTES) };
+    expect(() => writeDaemonState(home, large)).toThrow('exceeds 64 KiB');
+    await expect(writeDaemonStateText(home, JSON.stringify(large))).rejects.toThrow('exceeds 64 KiB');
+    expect(readFileSync(daemonStatePath(home), 'utf8')).toBe(before);
+    expect(readDaemonState(home).kind).toBe('ok');
+  } finally { rmSync(base, {recursive:true,force:true}); }
 });
