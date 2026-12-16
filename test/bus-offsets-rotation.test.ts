@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SignedEventRecord } from '../src/bus/log.ts';
@@ -128,9 +128,10 @@ test('eventOffsetsSteps verifies prefix hashes across rotation and rebuilds on t
     // Tamper seg1 in place without changing length, and append to live.
     const raw = readFileSync(seg1, 'utf8');
     writeFileSync(seg1, raw.replace('original', 'tampered'), 'utf8');
+    appendFileSync(live, `${JSON.stringify(makeRecord(3, 'a3'))}\n`, 'utf8');
     const rebuilt = drain(eventOffsetsSteps([seg1, live], parseLine, { scope: 'signed:test', verifyPrefix: true }));
     expect(rebuilt.full).toBe(true);
-    expect(rebuilt.entries.length).toBe(2);
+    expect(rebuilt.entries.length).toBe(3);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
