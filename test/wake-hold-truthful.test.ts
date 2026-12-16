@@ -34,7 +34,7 @@ const LEAD_PANE = 'synthetic-lead-pane';
 const LEAD_SPACE = 'synthetic-lead-space';
 const REV_PANE = 'synthetic-rev-pane';
 const REV_SPACE = 'synthetic-rev-space';
-const AGY_IDLE = readFileSync(new URL('./fixtures/antigravity/1.5.31/idle.txt', import.meta.url), 'utf8');
+const AGY_IDLE = readFileSync(new URL('./fixtures/antigravity/1.4.12/idle.txt', import.meta.url), 'utf8');
 const AGY_WORKING = [
   '⠋ Generating...',
   '────────────────────',
