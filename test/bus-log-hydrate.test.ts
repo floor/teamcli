@@ -168,7 +168,11 @@ describe('reconcile hydration from the sealed indexes', () => {
     appendPadded(world, 'open-2');
     const after = typed(hydrate(world));
     expect(idsOf(after.entries)).toContain('open-2');
-    expect(after.checked).toBeGreaterThan(0);
+    // Only our own signed append advanced this row under the event lock.
+    // Hydration reuses that authenticated metadata without another verification;
+    // outside changes are covered by the unchanged tamper/unreadable controls.
+    expect(after.checked).toBe(0);
+    expect(after.full).toBe(false);
   });
 
   test('a reconcile pass over a sealed log never reads the sealed segment bytes', () => {
