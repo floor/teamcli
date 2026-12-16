@@ -75,11 +75,13 @@ export function busMarkerPath(root: string): string {
  *  checkouts never stack simultaneous catalog scans and webhook replays on one heap. A bus that
  *  is aborted while waiting leaves the queue immediately so `close()` never stalls on a sibling. */
 let reconcileTurn: Promise<void> = Promise.resolve();
+let reconcileQueued = 0;
 let busReconcileSlot = 0;
 
 function withReconcileSlot<T>(signal: AbortSignal, fn: () => Promise<T>): Promise<T | null> {
   if (signal.aborted) return Promise.resolve(null);
   const prior = reconcileTurn;
+  reconcileQueued += 1;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -103,7 +105,13 @@ function withReconcileSlot<T>(signal: AbortSignal, fn: () => Promise<T>): Promis
       return await fn();
     })
     .finally(() => {
-      release();
+      reconcileQueued -= 1;
+      if (reconcileQueued > 0) {
+        const timer = setTimeout(release, 50);
+        timer.unref();
+      } else {
+        release();
+      }
     });
 }
 

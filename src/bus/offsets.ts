@@ -82,6 +82,12 @@ function same(a: Stamp | null | undefined, b: Stamp | null | undefined): boolean
   return a == null || b == null ? a == null && b == null
     : a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 }
+/** A POSIX rename(2) during log rotation updates ctimeMs while leaving ino, size and mtimeMs
+ *  unchanged; matching rotated segments compares those three fields (and verifyPrefix re-hashes
+ *  every byte when signed history is enabled). */
+function sameSegment(a: Stamp | null | undefined, b: Stamp | null | undefined): boolean {
+  return a != null && b != null && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs;
+}
 function remember(key: string, index: OffsetIndex): void {
   // Each root owns a small page cache. A large root cannot evict every other
   // root and force its unchanged history to be rebuilt on the next pass.
@@ -105,6 +111,72 @@ function anonymousFile(path: string): number {
 }
 
 type CatalogRow = [EventBrief, number, number, number, number | null];
+const UNSAFE_TSV = /[\t\n\r]/;
+function encodeCatalogRow(entry: EventOffset): string {
+  const b = entry.brief;
+  const ts = b.ts, seat = b.seat, from = b.from, to = b.to;
+  if (
+    ts === '' || seat === '' || from === '' || to === ''
+    || UNSAFE_TSV.test(b.kind) || UNSAFE_TSV.test(b.record_id) || UNSAFE_TSV.test(b.session)
+    || (ts !== undefined && UNSAFE_TSV.test(ts))
+    || (seat !== undefined && UNSAFE_TSV.test(seat))
+    || (from !== undefined && UNSAFE_TSV.test(from))
+    || (to !== undefined && UNSAFE_TSV.test(to))
+  ) {
+    return `${JSON.stringify([b, entry.file, entry.offset, entry.length, entry.attempt ?? null])}\n`;
+  }
+  return `${String(b.seq)}\t${b.kind}\t${b.record_id}\t${b.session}\t${ts ?? ''}\t${seat ?? ''}\t${from ?? ''}\t${to ?? ''}\t${String(entry.file)}\t${String(entry.offset)}\t${String(entry.length)}\t${entry.attempt === undefined ? '' : String(entry.attempt)}\n`;
+}
+
+function decodeCatalogPage(
+  text: string,
+  slotToFile: ReadonlyMap<number, number>,
+  intern: (s: string) => string,
+): EventOffset[] {
+  const rows: EventOffset[] = [];
+  let pos = 0;
+  const len = text.length;
+  while (pos < len) {
+    let nl = text.indexOf('\n', pos);
+    if (nl < 0) nl = len;
+    if (nl > pos) {
+      if (text.charCodeAt(pos) === 91) { // '[' JSON fallback
+        const [brief, slotId, offset, length, attempt] = JSON.parse(text.slice(pos, nl)) as CatalogRow;
+        const fileIdx = slotToFile.size > 0 ? (slotToFile.get(slotId) ?? -1) : slotId;
+        rows.push(new EventOffset(brief, fileIdx, offset, length, attempt ?? undefined));
+      } else {
+        const t1 = text.indexOf('\t', pos);
+        const t2 = text.indexOf('\t', t1 + 1);
+        const t3 = text.indexOf('\t', t2 + 1);
+        const t4 = text.indexOf('\t', t3 + 1);
+        const t5 = text.indexOf('\t', t4 + 1);
+        const t6 = text.indexOf('\t', t5 + 1);
+        const t7 = text.indexOf('\t', t6 + 1);
+        const t8 = text.indexOf('\t', t7 + 1);
+        const t9 = text.indexOf('\t', t8 + 1);
+        const t10 = text.indexOf('\t', t9 + 1);
+        const t11 = text.indexOf('\t', t10 + 1);
+        const seq = Number(text.slice(pos, t1));
+        const kind = intern(text.slice(t1 + 1, t2));
+        const record_id = text.slice(t2 + 1, t3);
+        const session = intern(text.slice(t3 + 1, t4));
+        const brief: EventBrief = { seq, kind, record_id, session };
+        if (t5 > t4 + 1) brief.ts = text.slice(t4 + 1, t5);
+        if (t6 > t5 + 1) brief.seat = intern(text.slice(t5 + 1, t6));
+        if (t7 > t6 + 1) brief.from = intern(text.slice(t6 + 1, t7));
+        if (t8 > t7 + 1) brief.to = intern(text.slice(t7 + 1, t8));
+        const slotId = Number(text.slice(t8 + 1, t9));
+        const offset = Number(text.slice(t9 + 1, t10));
+        const length = Number(text.slice(t10 + 1, t11));
+        const attempt = nl > t11 + 1 ? Number(text.slice(t11 + 1, nl)) : undefined;
+        const fileIdx = slotToFile.size > 0 ? (slotToFile.get(slotId) ?? -1) : slotId;
+        rows.push(new EventOffset(brief, fileIdx, offset, length, attempt));
+      }
+    }
+    pos = nl + 1;
+  }
+  return rows;
+}
 /** Disk-backed metadata, with at most eight pages retained per root. The catalog
  * is built from checked source bytes in this process, never trusted on restart.
  * Callers receive one record at a time; payloads are never stored here. */
@@ -124,6 +196,13 @@ export class OffsetEntries implements Iterable<EventOffset> {
   readonly stamp: Stamp;
   readonly slotToFile: ReadonlyMap<number, number>;
   private readonly cache = new Map<number, EventOffset[]>();
+  private readonly internMap = new Map<string, string>();
+  private readonly internFn = (s: string): string => {
+    const existing = this.internMap.get(s);
+    if (existing !== undefined) return existing;
+    if (this.internMap.size < 256) this.internMap.set(s, s);
+    return s;
+  };
   private pageBuf: Buffer = Buffer.allocUnsafe(0);
   private readonly lookupSlot = Buffer.allocUnsafe(LOOKUP_SLOT_BYTES);
   constructor(
@@ -169,11 +248,7 @@ export class OffsetEntries implements Iterable<EventOffset> {
           count += n;
         }
         if (!same(actual, fstatSync(fd))) throw new Error('the offset catalog changed during its read');
-        rows = this.pageBuf.toString('utf8', 0, size).trimEnd().split('\n').filter(Boolean).map(line => {
-          const [brief, slotId, offset, length, attempt] = JSON.parse(line) as CatalogRow;
-          const fileIdx = this.slotToFile.size > 0 ? (this.slotToFile.get(slotId) ?? -1) : slotId;
-          return new EventOffset(brief, fileIdx, offset, length, attempt ?? undefined);
-        });
+        rows = decodeCatalogPage(this.pageBuf.toString('utf8', 0, size), this.slotToFile, this.internFn);
         this.cache.set(page, rows);
         while (this.cache.size > CACHED_PAGES_PER_ROOT) this.cache.delete(this.cache.keys().next().value!);
       }
@@ -253,7 +328,7 @@ class CatalogWriter {
   }
   add(entry: EventOffset): void {
     if (this.rawLength % PAGE_ENTRIES === 0) { this.flush(); this.pages.push(this.offset); }
-    const line = `${JSON.stringify([entry.brief, entry.file, entry.offset, entry.length, entry.attempt ?? null])}\n`;
+    const line = encodeCatalogRow(entry);
     const byteLen = Buffer.byteLength(line, 'utf8');
     if (byteLen > this.writeBuf.length) {
       this.flush();
@@ -344,15 +419,15 @@ function matchReusablePrefix(
     if (matchedCount > stamps.length) continue;
     let prefixOk = true;
     for (let k = 0; k < matchedCount - 1; k++) {
-      if (!same(prevSegs[dropCount + k]!.stamp, stamps[k])) { prefixOk = false; break; }
+      if (!sameSegment(prevSegs[dropCount + k]!.stamp, stamps[k])) { prefixOk = false; break; }
     }
     if (!prefixOk) continue;
     const lastPrev = prevSegs[prevSegs.length - 1]!.stamp;
     const lastNew = stamps[matchedCount - 1];
     if (lastNew == null) continue;
-    if (same(lastPrev, lastNew)) {
-      // All `matchedCount` segments match byte-for-byte (either unchanged, pruned, or rotated with
-      // new live segment(s) appended after `matchedCount - 1`).
+    if (sameSegment(lastPrev, lastNew)) {
+      // All `matchedCount` segments match (either unchanged, pruned, or rotated via rename(2)
+      // with new live segment(s) appended after `matchedCount - 1`).
       return { dropCount, matchedCount, tailGrows: false };
     }
     if (matchedCount === stamps.length && lastPrev.ino === lastNew.ino && lastNew.size >= lastPrev.size) {
@@ -430,7 +505,13 @@ export function* eventOffsetsSteps(
 
   const reusing = match !== null && previous !== undefined && previous.segments !== undefined;
   const reusedSegments: SegmentSpan[] = reusing
-    ? previous!.segments!.slice(match!.dropCount).map((seg) => ({ ...seg, drops: seg.drops.slice() }))
+    ? previous!.segments!.slice(match!.dropCount).map((seg, k) => ({
+        ...seg,
+        // Keep the post-rename ctimeMs on unchanged rotated segments; growing tails keep their
+        // previous stamp until their newly appended bytes are scanned below.
+        stamp: (match!.tailGrows && k === match!.matchedCount - 1) ? seg.stamp : (stamps[k] ?? seg.stamp),
+        drops: seg.drops.slice(),
+      }))
     : [];
   const rawStart = reusing ? reusedSegments[0]!.startRow : 0;
   let nextSlotId = reusing ? (previous!.nextSlotId ?? previous!.segments!.length) : 0;
