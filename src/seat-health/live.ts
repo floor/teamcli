@@ -24,9 +24,7 @@ import { readStateShared } from '../state.ts';
 import { reconcileStatusWithScreen } from '../watch/status-events.ts';
 import { readScreen } from '../watch/screen.ts';
 import { createPolicyChainReader } from '../policy/chain-cache.ts';
-import { resolvePolicy } from '../policy/resolve.ts';
-import type { Policy } from '../policy/types.ts';
-import type { PolicyChainSources } from '../policy/resolve.ts';
+import { resolvePolicyChain } from '../policy/resolve.ts';
 import { WATCHDOG_AFTER_MS, WATCHDOG_AUTO_RESTART } from './proof.ts';
 import type { SeatHealthPorts } from '../daemon/chores/child.ts';
 import type { WatchdogSeat } from './pass.ts';
@@ -153,15 +151,6 @@ function healthRoute(route: ChoresChildRoute, home: string): HealthRoute {
   };
 }
 
-function chainDeclarations(sources: PolicyChainSources): Policy[] | null {
-  const all: Policy[] = [];
-  for (const source of Object.values(sources)) {
-    if (source === undefined || !source.ok) return null;
-    all.push(...source.policies);
-  }
-  return all;
-}
-
 function runTeam(cwd: string, args: readonly string[]): Promise<{ code: number | null; stdout: string }> {
   return new Promise((resolve) => {
     hostedCommit('node:child_process.spawn');
@@ -198,14 +187,16 @@ export function liveSeatHealth(config: ChoresChildConfig): SeatHealthPorts {
     limits(route) {
       try {
         const chain = readPolicyChain({ home: config.home, teamRoot: route.root, team: route.teamFile });
-        const declarations = chainDeclarations(chain);
-        if (declarations === null) return { afterMs: WATCHDOG_AFTER_MS, autoRestart: WATCHDOG_AUTO_RESTART };
-        const after = resolvePolicy('seat-health.watchdog.after', declarations);
-        const auto = resolvePolicy('seat-health.watchdog.auto-restart', declarations);
-        if (!after.ok || !auto.ok || typeof after.effective.value !== 'number' || typeof auto.effective.value !== 'number') {
+        // Use the ordinary chain resolver: it groups declarations by name
+        // before applying tightening, expiry and source-refusal rules.
+        const resolved = resolvePolicyChain(chain);
+        if (!resolved.ok) return { afterMs: WATCHDOG_AFTER_MS, autoRestart: WATCHDOG_AUTO_RESTART };
+        const after = resolved.policies['seat-health.watchdog.after']?.value;
+        const auto = resolved.policies['seat-health.watchdog.auto-restart']?.value;
+        if (typeof after !== 'number' || typeof auto !== 'number') {
           return { afterMs: WATCHDOG_AFTER_MS, autoRestart: WATCHDOG_AUTO_RESTART };
         }
-        return { afterMs: after.effective.value * 1000, autoRestart: auto.effective.value };
+        return { afterMs: after * 1000, autoRestart: auto };
       } catch {
         return { afterMs: WATCHDOG_AFTER_MS, autoRestart: WATCHDOG_AUTO_RESTART };
       }

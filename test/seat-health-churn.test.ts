@@ -13,7 +13,8 @@ import {teamIdOf} from '../src/registry/teams.ts';
 import {emptySession,updateState} from '../src/state.ts';
 import {validateTeamFile} from '../src/file/validate.ts';
 import {liveSeatHealth} from '../src/seat-health/live.ts';
-import {writePolicySet,readPolicyChain} from '../src/policy/sources.ts';
+import {writePolicySet,writePolicyUnset,readPolicyChain} from '../src/policy/sources.ts';
+import {resolvePolicyChain} from '../src/policy/resolve.ts';
 import {createPolicyChainReader} from '../src/policy/chain-cache.ts';
 import {entitiesPath} from '../src/entities.ts';
 import {keyFolder} from '../src/store/keys.ts';
@@ -119,4 +120,39 @@ test('the actual chores tick creates one snapshot before scheduling all roots',a
   stdin.write(JSON.stringify({type:'tick',id:'tick-two',at:new Date().toISOString()})+'\n');
   await wait(()=>reads===6);expect(ticks).toBe(2);
  }finally{stdin.write(JSON.stringify({type:'stop',why:'synthetic scene complete'})+'\n');await done;}
+});
+
+
+test('health limits match the normal chain resolver for an after-only declaration',async()=>{
+ const w=await world(),route=w.routes[0]!;
+ const changed=writePolicySet(w.home,{level:'entity',target:'synthetic',name:'seat-health.watchdog.after',value:1800});
+ if(!changed.ok)throw new Error(changed.why);
+ const chain=resolvePolicyChain(readPolicyChain({home:w.home,teamRoot:route.root,team:route.teamFile}));
+ expect(chain.ok).toBe(true);if(!chain.ok)throw new Error(JSON.stringify(chain.refusals));
+ expect(chain.policies['seat-health.watchdog.after']?.value).toBe(1800);
+ expect(chain.policies['seat-health.watchdog.auto-restart']?.value).toBe(1);
+ expect(liveSeatHealth(w.config).limits?.(route)).toEqual({afterMs:1800000,autoRestart:1});
+});
+
+
+test('health resolves auto-restart-only and combined declarations through the same chain path',async()=>{
+ const w=await world(),route=w.routes[0]!;
+ const unset=writePolicyUnset(w.home,{level:'entity',target:'synthetic',name:'seat-health.watchdog.after'});if(!unset.ok)throw new Error(unset.why);
+ const write=(name:string,value:number)=>{const r=writePolicySet(w.home,{level:'entity',target:'synthetic',name,value});if(!r.ok)throw new Error(r.why);};
+ write('seat-health.watchdog.auto-restart',0);
+ const ports=liveSeatHealth(w.config);
+ const expected=()=>{const r=resolvePolicyChain(readPolicyChain({home:w.home,teamRoot:route.root,team:route.teamFile}));expect(r.ok).toBe(true);if(!r.ok)throw new Error(JSON.stringify(r.refusals));return{afterMs:Number(r.policies['seat-health.watchdog.after']?.value)*1000,autoRestart:Number(r.policies['seat-health.watchdog.auto-restart']?.value)};};
+ expect(ports.limits?.(route)).toEqual(expected());expect(ports.limits?.(route)).toEqual({afterMs:900000,autoRestart:0});
+ write('seat-health.watchdog.after',1800);
+ expect(ports.limits?.(route)).toEqual(expected());expect(ports.limits?.(route)).toEqual({afterMs:1800000,autoRestart:0});
+ // A third declaration is resolved under its own name, not either watchdog setting.
+ write('seat-notice',12);
+ expect(ports.limits?.(route)).toEqual(expected());expect(ports.limits?.(route)).toEqual({afterMs:1800000,autoRestart:0});
+});
+
+test('an unreadable source keeps the existing health default fallback',async()=>{
+ const w=await world(),route=w.routes[0]!,ports=liveSeatHealth(w.config);
+ writeFileSync(entitiesPath(w.home),'synthetic: [broken');
+ const r=resolvePolicyChain(readPolicyChain({home:w.home,teamRoot:route.root,team:route.teamFile}));expect(r.ok).toBe(false);
+ expect(ports.limits?.(route)).toEqual({afterMs:900000,autoRestart:1});
 });
