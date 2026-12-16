@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { installVibeBlockHooks } from './vibe-block-hooks.ts';
 import { expectSeatExit, prepareExitWatch, seatExitOf } from './exit-record.ts';
 import { withExitReturn } from './exit-command-adapter.ts';
@@ -333,6 +334,7 @@ export type Host = {
       pane?: string;
       workspace?: string;
       rules?: 'option' | 'message' | 'prepend';
+      launch_rules_sha256?: string;
       createdWorkspace?: boolean;
       /** The actual scoped start folder, written only after a channel workspace was created. */
       start_cwd?: string;
@@ -774,6 +776,10 @@ export type ExecuteOptions = {
   beforeLaunchLine?: (seat: string, pane: string, command: string) => string | null;
   /** A restore which must confirm this exact conversation before recording the new CLI ready. */
   restoreConversation?: (seat: string) => string | undefined;
+  /** Resume a ready check against the seat's already recorded owned endpoint. Null refuses. */
+  restoreEndpoint?: (seat: string) => string | null | undefined;
+  /** Rules already carried by this exact recorded managed launch, with unchanged text. */
+  restoreCarriedRules?: (seat: string, rules: string) => boolean;
   verifyRestoreEndpoint?: (endpoint: string, conversation: string) => Promise<boolean>;
   /** Maximum number of seats to launch and wait on concurrently. Defaults to 1 (serial). */
   concurrency?: number;
@@ -1436,7 +1442,10 @@ export async function executePlan(
     // pane holds this seat's own process; it touches no pane, so the restore guard does not hold it.
     if (!proved && !guardRestore(seat)) return false;
     const line = recordLines.get(seat);
-    const write = line === undefined || patch.launch_line !== undefined ? keptStarts(seat, patch) : { ...keptStarts(seat, patch), launch_line: line };
+    // The managed handoff hashes the predecessor recipe. Staging its channel must
+    // not overwrite that recipe before the final handoff check validates it.
+    const preparingManaged = options?.restoreConversation?.(seat) !== undefined && !ranLines.has(seat);
+    const write = preparingManaged || line === undefined || patch.launch_line !== undefined ? keptStarts(seat, patch) : { ...keptStarts(seat, patch), launch_line: line };
     if (keepProvenLaunch === true) host.record(seat, write, true);
     else host.record(seat, write);
     return true;
@@ -2739,6 +2748,14 @@ export async function executePlan(
           break;
         }
         ranLines.add(op.seat);
+        const managedLaunch = options?.restoreConversation?.(op.seat) !== undefined;
+        if (managedLaunch || host.seatStates?.(session)?.[op.seat]?.launch_rules_sha256 !== undefined) {
+          // Bind carried-rules proof to this submitted launch. A later ordinary
+          // restart clears an older handoff's digest instead of inheriting it.
+          recordSeat(op.seat, { stage: 'launched', pane: here.pane,
+            launch_rules_sha256: managedLaunch && rulesAtLaunch.has(op.seat) && rulesOp !== undefined
+              ? createHash('sha256').update(rulesOp.rules).digest('hex') : undefined });
+        }
         if (turnUrl !== undefined) turnAttachments.set(op.seat, { pane: here.pane, url: turnUrl });
         // The line attached to a thread holding the general brief: no wake is owed for it, and the
         // signed read says so. A launch that fell back to a first turn owes the ordinary read.
@@ -2899,6 +2916,27 @@ export async function executePlan(
             }
           }
         };
+        let pendingManagedRecorded = false;
+        const rememberManagedLaunch = (): void => {
+          const expected = options?.restoreConversation?.(op.seat);
+          if (pendingManagedRecorded || expected === undefined || !ranLines.has(op.seat)
+            || !reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames)) return;
+          // Fresh submission owns this capture even while prompt/conversation proof
+          // is pending. Never add births to a CLI that this invocation did not start.
+          const process = host.processInfo?.(session, here.pane, true) ?? null;
+          const reader = { processNames: profileFor(op.cli)?.processNames ?? [], read: host.readProcess ?? readWithPs };
+          const live = op.cli === 'antigravity'
+            ? freshLaunchedIdentity(process, bornOf, reader, host.processGone ?? processHasExited).identity
+            : launchedIdentity(process, bornOf, reader);
+          const born = live === null ? null : bornOf(live.shell);
+          const shell = launchShells.get(op.seat);
+          if (live === null || born === null || live.cli_start?.length !== live.cli.length
+            || shell?.shell !== live.shell || shell.born !== born) return;
+          identities.set(op.seat, live);
+          pendingManagedRecorded = recordSeat(op.seat, { stage: 'launched', pane: here.pane,
+            ...(here.workspace ? { workspace: here.workspace } : {}), launched: live,
+            pane_shell: live.shell, pane_shell_start: born, agent_session: expected });
+        };
         // Only a managed endpoint readback needs to yield. Ordinary launches keep their
         // existing ordering relative to the other seats in the parallel launch window.
         const idleOnwards = (): Promise<void> | void => {
@@ -2920,6 +2958,7 @@ export async function executePlan(
             recordIdle(grok);
             return;
           }
+          rememberManagedLaunch();
           const reported = liveSession(op.seat, here.pane, op.cli);
           const finishRestore = (matches: boolean): void => {
             if (matches) {
@@ -2930,8 +2969,8 @@ export async function executePlan(
                 : 'the relaunched CLI did not prove its recorded conversation; left at launched');
             }
           };
-          const endpoint = restoreEndpoints.get(op.seat);
-          const readback = endpoint === undefined ? undefined : options?.verifyRestoreEndpoint?.(endpoint, expected);
+          const endpoint = restoreEndpoints.get(op.seat) ?? options?.restoreEndpoint?.(op.seat);
+          const readback = typeof endpoint === 'string' ? options?.verifyRestoreEndpoint?.(endpoint, expected) : undefined;
           if (readback !== undefined) {
             return readback.then((matches) => finishRestore(matches && (reported === undefined || reported === expected)));
           }
@@ -3008,6 +3047,7 @@ export async function executePlan(
         for (;;) {
           if (stopped || closing()) break;
           if (!guardRestore(op.seat)) return;
+          rememberManagedLaunch();
           const returned = seatExitOf(host.seatStates?.(session)?.[op.seat]);
           if (returned) {
             outcome = 'ended';
@@ -3746,7 +3786,7 @@ export async function executePlan(
         // Absolute: rules are never typed into any pane. Only a launch line that carried them
         // delivers them; any other seat, launched by this run or not, gets its file written and
         // is left out until a launch carries them.
-        if (here && !rulesAtLaunch.has(op.seat)) {
+        if (here && !rulesAtLaunch.has(op.seat) && options?.restoreCarriedRules?.(op.seat, op.rules) !== true) {
           const written = await host.deliverRules?.(session, here.pane, op.cli, { ...file, writeOnly: true }, op.seconds);
           if (stopped) break;
           dropped.add(op.seat);

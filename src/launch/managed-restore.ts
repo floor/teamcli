@@ -19,7 +19,7 @@ import { acquireSeatLock } from './seat-lock.ts';
 type Scope = { root: string; dir: string; session: string; team: TeamFile; sources: UpSources };
 type Anchor = { pane: string; workspace: string; id: string; previousBirth: number; generation: string };
 export type ManagedRestore = Anchor & { shell: number; born: number; requireChannel: boolean; requireEndpoint: boolean };
-export type ManagedReading = { kind: 'ordinary' | 'live' } | { kind: 'hold'; reason: string } | { kind: 'ready'; target: ManagedRestore };
+export type ManagedReading = { kind: 'ordinary' | 'live' } | { kind: 'hold'; reason: string } | { kind: 'ready' | 'finishing'; target: ManagedRestore };
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const folder = (scope: Pick<Scope, 'dir' | 'session'>) => join(scope.dir, 'restore-handoff', scope.session);
@@ -106,7 +106,23 @@ export function managedRestoreReading(scope: Scope, seat: Seat): ManagedReading 
     if (generation === undefined) return hold('its TeamCLI restore handoff record could not be read');
     if (anchor?.generation !== generation) {
       try {
-        if (lstatSync(receipt(scope, generation)).isFile()) return hold('its last TeamCLI restore did not reach a verified ready prompt');
+        const handed = lstatSync(receipt(scope, generation));
+        if (handed.isFile()) {
+          // A managed launch may stop at launched/named while its ready or endpoint
+          // proof is unavailable. Revisit that recorded CLI, never launch beside it.
+          const launch = scope.sources.launch;
+          const current = held === undefined ? null : anchorOf(scope, seat, { ...held, stage: 'ready' });
+          const processes = launch?.processInfo?.(scope.session, held?.pane ?? '', true) ?? null;
+          if ((held?.stage === 'launched' || held?.stage === 'named') && current !== null
+            && launch?.processStartOf !== undefined && handed.nlink === 1 && handed.size === 0
+            && handed.mtimeMs >= current.previousBirth
+            && sameGeneration(held.launched, current.previousBirth, processes, launch.processStartOf)) {
+            return { kind: 'finishing', target: { ...current, generation, shell: processes!.shell, born: current.previousBirth,
+              requireChannel: held.channel_launch === true || channelLaunchEnabled(held.launch_line),
+              requireEndpoint: held.codex_endpoint !== undefined } };
+          }
+          return hold('its last TeamCLI restore did not reach a verified ready prompt and its current CLI identity is not proven; restart the seat to record a fresh launch');
+        }
       } catch { /* No prior handoff is waiting. */ }
       return { kind: 'ordinary' };
     }

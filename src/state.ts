@@ -118,9 +118,12 @@ export type SeatState = {
   start_cwd?: string;
   cli_version?: string;
   rules?: 'option' | 'message' | 'prepend' | 'undelivered';
+  /** Rules this fresh managed launch carried before its ready/conversation proof finished. */
+  launch_rules_sha256?: string;
   worked?: boolean;
   /**
-   * The process `team` launched for this seat, read after its idle prompt appeared: the pane's
+   * The process `team` launched for this seat, normally read at its idle prompt. A fresh
+   * managed restore records it while readiness is pending, so a failed readback keeps ownership: the pane's
    * shell pid and the foreground pids that are not the shell. A pane that no longer holds them
    * is not the seat (`src/launch/identity.ts`). Absent on a seat launched before this was
    * recorded, and on one herdr could not tell about: both keep today's behaviour.

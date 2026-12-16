@@ -3173,19 +3173,47 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   const restoreSockets = new Map<string, string>();
   const hostRestoreDue = new Map<string, number>();
   let handoffRun: Promise<void> | null = null;
+  let handoffStartupDone = false;
+  const handoffRetries = new Map<string, { attempts: number; nextAt: number; detail: string }>();
+  // Scheduling choice for the 2026-12-16 handoff incident: an unchanged hold
+  // reloaded the full child graph every 15-second beat. Reuse the existing 60 s
+  // restore retry ceiling as the first delay, then double delays (60, 120, 240… s)
+  // up to the existing 30 min restore wait budget; repeat that capped interval.
+  // Thus attempts are no earlier than 60 s, 180 s, 420 s… after the first hold.
+  // This trades prompt repeated retries for recovery without a person; these
+  // numbers are an engineering choice, not a measured CLI startup allowance.
+  const handoffInitialMs = Math.max(HANDOFF_POLL_MS * 2, input.restoreRetryMaxDelayMs ?? 60_000);
+  const handoffMaxMs = Math.max(handoffInitialMs, input.restoreRetryBudgetMs ?? RESTORE_RETRY_BUDGET_MS);
+  const holdHandoff = (root: string, detail: string, cause = detail): void => {
+    const status = roots.find(row => row.root === root);
+    if (status === undefined) return;
+    const previous = handoffRetries.get(root);
+    const attempts = (previous?.attempts ?? 0) + 1;
+    const delay = Math.min(handoffMaxMs, handoffInitialMs * 2 ** Math.min(attempts - 1, 30));
+    const nextAt = now().getTime() + delay;
+    handoffRetries.set(root, { attempts, nextAt, detail: cause });
+    status.restore = { reason: 'handoff', since: status.restore?.reason === 'handoff' ? status.restore.since : now().toISOString(),
+      detail: `${detail}; retry ${attempts + 1} no earlier than ${new Date(nextAt).toISOString()}` };
+  };
   const noteHandoff = (root: string, result: RestoreSweepResult): void => {
     if (result.kind !== 'ran' || result.retry !== undefined) return;
     const status = roots.find((row) => row.root === root);
     if (status === undefined) return;
-    if (result.handoffHold !== undefined) {
-      const previous = status.restore;
-      status.restore = { reason: 'handoff', since: previous?.reason === 'handoff' ? previous.since : now().toISOString(), detail: result.handoffHold };
-    } else if (status.restore?.reason === 'handoff') {
-      delete status.restore;
+    if (result.handoffHold !== undefined) holdHandoff(root, result.handoffHold);
+    else {
+      const entry = routeTeams.get(root);
+      const dir = entry === undefined ? undefined : dirname(entry.handle);
+      const session = routes.find(route => route.root === root)?.session;
+      if (dir !== undefined && session !== undefined && (managedHandoffDue(root, dir, session) || managedRestoreReachDue(dir, session))) {
+        holdHandoff(root, handoffRetries.get(root)?.detail ?? 'the managed handoff has not yet proved completion');
+      } else {
+        handoffRetries.delete(root);
+        if (status.restore?.reason === 'handoff') delete status.restore;
+      }
     }
   };
   const handoffBeat = (): void => {
-    if (closed || input.restoreSweep === false || handoffRun !== null) return;
+    if (closed || input.restoreSweep === false || !handoffStartupDone || handoffRun !== null) return;
     const lookAt = now().getTime();
     if (lookAt - handoffsLookedAt < HANDOFF_POLL_MS) return;
     handoffsLookedAt = lookAt;
@@ -3199,15 +3227,22 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         const first = hostRestoreDue.get(route.session);
         const restored = first !== undefined && lookAt - first < RESTORE_RETRY_BUDGET_MS;
         if (first !== undefined && !restored) hostRestoreDue.delete(route.session);
-        if (!restored && !managedHandoffDue(route.root, dir, route.session) && !managedRestoreReachDue(dir, route.session)) continue;
+        const held = handoffRetries.get(route.root);
+        if (held !== undefined && lookAt < held.nextAt) continue;
+        if (held === undefined && !restored && !managedHandoffDue(route.root, dir, route.session) && !managedRestoreReachDue(dir, route.session)) continue;
         try {
           const result = await restoreRunner(route.root, entry.file, {
             session: route.session, ...(restored ? { restoreGeneration: restoreSockets.get(route.session)! } : {}),
           });
           if (restored && result.kind === 'ran' && result.retry === undefined) hostRestoreDue.delete(route.session);
           noteHandoff(route.root, result);
-          if (result.kind === 'ran' && result.handoffHold === undefined) logLine(`restore ${route.root}: ${result.summary.line}`);
+          if (result.kind !== 'ran' || result.retry !== undefined) {
+            const why = result.kind === 'unreadable' ? result.reason
+              : 'detail' in result && result.detail !== undefined ? result.detail : `restore returned ${result.kind}`;
+            holdHandoff(route.root, `${held?.detail ?? 'managed restore is pending'}; ${why}`, held?.detail ?? 'managed restore is pending');
+          } else if (result.handoffHold === undefined) logLine(`restore ${route.root}: ${result.summary.line}`);
         } catch (error) {
+          holdHandoff(route.root, `${held?.detail ?? 'managed restore is pending'}; ${messageOf(error)}`, held?.detail ?? 'managed restore is pending');
           logLine(`restore ${route.root}: ${messageOf(error)}`);
         }
       }
@@ -4080,6 +4115,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         if (closed) break;
         if (await passOnce(route, false)) pendingRoutes.push(route);
       }
+      handoffStartupDone = true;
 
       // Lead restore-under-load brief, 2026-11-11: reuse this existing startup retry cadence
       // and wait budget for load-held routes too; no new timeout or threshold is introduced.

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { runApprove } from '../../src/approve/command.ts';
 import { saveReadings, type Seen } from '../../src/budgets/readings.ts';
 import type { DoctorSources } from '../../src/commands/doctor.ts';
@@ -617,9 +617,23 @@ test.each([
     mkdirSync(lobby, { recursive: true, mode: 0o700 });
     writeFileSync(teamFile, teamText().replace('~/.config/team/lobby', lobby) + 'entity: sweep\n');
   }
+  // A channel seat's recorded start folder is its own lobby folder. The
+  // reused-pane gate is strict; these scenes exercise handoff proof after it.
+  const startCwd = cli === 'claude-code'
+    ? join(resolveLobby(home, { entity: ownerPane ? 'sweep' : null }), 'worker') : root;
+  if (cli === 'claude-code') {
+    mkdirSync(startCwd, { recursive: true, mode: 0o700 });
+    writeFileSync(teamFile, readFileSync(teamFile, 'utf8').replace('~/.config/team/lobby', join(startCwd, '..')).replace('    launch: claude', `    launch: claude\n    cwd: ${relative(root, startCwd)}`));
+  }
+  if (missingChannel) {
+    // Explicitly remove the launch channel; absolute trust now correctly enables
+    // it by default, so a bare recipe alone is no longer a missing-channel scene.
+    writeFileSync(teamFile, readFileSync(teamFile, 'utf8').replace('    launch: claude', '    channel: off\n    launch: claude'));
+  }
   recordSeat();
   await approve();
   const made = world();
+  let endpointWrong = wrongEndpoint;
   let handoff: string | undefined;
   let shell = SEAT.shell;
   let running = true;
@@ -628,21 +642,21 @@ test.each([
   updateState(stateDir, (all) => {
     Object.assign(all.sessions.sweep!.seats.worker!, {
       id: 'seat_aabbccddeeff', cli, agent_session: id, launch_line: binary,
-      pane_shell: SEAT.shell, pane_shell_start: NOW.getTime() - 3_000, start_cwd: root,
+      pane_shell: SEAT.shell, pane_shell_start: NOW.getTime() - 3_000, start_cwd: startCwd,
       ...(missingChannel ? { channel_launch: true } : {}),
     });
   });
   const list = made.launch.agents;
   made.launch.agents = (session) => (session === 'other'
     ? otherClaims ? [{ ...list('sweep')![0]!, agent: binary, pane: 'w9:p1', session: id }] : []
-    : list(session)?.map((agent) => ({ ...agent, agent: binary, session: id, sessionSource: `herdr:${binary}` })) ?? null);
+    : list(session)?.map((agent) => ({ ...agent, agent: binary, cwd: startCwd, session: id, sessionSource: `herdr:${binary}` })) ?? null);
   made.launch.processInfo = () => ({ shell, foreground: running ? [SEAT.cli] : [shell] });
   made.launch.processStartOf = (pid) => pid === SEAT.shell ? NOW.getTime() - 3_000 : NOW.getTime() - 1_000;
-  made.launch.paneCwd = () => root;
+  made.launch.paneCwd = () => startCwd;
   made.launch.readProcess = (pid) => ({ ppid: pid === shell ? 1 : shell, name: pid === shell ? 'zsh' : binary });
   const idle = cli === 'codex'
     ? readFileSync(new URL('../fixtures/codex/0.161.0/idle.txt', import.meta.url), 'utf8') : CLAUDE_IDLE;
-  made.launch.paneText = () => running ? idle : `${root}\n❯ `;
+  made.launch.paneText = () => running ? idle : `${startCwd}\n❯ `;
   made.launch.foreground = () => running ? [binary] : ['zsh'];
   made.launch.paneRun = (_session, pane, command) => {
     made.runs.push({ pane, command });
@@ -663,7 +677,7 @@ test.each([
   });
   const input = { home, root, teamFile, sources: sources(made, {
     hostSessions: () => [{ name: 'sweep', running: true }, { name: 'other', running: true }],
-    codexThreads: async () => ({ kind: 'read', ids: [wrongEndpoint ? '01a00000-0000-7000-8000-000000000004' : id] }),
+    codexThreads: async () => ({ kind: 'read', ids: [endpointWrong ? '01a00000-0000-7000-8000-000000000004' : id] }),
   }) };
   const enrolled = await runRestoreSweepForRoute(input);
   expect(handoff, JSON.stringify(enrolled)).toBeDefined();
@@ -704,6 +718,24 @@ test.each([
   if (wrongEndpoint) {
     expect(restoredPass).toMatchObject({ kind: 'ran', handoffHold: expect.stringContaining('did not prove its recorded conversation') });
     expect(readState(stateDir).sessions.sweep?.seats.worker).toMatchObject({ stage: 'launched', agent_session: id });
+    // The existing CLI must be finishable after its endpoint becomes provable,
+    // without another launch line or a fresh conversation.
+    updateState(stateDir, all => {
+      const seat = all.sessions.sweep!.seats.worker!;
+      const binding = seat.presence_binding ?? 'prs_aabbccddeeff';
+      seat.presence_binding = binding;
+      seat.codex_endpoint = { url: 'unix:///fixture/own-endpoint.sock', binding, pid: 9876, started_at: NOW.toISOString(), config: [] };
+    });
+    const unproven = await runRestoreSweepForRoute(input);
+    expect(unproven).toMatchObject({ kind: 'ran', failed: true });
+    expect(readState(stateDir).sessions.sweep?.seats.worker?.stage).toBe('launched');
+    endpointWrong = false;
+    const beforeFinish = readState(stateDir).sessions.sweep?.seats.worker;
+    const finished = await runRestoreSweepForRoute(input);
+    expect(finished, JSON.stringify(beforeFinish)).toMatchObject({ kind: 'ran', failed: false });
+    expect(readState(stateDir).sessions.sweep?.seats.worker).toMatchObject({ stage: 'ready', agent_session: id });
+    expect(made.runs.filter(run => run.command.includes(binary))).toHaveLength(1);
+    expect(managedHandoffDue(root, stateDir, 'sweep')).toBe(false);
   } else {
     expect(restoredPass).toMatchObject({ kind: 'ran', summary: { repaired_seats: [SEAT.name] } });
     expect(managedHandoffDue(root, stateDir, 'sweep')).toBe(false);
