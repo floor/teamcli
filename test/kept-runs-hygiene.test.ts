@@ -39,3 +39,26 @@ test('an unrecorded removed seat scratch is named daily while a known live bindi
   expect(messages.length).toBe(1); expect(messages[0]).toContain(join(scratch, unknown)); expect(messages[0]).not.toContain(join(scratch, live));
   expect(messages[0]).toContain('1 seat temporary folders'); expect(existsSync(join(scratch, unknown, 'kept'))).toBe(true);
 });
+
+test('deep kept payload size carries across bounded turns instead of freezing a shallow sample', async () => {
+  const { home } = fixture(), scratch = join(home, '.config', 'team', 'seat-tmp'), slot = 'c'.repeat(20);
+  mkdirSync(scratch, { recursive: true, mode: 0o700 });
+  let nested = join(scratch, slot); mkdirSync(nested);
+  // Eight levels exceed the old four-level sampling depth. Two 4 MiB files
+  // make the measured 8 MiB floor explicit, without sparse-file assumptions.
+  for (let i = 0; i < 8; i++) { nested = join(nested, 'level-' + i); mkdirSync(nested); }
+  for (let i = 0; i < 2; i++) writeFileSync(join(nested, 'data-' + i), Buffer.alloc(4 * 1024 * 1024, i + 1));
+  const messages: string[] = [];
+  const service = createKeptRunsNotice({ home, liveScratch: () => new Set(), notify: async n => { messages.push(n.text); return true; } });
+  try {
+    for (let turn = 0; turn < 200; turn++) {
+      const report = await service.pass({ limit: 4 }); expect(report.visited).toBeLessThanOrEqual(4);
+      if (messages.some(text => Number(text.match(/([\d.]+) MiB/)?.[1] ?? 0) >= 8)) break;
+    }
+    const final = messages.at(-1) ?? '';
+    expect(Number(final.match(/([\d.]+) MiB/)?.[1] ?? 0)).toBeGreaterThanOrEqual(8);
+    expect(final).toContain('fully measured');
+    const partial = messages.find(text => text.includes('not fully measured'));
+    expect(partial).toContain('at least'); expect(partial).toContain('unfinished');
+  } finally { service.close(); }
+});
