@@ -494,17 +494,33 @@ def run_herdr(herdr_bin: str, session: str, args: list[str], env: dict[str, str]
 
 
 class ScratchDaemon:
-    """Owns one isolated foreground `team daemon run` inside a throwaway HOME."""
+    """Owns one isolated foreground `team daemon run` inside a throwaway HOME.
 
-    def __init__(self, team_bin: Path, home: Path, env: dict[str, str]):
+    Never installed or registered with launchd/systemd; its socket and state live
+    strictly under `self.home`, never touching the live daemon, socket, or roots.
+    """
+
+    def __init__(self, bun_bin: str, team_bin: Path, home: Path, env: dict[str, str]):
+        self.bun_bin = bun_bin
         self.team_bin = team_bin
         self.home = home
         self.env = env
         self.proc: subprocess.Popen | None = None
+        self.pid: int | None = None
+        self.verified_gone: bool = False
 
     def start(self):
+        sock = self.home / '.config' / 'team' / 'daemon.sock'
         self.proc = subprocess.Popen(
-            [str(self.team_bin), 'daemon', 'run'],
+            [
+                self.bun_bin,
+                '--preload',
+                str(REMOTE_PRELOAD),
+                str(REMOTE_HELPER),
+                'daemon',
+                str(self.home),
+                'run',
+            ],
             cwd=str(self.home),
             env=self.env,
             stdin=subprocess.DEVNULL,
@@ -512,21 +528,24 @@ class ScratchDaemon:
             stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
+        self.pid = self.proc.pid
         deadline = time.monotonic() + 20.0
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
                 raise RuntimeError(f'scratch daemon in {self.home} exited early ({self.proc.returncode})')
-            res = subprocess.run(
-                [str(self.team_bin), 'daemon', 'status'],
-                cwd=str(self.home),
-                env=self.env,
-                capture_output=True,
-                text=True,
-                timeout=5,
-                stdin=subprocess.DEVNULL,
-            )
-            if res.returncode == 0 and 'running' in (res.stdout or ''):
-                return
+            if sock.exists():
+                res = subprocess.run(
+                    [str(self.team_bin), 'daemon', 'status'],
+                    cwd=str(self.home),
+                    env=self.env,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    stdin=subprocess.DEVNULL,
+                )
+                out = (res.stdout or '').lower()
+                if res.returncode == 0 and 'running' in out and 'not running' not in out:
+                    return
             time.sleep(0.15)
         raise RuntimeError(f'scratch daemon in {self.home} did not become ready in time')
 
@@ -546,6 +565,22 @@ class ScratchDaemon:
                     os.killpg(self.proc.pid, signal.SIGKILL)
                 except Exception:
                     pass
+                try:
+                    self.proc.wait(timeout=2)
+                except Exception:
+                    pass
+        if self.pid is not None:
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(self.pid, 0)
+                except ProcessLookupError:
+                    self.verified_gone = True
+                    return
+                except PermissionError:
+                    break
+                time.sleep(0.05)
+            self.verified_gone = False
 
 
 class ScratchSession:
@@ -877,10 +912,11 @@ def execute_matrix(team_explicit: str, bun_bin: str, herdr_bin: str, effects: bo
 
         results: dict[tuple[str, str, str], tuple[str, str, int | str]] = {}
         daemons: list[ScratchDaemon] = []
+        daemon_notes: list[str] = []
         try:
-            # 0. Start isolated scratch daemons in HOME1 and HOME2 so seat-cleanup barriers complete.
-            d1 = ScratchDaemon(team1, home1, env1)
-            d2 = ScratchDaemon(team2, home2, env2)
+            # 0. Start isolated foreground scratch daemons in HOME1 and HOME2 so seat-cleanup barriers complete.
+            d1 = ScratchDaemon(bun_bin, team1, home1, env1)
+            d2 = ScratchDaemon(bun_bin, team2, home2, env2)
             daemons.extend([d1, d2])
             d1.start()
             d2.start()
@@ -972,9 +1008,18 @@ def execute_matrix(team_explicit: str, bun_bin: str, herdr_bin: str, effects: bo
                 sess.stop()
             for daemon in reversed(daemons):
                 daemon.stop()
+                if daemon.pid is not None:
+                    status = 'gone' if daemon.verified_gone else 'STILL-ALIVE'
+                    daemon_notes.append(f'pid={daemon.pid} ({status})')
             cleanup_watch_and_bus(home1)
             cleanup_watch_and_bus(home2)
 
+    if any('STILL-ALIVE' in note for note in daemon_notes):
+        raise RuntimeError(f'scratch daemon did not exit cleanly: {", ".join(daemon_notes)}')
+    return out_rows(results, label), daemon_notes
+
+
+def out_rows(results: dict[tuple[str, str, str], tuple[str, str, int | str]], label: str):
     out = []
     for cell in cells(label):
         if cell['placement'] == 'ssh':
@@ -1035,10 +1080,11 @@ def main(argv):
     bun_bin = find_bun(args.bun)
     herdr_bin = find_herdr()
     before = live_body()
-    rows = execute_matrix(args.team, bun_bin, herdr_bin, args.effects, label)
+    rows, daemon_notes = execute_matrix(args.team, bun_bin, herdr_bin, args.effects, label)
     print(f'# machine {label}')
     print(f'# team {args.team or f"{bun_bin} run src/cli.ts"}')
     print(f'# effects {1 if args.effects else 0}')
+    print(f'# scratch daemons (foreground only, never registered with service manager): {", ".join(daemon_notes)}')
     print_tables(rows)
 
     after = live_body()

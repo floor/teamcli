@@ -8,6 +8,7 @@ import type { Caller, CallerSources, Process } from '../src/caller.ts';
 import { approveOwnerAction } from '../src/client/owner-action.ts';
 import { defaultMachineName } from '../src/client/owner-pin.ts';
 import { acceptOwnerSigner, registerOwnerSeat, type OwnerSeatKeyStore } from '../src/client/owner-seat.ts';
+import { runDaemon } from '../src/commands/daemon.ts';
 import { runRemoteMain } from '../src/commands/remote-main.ts';
 import type { Io } from '../src/io.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
@@ -198,6 +199,23 @@ async function main(): Promise<number> {
       return 1;
     }
     return 0;
+  }
+
+  if (cmd === 'daemon') {
+    const [home, ...daemonArgs] = rest;
+    if (!home || daemonArgs.length === 0) {
+      process.stderr.write('usage: daemon <home> <daemon-args...>\n');
+      return 2;
+    }
+    const io: Io = {
+      cwd: home,
+      env: { ...process.env },
+      stdinIsTTY: false,
+      caller: { kind: 'owner' },
+      stdout: (text: string) => { process.stdout.write(text); },
+      stderr: (text: string) => { process.stderr.write(text); },
+    };
+    return await runDaemon(daemonArgs, io, { home });
   }
 
   if (cmd === 'run') {
