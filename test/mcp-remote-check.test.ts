@@ -9,6 +9,7 @@ import { startMachineDaemon } from '../src/daemon/host.ts';
 import { machineConfigDir } from '../src/daemon/paths.ts';
 import { askDaemonRemoteCheck, type DaemonRemoteCheckOutcome, type DaemonRemoteCheckRequest } from '../src/daemon/remote-check-client.ts';
 import type { RemoteCheckExec } from '../src/daemon/remote-check.ts';
+import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { intoRegistry } from './helpers/registry-team.ts';
 import { gitEnv, testIo } from './helpers.ts';
 const dirs: string[] = []; const stops: Array<() => Promise<void>> = [];
@@ -28,6 +29,7 @@ function world() {
   const statePath = join(root, '.agents', 'team.state.json');
   writeFileSync(statePath, JSON.stringify({ format: 1, sessions: { 'synthetic-check': { seats: { lead: { pane: 'pane-lead', stage: 'ready' }, peer: { pane: 'pane-peer', stage: 'ready' } }, worktrees: {} } } }));
   intoRegistry(root, home);
+  upsertTeam(home, teamIdOf(root), { project: 'synthetic-check', root, session: 'synthetic-check', lifecycle: 'running', roster: ['lead', 'peer'].map((seat, i) => ({ seat, agent: `agt_synthetic_${i}`, role: i === 0 ? 'coordinator' : 'builder' })) });
   const calls: DaemonRemoteCheckRequest[] = [];
   let outcome: DaemonRemoteCheckOutcome = { kind: 'answer', answer: { ok: true, result: { exitCode: 0, sha, check: 'typecheck', files: [], log: 'synthetic check passed', logPath: null, truncated: false, durationMs: 1 } } };
   const ask: typeof askDaemonRemoteCheck = async (_socket, value) => { calls.push(value); return outcome; };
@@ -56,7 +58,7 @@ test.each(['seat', 'pane', 'root', 'session', 'home', 'host', 'command', 'env', 
 });
 test.each([
   { check: 'memory-gate' }, { check: 'sh' }, { check: 'test', files: [] }, { check: 'test', files: ['../outside'] },
-  { check: 'test', files: ['test/--option'] }, { check: 'test', files: Array(65).fill('test/sample.test.ts') }, { check: 'build', files: ['test/sample.test.ts'] },
+  { check: 'test', files: ['test/ok;echo'] }, { check: 'test', files: Array(65).fill('test/sample.test.ts') }, { check: 'build', files: ['test/sample.test.ts'] },
 ])('unsupported specification refuses before dispatch: %j', async spec => {
   const w = world(); const result = await w.run({ worktree: w.root, ...spec }); expect(result.isError).toBe(true); expect(w.calls).toHaveLength(0);
 });
