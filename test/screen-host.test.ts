@@ -507,4 +507,39 @@ seats:
     expect(log).not.toContain('the first read showed unknown');
     expect(log).not.toContain('the general seat brief was not delivered');
   });
+
+  test('launch readiness treats a readable agentList missing the new pane as unknown, while an unreadable agentList still fails closed', async () => {
+    const w = makeRepoWorld(BASE_YAML);
+    // Readable agentList returns [] (pane not listed yet right after launch, so bound agentStatus
+    // returns null just like herdr.agentStatus does) -> recognised idle + live process reaches ready.
+    const unlisted = makeSwapHarness(w, { initialStatus: 'unknown', postLaunchStatus: 'unknown', targetCli: 'antigravity' });
+    const baseAgents = unlisted.sources.upLaunch.agents;
+    unlisted.sources.upLaunch.agents = (session) => (baseAgents(session) ?? []).filter((agent) => agent.pane !== 'pane-worker-2');
+    unlisted.sources.upLaunch.agentStatus = (_session, pane) => (pane === 'pane-worker-2' ? null : 'unknown');
+    const okIo = makeIo(w.root, w.home);
+    const okCode = await runSwap(['worker', 'antigravity', '--plain-launch'], okIo, {
+      home: w.home,
+      now: NOW,
+      sources: unlisted.sources,
+      credentialProbe: () => 'present',
+      profileCheckRuns: true,
+    });
+    expect(okCode, `${okIo.out}\n${okIo.err}`).toBe(0);
+
+    // Unreadable agentList (returns null) must still fail closed on readiness.
+    const w2 = makeRepoWorld(BASE_YAML);
+    const unreadable = makeSwapHarness(w2, { initialStatus: 'unknown', postLaunchStatus: 'unknown', targetCli: 'antigravity' });
+    unreadable.sources.upLaunch.agents = () => null;
+    unreadable.sources.upLaunch.agentStatus = () => null;
+    const failIo = makeIo(w2.root, w2.home);
+    const failCode = await runSwap(['worker', 'antigravity', '--plain-launch'], failIo, {
+      home: w2.home,
+      now: NOW,
+      sources: unreadable.sources,
+      credentialProbe: () => 'present',
+      profileCheckRuns: true,
+    });
+    expect(failCode).toBe(1);
+    expect(failIo.out + failIo.err).toContain('has no readable terminal host status');
+  });
 });
