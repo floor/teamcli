@@ -7,10 +7,11 @@ import { userTrashRoot } from './disk-platform.ts';
 // Source: the owner's 2026-12-16 disk-hygiene instruction: keep user trash 24h.
 export const TRASH_KEEP_MS = 24 * 60 * 60 * 1000;
 // Sources: existing machine beat (5s), housekeeping turn (2s), inbox archive
-// pass/chunk budgets (256/64). The cap is on internal nodes, not top-level trees.
+// scan/pass/chunk budgets (2048 nodes / 256 top-level items / 64-node yields).
 export const HYGIENE_PERIOD_MS = 5_000;
 export const HYGIENE_TURN_MS = 2_000;
-export const HYGIENE_ENTRY_LIMIT = 256;
+export const HYGIENE_ENTRY_LIMIT = 2_048;
+export const HYGIENE_TOP_LEVEL_LIMIT = 256;
 export const HYGIENE_YIELD_CHUNK = 64;
 export type PurgeReport = { visited: number; removed: number; entries: number; pending: boolean; refused: string[] };
 export type PurgeOptions = { home: string; platform?: NodeJS.Platform; now?: () => Date; limit?: number; budgetMs?: number; uid?: () => number | undefined; beforeRemove?: () => void };
@@ -45,6 +46,7 @@ export function createTrashPurge(input: PurgeOptions) {
     if (selected === null || running) return report;
     running = true;
     const budget = { left: input.limit ?? HYGIENE_ENTRY_LIMIT, deadline: Date.now() + (input.budgetMs ?? HYGIENE_TURN_MS), beforeRemove: input.beforeRemove };
+    let topLevel = 0;
     try {
       while (budget.left > 0 && Date.now() < budget.deadline) {
         if (active !== null) {
@@ -67,6 +69,8 @@ export function createTrashPurge(input: PurgeOptions) {
           await new Promise<void>(resolve => setImmediate(resolve));
           continue;
         }
+        if (topLevel >= HYGIENE_TOP_LEVEL_LIMIT) break;
+        topLevel++;
         const checked = new CleanupRoot(input.home, info, input.uid?.());
         try {
           checked.check(); listing ??= opendirSync(info);

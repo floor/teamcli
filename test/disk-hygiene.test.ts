@@ -85,7 +85,7 @@ test('a 100k-file payload drains through bounded resumable turns with measured h
   const start = performance.now();
   while (existsSync(tree) && turns < 2000) {
     const begin = performance.now(), result = await p.pass(); maxMs = Math.max(maxMs, performance.now() - begin);
-    expect(result.visited).toBeLessThanOrEqual(256); expect(result.refused).toEqual([]);
+    expect(result.visited).toBeLessThanOrEqual(2048); expect(result.refused).toEqual([]);
     removed += result.removed; visited += result.visited; turns++;
     if (existsSync(tree)) expect(existsSync(join(w.info, 'large-tree.trashinfo'))).toBe(true);
   }
