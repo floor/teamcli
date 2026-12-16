@@ -135,98 +135,107 @@ function seedLargeLegacyFolder(
 test('unchanged 34k-name legacy folder is neither relisted nor re-read on pass 2, does not evict send-drops, and rescans when changed', () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'legacy-mail-scan-cache-')));
   bases.push(base);
-  const home = join(base, 'home');
-  const home2 = join(base, 'home2');
-  const root1 = join(base, 'root-1');
-  const root2 = join(base, 'root-2');
-  mkdirSync(home, { recursive: true });
-  mkdirSync(home2, { recursive: true });
-  mkdirSync(join(root1, '.agents'), { recursive: true });
-  mkdirSync(join(root2, '.agents'), { recursive: true });
+  try {
+    const home = join(base, 'home');
+    const home2 = join(base, 'home2');
+    const root1 = join(base, 'root-1');
+    const root2 = join(base, 'root-2');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(home2, { recursive: true });
+    mkdirSync(join(root1, '.agents'), { recursive: true });
+    mkdirSync(join(root2, '.agents'), { recursive: true });
 
-  // Active send-drops folder on root1 that must stay warm in directory-snapshot.ts.
-  const dropId = makeUuid(7, 1);
-  plantRecord(home, root1, SESSION, 'seat-0', dropId, 'active drop');
+    // Active send-drops folder on root1 that must stay warm in directory-snapshot.ts.
+    const dropId = makeUuid(7, 1);
+    plantRecord(home, root1, SESSION, 'seat-0', dropId, 'active drop');
 
-  // Two 34,100-entry legacy folders across root1 and root2 (>65,536 combined names, which
-  // previously thrashed directory-snapshot.ts and evicted both legacy and active send-drops).
-  const f1 = seedLargeLegacyFolder(home, root1, 'seat-0', 34_100, SESSION);
-  seedLargeLegacyFolder(home, root2, 'seat-0', 34_100, SESSION);
+    // Two 34,100-entry legacy folders across root1 and root2 (>65,536 combined names, which
+    // previously thrashed directory-snapshot.ts and evicted both legacy and active send-drops).
+    const f1 = seedLargeLegacyFolder(home, root1, 'seat-0', 34_100, SESSION);
+    seedLargeLegacyFolder(home, root2, 'seat-0', 34_100, SESSION);
 
-  watchedPrefix = base;
+    watchedPrefix = base;
 
-  // Pass 1 (cold): lists and verifies both roots, and MailStartupOrder does not defer legacy reads.
-  resetCounts();
-  const order1 = new MailStartupOrder();
-  const pass1Root1 = new MailPass(
-    { root: root1, dir: join(root1, '.agents'), home, session: SESSION },
-    { order: order1, now: Date.now() },
-  );
-  const unacked1 = pass1Root1.unacked();
-  pass1Root1.finishStartupPass();
-  expect(unacked1.map((m) => m.id).sort()).toEqual([dropId, f1.unackedId].sort());
-  expect(order1.active).toBe(false);
+    // Pass 1 (cold): lists and verifies both roots, and MailStartupOrder does not defer legacy reads.
+    resetCounts();
+    const order1 = new MailStartupOrder();
+    const pass1Root1 = new MailPass(
+      { root: root1, dir: join(root1, '.agents'), home, session: SESSION },
+      { order: order1, now: Date.now() },
+    );
+    const unacked1 = pass1Root1.unacked();
+    pass1Root1.finishStartupPass();
+    expect(unacked1.map((m) => m.id).sort()).toEqual([dropId, f1.unackedId].sort());
+    expect(order1.active).toBe(false);
 
-  // Scan root2 to push combined legacy names past 65,536.
-  const pass1Root2 = new MailPass({ root: root2, dir: join(root2, '.agents'), home, session: SESSION });
-  expect(pass1Root2.unacked()).toHaveLength(1);
+    // Scan root2 to push combined legacy names past 65,536.
+    const pass1Root2 = new MailPass({ root: root2, dir: join(root2, '.agents'), home, session: SESSION });
+    expect(pass1Root2.unacked()).toHaveLength(1);
 
-  // Pass 2 (unchanged): root1 must NOT relist legacy folders, must NOT re-stat/re-read legacy files,
-  // and root1's active send-drops folder must NOT have been evicted from directory-snapshot.ts!
-  resetCounts();
-  const pass2Root1 = new MailPass({ root: root1, dir: join(root1, '.agents'), home, session: SESSION });
-  const unacked2 = pass2Root1.unacked();
-  expect(unacked2.map((m) => m.id).sort()).toEqual([dropId, f1.unackedId].sort());
-  expect(counts.legacyDirOpens).toBe(0);
-  expect(counts.legacyFileStats).toBe(0);
-  expect(counts.legacyFileReads).toBe(0);
-  expect(counts.dropDirOpens).toBe(0);
+    // Pass 2 (unchanged): root1 must NOT relist legacy folders, must NOT re-stat/re-read legacy files,
+    // and root1's active send-drops folder must NOT have been evicted from directory-snapshot.ts!
+    resetCounts();
+    const pass2Root1 = new MailPass({ root: root1, dir: join(root1, '.agents'), home, session: SESSION });
+    const unacked2 = pass2Root1.unacked();
+    expect(unacked2.map((m) => m.id).sort()).toEqual([dropId, f1.unackedId].sort());
+    expect(counts.legacyDirOpens).toBe(0);
+    expect(counts.legacyFileStats).toBe(0);
+    expect(counts.legacyFileReads).toBe(0);
+    expect(counts.dropDirOpens).toBe(0);
 
-  // Change 1: write a new signed legacy message -> folder stamp changes -> rescans and finds it.
-  const addedId = makeUuid(9, 2);
-  plantMessage(home, root1, 'seat-0', addedId, {
-    kind: 'message',
-    id: addedId,
-    to: 'seat-0',
-    root: root1,
-    session: SESSION,
-    at: AT,
-    body: 'second legacy message',
-    from: 'lead',
-  });
-  resetCounts();
-  const afterAdd = listUnackedMessages(root1, SESSION, home);
-  expect(afterAdd.map((m) => m.id).sort()).toEqual([dropId, f1.unackedId, addedId].sort());
-  expect(counts.legacyDirOpens).toBeGreaterThanOrEqual(1);
+    // Change 1: write a new signed legacy message -> folder stamp changes -> rescans and finds it.
+    const addedId = makeUuid(9, 2);
+    plantMessage(home, root1, 'seat-0', addedId, {
+      kind: 'message',
+      id: addedId,
+      to: 'seat-0',
+      root: root1,
+      session: SESSION,
+      at: AT,
+      body: 'second legacy message',
+      from: 'lead',
+    });
+    resetCounts();
+    const afterAdd = listUnackedMessages(root1, SESSION, home);
+    expect(afterAdd.map((m) => m.id).sort()).toEqual([dropId, f1.unackedId, addedId].sort());
+    expect(counts.legacyDirOpens).toBeGreaterThanOrEqual(1);
 
-  // Change 2: write a signed read receipt for f1.unackedId -> rescans and clears it.
-  const key = messageKeyOf(home);
-  const receiptPayload = { kind: 'receipt', id: f1.unackedId, to: 'seat-0', root: root1, session: SESSION, at: AT };
-  writeFileSync(
-    receiptFile(root1, 'seat-0', f1.unackedId),
-    `${JSON.stringify({ payload: receiptPayload, signature: signDomain(RECEIPT_DOMAIN, receiptPayload, key) })}\n`,
-  );
-  resetCounts();
-  const afterReceipt = listUnackedMessages(root1, SESSION, home);
-  expect(afterReceipt.map((m) => m.id).sort()).toEqual([dropId, addedId].sort());
-  expect(counts.legacyDirOpens).toBeGreaterThanOrEqual(1);
+    // Change 2: write a signed read receipt for f1.unackedId -> rescans and clears it.
+    const key = messageKeyOf(home);
+    const receiptPayload = { kind: 'receipt', id: f1.unackedId, to: 'seat-0', root: root1, session: SESSION, at: AT };
+    writeFileSync(
+      receiptFile(root1, 'seat-0', f1.unackedId),
+      `${JSON.stringify({ payload: receiptPayload, signature: signDomain(RECEIPT_DOMAIN, receiptPayload, key) })}\n`,
+    );
+    resetCounts();
+    const afterReceipt = listUnackedMessages(root1, SESSION, home);
+    expect(afterReceipt.map((m) => m.id).sort()).toEqual([dropId, addedId].sort());
+    expect(counts.legacyDirOpens).toBeGreaterThanOrEqual(1);
 
-  // Change 3: delete addedId and restore folder mtime (only ctimeNs changes) -> must still rescan.
-  const beforeUnlink = real.lstatSync(f1.seatDir);
-  unlinkSync(join(f1.seatDir, `${addedId}.json`));
-  utimesSync(f1.seatDir, beforeUnlink.atime, beforeUnlink.mtime);
-  resetCounts();
-  const afterDelete = listUnackedMessages(root1, SESSION, home);
-  expect(afterDelete.map((m) => m.id)).toEqual([dropId]);
-  expect(counts.legacyDirOpens).toBeGreaterThanOrEqual(1);
+    // Change 3: delete addedId and restore folder mtime (only ctimeNs changes) -> must still rescan.
+    const beforeUnlink = real.lstatSync(f1.seatDir);
+    unlinkSync(join(f1.seatDir, `${addedId}.json`));
+    utimesSync(f1.seatDir, beforeUnlink.atime, beforeUnlink.mtime);
+    resetCounts();
+    const afterDelete = listUnackedMessages(root1, SESSION, home);
+    expect(afterDelete.map((m) => m.id)).toEqual([dropId]);
+    expect(counts.legacyDirOpens).toBeGreaterThanOrEqual(1);
 
-  // Scope isolation: different session or different message key must never reuse cached result.
-  resetCounts();
-  expect(listUnackedMessages(root1, 'other-session', home)).toEqual([]);
-  expect(counts.legacyDirOpens).toBeGreaterThanOrEqual(1);
+    // Scope isolation: different session or different message key must never reuse cached result.
+    resetCounts();
+    expect(listUnackedMessages(root1, 'other-session', home)).toEqual([]);
+    expect(counts.legacyDirOpens).toBeGreaterThanOrEqual(1);
 
-  messageKeyOf(home2);
-  resetCounts();
-  expect(listUnackedMessages(root1, SESSION, home2)).toEqual([]);
-  expect(counts.legacyDirOpens).toBeGreaterThanOrEqual(1);
+    messageKeyOf(home2);
+    resetCounts();
+    expect(listUnackedMessages(root1, SESSION, home2)).toEqual([]);
+    expect(counts.legacyDirOpens).toBeGreaterThanOrEqual(1);
+  } finally {
+    // Remove the 68,200-file fixture inside the test's own 60 s budget (measured >5 s on macOS
+    // APFS, which exceeds bun:test's default 5 s afterEach hook timeout when left in afterEach).
+    watchedPrefix = '';
+    const idx = bases.indexOf(base);
+    if (idx !== -1) bases.splice(idx, 1);
+    rmSync(base, { recursive: true, force: true });
+  }
 }, 60_000);
