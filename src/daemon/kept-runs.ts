@@ -1,6 +1,5 @@
-// Source: owner's 2026-12-16 follow-up: unknown remote-origin runs stay;
-// report their count, bounded size estimate and oldest age once per day.
-// A name, age or completed check is never a remote seat-end receipt.
+// Source: owner's 2026-12-16 follow-ups: unknown end proof stays; report
+// allocated size and explicitly show unfinished coverage, never a shallow total.
 import { randomUUID } from 'node:crypto';
 import { lstatSync, opendirSync, type Dir } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -9,70 +8,11 @@ import { getAgent } from '../registry/agents.ts';
 import { seatTempOf } from '../launch/seat-temp.ts';
 import { makeOwnFolder } from '../own-folder.ts';
 import { readStateFile, writeStateFile } from '../file-write.ts';
-import { ownSizeRoot, scanOwnedFolderSizes } from './disk-pressure.ts';
+import { ownSizeRoot } from './disk-pressure.ts';
+import { createKeptSize, keptSizeText } from './kept-size.ts';
 import { HYGIENE_ENTRY_LIMIT, HYGIENE_TOP_LEVEL_LIMIT, HYGIENE_TURN_MS } from './disk-hygiene.ts';
-type Ledger = { day: string; id: string; text: string; sent: boolean };
-function createKeptRunTreesNotice(input: { home: string; now?: () => Date; liveScratch?: () => ReadonlySet<string>; notify: (notice: {id: string; text: string}) => Promise<boolean> }) {
-  const root = join(input.home, 'worktrees', 'teamcli-runs'), dir = join(input.home, '.config', 'team'), path = join(dir, 'kept-runs.json');
-  const now = input.now ?? (() => new Date());
-  let listing: Dir | null = null, stamp: { dev: number; ino: number } | null = null;
-  let day = '', count = 0, oldest = 0, latest = 'Run trees kept: no end proof; inventory pending';
-  let running = false, closed = false;
-  const closeListing = (): void => { try { listing?.closeSync(); } catch {} listing = null; stamp = null; };
-  return {
-    summary: () => latest,
-    close() { closed = true; closeListing(); },
-    async pass(options: { deadline?: number; limit?: number } = {}) {
-      const report = { visited: 0, pending: false, sent: 0, failed: 0 };
-      if (running || closed) return report; running = true;
-      const deadline = options.deadline ?? Date.now() + HYGIENE_TURN_MS;
-      const limit = Math.min(HYGIENE_TOP_LEVEL_LIMIT, options.limit ?? HYGIENE_ENTRY_LIMIT);
-      try {
-        makeOwnFolder(dir);
-        const raw = readStateFile(path, 8192, dir), saved: Ledger | null = raw === null ? null : JSON.parse(raw);
-        if (saved && (typeof saved.day !== 'string' || typeof saved.id !== 'string' || typeof saved.text !== 'string' || typeof saved.sent !== 'boolean')) throw new Error('kept-run notice ledger is unreadable');
-        const today = now().toISOString().slice(0, 10);
-        let notice = saved;
-        if (!notice || notice.day !== today && notice.sent) {
-          if (day !== today) { closeListing(); day = today; count = 0; oldest = 0; }
-          if (!ownSizeRoot(input.home, root)) throw new Error('run inventory boundary is unsafe');
-          const st = lstatSync(root);
-          if (stamp && (stamp.dev !== st.dev || stamp.ino !== st.ino)) throw new Error('run inventory boundary changed');
-          if (!listing) { listing = opendirSync(root); stamp = { dev: st.dev, ino: st.ino }; }
-          let complete = false;
-          while (!closed && report.visited < limit && Date.now() < deadline) {
-            if (!ownSizeRoot(input.home, root)) throw new Error('run inventory boundary changed');
-            const st = lstatSync(root); if (st.dev !== stamp!.dev || st.ino !== stamp!.ino) throw new Error('run inventory boundary changed');
-            const entry = listing.readSync(); report.visited++;
-            if (entry === null) { complete = true; closeListing(); break; }
-            if (entry.name === 'bundles') continue;
-            const stat = lstatSync(join(root, entry.name));
-            if (!stat.isDirectory() || stat.uid !== process.getuid?.()) continue;
-            count++; oldest = Math.max(oldest, Math.max(0, now().getTime() - (stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs)));
-            if (report.visited % 64 === 0) await new Promise<void>(resolve => setImmediate(resolve));
-          }
-          if (!complete) { latest = `Run trees kept: no end proof: at least ${count} run trees; total estimate pending; oldest sampled folder age ${(oldest / 3600000).toFixed(1)}h (inventory incomplete)`; report.pending = true; return report; }
-          const sizes = await scanOwnedFolderSizes({ home: input.home, roots: [root], excludeTopLevel: ['bundles'], deadline, limit: Math.max(0, (options.limit ?? HYGIENE_ENTRY_LIMIT) - report.visited) });
-          report.visited += sizes.visited;
-          latest = `Run trees kept: no end proof: ${count} run trees; total estimate ${(sizes.bytes / 1024 / 1024).toFixed(1)} MiB${sizes.partial ? ' (partial sampled lower bound)' : ''}; oldest folder age estimate ${(oldest / 3600000).toFixed(1)}h`;
-          notice = { day: today, id: `kept-runs-${randomUUID()}`, text: latest, sent: count === 0 };
-          writeStateFile(path, JSON.stringify(notice), { root: dir });
-        }
-        latest = notice.text;
-        if (!notice.sent) {
-          if (await input.notify({ id: notice.id, text: notice.text })) { notice.sent = true; writeStateFile(path, JSON.stringify(notice), { root: dir }); report.sent++; }
-          else report.failed++;
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { report.failed++; latest = 'Run trees kept: no end proof; inventory unavailable'; }
-        closeListing(); day = ''; count = 0; oldest = 0;
-      } finally { running = false; }
-      return report;
-    },
-  };
-}
-
-
+type Ledger = { v: 2; day: string; id: string; text: string; sent: boolean; stage: 'measuring' | 'complete' };
+type NoticeInput = { home: string; now?: () => Date; liveScratch?: () => ReadonlySet<string>; notify: (notice: {id: string; text: string}) => Promise<boolean> };
 // Only current roster records are inspected, one agent file at a time; historical
 // agent registries and project payloads are never materialized for this inventory.
 function* knownLiveScratch(home: string): Generator<string | null> {
@@ -90,13 +30,20 @@ function* knownLiveScratch(home: string): Generator<string | null> {
     yield null;
   }
 }
-function createKeptScratchNotice(input: { home: string; now?: () => Date; liveScratch?: () => ReadonlySet<string>; notify: (notice: {id: string; text: string}) => Promise<boolean> }) {
-  const root = join(input.home, '.config', 'team', 'seat-tmp'), dir = join(input.home, '.config', 'team'), path = join(dir, 'kept-scratch.json');
+function createKeptNotice(input: NoticeInput, kind: 'runs' | 'scratch') {
+  const root = kind === 'runs' ? join(input.home, 'worktrees', 'teamcli-runs') : join(input.home, '.config', 'team', 'seat-tmp');
+  const label = kind === 'runs' ? 'Run trees' : 'Seat temporary folders', noun = kind === 'runs' ? 'run trees' : 'seat temporary folders';
+  const dir = join(input.home, '.config', 'team'), path = join(dir, kind === 'runs' ? 'kept-runs.json' : 'kept-scratch.json');
   const now = input.now ?? (() => new Date());
-  let day = '', listing: Dir | null = null, stamp: { dev: number; ino: number } | null = null, liveReader: Generator<string | null> | null = null;
-  let live = new Set<string>(), names: string[] = [], count = 0, oldest = 0, running = false, closed = false;
-  let latest = 'Seat temporary folders kept: no end proof; inventory pending';
-  const reset = (): void => { try { listing?.closeSync(); } catch {} listing = null; stamp = null; liveReader?.return(undefined); liveReader = null; };
+  let day = '', listing: Dir | null = null, stamp: { dev: number; ino: number } | null = null;
+  let liveReader: Generator<string | null> | null = null, live = new Set<string>();
+  let names: string[] = [], count = 0, oldest = 0, inventoryDone = false;
+  let measurement: ReturnType<typeof createKeptSize> | null = null;
+  let latest = `${label} kept: no end proof; inventory pending`, running = false, closed = false;
+  const closeListing = (): void => { try { listing?.closeSync(); } catch {} listing = null; stamp = null; };
+  const reset = (): void => { closeListing(); liveReader?.return(undefined); liveReader = null; measurement?.close(); measurement = null; };
+  const eligible = (name: string): boolean => kind === 'runs' ? name !== 'bundles' : /^[a-f0-9]{20}$/.test(name) && !live.has(name);
+  const save = (notice: Ledger): void => writeStateFile(path, JSON.stringify(notice), { root: dir });
   return {
     summary: () => latest,
     close() { closed = true; reset(); },
@@ -104,62 +51,87 @@ function createKeptScratchNotice(input: { home: string; now?: () => Date; liveSc
       const report = { visited: 0, pending: false, sent: 0, failed: 0 };
       if (running || closed) return report; running = true;
       const deadline = options.deadline ?? Date.now() + HYGIENE_TURN_MS, limit = options.limit ?? HYGIENE_ENTRY_LIMIT;
+      const deliver = async (notice: Ledger): Promise<void> => {
+        if (notice.sent || closed) return;
+        if (await input.notify({ id: notice.id, text: notice.text })) { notice.sent = true; save(notice); report.sent++; }
+        else report.failed++;
+      };
       try {
         makeOwnFolder(dir);
-        const raw = readStateFile(path, 64 * 1024, dir), saved: Ledger | null = raw === null ? null : JSON.parse(raw);
-        if (saved && (typeof saved.day !== 'string' || typeof saved.id !== 'string' || typeof saved.text !== 'string' || typeof saved.sent !== 'boolean')) throw new Error('kept-scratch ledger is unreadable');
-        const today = now().toISOString().slice(0, 10); let notice = saved;
-        if (!notice || notice.day !== today && notice.sent) {
-          if (day !== today) { reset(); day = today; live = new Set(input.liveScratch?.() ?? []); liveReader = input.liveScratch ? null : knownLiveScratch(input.home); names = []; count = 0; oldest = 0; }
-          while (liveReader && report.visited < limit && Date.now() < deadline) {
-            const next = liveReader.next(); report.visited++;
-            if (next.done) { liveReader = null; break; }
-            if (next.value) live.add(next.value);
-            if (report.visited % 64 === 0) await new Promise<void>(resolve => setImmediate(resolve));
-          }
-          if (liveReader) { report.pending = true; return report; }
-          if (!ownSizeRoot(input.home, root)) throw new Error('scratch inventory boundary is unsafe');
+        const raw = readStateFile(path, kind === 'runs' ? 8192 : 64 * 1024, dir);
+        const saved = raw === null ? null : JSON.parse(raw);
+        if (saved && (typeof saved.day !== 'string' || typeof saved.id !== 'string' || typeof saved.text !== 'string' || typeof saved.sent !== 'boolean'
+          || saved.v === 2 && saved.stage !== 'measuring' && saved.stage !== 'complete')) throw new Error('kept-folder notice ledger is unreadable');
+        // v1 froze a depth/node-limited sample for the day. Re-measure it once
+        // after upgrade, including a truthful in-progress correction notice.
+        let notice: Ledger | null = saved?.v === 2 ? saved : null;
+        const today = now().toISOString().slice(0, 10);
+        if (notice && !notice.sent) { latest = notice.text; await deliver(notice); if (!notice.sent) { report.pending = notice.stage === 'measuring'; return report; } }
+        if (notice?.day === today && notice.stage === 'complete') { latest = notice.text; return report; }
+        if (day !== today) {
+          reset(); day = today; names = []; count = 0; oldest = 0; inventoryDone = false;
+          live = new Set(kind === 'scratch' ? input.liveScratch?.() ?? [] : []);
+          liveReader = kind === 'scratch' && !input.liveScratch ? knownLiveScratch(input.home) : null;
+        }
+        while (liveReader && report.visited < limit && Date.now() < deadline) {
+          const next = liveReader.next(); report.visited++;
+          if (next.done) { liveReader = null; break; }
+          if (next.value) live.add(next.value);
+          if (report.visited % 64 === 0) await new Promise<void>(resolve => setImmediate(resolve));
+        }
+        if (liveReader) { report.pending = true; return report; }
+        if (!inventoryDone) {
+          if (!ownSizeRoot(input.home, root)) throw new Error('kept-folder inventory boundary is unsafe');
           const st = lstatSync(root);
-          if (stamp && (stamp.dev !== st.dev || stamp.ino !== st.ino)) throw new Error('scratch inventory boundary changed');
+          if (stamp && (stamp.dev !== st.dev || stamp.ino !== st.ino)) throw new Error('kept-folder inventory boundary changed');
           if (!listing) { listing = opendirSync(root); stamp = { dev: st.dev, ino: st.ino }; }
-          let complete = false, top = 0;
+          let top = 0;
           while (!closed && report.visited < limit && top++ < HYGIENE_TOP_LEVEL_LIMIT && Date.now() < deadline) {
-            if (!ownSizeRoot(input.home, root)) throw new Error('scratch inventory boundary changed');
-            const st = lstatSync(root); if (st.dev !== stamp!.dev || st.ino !== stamp!.ino) throw new Error('scratch inventory boundary changed');
+            if (!ownSizeRoot(input.home, root)) throw new Error('kept-folder inventory boundary changed');
+            const st = lstatSync(root); if (st.dev !== stamp!.dev || st.ino !== stamp!.ino) throw new Error('kept-folder inventory boundary changed');
             const entry = listing.readSync(); report.visited++;
-            if (entry === null) { complete = true; reset(); break; }
-            if (!/^[a-f0-9]{20}$/.test(entry.name) || live.has(entry.name)) continue;
+            if (entry === null) { inventoryDone = true; closeListing(); break; }
+            if (!eligible(entry.name)) continue;
             const stashed = lstatSync(join(root, entry.name)); if (!stashed.isDirectory() || stashed.uid !== process.getuid?.()) continue;
             count++; oldest = Math.max(oldest, Math.max(0, now().getTime() - (stashed.birthtimeMs > 0 ? stashed.birthtimeMs : stashed.mtimeMs)));
             if (names.length < HYGIENE_TOP_LEVEL_LIMIT) names.push(entry.name);
             if (report.visited % 64 === 0) await new Promise<void>(resolve => setImmediate(resolve));
           }
-          if (!complete) { latest = `Seat temporary folders kept: no end proof: at least ${count}; inventory incomplete`; report.pending = true; return report; }
-          const sizes = await scanOwnedFolderSizes({ home: input.home, roots: [root], includeTopLevel: new Set(names), deadline, limit: Math.max(0, limit - report.visited) }); report.visited += sizes.visited;
-          // Reuse the 16 KiB metadata ceiling for displayed paths, leaving
-          // headroom inside the 64 KiB durable notice ledger, including escapes.
-          let paths = '', named = 0;
-          for (const name of names) { const next = (paths ? ', ' : '') + join(root, name); if (Buffer.byteLength(paths + next) > 16 * 1024) break; paths += next; named++; }
-          latest = `Seat temporary folders kept: no end proof: ${count} seat temporary folders; total estimate ${(sizes.bytes / 1048576).toFixed(1)} MiB${sizes.partial || names.length < count ? ' (partial sampled lower bound)' : ''}; oldest folder age estimate ${(oldest / 3600000).toFixed(1)}h; ${paths}${named < count ? `; ${count - named} more (bounded name list)` : ''}`;
-          notice = { day: today, id: `kept-scratch-${randomUUID()}`, text: latest, sent: count === 0 }; writeStateFile(path, JSON.stringify(notice), { root: dir });
         }
-        latest = notice.text;
-        if (!notice.sent) { if (await input.notify({ id: notice.id, text: notice.text })) { notice.sent = true; writeStateFile(path, JSON.stringify(notice), { root: dir }); report.sent++; } else report.failed++; }
-      } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { report.failed++; latest = 'Seat temporary folders kept: no end proof; inventory unavailable'; } else latest = 'Seat temporary folders: no inventory root'; reset(); day = ''; }
-      finally { running = false; }
+        if (!inventoryDone) { latest = `${label} kept: no end proof: at least ${count} ${noun}; inventory unfinished; allocated size not yet measured`; report.pending = true; return report; }
+        measurement ??= createKeptSize({ home: input.home, root, select: eligible });
+        const size = await measurement.step({ deadline, limit: Math.max(0, limit - report.visited) }); report.visited += size.visited;
+        if (closed) return report;
+        let paths = '', named = 0;
+        if (kind === 'scratch') for (const name of names) { const next = (paths ? ', ' : '') + join(root, name); if (Buffer.byteLength(paths + next) > 16 * 1024) break; paths += next; named++; }
+        latest = `${label} kept: no end proof: ${count} ${noun}; ${keptSizeText(size, count)}; oldest folder age estimate ${(oldest / 3600000).toFixed(1)}h${paths ? '; ' + paths : ''}${kind === 'scratch' && named < count ? `; ${count - named} more (bounded name list)` : ''}`;
+        report.pending = !size.complete;
+        if (!size.complete && size.entries === 0) return report;
+        if (!size.complete && notice?.day === today && notice.stage === 'measuring') return report; // one progress notice, not one per beat
+        notice = { v: 2, day: today, id: notice?.day === today && notice.stage === 'measuring' ? notice.id + '-complete' : `kept-${kind}-${randomUUID()}`, text: latest,
+          sent: count === 0, stage: size.complete ? 'complete' : 'measuring' };
+        save(notice); await deliver(notice);
+        if (size.complete) { measurement.close(); measurement = null; }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') latest = `${label}: no inventory root`;
+        else { report.failed++; latest = `${label} kept: no end proof; measurement unavailable (unread remainder bytes unknown)`; }
+        reset(); day = '';
+      } finally { running = false; }
       return report;
     },
   };
 }
-export function createKeptRunsNotice(input: { home: string; now?: () => Date; liveScratch?: () => ReadonlySet<string>; notify: (notice: {id: string; text: string}) => Promise<boolean> }) {
-  const runs = createKeptRunTreesNotice(input), scratch = createKeptScratchNotice(input);
+export function createKeptRunsNotice(input: NoticeInput) {
+  const runs = createKeptNotice(input, 'runs'), scratch = createKeptNotice(input, 'scratch'); let alternate = false;
   return {
     summary: () => runs.summary() + '; ' + scratch.summary(),
     close() { runs.close(); scratch.close(); },
     async pass(options: { deadline?: number; limit?: number } = {}) {
       const deadline = options.deadline ?? Date.now() + HYGIENE_TURN_MS, limit = options.limit ?? HYGIENE_ENTRY_LIMIT;
-      const a = await runs.pass({ deadline, limit });
-      const b = await scratch.pass({ deadline, limit: Math.max(0, limit - a.visited) });
+      const [first, second] = alternate ? [scratch, runs] : [runs, scratch]; alternate = !alternate;
+      // A large run tree must not starve scratch measurement, or vice versa.
+      const a = await first.pass({ deadline, limit: Math.floor(limit / 2) });
+      const b = await second.pass({ deadline, limit: Math.max(0, limit - a.visited) });
       return { visited: a.visited + b.visited, pending: a.pending || b.pending, sent: a.sent + b.sent, failed: a.failed + b.failed };
     },
   };
