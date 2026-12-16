@@ -15,7 +15,7 @@ import { dialogPayloadAllowed } from './dialog-payload.ts';
 // (`cursor + 1 < oldestSeq`), `readEventsFromCursor` answers `gap` with `oldest_seq` so the
 // subscriber resyncs from the underlying records before following on; a window every retained
 // drop record covers also carries `reason: 'retention'`.
-import { closeSync, constants, existsSync, fstatSync, readSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, readSync, statSync } from 'node:fs';
 import { chmodSync, fchmodSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
 import { createHash, type KeyObject } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -2556,9 +2556,13 @@ function eventKey(payload: Pick<EventPayload, 'kind' | 'record_id' | 'session' |
 }
 
 function fileStamp(path: string): LogFileStamp | null {
-  if (heldAt(path).kind !== 'file') return null;
   try {
-    const stat = statSync(path);
+    // Plain indexes are optional. The 2026-12-16 OFF gate's extra sidecar
+    // probes allocated an Error/Exception for every normal missing path.
+    // A non-throwing missing entry keeps the same null result; lstat still
+    // refuses links, and unexpected read failures keep the refusal below.
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat === undefined || !stat.isFile()) return null;
     return { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs };
   } catch {
     return null;

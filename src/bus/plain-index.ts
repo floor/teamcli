@@ -21,7 +21,7 @@ const checked = new Map<string, CheckedPlainIndex>();
 // Values are small descriptors only; no index rows or source text are retained.
 const MAX_CHECKED = 4096;
 function safe(path: string): Stats | null {
-  try { const s = lstatSync(path); return s.isFile() && s.nlink === 1 && (!process.getuid || s.uid === process.getuid()) ? s : null; }
+  try { const s = lstatSync(path, { throwIfNoEntry: false }); return s?.isFile() && s.nlink === 1 && (!process.getuid || s.uid === process.getuid()) ? s : null; }
   catch { return null; }
 }
 function same(a: Stamp, b: Stamp): boolean {
