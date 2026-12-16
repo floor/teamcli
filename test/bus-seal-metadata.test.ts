@@ -19,7 +19,7 @@ function world(session = 'synthetic') {
   for (const id of ['first', 'second']) {
     const result = appendEvent('synthetic', root, home, { ts: '2026-10-19T12:00:00Z',
       kind: 'message.arrived', session, record_id: id, reason: 'x'.repeat(2500) },
-    { maxBytes: 2000, kept: 4, retentionSeconds: 0 });
+    { maxBytes: Math.max(2000, Buffer.byteLength(session)), kept: 4, retentionSeconds: 0 });
     if (!result.ok) throw new Error(result.reason);
   }
   return { root, home, segment: `${eventLogPath('synthetic', root, home)}.1` };
@@ -70,4 +70,18 @@ test('an invalidated large Unicode sidecar yields while checking metadata, even 
   while (!next.done) next = steps.next();
   expect(next.value.ok).toBe(true);
   if (next.value.ok) expect(next.value.catalog.sealedNewestSeq).toBe(1);
+});
+
+
+test('changing a sidecar during a sliced check refuses instead of returning an empty successful summary', () => {
+  const w = world(`synthetic-${'λ'.repeat(50000)}`);
+  expect(catalog(w).sealedNewestSeq).toBe(1);
+  const path = indexPathOf(w.segment), before = statSync(path);
+  utimesSync(path, before.atime, new Date(before.mtimeMs + 2000));
+  const steps = openEventBriefCatalogSteps('synthetic', w.root, w.home, { kept: 4 });
+  let next = steps.next();
+  expect(next.done).toBe(false);
+  writeFileSync(path, '{}\n');
+  while (!next.done) next = steps.next();
+  expect(next.value).toEqual({ ok: false, reason: 'the event log changed while checking its seals' });
 });
