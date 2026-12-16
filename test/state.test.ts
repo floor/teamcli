@@ -537,9 +537,27 @@ describe('the log', () => {
       writeFileSync(path, `${String(round).repeat(1_000_000)}\n`);
       logLine(dir, 'watch', 'watch', `round ${round}`);
     }
-    expect(readdirSync(dir).sort()).toEqual([LOG_FILE, `${LOG_FILE}.1`, `${LOG_FILE}.2`]);
+    expect(readdirSync(dir).sort()).toEqual([LOG_FILE, `${LOG_FILE}.1`, `${LOG_FILE}.2`, `${LOG_FILE}.lock`]);
+    const lockDir = join(dir, `${LOG_FILE}.lock`);
+    expect(lstatSync(lockDir).isDirectory()).toBe(true);
+    expect(readdirSync(lockDir)).toEqual([]);
     expect(statSync(path).size).toBeLessThan(200);
     expect(readFileSync(`${path}.1`, 'utf8')[0]).toBe('4');
     expect(readFileSync(`${path}.2`, 'utf8')[0]).toBe('3');
+  });
+
+  test('a refused oversized line releases its holder key and permits the next writer', () => {
+    const stderr = spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      expect(() => logLine(dir, 'watch', 'watch', 'x'.repeat(1_000_001))).not.toThrow();
+      expect(stderr).toHaveBeenCalledTimes(1);
+    } finally { stderr.mockRestore(); }
+    expect(existsSync(join(dir, LOG_FILE))).toBe(false);
+    const lockDir = join(dir, `${LOG_FILE}.lock`);
+    expect(lstatSync(lockDir).isDirectory()).toBe(true);
+    expect(readdirSync(lockDir)).toEqual([]);
+    logLine(dir, 'watch', 'watch', 'next writer', new Date('2026-01-01T00:00:00Z'));
+    expect(readFileSync(join(dir, LOG_FILE), 'utf8')).toBe('2026-01-01T00:00:00.000Z watch [watch] next writer\n');
+    expect(readdirSync(lockDir)).toEqual([]);
   });
 });
