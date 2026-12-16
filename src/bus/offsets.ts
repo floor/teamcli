@@ -1,7 +1,7 @@
 // Derived offsets, not event payloads. History readers own this cache; delivery
 // authentication never consults it. Signed metadata comes from verified source
 // records or trusted sealed indexes; selected payloads still verify on read.
-import { constants, closeSync, fstatSync, readSync, lstatSync } from 'node:fs';
+import { constants, closeSync, fstatSync, readSync, lstatSync, type Stats } from 'node:fs';
 import { openSync, writeSync, unlinkSync, ftruncateSync } from '../host/guarded-fs.ts';
 import type { EventBrief, SignedEventRecord } from './log.ts';
 import { createHash, type Hash } from 'node:crypto';
@@ -42,6 +42,8 @@ type SegmentSpan = {
   firstSeq: number | null;
   lastSeq: number | null;
   digest: string | null;
+  /** Only the live segment retains a running digest, never source bytes. */
+  prefixHash?: Hash;
   drops: SegmentDrop[];
 };
 /** A seal-verified sidecar supplies only metadata; payload reads still open and
@@ -639,47 +641,13 @@ export function* eventOffsetsSteps(
     if (newRawStart > 0 && newRawStart >= liveRows) match = null;
   }
 
-  let tailHash: Hash | null = null;
   const verifyPrefix = options.verifyPrefix === true;
-  if (match && verifyPrefix && previous?.segments) {
-    // A changed file may be a rewrite followed by an append. Recheck the previously
-    // authenticated bytes of every reused segment before trusting cached signed metadata.
-    const verifyBuf = acquireChunkBuf();
-    try {
-      for (let k = 0; k < match.matchedCount; k++) {
-        const prevSeg = previous.segments[match.dropCount + k]!;
-        // A trusted closed sidecar authenticates its metadata without opening the
-        // segment. Its seal/index stamps are part of the caller's cache scope.
-        if (options.sealed?.has(files[k]!)) continue;
-        const size = prevSeg.stamp.size;
-        const segHash = createHash('sha256');
-        if (size > 0) {
-          const fd = openSync(files[k]!, constants.O_RDONLY | NOFOLLOW);
-          options.onRead?.('file', 0);
-          try {
-            if (!same(stamps[k], fstatSync(fd))) throw new Error('the event log changed while opening its prefix');
-            let offset = 0;
-            while (offset < size) {
-              const n = readSync(fd, verifyBuf, 0, Math.min(verifyBuf.length, size - offset), offset);
-              if (n === 0) throw new Error('the event log ended inside its verified prefix');
-              options.onRead?.('bytes', n);
-              segHash.update(verifyBuf.subarray(0, n));
-              offset += n;
-              yield;
-            }
-          } finally { closeSync(fd); }
-        }
-        if (segHash.copy().digest('hex') !== prevSeg.digest) {
-          match = null;
-          tailHash = null;
-          break;
-        }
-        if (match.tailGrows && k === match.matchedCount - 1) tailHash = segHash;
-      }
-    } finally {
-      releaseChunkBuf(verifyBuf);
-    }
-  }
+  // Recognized own appends advance the checked catalog and stamp under the
+  // event lock (advanceOwnedEventAppend). Any other signed source change is
+  // foreign to this snapshot: rebuild and verify every source record, never
+  // attribute unknown prefix changes to our own append. Stable stamps still
+  // return above without a scan; plain history keeps its incremental path.
+  if (match && verifyPrefix) match = null;
 
   const reusing = match !== null && previous !== undefined && previous.segments !== undefined;
   const reusedSegments: SegmentSpan[] = reusing
@@ -754,7 +722,7 @@ export function* eventOffsetsSteps(
           seg.digest = sealed.digest;
           continue;
         }
-        const segHash: Hash | null = verifyPrefix ? (extendingTail && tailHash ? tailHash : createHash('sha256')) : null;
+        const segHash: Hash | null = verifyPrefix ? createHash('sha256') : null;
         const fd = openSync(files[file]!, constants.O_RDONLY | NOFOLLOW);
         options.onRead?.('file', 0);
         try {
@@ -813,7 +781,10 @@ export function* eventOffsetsSteps(
         } finally { closeSync(fd); }
         seg.stamp = expected;
         seg.endRow = catalog.rawLength;
-        if (segHash !== null) seg.digest = segHash.digest('hex');
+        if (segHash !== null) {
+          if (file === files.length - 1) seg.prefixHash = segHash.copy();
+          seg.digest = segHash.digest('hex');
+        }
       }
     } finally {
       releaseReadBuf(readBuf);
@@ -861,6 +832,67 @@ export function* eventOffsetsSteps(
       if (reusing) indexes.delete(key);
     }
     throw error;
+  }
+}
+
+/** Advance only an append this process made while holding the event lock.
+ * The descriptor before writing must be the exact verified live snapshot; the
+ * descriptor and path after writing must name exactly those appended bytes.
+ * A foreign inode/size/mtime/ctime change refuses the advance and invalidates
+ * the cache, forcing full signed verification at the next read. No running
+ * process identity, payload cache or persisted checkpoint is inferred here. */
+export function advanceOwnedEventAppend(index: OffsetIndex, record: SignedEventRecord, bytes: Buffer,
+  before: Stats, after: Stats, verifyPrefix: boolean): boolean {
+  const found = [...indexes].find(([, cached]) => cached.entries === index.entries);
+  if (found === undefined) return false;
+  const [key] = found;
+  let writer: CatalogWriter | undefined;
+  const invalidate = (): false => { indexes.delete(key); return false; };
+  try {
+    const file = index.files.length - 1, path = index.files[file]!;
+    const expected = index.stamps[file];
+    if (!index.complete || !before.isFile() || !after.isFile() || before.nlink !== 1 || after.nlink !== 1
+      || (process.getuid && (before.uid !== process.getuid() || after.uid !== process.getuid()))
+      || (expected == null ? before.size !== 0 : !same(expected, before))
+      || after.ino !== before.ino || after.size !== before.size + bytes.length
+      || !same(after, stamp(path))
+      || !index.files.slice(0, -1).every((one, at) => same(index.stamps[at], stamp(one)))) return invalidate();
+    const segments = (index.segments ?? []).map(segment => ({ ...segment, drops: segment.drops.slice() }));
+    const previous = expected == null ? undefined : segments.at(-1);
+    if (verifyPrefix && before.size > 0 && previous?.prefixHash === undefined) return invalidate();
+    const seg: SegmentSpan = previous ?? { slotId: index.nextSlotId ?? segments.length, stamp: after,
+      startRow: index.entries.rawEnd, endRow: index.entries.rawEnd, unverified: 0,
+      ordered: true, firstSeq: null, lastSeq: null, digest: null, drops: [] };
+    const hash = verifyPrefix ? (seg.prefixHash?.copy() ?? createHash('sha256')).update(bytes) : null;
+    const entry = brief(record, seg.slotId, before.size, bytes.length - 1);
+    writer = new CatalogWriter(`${path}.offsets.jsonl`, index.entries, after.size, index.entries.rawStart);
+    writer.add(entry);
+    if (seg.firstSeq === null) seg.firstSeq = entry.seq;
+    if (seg.lastSeq !== null && entry.seq <= seg.lastSeq) seg.ordered = false;
+    seg.lastSeq = entry.seq; seg.stamp = after; seg.endRow = writer.rawLength;
+    if (hash !== null) { seg.prefixHash = hash.copy(); seg.digest = hash.digest('hex'); }
+    if (entry.kind === 'team.event-log-dropped') seg.drops.push({ brief: entry.brief, slotId: seg.slotId,
+      offset: entry.offset, length: entry.length, attempt: entry.attempt });
+    if (previous === undefined) segments.push(seg);
+    const slotToFile = new Map<number, number>();
+    let at = 0;
+    for (let source = 0; source < index.files.length; source++) {
+      if (source !== file && index.stamps[source] === null) continue;
+      const segment = segments[at++]; if (segment) slotToFile.set(segment.slotId, source);
+    }
+    const entries = writer.finish(slotToFile);
+    if (!same(after, stamp(path))) return invalidate();
+    const stamps = index.stamps.slice(); stamps[file] = after;
+    const latest = index.entries.at(-1)?.seq ?? 0;
+    remember(key, { ...index, stamps, entries, full: false, segments,
+      nextSlotId: Math.max(index.nextSlotId ?? 0, seg.slotId + 1),
+      ordered: index.ordered && entry.seq > latest,
+      drops: entry.kind === 'team.event-log-dropped' ? [...index.drops, new EventOffset(entry.brief, file, entry.offset, entry.length, entry.attempt)] : index.drops,
+      digest: verifyPrefix ? segments.map(segment => segment.digest ?? '').join(':') : null });
+    return true;
+  } catch {
+    writer?.abort();
+    return invalidate();
   }
 }
 

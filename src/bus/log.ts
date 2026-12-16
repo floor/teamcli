@@ -40,7 +40,7 @@ import {
   type EventKind,
 } from './kinds.ts';
 import { eventLogSettingsFor } from './log-settings.ts';
-import { eventOffsetsSteps, eventAt, offsetKey, scanEventRange, EventOffset, type OffsetIndex, type SealedOffsetSource, type SourceReadObserver } from './offsets.ts';
+import { advanceOwnedEventAppend, eventOffsetsSteps, eventAt, offsetKey, scanEventRange, EventOffset, type OffsetIndex, type SealedOffsetSource, type SourceReadObserver } from './offsets.ts';
 import {
   INDEX_SUFFIX,
   SEAL_DOMAIN,
@@ -1094,7 +1094,7 @@ function* streamEventsSteps(project: string, root: string, home: string, kept: n
 }
 
 type StreamAppendResult = { ok: true; index: {
-  duplicates: Map<string, SignedEventRecord>; newestSeq: number | null; path: string; files: (LogFileStamp | null)[];
+  duplicates: Map<string, SignedEventRecord>; newestSeq: number | null; path: string; files: (LogFileStamp | null)[]; source: OffsetIndex;
 } } | { ok: false; reason: string };
 function streamAppendIndexOf(project: string, root: string, home: string, kept: number, wanted: WantedKey | 'all' | null, signedHistory = false, useSeals = true): StreamAppendResult {
   const opened = drainSteps(streamOffsetsOf(project, root, home, kept, signedHistory, useSeals, observeAppendRead));
@@ -1124,7 +1124,7 @@ function streamAppendIndexOf(project: string, root: string, home: string, kept: 
     if (tail !== undefined && eventAt(plain.index, tail, parsePlainEventLine, observeAppendRead)?.signature === '') newestSeq = Math.max(newestSeq ?? 0, tail.seq);
   }
   return { ok: true as const, index: { duplicates, newestSeq,
-    path: opened.path, files: opened.index.stamps } };
+    path: opened.path, files: opened.index.stamps, source: opened.index } };
 }
 
 type BriefLookup = { kind: string; record_id: string; session: string; attempt?: number };
@@ -3169,6 +3169,10 @@ export function appendEvent(
       for (let wrote = 0; wrote < bytes.length; ) {
         wrote += writeSync(fd, bytes, wrote, bytes.length - wrote);
       }
+      // The same event lock covers the checked snapshot, write and catalog
+      // advance. A mismatched descriptor never updates trusted metadata: the
+      // next reader verifies the changed source instead of guessing its origin.
+      advanceOwnedEventAppend(indexed.index.source, record, bytes, stat, fstatSync(fd), signedHistory);
     } finally {
       closeSync(fd);
     }
