@@ -581,11 +581,17 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
     const publish = presence.publish;
     if (stopping || publish === undefined) return;
     while (!stopping && presencePublications.size < maxConcurrent && pendingPublications.size > 0) {
-      const next = pendingPublications.entries().next().value as [string, { route: ChoresChildRoute; at: Date }] | undefined;
+      // An in-flight root may already have a dirty follow-up. Leave it queued, and use any
+      // free slot for the oldest eligible sibling; only the selected entry is removed.
+      let next: [string, { route: ChoresChildRoute; at: Date }] | undefined;
+      for (const entry of pendingPublications) {
+        if (presencePublications.has(entry[0])) continue;
+        next = entry;
+        break;
+      }
       if (next === undefined) break;
       const [rootKey, item] = next;
       pendingPublications.delete(rootKey);
-      if (presencePublications.has(rootKey)) continue;
       const publication = (async (): Promise<void> => {
         if (!await slices.yield()) return;
         let published: string[];
@@ -679,7 +685,10 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
         // publisher cursor while later presence nudges can still get fresh proof answers; a
         // bounded FIFO caps concurrent publications to `maxConcurrent` so all hosted roots never
         // stampede the bus logs simultaneously.
-        if (presence.publish !== undefined && !presencePublications.has(route.root)) {
+        // Source: the 2026-12-16 event-driven soak stranded the final canonical event when its
+        // proof completed after an active publisher had captured its cursor. Keep one dirty
+        // follow-up even while publishing; completion drains it without another external nudge.
+        if (presence.publish !== undefined) {
           pendingPublications.set(route.root, { route, at });
           drainPublications();
         }
