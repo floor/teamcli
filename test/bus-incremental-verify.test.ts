@@ -73,12 +73,12 @@ describe('bus verification checkpoint: an empty log and a permanently unreadable
     expect(grown.unverified).toBe(0);
     expect(grown.events.map((event) => event.payload.seq)).toEqual([1]);
 
-    // A subscription read through the same checkpoint sees the record and checks no signature.
+    // A subscription read through the warm catalog verifies only the selected original returned.
     const subscribed = readEventsFromCursor('acme', root, home, 0);
     expect(subscribed.ok).toBe(true);
     if (!subscribed.ok || subscribed.kind !== 'events') return;
     expect(subscribed.full).toBe(false);
-    expect(subscribed.checked).toBe(0);
+    expect(subscribed.checked).toBe(1);
     expect(subscribed.events.map((event) => event.payload.seq)).toEqual([1]);
   });
 
@@ -86,7 +86,7 @@ describe('bus verification checkpoint: an empty log and a permanently unreadable
     const { root, home } = makeScratch();
     const path = eventLogPath('acme', root, home);
     appendOne('acme', root, home, 'm-1');
-    // A line the log can never parse, retained between two signed records: the checkpoint's digest
+    // A line the log can never parse, retained between two signed records: the catalog's digest
     // skips it, and `unverified` must not lose it when the rest of the prefix is trusted.
     appendFileSync(path, 'not a signed event\n');
     appendOne('acme', root, home, 'm-2');
@@ -95,7 +95,7 @@ describe('bus verification checkpoint: an empty log and a permanently unreadable
     expect(first.ok).toBe(true);
     if (!first.ok) return;
     expect(first.full).toBe(true);
-    expect(first.checked).toBe(2);
+    expect(first.checked).toBe(4);
     expect(first.unverified).toBe(1);
     expect(first.events.map((event) => event.payload.seq)).toEqual([1, 2]);
 
@@ -103,7 +103,7 @@ describe('bus verification checkpoint: an empty log and a permanently unreadable
     expect(second.ok).toBe(true);
     if (!second.ok) return;
     expect(second.full).toBe(false);
-    expect(second.checked).toBe(0);
+    expect(second.checked).toBe(2);
     expect(second.unverified).toBe(1);
     expect(second.events.map((event) => event.payload.seq)).toEqual([1, 2]);
 
@@ -112,7 +112,7 @@ describe('bus verification checkpoint: an empty log and a permanently unreadable
     expect(grown.ok).toBe(true);
     if (!grown.ok) return;
     expect(grown.full).toBe(false);
-    expect(grown.checked).toBe(1);
+    expect(grown.checked).toBe(3);
     expect(grown.unverified).toBe(1);
     expect(grown.events.map((event) => event.payload.seq)).toEqual([1, 2, 3]);
   });
@@ -126,7 +126,7 @@ describe('bus verification checkpoint: what falls back to a full verify', () => 
     const first = readEvents('acme', root, home);
     expect(first.ok).toBe(true);
     if (!first.ok) return;
-    expect(first.full).toBe(true);
+    expect(first.full).toBe(false);
     expect(first.checked).toBe(3);
 
     // A well-formed line claiming an old sequence, signed with a signature that does not cover it.
@@ -142,39 +142,39 @@ describe('bus verification checkpoint: what falls back to a full verify', () => 
     expect(caught.ok).toBe(true);
     if (!caught.ok) return;
     expect(caught.full).toBe(true);
-    expect(caught.checked).toBe(4);
+    expect(caught.checked).toBe(7);
     expect(caught.unverified).toBe(1);
     expect(caught.events.map((event) => event.payload.record_id)).toEqual(['m-1', 'm-2', 'm-3']);
 
-    // The rebuilt checkpoint covers the forged bytes too; the next read trusts them and still
-    // counts the record unverified rather than returning it as an event.
+    // The rebuilt catalog covers the forged bytes too; the next read reuses metadata and still
+    // counts the record unverified while verifying the 3 selected originals.
     const again = readEvents('acme', root, home);
     expect(again.ok).toBe(true);
     if (!again.ok) return;
     expect(again.full).toBe(false);
-    expect(again.checked).toBe(0);
+    expect(again.checked).toBe(3);
     expect(again.unverified).toBe(1);
     expect(again.events.map((event) => event.payload.record_id)).toEqual(['m-1', 'm-2', 'm-3']);
   });
 
-  test('a rewrite with the same bytes keeps the checkpoint; a trim rebuilds it and the log grows incrementally again', () => {
+  test('an in-place rewrite forces full verification; a trim rebuilds and grows incrementally again', () => {
     const { root, home } = makeScratch();
     const path = eventLogPath('acme', root, home);
     for (const id of ['m-1', 'm-2', 'm-3']) appendOne('acme', root, home, id);
     expect(readEvents('acme', root, home).ok).toBe(true);
 
-    // Same bytes written again (a rewrite, not a change): the digest is over content, not a file
-    // identity, so nothing is re-verified.
+    // An in-place rewrite changes file metadata stamps (mtime/ctime), so the streaming catalog
+    // refuses to trust the prior entry and re-verifies the whole segment (3 scan + 3 selected).
     writeFileSync(path, readFileSync(path, 'utf8'));
     const rewritten = readEvents('acme', root, home);
     expect(rewritten.ok).toBe(true);
     if (!rewritten.ok) return;
-    expect(rewritten.full).toBe(false);
-    expect(rewritten.checked).toBe(0);
+    expect(rewritten.full).toBe(true);
+    expect(rewritten.checked).toBe(6);
     expect(rewritten.events.map((event) => event.payload.seq)).toEqual([1, 2, 3]);
 
-    // Rotate, then trim the old segment: the checkpoint covered sequences that are now gone, so
-    // the read verifies the retained log in full and rebuilds the checkpoint at the new start.
+    // Rotate, then trim the old segment: the catalog covered sequences that are now gone, so
+    // the read verifies the retained log in full and rebuilds metadata at the new start.
     renameSync(path, `${path}.1`);
     appendOne('acme', root, home, 'm-4');
     unlinkSync(`${path}.1`);
@@ -183,7 +183,7 @@ describe('bus verification checkpoint: what falls back to a full verify', () => 
     expect(trimmed.ok).toBe(true);
     if (!trimmed.ok) return;
     expect(trimmed.full).toBe(true);
-    expect(trimmed.checked).toBe(1);
+    expect(trimmed.checked).toBe(2);
     expect(trimmed.events.map((event) => event.payload.seq)).toEqual([4]);
 
     appendOne('acme', root, home, 'm-5');
@@ -191,7 +191,7 @@ describe('bus verification checkpoint: what falls back to a full verify', () => 
     expect(regrown.ok).toBe(true);
     if (!regrown.ok) return;
     expect(regrown.full).toBe(false);
-    expect(regrown.checked).toBe(1);
+    expect(regrown.checked).toBe(2);
     expect(regrown.events.map((event) => event.payload.seq)).toEqual([4, 5]);
   });
 });
@@ -204,15 +204,15 @@ describe('bus verification checkpoint: one checkpoint per retained log', () => {
     expect(firstA.ok).toBe(true);
     if (!firstA.ok) return;
     expect(firstA.full).toBe(true);
-    expect(firstA.checked).toBe(1);
+    expect(firstA.checked).toBe(2);
 
-    // The other team's log has checks of its own; building its checkpoint must not reuse or
-    // invalidate the first log's.
+    // The other team's log has its own catalog; building it on append must not reuse or
+    // invalidate the first log's. (Key already exists here, so advanceOwnedEventAppend warms it.)
     appendOne('other', root, home, 'b-1');
     const firstB = readEvents('other', root, home);
     expect(firstB.ok).toBe(true);
     if (!firstB.ok) return;
-    expect(firstB.full).toBe(true);
+    expect(firstB.full).toBe(false);
     expect(firstB.checked).toBe(1);
     expect(firstB.events.map((event) => event.payload.record_id)).toEqual(['b-1']);
 
@@ -220,7 +220,7 @@ describe('bus verification checkpoint: one checkpoint per retained log', () => {
     expect(secondA.ok).toBe(true);
     if (!secondA.ok) return;
     expect(secondA.full).toBe(false);
-    expect(secondA.checked).toBe(0);
+    expect(secondA.checked).toBe(1);
     expect(secondA.events.map((event) => event.payload.record_id)).toEqual(['a-1']);
 
     appendOne('acme', root, home, 'a-2');
@@ -228,15 +228,15 @@ describe('bus verification checkpoint: one checkpoint per retained log', () => {
     expect(grownA.ok).toBe(true);
     if (!grownA.ok) return;
     expect(grownA.full).toBe(false);
-    expect(grownA.checked).toBe(1);
+    expect(grownA.checked).toBe(2);
     expect(grownA.events.map((event) => event.payload.record_id)).toEqual(['a-1', 'a-2']);
 
-    // The other log is still independent: unchanged bytes, nothing re-checked.
+    // The other log is still independent: unchanged bytes reuse metadata, verifying only its 1 selected payload.
     const secondB = readEvents('other', root, home);
     expect(secondB.ok).toBe(true);
     if (!secondB.ok) return;
     expect(secondB.full).toBe(false);
-    expect(secondB.checked).toBe(0);
+    expect(secondB.checked).toBe(1);
     expect(secondB.events.map((event) => event.payload.record_id)).toEqual(['b-1']);
   });
 
@@ -249,7 +249,7 @@ describe('bus verification checkpoint: one checkpoint per retained log', () => {
     expect(fromOne.ok).toBe(true);
     if (!fromOne.ok || fromOne.kind !== 'events') return;
     expect(fromOne.full).toBe(false);
-    expect(fromOne.checked).toBe(0);
+    expect(fromOne.checked).toBe(1);
     expect(fromOne.events.map((event) => event.payload.seq)).toEqual([2]);
     expect(fromOne.cursor).toBe(2);
 
