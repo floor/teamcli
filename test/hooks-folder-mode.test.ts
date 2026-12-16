@@ -1,10 +1,12 @@
 // Hooks, seat-state, and generated Claude settings folder/file mode guarantees:
-// created at explicit 0700/0600 regardless of umask, following src/own-folder.ts
-// (Linux-only fd-verified tightening for legacy group-writable 0775/0770; macOS,
-// 0755, 0777, and symlinks always refuse). Synthetic temp directories only.
-import { afterEach, describe, expect, test } from 'bun:test';
+// created at explicit 0700/0600 regardless of umask; pre-existing account-owned
+// too-open generated folders are atomically set aside and recreated clean at 0700
+// with no chmod and no owner terminal step; symlinks, non-directories, and foreign
+// owners refuse with the named cause. Synthetic temp directories only.
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import {
-  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -154,16 +156,69 @@ describe('hooks, seat-state, and generated Claude settings creation modes', () =
   });
 });
 
-describe('existing hooks/seat-state folder mode policy (own-folder.ts rule)', () => {
-  test('on Linux, an existing group-writable (0775) hooks or seat-state folder is tightened to 0700; on macOS it is refused', () => {
+describe('pre-existing too-open generated folders are set aside and recreated clean (no chmod)', () => {
+  function utcStamp(ms: number): string {
+    return new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  }
+
+  function recordModeChanges<T>(run: () => T): { value: T; calls: string[] } {
+    const calls: string[] = [];
+    const spies = (['chmod', 'chmodSync', 'fchmod', 'fchmodSync', 'lchmod', 'lchmodSync'] as const)
+      .filter((name) => typeof (fs as Record<string, unknown>)[name] === 'function')
+      .map((name) => ({ name, spy: spyOn(fs, name as 'chmodSync') }));
+    try {
+      const value = run();
+      for (const { name, spy } of spies) {
+        for (let i = 0; i < spy.mock.calls.length; i += 1) calls.push(name);
+      }
+      return { value, calls };
+    } finally {
+      for (const { spy } of spies) spy.mockRestore();
+    }
+  }
+
+  test('a macOS 0755 hooks folder is set aside with no chmod and recreated clean at 0700', () => {
+    const { base } = fresh();
+    const hooksDir = join(base, 'hooks');
+    mkdirSync(hooksDir, { mode: 0o700 });
+    writeFileSync(join(hooksDir, 'untrusted.json'), '{"poison":true}\n', { mode: 0o644 });
+    chmodSync(hooksDir, 0o755);
+
+    const darwinOps: FolderOps = { ...systemFolderOps, platform: 'darwin' };
+    const { value: res, calls } = recordModeChanges(() => ensureCliHookFolder(hooksDir, darwinOps, 'hooks folder'));
+    expect(res.ok).toBe(true);
+    expect(calls).toEqual([]);
+    expect(modeOf(hooksDir)).toBe(0o700);
+    // Fresh folder never reuses old contents.
+    expect(existsSync(join(hooksDir, 'untrusted.json'))).toBe(false);
+
+    const asides = readdirSync(base).filter((name) => name.startsWith('hooks.too-open-'));
+    expect(asides.length).toBe(1);
+    const asidePath = join(base, asides[0]!);
+    expect(modeOf(asidePath)).toBe(0o755);
+    expect(existsSync(join(asidePath, 'untrusted.json'))).toBe(true);
+  });
+
+  test('a Linux 0755 hooks folder and seat-state folder are set aside, logged, and launch succeeds with no folder chmod', () => {
     const { home, root, dir } = fresh();
     const hooksHome = join(home, '.config', 'team', 'hooks');
     mkdirSync(hooksHome, { recursive: true, mode: 0o700 });
-    chmodSync(hooksHome, 0o775);
+    writeFileSync(join(hooksHome, 'stale.json'), '{"old":true}\n', { mode: 0o644 });
+    chmodSync(hooksHome, 0o755);
     const seatState = join(dir, 'seat-state');
     mkdirSync(seatState, { mode: 0o700 });
-    chmodSync(seatState, 0o775);
+    chmodSync(seatState, 0o755);
     process.env.TEAM_HOOKS_HOME = hooksHome;
+
+    // Also verify the linux ops seam directly on a 0755 folder with zero chmod/fchmod calls.
+    const linuxOnlyDir = join(home, 'linux-hooks');
+    mkdirSync(linuxOnlyDir, { mode: 0o700 });
+    chmodSync(linuxOnlyDir, 0o755);
+    const linuxOps: FolderOps = { ...systemFolderOps, platform: 'linux' };
+    const { value: linuxRes, calls: linuxCalls } = recordModeChanges(() => ensureCliHookFolder(linuxOnlyDir, linuxOps, 'hooks folder'));
+    expect(linuxRes.ok).toBe(true);
+    expect(linuxCalls).toEqual([]);
+    expect(modeOf(linuxOnlyDir)).toBe(0o700);
 
     const landed = installCliHooks(
       dir,
@@ -173,83 +228,138 @@ describe('existing hooks/seat-state folder mode policy (own-folder.ts rule)', ()
       root,
       null,
     );
+    expect(landed.worker).toBe(cliHookSettingsPath(dir, SESSION, 'worker')!);
+    expect(modeOf(hooksHome)).toBe(0o700);
+    expect(modeOf(seatState)).toBe(0o700);
+    expect(existsSync(join(hooksHome, 'stale.json'))).toBe(false);
+    expect(modeOf(landed.worker!)).toBe(0o600);
 
-    if (process.platform === 'linux') {
-      expect(landed.worker).toBe(cliHookSettingsPath(dir, SESSION, 'worker')!);
-      expect(modeOf(hooksHome)).toBe(0o700);
-      expect(modeOf(seatState)).toBe(0o700);
-    } else {
-      expect(landed).toEqual({});
-      expect(modeOf(hooksHome)).toBe(0o775);
-      expect(modeOf(seatState)).toBe(0o775);
-    }
+    const hooksAsides = readdirSync(dirname(hooksHome)).filter((name) => name.startsWith('hooks.too-open-'));
+    expect(hooksAsides.length).toBe(1);
+    expect(modeOf(join(dirname(hooksHome), hooksAsides[0]!))).toBe(0o755);
+
+    const seatStateAsides = readdirSync(dir).filter((name) => name.startsWith('seat-state.too-open-'));
+    expect(seatStateAsides.length).toBe(1);
+    expect(modeOf(join(dir, seatStateAsides[0]!))).toBe(0o755);
+
+    const logText = readFileSync(join(dir, 'team.log'), 'utf8');
+    expect(logText).toContain('0755');
+    expect(logText).toContain(hooksAsides[0]!);
+    expect(logText).toContain(seatStateAsides[0]!);
   });
 
-  test('0755 and 0777 existing hooks folders are refused without mode changes', () => {
-    for (const mode of [0o755, 0o777]) {
-      const { home, root, dir } = fresh();
-      const hooksHome = join(home, '.config', 'team', 'hooks');
-      mkdirSync(hooksHome, { recursive: true, mode: 0o700 });
-      chmodSync(hooksHome, mode);
-      process.env.TEAM_HOOKS_HOME = hooksHome;
+  test('a symlinked folder is still refused with named cause and no shell command', () => {
+    const { base, home, root, dir } = fresh();
+    const target = join(base, 'elsewhere');
+    mkdirSync(target, { mode: 0o755 });
+    const hooksHome = join(home, '.config', 'team', 'hooks');
+    mkdirSync(dirname(hooksHome), { recursive: true, mode: 0o700 });
+    symlinkSync(target, hooksHome);
+    process.env.TEAM_HOOKS_HOME = hooksHome;
 
-      const refusals: Record<string, string> = {};
-      const landed = installCliHooks(
-        dir,
-        SESSION,
-        [{ name: 'worker', cli: 'claude-code', launch: CLAUDE, fresh: true }],
-        { project: SESSION, root, home },
-        root,
-        null,
-        undefined,
-        refusals,
-      );
-      expect(landed, mode.toString(8)).toEqual({});
-      expect(modeOf(hooksHome)).toBe(mode);
-      expect(refusals.worker).toContain(hooksHome);
-      expect(refusals.worker).toContain(`0${mode.toString(8)}`);
-      expect(refusals.worker).toContain('chmod 700');
-      expect(refusals.worker).toContain('account owner');
-    }
+    const refusals: Record<string, string> = {};
+    const landed = installCliHooks(
+      dir,
+      SESSION,
+      [{ name: 'worker', cli: 'claude-code', launch: CLAUDE, fresh: true }],
+      { project: SESSION, root, home },
+      root,
+      null,
+      undefined,
+      refusals,
+    );
+    expect(landed).toEqual({});
+    expect(lstatSync(hooksHome).isSymbolicLink()).toBe(true);
+    expect(modeOf(target)).toBe(0o755);
+    expect(refusals.worker).toContain(hooksHome);
+    expect(refusals.worker).toContain('symbolic link');
+    expect(refusals.worker).not.toContain('chmod');
   });
 
-  test('ensureCliHookFolder tightens 0775 on linux, refuses 0775 on darwin with repair step, and handles concurrent EEXIST', () => {
+  test('a foreign owner is still refused through the ops seam with named cause and no shell command', () => {
     const { base } = fresh();
-    const linuxDir = join(base, 'linux-hooks');
-    mkdirSync(linuxDir, { mode: 0o700 });
-    chmodSync(linuxDir, 0o775);
-    const linuxOps: FolderOps = { ...systemFolderOps, platform: 'linux' };
-    const linuxRes = ensureCliHookFolder(linuxDir, linuxOps, 'hooks folder');
-    expect(linuxRes.ok).toBe(true);
-    if (linuxRes.ok) expect(linuxRes.tightened).toContain('0775');
-    expect(modeOf(linuxDir)).toBe(0o700);
+    const hooksDir = join(base, 'foreign-hooks');
+    mkdirSync(hooksDir, { mode: 0o700 });
+    chmodSync(hooksDir, 0o755);
+    const actualUid = lstatSync(hooksDir).uid;
+    const foreignOps: FolderOps = {
+      ...systemFolderOps,
+      uid: () => actualUid + 1,
+    };
 
-    const darwinDir = join(base, 'darwin-hooks');
-    mkdirSync(darwinDir, { mode: 0o700 });
-    chmodSync(darwinDir, 0o775);
-    const darwinOps: FolderOps = { ...systemFolderOps, platform: 'darwin' };
-    const darwinRes = ensureCliHookFolder(darwinDir, darwinOps, 'hooks folder');
-    expect(darwinRes.ok).toBe(false);
-    if (!darwinRes.ok) {
-      expect(darwinRes.why).toContain(darwinDir);
-      expect(darwinRes.why).toContain('mode is 0775, expected 0700');
-      expect(darwinRes.why).toContain('the account owner');
-      expect(darwinRes.why).toContain('chmod 700');
-      expect(darwinRes.why).toContain('chmod -N');
-      expect(darwinRes.why).toContain('retry the restart');
+    const res = ensureCliHookFolder(hooksDir, foreignOps, 'hooks folder');
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.why).toContain(hooksDir);
+      expect(res.why).toContain('not owned by this user');
+      expect(res.why).not.toContain('chmod');
     }
-    expect(modeOf(darwinDir)).toBe(0o775);
+    expect(modeOf(hooksDir)).toBe(0o755);
+    expect(readdirSync(base).filter((name) => name.startsWith('foreign-hooks.too-open-'))).toEqual([]);
+  });
 
+  test('an aside name collision is handled without overwriting existing aside entries', () => {
+    const { base } = fresh();
+    const hooksDir = join(base, 'hooks');
+    mkdirSync(hooksDir, { mode: 0o700 });
+    writeFileSync(join(hooksDir, 'orig.txt'), 'original-too-open\n', { mode: 0o644 });
+    chmodSync(hooksDir, 0o755);
+
+    // Pre-populate collisions across surrounding UTC seconds so the first candidate collides.
+    const now = Date.now();
+    const preExisting = new Set<string>();
+    for (const deltaSec of [-1, 0, 1, 2]) {
+      const name = `hooks.too-open-${utcStamp(now + deltaSec * 1000)}`;
+      const collider = join(base, name);
+      if (!existsSync(collider)) {
+        mkdirSync(collider, { mode: 0o700 });
+        writeFileSync(join(collider, 'sentinel.txt'), 'do-not-overwrite\n', { mode: 0o600 });
+      }
+      preExisting.add(name);
+    }
+
+    const res = ensureCliHookFolder(hooksDir, systemFolderOps, 'hooks folder');
+    expect(res.ok).toBe(true);
+    expect(modeOf(hooksDir)).toBe(0o700);
+    expect(existsSync(join(hooksDir, 'orig.txt'))).toBe(false);
+
+    // Every pre-existing collider keeps its sentinel intact.
+    for (const name of preExisting) {
+      expect(readFileSync(join(base, name, 'sentinel.txt'), 'utf8')).toBe('do-not-overwrite\n');
+    }
+    // A new suffixed aside directory holds the old 0755 folder.
+    const added = readdirSync(base).filter((name) => name.startsWith('hooks.too-open-') && !preExisting.has(name));
+    expect(added.length).toBe(1);
+    expect(added[0]).toMatch(/^hooks\.too-open-\d{8}T\d{6}Z-\d+$/);
+    expect(modeOf(join(base, added[0]!))).toBe(0o755);
+    expect(readFileSync(join(base, added[0]!, 'orig.txt'), 'utf8')).toBe('original-too-open\n');
+  });
+
+  test('ensureCliHookFolder handles concurrent EEXIST and refuses dev/ino swap on O_NOFOLLOW fd', () => {
+    const { base } = fresh();
     const racedDir = join(base, 'raced-hooks');
     const raceOps: FolderOps = {
       ...systemFolderOps,
       mkdir: (path, mode) => {
-        // Another process creates the folder at 0700 right before our mkdir runs.
         mkdirSync(path, { mode });
         throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
       },
     };
     expect(ensureCliHookFolder(racedDir, raceOps, 'hooks folder')).toEqual({ ok: true });
     expect(modeOf(racedDir)).toBe(0o700);
+
+    const swappedDir = join(base, 'swapped-hooks');
+    mkdirSync(swappedDir, { mode: 0o700 });
+    chmodSync(swappedDir, 0o755);
+    const swapOps: FolderOps = {
+      ...systemFolderOps,
+      fstat: (fd) => {
+        const st = systemFolderOps.fstat(fd);
+        return Object.assign(Object.create(Object.getPrototypeOf(st)) as typeof st, st, { ino: st.ino + 1 });
+      },
+    };
+    const swapRes = ensureCliHookFolder(swappedDir, swapOps, 'hooks folder');
+    expect(swapRes.ok).toBe(false);
+    expect(readdirSync(base).filter((name) => name.startsWith('swapped-hooks.too-open-'))).toEqual([]);
   });
 });
