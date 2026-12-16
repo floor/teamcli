@@ -425,7 +425,7 @@ export type HostedWatchInput = {
   onBeat?: () => void;
   /** Reports the actual start of each run and its transition to running. */
   onStartupState?: (state: HostedWatchState) => void;
-  /** Read-only wait diagnostics changed; scheduling never depends on this callback. */
+  /** One read-only report per newly chosen pending wait; never on beats, release or cancellation. */
   onWaitState?: (state: HostedWatchState) => void;
   /** Runs when a hosted pass finishes one loop turn. */
   onCycle?: (at: Date) => void;
@@ -522,6 +522,9 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
       : { nextWaitAt: date.toISOString(), nextWaitReason: reason };
     if (value?.nextWaitAt === nextWait?.nextWaitAt && value?.nextWaitReason === nextWait?.nextWaitReason) return;
     nextWait = value;
+  };
+  const reportChosenWait = (): void => {
+    if (nextWait === null) return;
     try { input.onWaitState?.(state()); } catch { /* Reporting cannot change the scheduling decision. */ }
   };
   let cancelPendingGate: (() => void) | null = null;
@@ -660,12 +663,16 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
             startPass(now());
             resolve(true);
           }, () => resolve(false));
+          reportChosenWait();
         });
       }
       return new Promise<boolean>((resolve) => {
         const due = now().getTime() + Math.max(0, ms);
         waiters.add({ due, between, resolve });
-        if (between) setNextWait(due, options?.reason);
+        if (between) {
+          setNextWait(due, options?.reason);
+          reportChosenWait();
+        }
       });
     },
     cycled(at) {
