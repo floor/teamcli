@@ -26,7 +26,8 @@ import { shortSocketBase } from './helpers.ts';
 import { fileURLToPath } from 'node:url';
 import { appendEvent, EVENT_DOMAIN, eventLogPath, readEvents, type EventReadResult } from '../src/bus/log.ts';
 import { startMachineDaemon, type MachineDaemon } from '../src/daemon/host.ts';
-import { daemonSocketPath, daemonStatePath } from '../src/daemon/paths.ts';
+import { daemonSocketPath } from '../src/daemon/paths.ts';
+import { readDaemonState } from '../src/daemon/state.ts';
 import { PRESENCE_STATE_OF, presenceId, type PresenceEvent } from '../src/daemon/presence/contract.ts';
 import { createPresenceIngester } from '../src/daemon/presence/ingest.ts';
 import { createPresencePublisher, presenceRecordIdOf } from '../src/daemon/presence/publish.ts';
@@ -451,11 +452,10 @@ describe('three checkouts with large retained logs start under one daemon', () =
     // holds no wall budget: the host's scheduling stretches every step of a pass that is sliced as
     // designed, so a duration here would judge the host. A pass that genuinely stopped returning
     // is caught by the loop-turn rule above (a held turn) or by the test's own timeout guard.
-    type StateRow = { roots?: Array<{ firstPass?: { running?: boolean } }> };
     const settled = (): boolean => {
-      let record: StateRow | null = null;
-      try { record = JSON.parse(readFileSync(daemonStatePath(world.home), 'utf8')) as StateRow; } catch { return false; }
-      const rows = record?.roots ?? [];
+      const read = readDaemonState(world.home);
+      if (read.kind !== 'ok') return false;
+      const rows = read.state.roots;
       return rows.length === world.roots.length
         && rows.every((row) => row.firstPass !== undefined && row.firstPass.running === false);
     };
