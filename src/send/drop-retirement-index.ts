@@ -77,7 +77,9 @@ export class RetirementIndex {
 }
 
 export class RetirementNames implements Iterable<string> {
-  constructor(private readonly index: RetirementIndex, private readonly scope: number) {}
+  private readonly index: RetirementIndex;
+  private readonly scope: number;
+  constructor(index: RetirementIndex, scope: number) { this.index = index; this.scope = scope; }
   add(name: string): this { this.index.add(this.scope, name); return this; }
   has(name: string): boolean { return this.index.has(this.scope, name); }
   delete(name: string): void { this.index.delete(this.scope, name); }
@@ -91,7 +93,9 @@ export class RetirementNames implements Iterable<string> {
 
 export class RetirementValues<T> implements Iterable<T> {
   private count = 0;
-  constructor(private readonly index: RetirementIndex, private readonly scope: number) {}
+  private readonly index: RetirementIndex;
+  private readonly scope: number;
+  constructor(index: RetirementIndex, scope: number) { this.index = index; this.scope = scope; }
   push(value: T): void { this.index.put(this.scope, this.count++, value); }
   *[Symbol.iterator](): Generator<T> { for (let row = 0; row < this.count; row++) yield this.index.get<T>(this.scope, row); }
 }
