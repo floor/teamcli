@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { queueSeatScratchEnd, createSeatCleanup } from '../src/daemon/seat-cleanup.ts';
+import { queueSeatScratchEnd, createSeatCleanup, awaitScratchRetirement } from '../src/daemon/seat-cleanup.ts';
 import { prepareSeatTemp, seatTempOf } from '../src/launch/seat-temp.ts';
 import type { Agent } from '../src/registry/agents.ts';
 const made: string[] = [], closes: Array<() => Promise<void>> = [];
@@ -17,7 +17,11 @@ function fixture() {
 test('an ended seat is detached before a successor prepares the stable temp path; cleanup never touches the successor', async () => {
   const w = fixture(), ticket = queueSeatScratchEnd(w); expect(ticket).not.toBeNull();
   const service = createSeatCleanup({ home: w.home, verify: () => true }); closes.push(() => service.close());
-  const result = await service.pass(); expect(existsSync(w.temp.path), JSON.stringify(result)).toBe(false);
+  let released = false; const barrier = awaitScratchRetirement(w.temp).then(() => { released = true; });
+  await new Promise<void>(resolve => setImmediate(resolve)); expect(released).toBe(false);
+  const result = await service.pass({ detachOnly: true }); expect(existsSync(w.temp.path), JSON.stringify(result)).toBe(false);
+  await barrier; expect(released).toBe(true);
+  expect(existsSync(join(w.home, '.config', 'team', 'seat-tmp', '.retired', ticket!.id, 'old'))).toBe(true);
   prepareSeatTemp(w.temp); writeFileSync(join(w.temp.path, 'successor'), 'live');
   for (let n = 0; n < 4; n++) await service.pass();
   expect(existsSync(join(w.temp.path, 'successor'))).toBe(true);

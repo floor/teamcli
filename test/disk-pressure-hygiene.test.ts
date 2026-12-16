@@ -34,5 +34,5 @@ test('the bounded top five names trash when its sampled payload is largest', asy
   const home = fixture(); const scopes = ['seat-tmp', 'runs', 'trash'].map(name => join(home, name));
   for (const scope of scopes) { mkdirSync(scope, { mode: 0o700 }); mkdirSync(join(scope, 'payload'), { mode: 0o700 }); writeFileSync(join(scope, 'payload', 'data'), 'x'.repeat(scope.endsWith('trash') ? 1_000_000 : 4096)); }
   const sizes = await scanOwnedFolderSizes({ home, roots: scopes });
-  expect(sizes.folders[0]?.path).toBe(join(scopes[2]!, 'payload')); expect(sizes.partial).toBe(false);
+  expect(sizes.folders[0]?.path.startsWith(scopes[2]!)).toBe(true); expect(sizes.folders.some(row => row.path === scopes[2])).toBe(true); expect(sizes.partial).toBe(false);
 });

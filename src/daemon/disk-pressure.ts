@@ -13,7 +13,7 @@ export const DISK_SIZE_ENTRY_LIMIT = 2_048;
 export const DISK_SIZE_DEPTH = 4;
 export type FolderSize = { path: string; bytes: number; partial: boolean };
 export type SizeScan = { folders: FolderSize[]; visited: number; partial: boolean; bytes: number };
-type Frame = { path: string; dir: Dir; depth: number; row?: FolderSize; dev: number; ino: number };
+type Frame = { path: string; dir: Dir; depth: number; row?: FolderSize; scope: FolderSize; dev: number; ino: number };
 export function ownSizeRoot(home: string, root: string): boolean {
   const physical = realpathSync(home), part = relative(physical, resolve(root));
   if (!part || part === '..' || part.startsWith('..' + sep) || resolve(root) !== join(physical, part)) return false;
@@ -33,6 +33,7 @@ export async function scanOwnedFolderSizes(input: { home: string; roots: string[
   const deadline = input.deadline ?? Date.now() + HYGIENE_TURN_MS, limit = input.limit ?? DISK_SIZE_ENTRY_LIMIT;
   const maxDepth = input.depth ?? DISK_SIZE_DEPTH;
   const stacks: Frame[][] = [];
+  const scopeRows: FolderSize[] = [];
   const keep = (row: FolderSize): void => {
     const found = result.folders.findIndex(other => other.path === row.path);
     if (found >= 0) result.folders.splice(found, 1);
@@ -43,7 +44,8 @@ export async function scanOwnedFolderSizes(input: { home: string; roots: string[
       if (Date.now() >= deadline) { result.partial = true; break; }
       try {
         if (!ownSizeRoot(input.home, root)) { result.partial = true; continue; }
-        const st = lstatSync(root); stacks.push([{ path: root, dir: opendirSync(root), depth: 0, dev: st.dev, ino: st.ino }]);
+        const st = lstatSync(root), scope = { path: root, bytes: 0, partial: false }; scopeRows.push(scope);
+        stacks.push([{ path: root, dir: opendirSync(root), depth: 0, scope, dev: st.dev, ino: st.ino }]);
       } catch { result.partial = true; }
     }
     let at = 0;
@@ -61,11 +63,11 @@ export async function scanOwnedFolderSizes(input: { home: string; roots: string[
         const path = join(frame.path, entry.name), stat = lstatSync(path);
         if (stat.isSymbolicLink() || stat.uid !== process.getuid?.()) continue;
         const row = frame.depth === 0 && stat.isDirectory() ? { path, bytes: 0, partial: false } : frame.row;
-        result.bytes += stat.blocks * 512;
+        result.bytes += stat.blocks * 512; frame.scope.bytes += stat.blocks * 512;
         if (row) row.bytes += stat.blocks * 512;
         if (stat.isDirectory()) {
           if (frame.depth + 1 > maxDepth || stat.dev !== frame.dev) { if (row) row.partial = true; result.partial = true; if (frame.depth === 0 && row) keep(row); continue; }
-          stack.push({ path, dir: opendirSync(path), depth: frame.depth + 1, row, dev: stat.dev, ino: stat.ino });
+          stack.push({ path, dir: opendirSync(path), depth: frame.depth + 1, row, scope: frame.scope, dev: stat.dev, ino: stat.ino });
         }
       } catch {
         result.partial = true;
@@ -78,6 +80,7 @@ export async function scanOwnedFolderSizes(input: { home: string; roots: string[
       for (const stack of stacks) for (const frame of stack) if (frame.row) keep({ ...frame.row, partial: true });
     }
   } finally { for (const stack of stacks) for (const frame of stack) try { frame.dir.closeSync(); } catch {} }
+  for (const scope of scopeRows) keep({ ...scope, partial: result.partial });
   return result;
 }
 
