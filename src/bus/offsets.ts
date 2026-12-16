@@ -865,7 +865,7 @@ export function advanceOwnedEventAppend(index: OffsetIndex, record: SignedEventR
       ordered: true, firstSeq: null, lastSeq: null, digest: null, drops: [] };
     const hash = verifyPrefix ? (seg.prefixHash?.copy() ?? createHash('sha256')).update(bytes) : null;
     const entry = brief(record, seg.slotId, before.size, bytes.length - 1);
-    writer = new CatalogWriter(`${path}.offsets.jsonl`, index.entries, after.size, index.entries.rawStart);
+    writer = new CatalogWriter(`${path}.offsets.jsonl`, index.entries, after.size, index.entries instanceof OffsetEntries ? index.entries.rawStart : 0);
     writer.add(entry);
     if (seg.firstSeq === null) seg.firstSeq = entry.seq;
     if (seg.lastSeq !== null && entry.seq <= seg.lastSeq) seg.ordered = false;
