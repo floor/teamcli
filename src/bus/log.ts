@@ -1664,7 +1664,10 @@ function* sealSummarySteps(project: string, root: string, home: string, kept: nu
   if (cached?.stamp === stamp) return { ok: true, value: cached.value, segments: cached.segments };
   const checked = yield* verifyEventLogSealsSteps(project, root, home, { kept }, false, readExistingSeals);
   if (!checked.ok) return checked;
-  if (stamp !== closedSealStamp(project, root, home, kept) || keyPrint !== keyPrintOf(home)) {
+  if (keyPrint !== keyPrintOf(home)) {
+    return { ok: false, reason: 'the event log changed while checking its seals' };
+  }
+  if (stamp !== closedSealStamp(project, root, home, kept)) {
     return eventReadFailure(new EventSourceChangedError(), 'the event log changed while checking its seals');
   }
   const unsealed = checked.segments.filter(segment => segment.state === 'unsealed').length;

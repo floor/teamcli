@@ -99,7 +99,7 @@ test('persisted status keeps the first refusal and the later success as separate
   const w = world();
   const doneAt = '2026-12-16T15:00:00.000Z', at = '2026-12-16T15:00:01.000Z';
   const firstPass = { running: false, scanned: 4, doneAt, errors: true,
-    failure: { ok: false, reason: 'the event log source changed during read', cause: 'source-changed', retryable: true } };
+    failure: { ok: false, reason: 'the event log source changed during read', cause: 'source-changed', retryable: true } } as const;
   const success = { at, checked: 5, raised: 2 };
   const row = { root: w.root, team: 'acme', send: 'serving', bus: 'serving', why: null, firstPass };
   fs.mkdirSync(join(w.home, '.config/team'), { recursive: true });
