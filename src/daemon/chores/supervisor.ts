@@ -269,7 +269,9 @@ type Group = {
   lastPass: Map<string, { at: string; notes: string[] }>;
   /** Presence nudges this child has not answered yet, keyed by their nudge id. A child that
    *  leaves or is stopped settles them as unavailable, so the daemon's pass never waits forever. */
-  pendingPresence: Map<string, (answer: ChoresPresenceAnswer) => void>;
+  pendingPresence: Map<string, { root: string; settle: (answer: ChoresPresenceAnswer) => void }>;
+  /** Child admission refusals, bounded by the hosted roots and discarded with that child. */
+  presenceRetry: Map<string, { atMs: number; why: string }>;
   /** Opt-in heap census queries this child has not answered yet, keyed by request id. */
   pendingHeapCensus: Map<string, (answer: ChoresHeapCensusAnswer) => void>;
   /** The last watch state each watched root's child reported, keyed by canonical root. The
@@ -353,6 +355,7 @@ function createGroup(
     lastExit: null,
     lastPass: new Map(),
     pendingPresence: new Map(),
+    presenceRetry: new Map(),
     pendingHeapCensus: new Map(),
     watchState: new Map(),
     watchStartupProgress: new Map(),
@@ -369,10 +372,11 @@ function createGroup(
 /** Settles every unanswered presence nudge with one reason, so a pass awaiting the child never
  *  outlives it. Called when the child leaves, is stopped, or is replaced. */
 function settlePresence(group: Group, why: string): void {
+  group.presenceRetry.clear();
   if (group.pendingPresence.size === 0) return;
   const pending = [...group.pendingPresence.values()];
   group.pendingPresence.clear();
-  for (const settle of pending) settle({ kind: 'unavailable', why });
+  for (const { settle } of pending) settle({ kind: 'unavailable', why });
 }
 
 function settleHeapCensus(group: Group, why: string): void {
@@ -874,13 +878,23 @@ function handleChildEvent(input: ChoresFleetInput, group: Group, child: ChoresCh
         for (const note of pass.notes) input.log(`chores ${pass.root}: ${note}`);
       }
       return;
+    case 'presence-deferred': {
+      const pending = group.pendingPresence.get(message.id);
+      if (pending === undefined || pending.root !== message.root) return;
+      group.pendingPresence.delete(message.id);
+      const why = `the chores child is ${message.reason === 'busy' ? 'busy' : 'in presence backoff'}; retry after ${message.retryAt}`;
+      group.presenceRetry.set(message.root, { atMs: Date.parse(message.retryAt), why });
+      pending.settle({ kind: 'unavailable', why });
+      return;
+    }
     case 'presence-result': {
       // A result whose nudge is no longer pending is a late answer for a pass the daemon already
       // gave up on: dropped, never delivered twice. It never reaches the row either, so the row
       // only ever says what an accepted pass proved.
-      const settle = group.pendingPresence.get(message.id);
-      if (settle === undefined) return;
+      const pending = group.pendingPresence.get(message.id);
+      if (pending === undefined || pending.root !== message.root) return;
       group.pendingPresence.delete(message.id);
+      group.presenceRetry.delete(message.root);
       const proved = message.proofs.filter((proof) => 'id' in proof).length;
       group.presence.set(message.root, {
         at: message.at,
@@ -889,7 +903,7 @@ function handleChildEvent(input: ChoresFleetInput, group: Group, child: ChoresCh
         missed: message.proofs.length - proved,
       });
       group.lastChore.set(message.root, { name: 'presence', at: message.at, ms: message.ms });
-      settle({ kind: 'answered', proofs: message.proofs, notes: message.notes });
+      pending.settle({ kind: 'answered', proofs: message.proofs, notes: message.notes });
       return;
     }
     case 'watch-state': {
@@ -1197,6 +1211,11 @@ export function createChoresFleet(input: ChoresFleetInput): ChoresFleet {
         // Only a ready child that is not being stopped or replaced may take a pass: until then
         // the daemon's own inline steps answer, exactly as they did before the isolation.
         if (child === null || !group.ready || group.killing || group.stopping) return null;
+        const retry = group.presenceRetry.get(request.root);
+        if (retry !== undefined) {
+          if (input.now().getTime() < retry.atMs) return Promise.resolve({ kind: 'unavailable', why: retry.why });
+          group.presenceRetry.delete(request.root);
+        }
         const id = `${String(input.now().getTime())}-${String(group.restarts)}-${String(presenceSeq)}`;
         presenceSeq += 1;
         let timer: ReturnType<typeof setTimeout> | null = null;
@@ -1210,7 +1229,8 @@ export function createChoresFleet(input: ChoresFleetInput): ChoresFleet {
             resolve(value);
           };
         });
-        group.pendingPresence.set(id, settle);
+        const pending = { root: request.root, settle };
+        group.pendingPresence.set(id, pending);
         const sent = child.send({
           type: 'presence',
           id,
@@ -1222,12 +1242,14 @@ export function createChoresFleet(input: ChoresFleetInput): ChoresFleet {
           group.pendingPresence.delete(id);
           return null;
         }
+        // An in-process transport may have answered during send; never arm an orphan timer.
+        if (!group.pendingPresence.has(id)) return answer;
         // The pass has its own deadline. A child that stopped answering cannot hold this route's
         // presence forever: the daemon gives the nudge up, holds the seats for the pass, and a
         // later nudge is a fresh question. A late answer finds no pending nudge and is dropped.
         const deadlineMs = input.presenceDeadlineMs ?? DEFAULT_PRESENCE_DEADLINE_MS;
         timer = setTimeout(() => {
-          if (group.pendingPresence.get(id) !== settle) return;
+          if (group.pendingPresence.get(id) !== pending) return;
           group.pendingPresence.delete(id);
           settle({
             kind: 'unavailable',
