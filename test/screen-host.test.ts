@@ -188,7 +188,7 @@ seats:
         processes: { 'pane-lead-1': { shell: 100, foreground: [100, 200] } },
       }),
       branch: () => 'main',
-      standing: () => ({ kind: 'verified', at: NOW.toISOString(), by: 'owner' }),
+      standing: () => ({ kind: 'none' }),
       now: () => NOW,
       home: w.home,
       daemonHealth: () => null,
