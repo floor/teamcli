@@ -1187,6 +1187,7 @@ describe('an owned endpoint waits for the terminal host without closing discover
       const replies = feed.replies.map(line => JSON.parse(line));
       expect(replies[0]?.result.serverInfo.name).toBe('team-inbox');
       expect(replies[1]?.result.tools.some((tool: { name: string }) => tool.name === 'inbox_read')).toBe(true);
+      expect(replies[1]?.result.tools.some((tool: { name: string }) => tool.name === 'remote_check')).toBe(true);
       expect(replies[2]?.result.isError).toBe(true);
       expect(JSON.stringify(replies[2])).toContain('not bound yet');
       expect(existsSync(receiptPath(at.dropDir('worker'), WORKER_ID))).toBe(false);
