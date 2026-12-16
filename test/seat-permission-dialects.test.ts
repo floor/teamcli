@@ -48,3 +48,36 @@ test('Cursor merge keeps existing allow and deny entries and adds only its own f
   expect(permissions.deny).toEqual(before.permissions.deny);
   expect(permissions.allow).toEqual(['Shell(synthetic)', ...tools.map(tool => `Mcp(team-inbox:${tool})`), `Read(${scratch}/**)`, `Write(${scratch}/**)`]);
 });
+
+test('Codex launch overrides approval for only its own four MCP tools', () => {
+  const result = launchCommandOrRefusal(profileFor('codex')!, 'codex', 'Rules.', undefined, place);
+  expect(result.refusal).toBeUndefined();
+  const words = cliWordList('codex', result.command)!;
+  const config = words.flatMap((word, at) => word === '-c' ? [words[at + 1]!] : []);
+  expect(config.filter(word => word.startsWith('mcp_servers.team_inbox.tools.'))).toEqual(tools.map(tool => `mcp_servers.team_inbox.tools.${tool}.approval_mode="auto"`));
+});
+
+test('Gemini receives its exact own directory and a dedicated four-tool policy without replacing existing policy paths', () => {
+  const policy = '/synthetic/managed/inbox.toml';
+  const result = launchCommandOrRefusal(profileFor('gemini')!, 'gemini --policy /synthetic/existing.toml', 'Rules.', undefined, { ...place, nativePolicy: policy } as typeof place);
+  expect(result.refusal).toBeUndefined();
+  const words = cliWordList('gemini', result.command)!;
+  expect(words).toContain('/synthetic/existing.toml');expect(words).toContain(policy);
+  expect(words[words.indexOf('--include-directories') + 1]).toBe(scratch);
+});
+
+test('Antigravity merges a prior inline settings object idempotently and refuses malformed lists', () => {
+  const profile = profileFor('antigravity')!;
+  const prior = { theme: 'synthetic', permissions: { allow: ['read_url(example.invalid)'], deny: ['command(synthetic)'] } };
+  const launch = `agy --settings '${JSON.stringify(prior)}'`;
+  const first = launchCommandOrRefusal(profile, launch, '', undefined, place);
+  expect(first.refusal).toBeUndefined();
+  const words = cliWordList('antigravity', first.command)!;
+  const settings = JSON.parse(words[words.indexOf('--settings') + 1]!);
+  expect(settings.theme).toBe(prior.theme);expect(settings.permissions.deny).toEqual(prior.permissions.deny);
+  expect(settings.permissions.allow).toContain(prior.permissions.allow[0]);
+  const second = launchCommandOrRefusal(profile, first.command, '', undefined, place);
+  const next = cliWordList('antigravity', second.command)!;
+  expect(JSON.parse(next[next.indexOf('--settings') + 1]!)).toEqual(settings);
+  expect(launchCommandOrRefusal(profile, `agy --settings '{"permissions":{"allow":"bad"}}'`, '', undefined, place).refusal).toContain('cannot be merged');
+});
