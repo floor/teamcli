@@ -71,7 +71,14 @@ test('real daemon writer remains readable by text and JSON status with multi-roo
       child.emit({ kind: 'message', message: { type: 'fallback-stats', root, stats } });
     }
     const deadline = Date.now() + 5000;
-    while (!readFileSync(daemonStatePath(home), 'utf8').includes('"fallback"') && !existsSync(daemonStatsPath(home))) {
+    const persistedStats = () => {
+      try {
+        const path = existsSync(daemonStatsPath(home)) ? daemonStatsPath(home) : daemonStatePath(home);
+        const rows = JSON.parse(readFileSync(path, 'utf8')).roots;
+        return rows.length === 12 && rows.every((root: { fallback?: {last?: unknown}; chores?: {fallback?: {last?: unknown}} }) => (root.fallback ?? root.chores?.fallback)?.last);
+      } catch { return false; }
+    };
+    while (!persistedStats()) {
       if (Date.now() > deadline) throw new Error('the real heartbeat writer did not persist child statistics');
       await new Promise(resolve => setTimeout(resolve, 10));
     }
