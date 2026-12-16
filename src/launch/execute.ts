@@ -5,6 +5,8 @@ import { installVibeBlockHooks } from './vibe-block-hooks.ts';
 import { expectSeatExit, prepareExitWatch, seatExitOf } from './exit-record.ts';
 import { withExitReturn } from './exit-command-adapter.ts';
 import { readStateShared } from '../state.ts';
+import { readTeamConfig } from '../file/team-config.ts';
+import { legacyDefaultSession } from '../file/sections/session.ts';
 import { codexDirectoryCommand, existingLaunchDirectories, prepareSeatMailDirectory, type LaunchDirectories } from './allowed-dirs.ts';
 import { grantCliHookDirectories } from './cli-hook.ts';
 import { namedLaunchDialog, signInStop, type NamedDialog } from './named-dialog.ts';
@@ -922,7 +924,8 @@ export async function executePlan(
   const places = new Map<string, Place>();
   const dropped = new Set<string>();
   // Seats whose launch preconditions (machine load, ceilings) were checked before their CLI was
-  // exited or their old workspace closed, including orphan cleanup. The launch that follows the exit does not ask again: a
+  // exited or their old workspace closed, including orphan cleanup. The launch that follows
+  // does not ask again: a
   // load reading that crossed in the seconds between would leave the seat a bare shell, half
   // stopped. A seat is either refused while it still runs, or relaunched.
   const allowedBeforeExit = new Set<string>();
@@ -4725,8 +4728,21 @@ export async function executePlan(
               let present = true;
               try { lstatSync(launch.cwd); }
               catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') present = false; else throw error; }
-              if (present) planChannelPair({ ...launch.channel, seat: op.seat, session, cwd: launch.cwd },
+              if (present) {
+                // Match publication's canonical session transition, rather than treating
+                // this team's old pair as a foreign configuration during a rename.
+                const loaded = readTeamConfig(launch.channel.root, { home: launch.channel.home });
+                if (!loaded.ok) throw new Error('the registered channel team cannot be read');
+                const prior = options?.exitStateDir === undefined ? undefined
+                  : readStateShared(options.exitStateDir).sessions[session]?.renamed_from;
+                const { entity, inProject, project } = loaded.team;
+                const previousSession = session === project && prior !== session
+                  && (prior === legacyDefaultSession(project, entity, inProject) || entity !== null && prior === `${entity}-${project}`)
+                  ? prior : undefined;
+                planChannelPair({ ...launch.channel, seat: op.seat, session, cwd: launch.cwd,
+                  ...(previousSession === undefined ? {} : { previousSession }) },
                 create?.do === 'create' && create.lobby === true);
+              }
             } catch (error) {
               leftOut(op.seat, `its channel could not be prepared: ${error instanceof Error ? error.message : String(error)}; nothing was launched or closed`);
               break;
