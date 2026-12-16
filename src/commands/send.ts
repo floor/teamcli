@@ -856,11 +856,23 @@ function workBlock(
   const limits = limitContextOf(dir, session, seat, host.now().getTime(), vendor);
   const past = pastLimitOf(cli, raw, limits);
   const marked = past ? undefined : markAfterReading(stored, cli, { text: raw, at: readAt });
+  const screen = raw ?? { kind: 'idle' as const };
+  const recorded = canRead ? seatStateOf(dir, session, seat)?.launched : undefined;
+  const verdict = seatCanWork({
+    seat,
+    cli,
+    screen,
+    processes,
+    ...(recorded === undefined ? {} : { recorded }),
+  });
+  if (!verdict.ok && verdict.reason === 'no CLI') {
+    return { reason: verdict.reason, line: verdict.line };
+  }
   if (typeof raw === 'string' && raw !== '') {
     const allowFeedbackSurveySkip = (profileFor(cli)?.typedWake ?? null) !== null
       && screenData(cli)?.feedbackSurvey?.skipKey !== undefined;
     const block = readSeatBlock({ cli, screenText: raw, limits, allowFeedbackSurveySkip });
-    if (block.blocked) {
+    if (block.blocked && block.category !== 'unrecognised') {
       const detail = formatSeatBlocked(block);
       const reason: CantWorkReason | 'seat blocked' = block.category === 'quota'
         ? 'out of tokens'
@@ -885,15 +897,6 @@ function workBlock(
     });
     return { reason: 'out of tokens', line: `${seat}: ${detail}`, detail };
   }
-  const screen = raw ?? { kind: 'idle' as const };
-  const recorded = canRead ? seatStateOf(dir, session, seat)?.launched : undefined;
-  const verdict = seatCanWork({
-    seat,
-    cli,
-    screen,
-    processes,
-    ...(recorded === undefined ? {} : { recorded }),
-  });
   if (verdict.ok || verdict.reason === 'wake not taken') return null;
   return { reason: verdict.reason, line: verdict.line };
 }

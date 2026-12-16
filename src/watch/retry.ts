@@ -29,6 +29,7 @@ import type { Seat, TeamFile } from '../file/types.ts';
 import type { PaneProcesses } from '../herdr.ts';
 import type { AsyncTypedPaneSources, TypedPaneSources } from '../launch/identity.ts';
 import { READ_LIMITS_DEFAULT_MS } from './read-limits.ts';
+import { readSeatBlock } from './seat-block.ts';
 import { acquireSeatLock } from '../launch/seat-lock.ts';
 import { isBareShellPane } from '../send/daemon.ts';
 import { claimBindingIn, currentClaimIn, INBOX_FALLBACK_MS, INBOX_FALLBACK_REASON, inboxLive, receiptHeld } from '../mcp/inbox.ts';
@@ -95,7 +96,7 @@ export type RetrySources = {
    *  through which the watch's unread pass types, and only for a seat whose profile declares
    *  `typed_wake` and whose retry is on. Absent, the pass keeps its drop-file typed leg, whose
    *  own writer refuses in every real binding. */
-  typedWake?(pane: string, line: string, cli: string, session: string, options?: Pick<TypedWakeOptions, 'receipt' | 'beforeFirstKey' | 'beforeEachKey' | 'reportLine' | 'emptyBoxOnly' | 'past' | 'grokPaneKeys'>): Promise<TypedWakeResult>;
+  typedWake?(pane: string, line: string, cli: string, session: string, options?: Pick<TypedWakeOptions, 'receipt' | 'beforeFirstKey' | 'beforeEachKey' | 'reportLine' | 'reportBlocked' | 'emptyBoxOnly' | 'past' | 'grokPaneKeys'>): Promise<TypedWakeResult>;
   /** The one key path besides the typed wake: one clear of a box holding exactly the seat's own
    *  wake line (`clearLeftoverWake`). The raw `sendKey` stays refused. */
   clearWakeLine?(pane: string, cli: string, session: string, lines: readonly string[], options: { beforeEachKey?: () => boolean | Promise<boolean>; claim?: (line: string) => boolean; emptyRows?: true; exitClear?: true }): Promise<LeftoverClear | null>;
@@ -425,10 +426,12 @@ async function retryOne(scene: RetryScene, seat: Seat, pane: string, dropDir: st
   }
   const status = scene.sources.status(pane, scene.session);
   const screen = scene.sources.screen(pane, scene.session);
-  // A box that cannot be read is not typed into: a retry exists to avoid the lost message, not to
-  // add a second one. The age bound ends a marker left behind a pane that never reads again.
-  if (screen === null || (status !== 'idle' && status !== 'done')) return;
-  const kind = readScreen(seat.cli, screen).kind;
+  // A box that cannot be read or shows a blocking screen is not typed into: a retry exists to
+  // avoid the lost message, not to add a second one. The age bound ends a marker left behind a
+  // pane that never reads again.
+  const block = readSeatBlock({ cli: seat.cli, screenText: screen });
+  if (block.blocked || (status !== 'idle' && status !== 'done')) return;
+  const kind = block.screen.kind;
   // A dialog screen is never typed into here. Unsent text goes to the delivery below, which
   // copies it beside the drop, clears the box, delivers and pastes it back — or holds where this
   // CLI has no measured way into its box; either way the retry types nothing itself.

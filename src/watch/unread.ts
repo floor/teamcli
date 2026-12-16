@@ -138,7 +138,8 @@ import { wakeRefusalOf } from '../quota/wake-refusal.ts';
 import { endHold, firstHold, firstHoldOfPause, heldScreenKey, wakePauseOf, wakePauseWords, wakeScreenWords } from './wake-pause.ts';
 import { grokWakePaneProof, grokWakePaneProofAsync, seatProcessVerdict, typedPaneProof, typedPaneProofAsync, type AsyncTypedPaneSources, type TypedPaneSources } from '../launch/identity.ts';
 import { READ_LIMITS_DEFAULT_MS } from './read-limits.ts';
-import { hasBackgroundWork, readScreen } from './screen.ts';
+import { hasBackgroundWork, readScreen, screenData } from './screen.ts';
+import { formatSeatBlocked, readSeatBlock } from './seat-block.ts';
 import { seatDropDir, seatMailDirIn } from '../queue/mail-tree.ts';
 import { backoffMs } from '../queue/handover.ts';
 import { claimLineClear, settleLineClear, wakeHoldOf, wakeLimitOf, wakeLimitWords, wakeLinesPath, type WakeLimit } from './wake-limit.ts';
@@ -1247,6 +1248,7 @@ async function offerLastResortPointer(
   const status = passPaneStatus(scene, pane, found?.status);
   if (status !== 'idle' && status !== 'done') return;
   const screen = await passPaneScreenAsync(scene, pane);
+  if (readSeatBlock({ cli: seat.cli, screenText: screen }).blocked) return;
   const refusalOf = (id: string, read: string | null): string | null => lastResortRefusal({
     cli: seat.cli, dropDir, id, screen: read, pushTriedAt: pushTriedAtOf(linesNow().get(id)), nowMs,
   });
@@ -1271,6 +1273,7 @@ async function offerLastResortPointer(
     const waiting = scene.mail?.freshUnread(dropDir, context) ?? listUnread(dropDir, context, home);
     if (!waiting.some((one) => one.id === oldest.id)) return;
     const fresh = await freshScreen(scene, pane);
+    if (readSeatBlock({ cli: seat.cli, screenText: fresh }).blocked) return;
     if (refusalOf(oldest.id, fresh) !== null) return;
     const payload = payloadOf(dropDir, oldest.id, home);
     if (payload === null) return;
@@ -1285,8 +1288,10 @@ async function offerLastResortPointer(
         && await paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
       beforeFirstKey: () => (spent = spendLastResort(dropDir, oldest.id, scene.now.getTime())),
       reportLine: true,
+      reportBlocked: true,
     });
-    if (!typed.deferred || typed.typed) await noteSceneWake(scene, seat.name, oldest, typed.delivered, typed.reason);
+    const lastResortReason = typed.blocked !== undefined ? formatSeatBlocked(typed.blocked) : typed.reason;
+    if (!typed.deferred || typed.typed) await noteSceneWake(scene, seat.name, oldest, typed.delivered, lastResortReason);
     if (!spent) return;
     appendHistory(scene.team.project, scene.root, home, {
       ts: scene.now.toISOString(),
@@ -1922,7 +1927,11 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     const shown = await passPaneScreenAsync(scene, pane);
     // A box that cannot be read is not typed into. The delivery below reads it again; this is
     // only the pass's own look, so a dialog is never entered and a busy seat is not nudged.
-    if (shown === null) { await wakeDelivery(false, 'screen unknown: the pane could not be read'); continue; }
+    if (shown === null) {
+      const unread = readSeatBlock({ cli: seat.cli, screenText: null });
+      await wakeDelivery(false, unread.blocked ? formatSeatBlocked(unread) : 'seat blocked (screen unreadable)');
+      continue;
+    }
     // A wall past its own reset takes one wake, and this pass reads the pane without it. The wake
     // is spent at its first key (`spendLimitWake`); once it ran, the wall holds as it did before.
     const limits = limitContextOf(scene.dir, scene.session, seat.name, nowMs, seat.vendor);
@@ -1988,6 +1997,14 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // A pane scrolled back over its transcript, or at a post-turn feedback survey the profile
     // skips once, is handled by the typed retry alone: that wake sends the profile's single key
     // and reads the box again. The drop-file leg types into no screen but the visible composer.
+    const seatBlock = readSeatBlock({
+      cli: seat.cli,
+      screenText: screen,
+      screen: reading,
+      limits,
+      allowFeedbackSurveySkip: retry !== null && screenData(seat.cli)?.feedbackSurvey?.skipKey !== undefined,
+    });
+    if (seatBlock.blocked) continue;
     if (kind !== 'idle' && kind !== 'unsent' && !(retry !== null && (kind === 'scroll back' || kind === 'feedback survey'))) continue;
     const lock = acquireSeatLock(scene.dir, scene.session, seat.name);
     if (!('release' in lock)) continue;
@@ -2329,9 +2346,13 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
             return true;
           },
           reportLine: true,
+          reportBlocked: true,
           ...(linuxGrok ? { grokPaneKeys: true } : {}),
           ...(past === undefined ? {} : { past }),
         });
+        if (typed !== undefined && typed.blocked !== undefined && refusal === undefined) {
+          typed = { ...typed, reason: formatSeatBlocked(typed.blocked) };
+        }
         if (typed !== undefined && refusal !== undefined) typed = { ...typed, reason: `${typed.reason}; ${refusal}` };
         if (adapterPointer && typed !== undefined) {
           const activation = floorState(scene.root, home);

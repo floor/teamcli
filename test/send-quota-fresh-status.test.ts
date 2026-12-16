@@ -301,7 +301,7 @@ describe('the daemon quota preflight', () => {
         v: 1, op: 'send', from: 'owner', to: 'native', body: 'daemon note',
       });
       expect(answer && 'outcome' in answer ? answer.outcome : null).toBe('refused');
-      expect(answer && 'detail' in answer ? answer.detail : '').toContain('quota out');
+      expect(answer && 'detail' in answer ? answer.detail : '').toContain('seat blocked (out of quota');
       expect(existsSync(join(storePath(daemon.team.project, made.root, daemon.home), 'drops'))).toBe(false);
       expect(pane.writes).toEqual([]);
       expect(pane.host.frames).toEqual([]);

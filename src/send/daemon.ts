@@ -51,6 +51,7 @@ function temporarySeatOf(dir: string, team: TeamFile, seatName: string): Seat | 
 }
 import { storePath } from '../store/store.ts';
 import { classify, readScreen } from '../watch/screen.ts';
+import { formatSeatBlocked, readSeatBlock } from '../watch/seat-block.ts';
 import { nativeAllowsTyping, prefetchPresence, presenceSeatOf, presenceVerdict } from '../watch/presence.ts';
 import { appendHistory, type HistoryEntry } from './history.ts';
 import { bindPane, deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE } from './deliver.ts';
@@ -1132,12 +1133,10 @@ export async function stopSendDaemon(project: string, root: string, home = homed
 
 function dialogKind(cli: string, screen: string | null): string | null {
   if (screen === null) return null;
-  const kind = classify(cli, screen.split('\n')).kind;
-  // History is the screen reader's decision, which quotaOutOf reports. A limit line above a
-  // readable prompt is not a wall when every window on the status row shows quota left. A
-  // rate-limit reading stands: a positive row with no current prompt does not clear it.
-  if (kind === 'rate limit' && quotaOutOf(cli, screen) === null) return null;
-  return DIALOG.has(kind) ? kind : null;
+  const block = readSeatBlock({ cli, screenText: screen });
+  if (!block.blocked) return null;
+  const kind = block.screen.kind;
+  return DIALOG.has(kind) ? kind : block.reason;
 }
 
 /** The pane's agent status, awaited: a host that reads asynchronously names its own reader;
@@ -1382,8 +1381,10 @@ async function executeQueuedSend(
   // prompt, or any window with none left, keeps the wall. Nothing
   // is written on a wall that still holds: no history line, no pending record; the sender's
   // refusal is the caller's to make.
+  const hasPaneText = host.nativeAsync?.paneText !== undefined || host.native.paneText !== undefined;
   const wallText = await hostPaneText(host, team.session, pane);
   const limits = limitContextOf(dir, team.session, seatName, host.now().getTime(), configured.vendor);
+  const wallBlock = hasPaneText ? readSeatBlock({ cli: configured.cli, screenText: wallText, limits }) : null;
   const wall = quotaOutOf(configured.cli, wallText, limits);
   const marked = wall === null && !pastLimitOf(configured.cli, wallText, limits) ? tokenUnavailable(dir, seatName) : null;
   const scope = quotaSeat(root, team.session, configured);
@@ -1393,13 +1394,16 @@ async function executeQueuedSend(
     ? wakeRefusalOf(readScreen(configured.cli, wallText ?? undefined)) : null;
   const queuedRefusal = recorded ?? observed;
   if (account === undefined && queuedRefusal === null && (wall !== null || marked !== null)) {
+    const detail = wall !== null
+      ? (wallBlock?.blocked ? `${formatSeatBlocked(wallBlock)}; nothing was sent` : quotaOutDetail(configured, wall))
+      : (marked ?? '');
     return {
       v: 1,
       ok: false,
       id: msgId,
       seat: seatName,
       outcome: 'refused',
-      detail: `${seatName}: ${wall !== null ? quotaOutDetail(configured, wall) : marked ?? ''}`,
+      detail: `${seatName}: ${detail}`,
     };
   }
 
@@ -1466,6 +1470,9 @@ async function executeQueuedSend(
   if (account !== undefined) return recordHeld(`${accountQuotaWords(account)}; message kept`);
   if (queuedRefusal !== null) {
     return recordHeld(`${seatName}: ${wakeRefusalText(queuedRefusal, recorded?.since ?? limits.now)}; message kept`);
+  }
+  if (wallBlock?.blocked) {
+    return recordHeld(`${formatSeatBlocked(wallBlock)}; the drop file is at ${dropPath}`);
   }
 
   // The wake names the sender from the send's own record: the caller seat the daemon was asked
@@ -1567,16 +1574,15 @@ async function executeQueuedSend(
       }
 
       const rawScreen = await hostPaneText(host, team.session, pane);
-      if (rawScreen !== null) {
-        const dialog = dialogKind(configured.cli, rawScreen);
-        if (dialog !== null) {
-          return recordHeld(`the screen reads ${dialog}; the drop file is at ${dropPath}`);
+      if (rawScreen !== null || hasPaneText) {
+        const block = readSeatBlock({ cli: configured.cli, screenText: rawScreen, limits });
+        if (block.blocked) {
+          return recordHeld(`${formatSeatBlocked(block)}; the drop file is at ${dropPath}`);
         }
-        const screenKind = readScreen(configured.cli, rawScreen).kind;
         // Unsent text does not hold the drop here: the delivery below copies it beside the drop,
         // clears the box, delivers, and pastes the text back (or holds where this CLI has no
         // measured way into its box).
-        if (status === 'working' || screenKind === 'working') {
+        if (status === 'working' || block.screen.kind === 'working') {
           lock.release();
           lock = null;
           if (Date.now() >= deadline) {

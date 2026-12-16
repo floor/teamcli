@@ -73,7 +73,7 @@ const CURSOR_TRANSCRIPT_TRY_AGAIN = [
 const UNKNOWN_SCREEN = '  an unfamiliar modal with no known composer';
 
 const CLAUDE_CHANNEL_WITH_QUOTA = [
-  "You've hit your limit · resets 3pm (UTC)",
+  'API Error: Request rejected (429) · Usage limit reached · Your limit will reset at 3:05 PM',
   '',
   ' WARNING: Loading development channels',
   '',
@@ -192,6 +192,8 @@ describe('seat-block all paths: daemon send handler', () => {
         now: () => NOW,
         agents: () => [{ name: 'op', pane: 'pane-1' }],
         processInfo: () => ({ shell: 100, foreground: [200] }),
+        socketsDir: made.sockets,
+        deliver: async () => ({ ok: false, reason: 'no socket' }),
         native: {
           typeText: (_s, _p, t) => { typed.push(t); return true; },
           pressEnter: () => { enters += 1; return true; },
@@ -293,6 +295,7 @@ describe('seat-block all paths: watch unread, retry, and native passes', () => {
         root: made.root,
         home: made.home,
         session: 'acme',
+        ownPane: null,
         team: loaded.team,
         live: {
           running: true,
@@ -314,7 +317,7 @@ describe('seat-block all paths: watch unread, retry, and native passes', () => {
           },
         },
       };
-      await wakeUnreadDrops(scene, { unreadAfter: 30, pendingOwned: false });
+      await wakeUnreadDrops(scene, { unreadAfter: 30 });
       if (shouldDeliver) {
         expect(pane.typed.length, label).toBe(1);
         expect(pane.enters, label).toBe(1);
@@ -346,6 +349,7 @@ describe('seat-block all paths: watch unread, retry, and native passes', () => {
         root: made.root,
         home: made.home,
         session: 'acme',
+        ownPane: null,
         team: loaded.team,
         live: {
           running: true,
@@ -408,6 +412,7 @@ describe('seat-block all paths: watch unread, retry, and native passes', () => {
         root: made.root,
         home: made.home,
         session: 'acme',
+        ownPane: null,
         team: loaded.team,
         live: {
           running: true,
@@ -446,7 +451,7 @@ describe('seat-block all paths: launch answer and dialog guards', () => {
       const steps: Step[] = [{
         kind: 'run',
         argv: ['herdr', 'pane', 'send-keys', 'pane-1', 'escape'],
-        do: { do: 'answer', seat: 'op', pane: 'pane-1', keys: ['escape', 'enter'], ...({ cli: 'cursor' } as Record<string, unknown>) },
+        do: { do: 'answer', seat: 'op', pane: 'pane-1', cli: 'cursor', keys: ['escape', 'enter'] },
       }];
       const host: LaunchHost = {
         startServer: () => true,
