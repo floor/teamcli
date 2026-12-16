@@ -15,6 +15,9 @@ export function wakeRefusalOf(screen: Screen): WakeRefusal | null {
     return { key: `API Error ${screen.status}`, quota: false, reset: null };
   }
   if (screen.kind !== 'rate limit' || (screen.reason !== undefined
-    && screen.reason !== 'monthly usage limit' && screen.reason !== 'repeated HTTP 429')) return null;
+    && screen.reason !== 'monthly usage limit'
+    && screen.reason !== 'repeated HTTP 429'
+    && screen.reason !== 'vendor limit'
+    && screen.reason !== 'out of tokens')) return null;
   return { key: screen.reason ?? 'usage limit', quota: true, reset: screen.reset };
 }

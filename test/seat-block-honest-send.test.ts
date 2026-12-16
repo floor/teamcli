@@ -7,22 +7,11 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { runSend } from '../src/commands/send.ts';
 import { wakeRefusalOf } from '../src/quota/wake-refusal.ts';
-import * as deliverMod from '../src/send/deliver.ts';
+import { dialogKind, lookPane } from '../src/send/deliver.ts';
 import { deliverTypedWake, type TypedWakeHost } from '../src/send/typed-wake.ts';
-import * as stateReading from '../src/status/state-reading.ts';
+import { formatSeatBlocked, readSeatBlock } from '../src/status/state-reading.ts';
 import { readScreen } from '../src/watch/screen.ts';
 import { fake, filed, owner, world } from './send-native-fixtures.ts';
-
-const dialogKind = deliverMod.dialogKind;
-const lookPane = (deliverMod as Record<string, unknown>).lookPane as
-  | ((host: unknown, pane: string, line: string, cli?: string) => { state: string })
-  | undefined;
-const readSeatBlock = (stateReading as Record<string, unknown>).readSeatBlock as
-  | ((input: { cli: string; screenText: string | null }) => { blocked: boolean; category?: string; reset?: unknown })
-  | undefined;
-const formatSeatBlocked = (stateReading as Record<string, unknown>).formatSeatBlocked as
-  | ((block: unknown) => string)
-  | undefined;
 
 const CURSOR_FIXTURES = join(import.meta.dir, 'fixtures', 'cursor', '2026.10.22');
 const CURSOR_IDLE = readFileSync(join(CURSOR_FIXTURES, 'idle.txt'), 'utf8');
@@ -168,14 +157,12 @@ describe('FLO-2245 slice 2a: Cursor out-of-usage profile & safety floor', () => 
   });
 
   test('Cursor out-of-usage modal with a reset time captures the reset in readSeatBlock', () => {
-    expect(typeof readSeatBlock).toBe('function');
-    expect(typeof formatSeatBlocked).toBe('function');
-    const block = readSeatBlock!({ cli: 'cursor', screenText: CURSOR_OUT_OF_USAGE_WITH_RESET });
+    const block = readSeatBlock({ cli: 'cursor', screenText: CURSOR_OUT_OF_USAGE_WITH_RESET });
     expect(block.blocked).toBe(true);
     if (block.blocked) {
       expect(block.category).toBe('quota');
       expect(block.reset).toEqual({ kind: 'at', value: '3:05 PM' });
-      expect(formatSeatBlocked!(block)).toBe('seat blocked (out of usage until 3:05 PM)');
+      expect(formatSeatBlocked(block)).toBe('seat blocked (out of usage until 3:05 PM)');
     }
   });
 
@@ -185,30 +172,27 @@ describe('FLO-2245 slice 2a: Cursor out-of-usage profile & safety floor', () => 
     if (screen.kind === 'unknown') {
       expect(screen.provenance).toBe('floor');
     }
-    expect(typeof readSeatBlock).toBe('function');
-    const block = readSeatBlock!({ cli: 'cursor', screenText: UNNUMBERED_CHOICE_PAIR_OVER_COMPOSER });
+    const block = readSeatBlock({ cli: 'cursor', screenText: UNNUMBERED_CHOICE_PAIR_OVER_COMPOSER });
     expect(block.blocked).toBe(true);
     if (block.blocked) {
       expect(block.category).toBe('choice-dialog');
-      expect(formatSeatBlocked!(block)).toBe('seat blocked (choice dialog)');
+      expect(formatSeatBlocked(block)).toBe('seat blocked (choice dialog)');
     }
   });
 
   test('ordinary transcript line containing "try again" above the rule still reads idle', () => {
     expect(readScreen('claude-code', TRANSCRIPT_TRY_AGAIN_ABOVE_RULE).kind).toBe('idle');
-    expect(typeof readSeatBlock).toBe('function');
-    expect(readSeatBlock!({ cli: 'claude-code', screenText: TRANSCRIPT_TRY_AGAIN_ABOVE_RULE }).blocked).toBe(false);
+    expect(readSeatBlock({ cli: 'claude-code', screenText: TRANSCRIPT_TRY_AGAIN_ABOVE_RULE }).blocked).toBe(false);
     expect(readScreen('cursor', CURSOR_TRANSCRIPT_TRY_AGAIN).kind).toBe('idle');
-    expect(readSeatBlock!({ cli: 'cursor', screenText: CURSOR_TRANSCRIPT_TRY_AGAIN }).blocked).toBe(false);
+    expect(readSeatBlock({ cli: 'cursor', screenText: CURSOR_TRANSCRIPT_TRY_AGAIN }).blocked).toBe(false);
   });
 
   test('screen unreadable is blocked and says so plainly', () => {
-    expect(typeof readSeatBlock).toBe('function');
-    const block = readSeatBlock!({ cli: 'cursor', screenText: null });
+    const block = readSeatBlock({ cli: 'cursor', screenText: null });
     expect(block.blocked).toBe(true);
     if (block.blocked) {
       expect(block.category).toBe('unread');
-      expect(formatSeatBlocked!(block)).toBe('seat blocked (screen unreadable)');
+      expect(formatSeatBlocked(block)).toBe('seat blocked (screen unreadable)');
     }
   });
 
@@ -234,8 +218,7 @@ describe('FLO-2245 slice 2a: deliver.ts fail-closed look()', () => {
         wait: async () => {},
         readAnsi: () => screen,
       };
-      expect(typeof lookPane, label).toBe('function');
-      const looked = lookPane!(host, 'pane-1', LINE, 'cursor');
+      const looked = lookPane(host, 'pane-1', LINE, 'cursor');
       expect(looked.state, label).toBe('dialog');
       expect(dialogKind('cursor', screen), label).not.toBeNull();
     }
@@ -249,8 +232,7 @@ describe('FLO-2245 slice 2a: deliver.ts fail-closed look()', () => {
       wait: async () => {},
       readAnsi: () => CURSOR_IDLE,
     };
-    expect(typeof lookPane).toBe('function');
-    expect(lookPane!(host, 'pane-1', LINE, 'cursor').state).toBe('empty');
+    expect(lookPane(host, 'pane-1', LINE, 'cursor').state).toBe('empty');
   });
 });
 

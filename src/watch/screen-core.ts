@@ -27,6 +27,24 @@ const RULE_LINE = /^\s*[─━]{8,}\s*$/;
 // (`Press enter to confirm or esc to cancel`). RFC 0002 § 4.1 permits it.
 const FLOOR_PHRASES = ['do you want to', 'esc to cancel', 'enter confirm', 'enter continue', 'esc quit', 'esc skip', '↑/↓'];
 
+// Usage-wall phrases that only ever belong to a blocking limit dialog in the live region,
+// never to an empty idle prompt. Plain prose such as "try again" alone is deliberately omitted
+// here so ordinary transcript output never trips the floor.
+const USAGE_FLOOR_PHRASES = [
+  "you're out of usage",
+  'you’re out of usage',
+  'out of usage',
+  'switch to auto',
+  'upgrade tier',
+  'buy more credits',
+];
+
+const INLINE_ACTION_PAIR = /\b(?:switch to \S[\w\s-]{0,20}|try again|upgrade(?:\s+tier)?|buy more credits|keep current\b|continue\b)\s*\/\s*(?:try again|cancel|skip|switch to \S[\w\s-]{0,20}|keep current\b|quit|back)\b/i;
+const BRACKET_BUTTON_PAIR = /\[[A-Z][^\]\n]{1,30}\]\s+(?:\/\s+)?\[[A-Z][^\]\n]{1,30}\]/;
+const FOCUSED_UNNUMBERED = /^(\s*(?:[│┃]\s*)?)[❯›▸▶](\s+)(\S.*)$/;
+const BORDER_ONLY = /^\s*[┌┐└┘╭╮╰╯─━═▄▀│┃]+\s*$/;
+const NON_OPTION_PREFIX = /^\s*(?:[│┃]\s*)?(?:[❯›▸▶•●⏺⎿✻✢✳✶✼✽⠀-⣿]|\d+[.)]\s|\/)/;
+
 export type ReadClock = { now(): number; budgetMs: number };
 
 export type ScreenOptions = {
@@ -582,7 +600,8 @@ export function classifyLines(data: ScreenData, lines: string[], clockOrOptions?
           const hit = ruleMatches(data, plain, rule, tick, live, edge);
           if (hit === 'stop') return { kind: 'unknown' };
           if (hit) {
-            const marked = floorHits(plain, 0, -1, data.chrome, tick);
+            const promptAt = 'prompt' in data.composer ? plain.findIndex((row) => data.composer.prompt.test(row)) : -1;
+            const marked = floorHits(plain, 0, promptAt, data.chrome, tick);
             return marked ? floorScreen(marked) : { kind: 'unsent' };
           }
         }
@@ -603,7 +622,7 @@ export function classifyLines(data: ScreenData, lines: string[], clockOrOptions?
       return failedComposer(data, plain, tick);
     }
     if (composed.kind !== 'idle' && composed.kind !== 'unsent') return asScreen(composed.kind, plain);
-    const marked = floorHits(plain, composed.from, composed.input, data.chrome, tick);
+    const marked = floorHitsWithOverlay(data, plain, composed.from, composed.input, data.chrome, tick);
     if (marked) return floorScreen(marked);
     return asScreen(composed.kind, plain);
   } catch {
@@ -874,7 +893,7 @@ export function composeLines(data: ScreenData, lines: string[], clockOrOptions?:
     const composed = compose(data, plain, lines, tick, expectedCwd, home);
     if (composed.kind === 'stop' || composed.kind === 'unknown') return failedComposer(data, plain, tick);
     if (composed.kind !== 'idle' && composed.kind !== 'unsent') return asScreen(composed.kind, plain);
-    const marked = floorHits(plain, composed.from, composed.input, data.chrome, tick);
+    const marked = floorHitsWithOverlay(data, plain, composed.from, composed.input, data.chrome, tick);
     if (marked) return floorScreen(marked);
     return asScreen(composed.kind, plain);
   } catch {
@@ -1856,28 +1875,133 @@ function rowsAreDim(
   return true;
 }
 
+/** Whether a short unnumbered choice option label looks like a dialog button/item rather than prose. */
+function isOptionLabel(label: string): boolean {
+  if (label.length === 0 || label.length > 60) return false;
+  if (/^\d+[.)]\s|^\/|^[─━═▄▀┌┐└┘╭╮╰╯]+$/.test(label)) return false;
+  if (/[;:]\s/.test(label)) return false;
+  return /^[A-Z]/.test(label);
+}
+
+/** Whether `lines[i]` (inside `[rangeStart, lines.length)`) is part of an unnumbered choice pair:
+ *  either a focused cursor row (`❯ Option A`) adjacent to an indented unselected option row
+ *  (`  Option B`) inside the same live block, or an inline action pair (`Switch to Auto / Try Again`,
+ *  `[Switch to Auto] [Try Again]`). Never matches the composer input row or declared chrome. */
+function unnumberedChoiceLine(
+  lines: string[],
+  i: number,
+  input: number,
+  chrome: RegExp[],
+  rangeStart: number,
+): string | null {
+  if (i === input) return null;
+  const line = lines[i] ?? '';
+  if (chrome.some((pattern) => pattern.test(line))) return null;
+  if (INLINE_ACTION_PAIR.test(line) || BRACKET_BUTTON_PAIR.test(line)) return line.trim();
+  const hit = FOCUSED_UNNUMBERED.exec(line);
+  if (hit === null) return null;
+  const prefix = hit[1] ?? '';
+  const label = (hit[3] ?? '').replace(/\s*[│┃]\s*$/, '').trim();
+  if (!isOptionLabel(label)) return null;
+  const cursorCol = prefix.length;
+  const hasBorder = /[│┃]/.test(prefix);
+  for (const j of [i + 1, i - 1]) {
+    if (j < rangeStart || j >= lines.length || j === input) continue;
+    const sibling = lines[j] ?? '';
+    if (!sibling.trim() || RULE_LINE.test(sibling) || BORDER_ONLY.test(sibling)) continue;
+    if (chrome.some((pattern) => pattern.test(sibling))) continue;
+    if (NON_OPTION_PREFIX.test(sibling)) continue;
+    if (hasBorder && !/^\s*[│┃]/.test(sibling)) continue;
+    const sibMatch = /^(\s*(?:[│┃]\s*)?)(\S.*)$/.exec(sibling);
+    if (sibMatch === null) continue;
+    const sibPrefix = sibMatch[1] ?? '';
+    const sibLabel = (sibMatch[2] ?? '').replace(/\s*[│┃]\s*$/, '').trim();
+    if (sibPrefix.length < cursorCol + 1) continue;
+    if (!isOptionLabel(sibLabel)) continue;
+    return line.trim();
+  }
+  return null;
+}
+
+/** One line's usage-wall or unnumbered-choice hit in the live region, or null. */
+function overlayFloorLine(
+  lines: string[],
+  i: number,
+  input: number,
+  chrome: RegExp[],
+  rangeStart: number,
+): string | null {
+  const line = lines[i] ?? '';
+  if (chrome.some((pattern) => pattern.test(line))) return null;
+  const lower = line.toLowerCase();
+  if (USAGE_FLOOR_PHRASES.some((phrase) => lower.includes(phrase))) return line.trim();
+  return unnumberedChoiceLine(lines, i, input, chrome, rangeStart);
+}
+
 /** One line's floor hit, as the line's plain text trimmed — the only part of an unrecognised
  *  screen a reader may quote — or null. The chrome vocabulary is skipped, the input row is not a
  *  numbered choice (its text was typed), and a numbered choice needs its second row below it. */
-function floorLine(lines: string[], i: number, input: number, chrome: RegExp[]): string | null {
+function floorLine(lines: string[], i: number, input: number, chrome: RegExp[], rangeStart = 0): string | null {
   const line = lines[i] ?? '';
   if (chrome.some((pattern) => pattern.test(line))) return null;
   if (i !== input && choiceLine(line) && lines.slice(i + 1).some((later) => twoLine(later))) return line.trim();
   const lower = line.toLowerCase();
   if (FLOOR_PHRASES.some((phrase) => lower.includes(phrase))) return line.trim();
-  return null;
+  return overlayFloorLine(lines, i, input, chrome, rangeStart);
 }
 
 /** The safety floor's verdict: no hit, a hit on the first matching line from `from` (the line's
  *  plain text, trimmed), or `'stop'` when the budget ran out. `'stop'` is a hit a reader may not
  *  act on; a string hit is the floor's own row. */
 function floorHits(lines: string[], from: number, input: number, chrome: RegExp[], tick: () => boolean): false | 'stop' | string {
-  for (let i = Math.max(0, from); i < lines.length; i++) {
+  const start = Math.max(0, from);
+  for (let i = start; i < lines.length; i++) {
     if (tick()) return 'stop';
-    const hit = floorLine(lines, i, input, chrome);
+    const hit = floorLine(lines, i, input, chrome, start);
     if (hit !== null) return hit;
   }
   return false;
+}
+
+/** The start of the contiguous non-blank overlay block directly above a visible composer (`from`),
+ *  strictly below any `RULE_LINE` or `turnEnd`. When the composer itself opens on a `RULE_LINE`,
+ *  nothing above it is scanned so transcript above the last rule stays transcript. */
+function overlayBlockStart(data: ScreenData, lines: string[], from: number): number {
+  if (from <= 0) return 0;
+  if (RULE_LINE.test(lines[from] ?? '')) return from;
+  let hi = from - 1;
+  while (hi >= 0 && !(lines[hi] ?? '').trim()) hi--;
+  if (hi < 0) return from;
+  let start = hi;
+  while (start >= 0) {
+    const row = lines[start] ?? '';
+    if (!row.trim()) break;
+    if (RULE_LINE.test(row)) break;
+    if (data.turnEnd?.test(row)) break;
+    start--;
+  }
+  return start + 1;
+}
+
+/** Runs the full floor on `[from, end)` plus the live overlay floor (usage-wall phrases and
+ *  unnumbered choice pairs only) on the contiguous block immediately above `from` when no rule
+ *  line separates it from the composer. An overlay dialog over a visible composer never reads idle,
+ *  while ordinary transcript lines above the last rule stay untouched. */
+function floorHitsWithOverlay(
+  data: ScreenData,
+  lines: string[],
+  from: number,
+  input: number,
+  chrome: RegExp[],
+  tick: () => boolean,
+): false | 'stop' | string {
+  const overlayStart = overlayBlockStart(data, lines, from);
+  for (let i = overlayStart; i < from; i++) {
+    if (tick()) return 'stop';
+    const hit = overlayFloorLine(lines, i, input, chrome, overlayStart);
+    if (hit !== null) return hit;
+  }
+  return floorHits(lines, from, input, chrome, tick);
 }
 
 /** The floor's nearest matching line reading up from the bottom of the live screen, or null.
@@ -1888,9 +2012,10 @@ function floorHits(lines: string[], from: number, input: number, chrome: RegExp[
  *  live. */
 function floorLast(lines: string[], chrome: RegExp[], tick: () => boolean): false | 'stop' | string {
   const rule = findLast(lines, (line) => RULE_LINE.test(line));
+  const start = rule + 1;
   for (let i = lines.length - 1; i > rule; i--) {
     if (tick()) return 'stop';
-    const hit = floorLine(lines, i, -1, chrome);
+    const hit = floorLine(lines, i, -1, chrome, start);
     if (hit !== null) return hit;
   }
   return false;
