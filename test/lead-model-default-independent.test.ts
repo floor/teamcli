@@ -1,6 +1,6 @@
 // Independent security-surface cases for a placed lead when allowed-models is unset.
-// A lead may only use (cli, vendor, model, version) tuples the entity's seats already
-// declare, across its teams. The owner is unaffected. This file does not change src.
+// OD-20261215-01 / 2accab6c8f removed the in-use-only default
+// (seat-limits.ts:123-134). Unset permits unused models; explicit owner lists still bind.
 import { afterEach, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -171,28 +171,26 @@ seats:
   return { root, home, addSources, configOpts };
 }
 
-function expectKeptOut(root: string, before: string, code: number, out: string, err: string): void {
-  expect(code, out + err).not.toBe(0);
-  expect(err).toContain('is outside entity limit allowed-models (in use:');
-  expect(err).toContain('claude-code/anthropic/Claude Sonnet@5.5');
-  expect(err).toContain('owner widens: team policy set --entity acme-ent allowed-models');
+function expectPreview(root: string, before: string, code: number, out: string, err: string): void {
+  expect(code, out + err).toBe(0);
+  expect(err).not.toContain('allowed-models');
   expect(yamlOf(root)).toBe(before);
 }
 
-test('add --model on a new preset seat cannot introduce an unused pricier tuple', async () => {
+test('add --model on a new preset seat may introduce an unused model', async () => {
   const { root, addSources } = makeScene();
   const before = yamlOf(root);
   const io = testIo(root, LEAD);
   const code = await runAdd(['nova', '--preset', 'claude-code', '--model', 'claude-opus-5-5', '--dry-run'], io, addSources);
-  expectKeptOut(root, before, code, io.out, io.err);
+  expectPreview(root, before, code, io.out, io.err);
 });
 
-test('add --like --model cannot introduce an unused pricier tuple, and --like of an in-use seat can', async () => {
+test('add --like permits both unused and already-declared models', async () => {
   const { root, addSources } = makeScene();
   const before = yamlOf(root);
   const bad = testIo(root, LEAD);
   const code = await runAdd(['helper', '--like', 'worker', '--model', 'claude-opus-5-5', '--dry-run'], bad, addSources);
-  expectKeptOut(root, before, code, bad.out, bad.err);
+  expectPreview(root, before, code, bad.out, bad.err);
   const ok = testIo(root, LEAD);
   const copied = await runAdd(['helper', '--like', 'worker', '--dry-run'], ok, addSources);
   expect(copied, ok.out + ok.err).toBe(0);
@@ -200,7 +198,7 @@ test('add --like --model cannot introduce an unused pricier tuple, and --like of
   expect(yamlOf(root)).toBe(before);
 });
 
-test('add --model of a declared in-use id is allowed and an unused id on that seat is not', async () => {
+test('add --model permits both declared and unused IDs on an existing seat', async () => {
   const { root, addSources } = makeScene();
   const quiet = { ...addSources, agents: () => [{ name: 'lead', agent: 'claude', pane: 'pane-1', workspace: 'w1', status: 'idle', cwd: root }] };
   const before = yamlOf(root);
@@ -210,10 +208,10 @@ test('add --model of a declared in-use id is allowed and an unused id on that se
   expect(yamlOf(root)).toBe(before);
   const bad = testIo(root, LEAD);
   const code = await runAdd(['worker', '--model', 'claude-opus-5-5', '--dry-run'], bad, quiet);
-  expectKeptOut(root, before, code, bad.out, bad.err);
+  expectPreview(root, before, code, bad.out, bad.err);
 });
 
-test('temporary --model cannot introduce an unused tuple, and temporary --like of an in-use seat can', async () => {
+test('temporary add permits both unused and already-declared models', async () => {
   const { root, addSources } = makeScene();
   const before = yamlOf(root);
   const ok = testIo(root, LEAD);
@@ -221,10 +219,10 @@ test('temporary --model cannot introduce an unused tuple, and temporary --like o
   expect(copied, ok.out + ok.err).toBe(0);
   const bad = testIo(root, LEAD);
   const code = await runAdd(['--temporary', '--like', 'worker', '--model', 'claude-opus-5-5', '--until', 'result:done.txt', '--dry-run'], bad, addSources);
-  expectKeptOut(root, before, code, bad.out, bad.err);
+  expectPreview(root, before, code, bad.out, bad.err);
 });
 
-test('swap --model cannot introduce an unused pricier tuple', async () => {
+test('swap --model may introduce an unused model', async () => {
   const { root, home } = makeScene();
   const before = yamlOf(root);
   const io = testIo(root, LEAD);
@@ -233,30 +231,36 @@ test('swap --model cannot introduce an unused pricier tuple', async () => {
     now: () => NOW,
     sources: { sessionRunning: () => false, agents: () => [] } as unknown as RestartSources,
   });
-  expectKeptOut(root, before, code, io.out, io.err);
+  expectPreview(root, before, code, io.out, io.err);
 });
 
-test('config set of model, vendor, version, whole-seat, launch line, and seats.<index> cannot introduce an unused tuple', async () => {
-  const { root, configOpts } = makeScene();
-  const before = yamlOf(root);
-  const model = testIo(root, LEAD);
-  expectKeptOut(root, before, await runConfig(['set', 'seats.worker.model', 'Claude Opus'], model, configOpts), model.out, model.err);
-  const vendor = testIo(root, LEAD);
-  expectKeptOut(root, before, await runConfig(['set', 'seats.worker.vendor', 'openrouter'], vendor, configOpts), vendor.out, vendor.err);
-  const version = testIo(root, LEAD);
-  expectKeptOut(root, before, await runConfig(['set', 'seats.worker.version', '"5.6"'], version, configOpts), version.out, version.err);
-  const whole = testIo(root, LEAD);
+test('config set permits unused models by field, whole seat, launch line and index when allowed-models is unset', async () => {
   const block = '{role: builder, name: worker, cli: claude-code, vendor: anthropic, model: "Claude Opus", version: "5.5", launch: "claude --model claude-opus-5-5", cwd: "."}';
-  expectKeptOut(root, before, await runConfig(['set', 'seats.worker', block], whole, configOpts), whole.out, whole.err);
-  const launch = testIo(root, LEAD);
-  expectKeptOut(root, before, await runConfig(['set', 'seats.worker.launch', 'claude --model claude-opus-5-5'], launch, configOpts), launch.out, launch.err);
-  const byIndex = testIo(root, LEAD);
-  expectKeptOut(root, before, await runConfig(['set', 'seats.1.model', 'Claude Haiku'], byIndex, configOpts), byIndex.out, byIndex.err);
-  const wholeIndex = testIo(root, LEAD);
-  expectKeptOut(root, before, await runConfig(['set', 'seats.1', block], wholeIndex, configOpts), wholeIndex.out, wholeIndex.err);
+  const edits: { args: string[]; field: 'model' | 'vendor' | 'version' | 'launch'; value: string }[] = [
+    { args: ['seats.worker.model', 'Claude Opus'], field: 'model', value: 'Claude Opus' },
+    { args: ['seats.worker.vendor', 'openrouter'], field: 'vendor', value: 'openrouter' },
+    { args: ['seats.worker.version', '"5.6"'], field: 'version', value: '5.6' },
+    { args: ['seats.worker', block], field: 'model', value: 'Claude Opus' },
+    { args: ['seats.worker.launch', 'claude --model claude-opus-5-5'], field: 'launch', value: 'claude --model claude-opus-5-5' },
+    { args: ['seats.1.model', 'Claude Haiku'], field: 'model', value: 'Claude Haiku' },
+    { args: ['seats.1', block], field: 'model', value: 'Claude Opus' },
+  ];
+  for (const edit of edits) {
+    const { root, home, configOpts } = makeScene();
+    const before = yamlOf(root);
+    const io = testIo(root, LEAD);
+    const code = await runConfig(['set', ...edit.args], io, configOpts);
+    expect(code, io.out + io.err).toBe(0);
+    expect(io.err).not.toContain('allowed-models');
+    expect(yamlOf(root)).not.toBe(before);
+    const parsed = validateTeamFile(yamlOf(root), { home, root });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw new Error('the edited fixture did not validate');
+    expect(parsed.team.seats.find((seat) => seat.name === 'worker')?.[edit.field]).toBe(edit.value);
+  }
 });
 
-test('an in-use tuple stays settable by name and by index, including one declared on another team of the entity', async () => {
+test('models stay settable by name and index without borrowing another team’s declared tuples', async () => {
   const same = makeScene();
   const keep = testIo(same.root, LEAD);
   expect(await runConfig(['set', 'seats.worker.model', 'Claude Sonnet'], keep, same.configOpts), keep.out + keep.err).toBe(0);
@@ -281,7 +285,10 @@ test('an in-use tuple stays settable by name and by index, including one declare
   const foreignBefore = yamlOf(foreign.root);
   const stolen = testIo(foreign.root, LEAD);
   const stolenCode = await runConfig(['set', 'seats.worker.model', 'Claude Opus'], stolen, foreign.configOpts);
-  expectKeptOut(foreign.root, foreignBefore, stolenCode, stolen.out, stolen.err);
+  expect(stolenCode, stolen.out + stolen.err).toBe(0);
+  expect(stolen.err).not.toContain('allowed-models');
+  expect(yamlOf(foreign.root)).not.toBe(foreignBefore);
+  expect(yamlOf(foreign.root)).toContain('Claude Opus');
 });
 
 test('the owner can set an unused pricier model when no allowed-models policy is set', async () => {
@@ -307,7 +314,7 @@ test('retired-model migration admits the named same-class successor', async () =
   expect(yamlOf(unused.root)).not.toBe(before);
 });
 
-test('retired-model migration cannot write an unused lower-class model', async () => {
+test('retired-model migration may write an unused lower-class model when allowed-models is unset', async () => {
   const unused = makeScene({ argon: true });
   const before = yamlOf(unused.root);
   const lower = testIo(unused.root, LEAD);
@@ -315,9 +322,10 @@ test('retired-model migration cannot write an unused lower-class model', async (
     ...unused.configOpts,
     modelCatalogue: () => ['gemini-4-hydrogen-medium'],
   });
-  expect(lowerCode, lower.out + lower.err).not.toBe(0);
-  expect(yamlOf(unused.root)).toBe(before);
-  expect(lower.err).toContain('allowed-models');
+  expect(lowerCode, lower.out + lower.err).toBe(0);
+  expect(yamlOf(unused.root)).not.toBe(before);
+  expect(yamlOf(unused.root)).toContain('gemini-4-hydrogen-medium');
+  expect(lower.err).not.toContain('allowed-models');
 });
 
 test('retired-model migration cannot write a pricier model', async () => {
