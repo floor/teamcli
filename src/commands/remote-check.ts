@@ -8,11 +8,13 @@
 // real exit code.
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { callerOf, type Caller } from '../caller.ts';
 import { syncChildTimeout } from '../child.ts';
 import { daemonSocketPath } from '../daemon/paths.ts';
+import { readDaemonState } from '../daemon/state.ts';
+import { DAEMON_HEARTBEAT_SECONDS } from '../policy/types.ts';
 import {
   askDaemonRemoteCheck,
   daemonRemoteCheckRequest,
@@ -189,6 +191,28 @@ function resolveSeatRoute(
   };
 }
 
+/** Read-only corroboration after a failed connect. A connect errno alone says nothing about
+ * the daemon process: Bun 1.4.5 in a synthetic Codex 0.177.3 workspace sandbox returned
+ * ECONNREFUSED for a socket that the same runtime reached outside that sandbox. */
+function runningDaemonEvidence(home: string): { pid: number; heartbeatAt: string } | null {
+  try {
+    const read = readDaemonState(home);
+    if (read.kind !== 'ok') return null;
+    const state = read.state;
+    const socket = daemonSocketPath(home);
+    if (state.socket !== socket || state.uid !== process.getuid?.()) return null;
+    const age = Date.now() - Date.parse(state.heartbeatAt);
+    // Three recorded beats allow an in-progress pass, using the release beat for old records.
+    const freshMs = 3 * (state.heartbeatSeconds ?? DAEMON_HEARTBEAT_SECONDS.release) * 1000;
+    if (!Number.isFinite(age) || age < 0 || age > freshMs) return null;
+    const file = lstatSync(socket);
+    if (!file.isSocket() || file.isSymbolicLink() || file.uid !== state.uid) return null;
+    // A denied process probe is unknown here, not evidence that the recorded pid is alive.
+    process.kill(state.pid, 0);
+    return { pid: state.pid, heartbeatAt: state.heartbeatAt };
+  } catch { return null; }
+}
+
 export async function runRemoteCheckCommand(
   argv: string[],
   io: Io,
@@ -232,15 +256,13 @@ export async function runRemoteCheckCommand(
       const code = plainLine(outcome.code ?? 'unknown connect error');
       const detail = outcome.message === undefined ? code : `${code}: ${plainLine(outcome.message)}`;
       const socket = plainLine(daemonSocketPath(home));
-      const absent = outcome.code === 'ENOENT' || outcome.code === 'ECONNREFUSED';
       const denied = outcome.code === 'EPERM' || outcome.code === 'EACCES';
-      // A refused local connect is not proof the daemon process stopped. In particular a
-      // command sandbox may deny a live socket; keep its errno instead of recommending a restart.
-      const message = absent
-        ? `the machine daemon is not listening at ${socket} (${detail}); start it or check its socket path so remote checks can reach the check server`
+      const running = runningDaemonEvidence(home);
+      const message = running !== null
+        ? `the machine daemon is running (pid ${String(running.pid)}, heartbeat ${running.heartbeatAt}), but this process could not connect to its socket at ${socket} (${detail}); a sandbox or socket permissions may block this process; check access before restarting the daemon`
         : `cannot connect to the machine daemon at ${socket} (${detail}); ${denied
-          ? 'check this process’s sandbox or socket permissions; a running daemon may still be unreachable'
-          : 'check the runtime and socket access before restarting a daemon that may already be running'}`;
+          ? 'check this process’s sandbox or socket permissions; '
+          : ''}its running state could not be confirmed from a live pid, recent heartbeat and owned socket; check daemon status and socket access so remote checks can reach the check server before restarting a daemon that may already be running`;
       return fail(io, parsed.json, 'remote-check.daemon-unavailable', message);
     }
     if (outcome.kind === 'deadline') {
