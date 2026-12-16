@@ -83,6 +83,19 @@ test('a confirmation read already in flight may finish and prove delivery', asyn
   withinChild('antigravity', at.now());
 });
 
+test('slow unknown redraw recovery and all exact-pointer clear rounds fit the child allowance', async () => {
+  const unknown = readFileSync(join(import.meta.dir, 'fixtures/codex/synthetic/unrecognised-after-wake.txt'), 'utf8')
+    .replace('--seat helper', '--seat worker');
+  let afterTypeReads = 0;
+  // Two unknown echo looks, the initial cleanup look, then all four allowed redraw looks.
+  // The final redraw recovers; the synthetic composer then ignores every clear key.
+  const at = timedHost(() => at.counts.type === 0 ? CODEX_IDLE : ++afterTypeReads <= 6 ? unknown : POINTER_FRAME);
+  const out = await deliverTypedWake(at.host, 'fixture-pane', POINTER, 'codex', { now: at.now });
+  expect(out.delivered).toBe(false);expect(out.unrecognised).toBe(true);
+  expect(at.counts.enter).toBe(0);expect(at.counts.key).toBe(8);
+  withinChild('codex', at.now());
+});
+
 for (const ownPointer of [false, true]) {
   test(`slow typed retries and ${ownPointer ? 'exact-pointer' : 'ordinary'} withdrawal fit the child allowance`, async () => {
     const line = ownPointer ? POINTER : 'Synthetic wake';
@@ -107,12 +120,13 @@ for (const ownPointer of [false, true]) {
 // typed submit = 2 calls + 250 + 4*(250 + call)
 //   + 3*(4 calls + 200 + poll) + final poll = 262_650.
 // ordinary withdrawal = 9 calls + 8*(clear-key calls + 250): 172_000 for one key,
-//   252_000 for two. Codex's four own-pointer clear rounds are smaller (221_250).
+//   252_000 for two. Codex's own-pointer clear adds four bounded unknown-redraw reads:
+//   221_250 + 4*(250 + 10_000) = 262_250, now the larger withdrawal branch.
 // All counts and waits above are the walk's existing limits; only confirmation now also
 // charges elapsed host-call time. Non-typed profiles cannot normally reach this spawner.
 const BOUNDS = [
   ['claude-code', 262_650, 172_000, 536_000],
-  ['codex', 262_650, 252_000, 616_000],
+  ['codex', 262_650, 262_250, 626_250],
   ['cursor', 262_650, 172_000, 536_000],
   ['grok', 90_800, 172_000, 364_150],
   ['antigravity', 90_800, 172_000, 364_150],
