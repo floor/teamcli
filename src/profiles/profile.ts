@@ -1,5 +1,6 @@
 // A launch profile, read from the CLI's YAML file. The screen is loaded separately.
 import { rulesTextFile } from '../launch/rules-text.ts';
+import { MCP_REMOTE_CHECK_TIMEOUT_SECONDS } from '../mcp/remote-check-timeout.ts';
 import { antigravityOwnPermissions, claudeAbsoluteRule, grokOwnAllows, OWN_INBOX_TOOLS, readSeatSettings } from '../launch/seat-permissions.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -693,10 +694,26 @@ export function launchCommandOrRefusal(
       // Merge per-tool leaves; never replace the server's tools table or approval default.
       const held = cliWordList(profile.cli, launch) ?? [];
       const configured = held.flatMap((word, at) => word === '-c' || word === '--config' ? [held[at + 1] ?? ''] : word.startsWith('--config=') ? [word.slice(9)] : []);
+      const timeoutKey = 'mcp_servers.team_inbox.tool_timeout_sec';
+      // Codex 0.177.3 synthetic MCP run accepts this supported key. Cover the daemon's
+      // ten-minute run plus its client margin and delivery margin; retain explicit choices,
+      // including a parent table whose timeout we must not silently overwrite.
+      if (!configured.some(word => {
+        const key = word.split('=')[0]?.trim();
+        return key !== undefined && (key === timeoutKey || timeoutKey.startsWith(`${key}.`));
+      })) options.push('-c', `${timeoutKey}=${MCP_REMOTE_CHECK_TIMEOUT_SECONDS}`);
       for (const tool of OWN_INBOX_TOOLS) {
         const key = `mcp_servers.team_inbox.tools.${tool}.approval_mode`;
         if (!configured.some(word => word.split('=')[0]?.trim() === key)) options.push('-c', `${key}="auto"`);
       }
+      // This is an execution tool, not a read/receipt tool. The CLI's exact per-tool
+      // approval only reaches the existing daemon admission; it does not admit a check.
+      // Pinned 0.177.3 denies unannotated tools under never with auto, but accepts approve.
+      const checkApproval = 'mcp_servers.team_inbox.tools.remote_check.approval_mode';
+      if (!configured.some(word => {
+        const key = word.split('=')[0]?.trim();
+        return key !== undefined && (key === checkApproval || checkApproval.startsWith(`${key}.`));
+      })) options.push('-c', `${checkApproval}="approve"`);
     }
     if (profile.cli === 'gemini') {
       if (place.scratch !== undefined) {
