@@ -1,11 +1,11 @@
 import { verifiedWakeRead } from '../send/wake-read.ts';
-import { noteWakeDelivery, wakeDeliveryMessage } from '../send/wake-delivery-notice.ts';
+import { noteWakeDelivery, owedSendWakeIds, wakeDeliveryMessage } from '../send/wake-delivery-notice.ts';
 import { bindCodexSeatThread, codexEmptyEndpointCurrent, type CodexEmptyEndpoint } from '../launch/codex-thread-binding.ts';
 import { readLoadedCodexThreads } from '../daemon/presence/codex-source.ts';
 import { inspectRecordedCodexEndpoint } from '../daemon/presence/endpoint-record.ts';
 import { CODEX_PREPROBE_TIMEOUT_MS } from '../send/push-adapters/codex-relay.ts';
 import { clearUnrecognisedScreen, noteUnrecognisedScreen } from '../send/unrecognised-screen.ts';
-import { isIdleByDesignSeat } from '../send/idle-by-design.ts';
+import { isIdleByDesignSeat, skipsAllTypedWakes } from '../send/idle-by-design.ts';
 import { recordStampAt } from '../send/record.ts';
 // Waking an idle seat whose message is still unread, and telling the sender and the lead.
 //
@@ -446,11 +446,23 @@ async function reofferOnEventLegs(
 /** What the watch's typed wake retry is for one seat, when it is on: the profile's attempt
  *  bound. Off when the CLI's profile declares no typed wake, or the profile or the seat's own
  *  word turns the retry off. */
-function watchRetryOf(seat: Seat): { tries: number } | null {
-  if (isIdleByDesignSeat(seat)) return null;
+function watchRetryOf(seat: Seat, allowOwedOnDemand = false): { tries: number } | null {
+  if (allowOwedOnDemand ? skipsAllTypedWakes(seat) : isIdleByDesignSeat(seat)) return null;
   const profile = profileFor(seat.cli);
   if (profile === null || profile.typedWake === null) return null;
   return (seat.watchWake ?? profile.watchWake) ? { tries: profile.watchWakeTries } : null;
+}
+
+/** Whether a drop's explicit send-time typed wake was attempted and not delivered (or is already
+ *  in retry): recorded via `.wake-delivery-notice.json` (`attempt: "send:<id>"` / `sendIds`),
+ *  an existing `.wake-try` retry ledger, or a `.wake-result` sidecar beside the drop. */
+function isOwedSendWake(dropDir: string, id: string, owedFromNotice: ReadonlySet<string>): boolean {
+  if (owedFromNotice.has(id)) return true;
+  if (wakeTryOf(dropDir, id) !== null) return true;
+  for (const one of seatListingDirs(dropDir)) {
+    if (readWakeResult(wakeResultPath(one, id), id) !== null) return true;
+  }
+  return false;
 }
 
 /** The message's signed payload, verified with the checkout's message key. A message that does
@@ -530,6 +542,7 @@ function dueForWake(
   retryTries: number | null,
   pendingOwned = true,
   announcementOnly = false,
+  owedWake = false,
 ): boolean {
   const age = nowMs - Date.parse(message.ts);
   if (!(age >= unreadAfter * 1000)) return false;
@@ -539,11 +552,12 @@ function dueForWake(
   // marker, while the report still went out at twice the window: its report is no word that a
   // wake was tried, so it does not stand in the way of the first one. The report marker still
   // keeps the report from going out twice, and a wake younger than the slow ladder's last day
-  // is the only one it lets through.
+  // is the only one it lets through. Similarly, a drop whose send-time wake failed (`owedWake`)
+  // is still owed a wake while no `.wake` has been delivered.
   const neverWoken = !pendingOwned
     && age < WAKE_SLOW_MAX_AGE_MS
     && existsSync(pendingDropPath(dropDir, message.id));
-  const reported = existsSync(reportedPath(dropDir, message.id)) && !neverWoken && !announcementOnly;
+  const reported = existsSync(reportedPath(dropDir, message.id)) && !neverWoken && !announcementOnly && !owedWake;
   if (retryTries === null) return !reported;
   const ledger = wakeTryOf(dropDir, message.id);
   // Before any typed attempt, a report already written is the word that stands.
@@ -944,7 +958,13 @@ export function noteLeadEpisode(
  * `team drops`. A seat the ownership rule gives to its channel server (`channelOwnsSeat`) is left
  * to that server. Returns the ids whose typed wake was asked for.
  */
-async function resendStampedDrops(scene: RetryScene, seat: Seat, key: KeyObject, nowMs: number): Promise<Map<string, number>> {
+async function resendStampedDrops(
+  scene: RetryScene,
+  seat: Seat,
+  key: KeyObject,
+  nowMs: number,
+  onlyIds?: (id: string) => boolean,
+): Promise<Map<string, number>> {
   const requested = new Map<string, number>();
   const resend = scene.resendStamped;
   if (resend === undefined) return requested;
@@ -954,6 +974,7 @@ async function resendStampedDrops(scene: RetryScene, seat: Seat, key: KeyObject,
   // A zero-key refusal withdraws the offer so it does not spend the reoffer budget. Respect
   // the typed retry's separate backoff before reserving another offer for that message.
   const admit = (_folder: string, id: string, at: number): boolean => {
+    if (onlyIds !== undefined && !onlyIds(id)) return false;
     if (scene.mail?.includes(seat.name, id) === false) return false;
     const next = Date.parse(wakeTryOf(dropDir, id)?.next_at ?? '');
     return !Number.isFinite(next) || at >= next;
@@ -1571,9 +1592,13 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // A stopped seat keeps its unread messages until its next start; a stale pane sighting does
     // not turn a stopped roster entry into an invitation to wake it.
     if (seat.stopped === true) continue;
-    // An idle-by-design seat (tester, reviewer, assistant, standby, parked, watch_wake: off) sits
-    // idle on demand; skip periodic live and typed wakes so only the daily digest applies.
-    if (isIdleByDesignSeat(seat)) continue;
+    // Seats in `skipsAllTypedWakes` (assistant, standby, parked, watch_wake: off) never receive
+    // periodic or typed wakes. On-demand idle-by-design seats (tester, reviewer) get no unsolicited
+    // watch wakes, but still retry any drop whose explicit send-time typed wake was attempted and
+    // not delivered, under the normal retry ledger and bounds.
+    if (skipsAllTypedWakes(seat)) continue;
+    const onDemandIdleSeat = isIdleByDesignSeat(seat);
+    const seatDropFolder = seatMailDirIn(scene.dir, scene.session, seat.name);
     const waitingForNotice = mail.unread(seat.name);
     const wakeDelivery = async (delivered: boolean, reason: string, id = waitingForNotice[0]?.id ?? 'settled') => {
       await noteWakeDelivery({ home, root: scene.root, session: scene.session, seat: seat.name, id, at: scene.now,
@@ -1582,9 +1607,17 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     };
     {
       const earlier = wakeDeliveryMessage(scene.root, scene.session, seat.name);
-      const folder = seatMailDirIn(scene.dir, scene.session, seat.name);
-      if (earlier !== null && receiptHeld(folder, earlier, { to: seat.name, root: scene.root, session: scene.session, lead: scene.team.orchestrator }, home,
+      if (earlier !== null && receiptHeld(seatDropFolder, earlier, { to: seat.name, root: scene.root, session: scene.session, lead: scene.team.orchestrator }, home,
         claimBindingIn(scene.root, scene.session, seat.name, earlier))) await wakeDelivery(true, 'the signed read receipt is present', earlier);
+    }
+    const owedFromNotice = owedSendWakeIds(scene.root, scene.session, seat.name);
+    const owedWake = (id: string): boolean => isOwedSendWake(seatDropFolder, id, owedFromNotice);
+    if (onDemandIdleSeat) {
+      const earlyFresh = mail.freshUnread(seatDropFolder, { to: seat.name, root: scene.root, session: scene.session, lead: scene.team.orchestrator });
+      if (!waitingForNotice.some((one) => owedWake(one.id)) && !earlyFresh.some((one) => owedWake(one.id))) {
+        clearWakeHold(seatDropFolder);
+        continue;
+      }
     }
     const scope = quotaSeat(scene.root, scene.session, seat);
     const account = accountQuotaHold(home, scope, nowMs);
@@ -1661,7 +1694,9 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     }
     // E7b (R3.4): the one re-send scheduler, for every stamped record of the seat that is not
     // settled, through the seat's current adapter. The ladders below never see a stamped record.
-    const requested = scene.resendStamped === undefined ? new Map<string, number>() : await resendStampedDrops(scene, seat, key.key, nowMs);
+    const requested = scene.resendStamped === undefined
+      ? new Map<string, number>()
+      : await resendStampedDrops(scene, seat, key.key, nowMs, onDemandIdleSeat ? owedWake : undefined);
     /** Requests whose wake put a key into the pane but not the pointer line. */
     const keysOnly = new Set<string>();
     // The Claude adapter's seat: its pointer is the attempt, and no walk goes on after it.
@@ -1723,7 +1758,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     };
     // The seat's own retry, read from its profile and its file word. Off keeps today's
     // drop-file typed leg, whose writer refuses in every real binding.
-    const retry = watchRetryOf(seat);
+    const retry = watchRetryOf(seat, onDemandIdleSeat);
     const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
     const context: StatusContext = { to: seat.name, root: scene.root, session: scene.session, lead: scene.team.orchestrator };
     const unread = mail.unread(seat.name);
@@ -1773,13 +1808,15 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // ladders below keep their rule and type nothing for it.
     const due = heldByWord ? [] : unread
       .filter((message) => !stampedRecord(dropDir, message.id, mail)
-        && dueForWake(dropDir, message, nowMs, windowOf(message.id), retry === null ? null : retry.tries, pendingOwned, announcementOnly(message.id)));
+        && (!onDemandIdleSeat || owedWake(message.id))
+        && dueForWake(dropDir, message, nowMs, windowOf(message.id), retry === null ? null : retry.tries, pendingOwned, announcementOnly(message.id), owedWake(message.id)));
     // A message the scan did not list is new here, and it is due now if its window has passed.
     // One the cascade would take by webhook waits for the pass that reaches the webhook first:
     // this pass types no line ahead of a leg it has not walked for the message.
     const arrived = heldByWord ? [] : fresh.filter((one) => !scanned.has(one.id)
       && !stampedRecord(dropDir, one.id, mail)
-      && dueForWake(dropDir, one, nowMs, windowOf(one.id), retry === null ? null : retry.tries, pendingOwned, announcementOnly(one.id))
+      && (!onDemandIdleSeat || owedWake(one.id))
+      && dueForWake(dropDir, one, nowMs, windowOf(one.id), retry === null ? null : retry.tries, pendingOwned, announcementOnly(one.id), owedWake(one.id))
       && !(seat.webhook !== undefined && webhookNext(seat, linesNow().get(one.id))));
     if (leadSeat && !heldByWord) {
       const pending = [...unread];
@@ -1827,7 +1864,8 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     }
     // The re-send scheduler's typed requests (E7b): stamped records its walk stopped at the typed
     // leg for. They take this pass's typed wake whatever the legacy windows say.
-    const requestedDue = [...unread, ...fresh.filter((one) => !scanned.has(one.id))].filter((one) => requested.has(one.id));
+    const requestedDue = [...unread, ...fresh.filter((one) => !scanned.has(one.id))]
+      .filter((one) => requested.has(one.id) && (!onDemandIdleSeat || owedWake(one.id)));
     if (due.length === 0 && arrived.length === 0 && requestedDue.length === 0) continue;
     // The cascade's next leg below the one the send's walk took, per message: the adapter is
     // tried before any pane is looked for, because a post is no keystroke and needs none. A
@@ -1880,7 +1918,8 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         const after = mail.freshUnread(dropDir, context);
         const late = after.filter((one) => !scanned.has(one.id)
           && !stampedRecord(dropDir, one.id, mail)
-          && dueForWake(dropDir, one, nowMs, windowOf(one.id), retry === null ? null : retry.tries, pendingOwned, announcementOnly(one.id))
+          && (!onDemandIdleSeat || owedWake(one.id))
+          && dueForWake(dropDir, one, nowMs, windowOf(one.id), retry === null ? null : retry.tries, pendingOwned, announcementOnly(one.id), owedWake(one.id))
           && !(seat.webhook !== undefined && webhookNext(seat, linesNow().get(one.id))));
         if (late.length === 0) continue;
       }
@@ -2062,7 +2101,8 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       const unreadNow = new Set(freshNow.map((one) => one.id));
       const arrivedNow = pointerOnly ? [] : freshNow.filter((one) => !scanned.has(one.id)
         && !stampedRecord(dropDir, one.id, mail)
-        && dueForWake(dropDir, one, nowMs, windowOf(one.id), retry === null ? null : retry.tries, pendingOwned, announcementOnly(one.id))
+        && (!onDemandIdleSeat || owedWake(one.id))
+        && dueForWake(dropDir, one, nowMs, windowOf(one.id), retry === null ? null : retry.tries, pendingOwned, announcementOnly(one.id), owedWake(one.id))
         && !(seat.webhook !== undefined && webhookNext(seat, linesNow().get(one.id))));
       const wakeable = [
         ...typedDue.filter((one) => (!pointerOnly || requested.has(one.id)) && unreadNow.has(one.id)
