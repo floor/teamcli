@@ -20,7 +20,10 @@ export class CleanupRoot {
   readonly ops: RelativeDirOps;
   private closed = false;
   private chain: { path: string; stat: Stats }[] = [];
-  constructor(readonly home: string, root: string, readonly uid = process.getuid?.()) {
+  readonly home: string;
+  readonly uid: number | undefined;
+  constructor(home: string, root: string, uid = process.getuid?.()) {
+    this.home = home; this.uid = uid;
     const physical = realpathSync(home), part = relative(physical, resolve(root));
     if (!part || part === '..' || part.startsWith('..' + sep) || isAbsolute(part)) refusal();
     this.path = join(physical, part);
@@ -67,7 +70,9 @@ export class CleanupTree {
   private leaf = true;
   private started = false;
   private done = false;
-  constructor(readonly root: CleanupRoot, readonly name: string) { if (!component(name)) refusal(); }
+  readonly root: CleanupRoot;
+  readonly name: string;
+  constructor(root: CleanupRoot, name: string) { this.root = root; this.name = name; if (!component(name)) refusal(); }
   private check(): void {
     this.root.check();
     for (const row of this.stack) {
