@@ -197,6 +197,9 @@ function installChanged(running: BuildIdentity, onDisk: InstallIdentity): boolea
 const PLACEMENT_REFRESHING = 'the terminal host placement is being refreshed; try again';
 
 type Serving = {
+  /** Keep the eventual catalog stable during startup. This only exposes schemas; alive() still
+   * refuses every call until placement and the launch have been proved. */
+  unboundDiscovery?: true;
   mail?: MailContext;
   remoteCheck?: RemoteCheckContext;
   remoteCheckCalls?: Map<RequestId, AbortController>;
@@ -276,7 +279,7 @@ function toolList(serving: Serving): unknown[] {
     },
   ];
   tools.push(...MAIL_TOOL_SCHEMAS);
-  if (serving.remoteCheck !== undefined) tools.push(REMOTE_CHECK_TOOL_SCHEMA);
+  if (serving.remoteCheck !== undefined || serving.unboundDiscovery === true) tools.push(REMOTE_CHECK_TOOL_SCHEMA);
   if (serving.channel) {
     tools.push({
       name: 'ack',
@@ -2386,6 +2389,7 @@ async function runMcpServeAttempt(options: ServeOptions, io: Io, streams: ServeS
   let unplacedWhy = 'the start has not been read yet';
   const pendingTeam: TeamFile | null = firstRead.ok ? firstRead.team : null;
   const pending: Serving = {
+    unboundDiscovery: true,
     project: pendingTeam?.project ?? '',
     seat: seatName,
     session: pendingTeam?.session ?? options.session ?? '',
