@@ -165,6 +165,9 @@ for (const stamped of [false, true]) {
   test(`queued native mail uses its durable read gate after a restart (${stamped ? 'stamped' : 'legacy'})`, async () => {
     const held = world();
     try {
+      // A launched seat always has its legacy identity folder, even when
+      // its records live in the stamped twin.
+      mkdirSync(held.dropDir, {recursive: true, mode: 0o700});
       const id = 'a0f1c2d3-1111-4222-8333-123456789abc';
       const next = 'b0f1c2d3-1111-4222-8333-123456789abc';
       const record = writeBody(held.root, held.home, held.dropDir, id, ALREADY, stamped);
@@ -176,7 +179,7 @@ for (const stamped of [false, true]) {
       expect(queued).toContain(`team drops --read --id ${id} --seat ${SEAT}`);
       const first = seatIo(held.root, held.home);
       expect(await runDrops(['--read', '--seat', SEAT], first.io, {home: held.home}), first.err()).toBe(0);
-      expect(first.out()).toContain(ALREADY);
+      expect(first.out(), first.err()).toContain(ALREADY);
       const ack = seatIo(held.root, held.home);
       expect(await runAck([id], ack.io, {home: held.home, now: () => new Date()}), ack.err()).toBe(0);
       writeBody(held.root, held.home, held.dropDir, next, UNREAD, stamped);
