@@ -568,7 +568,7 @@ describe('bus reconciliation pass (RFC 002 Amendment 01 §4.2)', () => {
   });
 
 
-  test('a pass verifies the whole log once, then only the events appended since its last read', () => {
+  test('passes reuse checked metadata and verify each original selected for membership', () => {
     const { root, home } = makeScratch();
     for (const id of ['seed-1', 'seed-2', 'seed-3']) {
       const appended = appendEvent('acme', root, home, {
@@ -591,11 +591,11 @@ describe('bus reconciliation pass (RFC 002 Amendment 01 §4.2)', () => {
     });
     expect(first.ok).toBe(true);
     if (!first.ok) return;
-    expect(first.full).toBe(true);
-    expect(first.checked).toBe(3);
+    expect(first.full).toBe(false);
+    expect(first.checked).toBe(0);
     expect(first.raised.map((record) => record.payload.record_id)).toEqual(['drop-1']);
 
-    // The second pass checks only the record the first pass appended.
+    // The second pass verifies the existing record selected by its membership lookup.
     const second = reconcilePass({
       project: 'acme',
       root,
@@ -609,7 +609,7 @@ describe('bus reconciliation pass (RFC 002 Amendment 01 §4.2)', () => {
     expect(second.checked).toBe(1);
     expect(second.raised).toHaveLength(0);
 
-    // With nothing appended, a pass checks no signature at all.
+    // Even unchanged metadata does not cache payloads: membership verifies the original again.
     const quiet = reconcilePass({
       project: 'acme',
       root,
@@ -620,10 +620,11 @@ describe('bus reconciliation pass (RFC 002 Amendment 01 §4.2)', () => {
     expect(quiet.ok).toBe(true);
     if (!quiet.ok) return;
     expect(quiet.full).toBe(false);
-    expect(quiet.checked).toBe(0);
+    expect(quiet.checked).toBe(1);
     expect(quiet.raised).toHaveLength(0);
 
-    // A new durable record is raised, and the pass that follows it is the one that checks it.
+    // A new durable record is raised; the existing member still verifies. The next
+    // pass selects and verifies both originals.
     dropRecord({ root, home }, 'worker-1', 'drop-2', { ts: '2026-10-18T12:13:00.000Z' });
     const raised = reconcilePass({
       project: 'acme',
@@ -634,7 +635,7 @@ describe('bus reconciliation pass (RFC 002 Amendment 01 §4.2)', () => {
     });
     expect(raised.ok).toBe(true);
     if (!raised.ok) return;
-    expect(raised.checked).toBe(0);
+    expect(raised.checked).toBe(1);
     expect(raised.raised.map((record) => record.payload.record_id)).toEqual(['drop-2']);
     const after = reconcilePass({
       project: 'acme',
@@ -645,7 +646,7 @@ describe('bus reconciliation pass (RFC 002 Amendment 01 §4.2)', () => {
     });
     expect(after.ok).toBe(true);
     if (!after.ok) return;
-    expect(after.checked).toBe(1);
+    expect(after.checked).toBe(2);
     expect(after.raised).toHaveLength(0);
   });
 

@@ -666,10 +666,10 @@ test('a hosted watch is silent when the record carries none, and says its own ph
   const RUNNING = 'watch: running in the daemon since 2026-10-19T08:00:00.000Z, version 0.5.4';
   expect(hostedWatchNotes(health(), NOW)).toEqual([]);
   expect(hostedWatchNotes(watched(), NOW)).toEqual([RUNNING]);
-  // A running watch names the instant it started and the daemon's build, never a borrowed
-  // last-cycle time; a reading with no version says so rather than inventing one.
-  expect(hostedWatchNotes(watched({ lastCycleAt: null, lastCycleOutcome: null, cycles: 0 }), NOW)).toEqual([
-    RUNNING,
+  // A newly started watch has no completed cycle yet. Its own recent start proves
+  // freshness; the old hour-old zero-cycle fixture truthfully read as stalled.
+  expect(hostedWatchNotes(watched({ startedAt: NOW.toISOString(), lastCycleAt: null, lastCycleOutcome: null, cycles: 0 }), NOW)).toEqual([
+    `watch: running in the daemon since ${NOW.toISOString()}, version 0.5.4`,
   ]);
   expect(hostedWatchNotes(health({ version: null, roots: [root({ watch: watch() })] }), NOW)).toEqual([
     'watch: running in the daemon since 2026-10-19T08:00:00.000Z, version unknown',

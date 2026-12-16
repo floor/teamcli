@@ -122,7 +122,7 @@ function heartbeat(at: number, cpuMs: number): ChoresChildMessage {
   return { type: 'heartbeat', at: new Date(at).toISOString(), rssBytes: RSS, busy: null, markerCache: null, cpuMs };
 }
 
-function watchState(root: string, phase: 'starting' | 'running' | 'failed', startedAtMs: number, cycles = phase === 'running' ? 1 : 0): ChoresChildMessage {
+function watchState(root: string, phase: 'starting' | 'running' | 'failed', startedAtMs: number, cycles = phase === 'running' ? 1 : 0): Extract<ChoresChildMessage, { type: 'watch-state' }> {
   const startedAt = new Date(startedAtMs).toISOString();
   const state: HostedWatchState = {
     routeId: `route-${phase}`,
@@ -152,6 +152,16 @@ function fakeChild(pid: number, roots: readonly string[], bornAt: number, scene:
   let alive = true;
   let ready = false;
   let cpuMs = 1_000;
+  const completedCycles = new Map<string, number>();
+  const completeCycle = (root: string): ChoresChildMessage => {
+    const cycles = (completedCycles.get(root) ?? 0) + 1;
+    completedCycles.set(root, cycles);
+    const message = watchState(root, 'running', bornAt, cycles);
+    // Healthy siblings complete real synthetic cycles as time advances. Preserve
+    // their original startup identity instead of relabelling an old frozen pass.
+    message.state.lastCycleAt = new Date(scene.clock.at).toISOString();
+    return message;
+  };
   const leave = (): void => {
     if (!alive) return;
     alive = false;
@@ -189,11 +199,12 @@ function fakeChild(pid: number, roots: readonly string[], bornAt: number, scene:
         emit(heartbeat(scene.clock.at, cpuMs));
         if (roots.length > 1) {
           // Shared scenes drive the stuck route's watch frames independently of process beats.
-          emit(watchState(scene.other, 'running', bornAt));
+          emit(completeCycle(scene.other));
           return true;
         }
         const root = roots[0]!;
-        emit(watchState(root, answer === 'progressing' || answer === 'foreign-progress' ? 'starting' : answer, bornAt));
+        emit(answer === 'running' ? completeCycle(root)
+          : watchState(root, answer === 'progressing' || answer === 'foreign-progress' ? 'starting' : answer, bornAt));
         if (answer === 'progressing' || answer === 'foreign-progress') {
           emit({ type: 'watch-pulse', root: answer === 'progressing' ? root : scene.other, at: new Date(scene.clock.at).toISOString() });
         }
@@ -556,15 +567,18 @@ test('a first cycle still advancing at ten minutes completes in a shared child',
       expect(child.faults).toEqual([]);
       child.emit({ type: 'watch-pulse', root: scene.stuck, at: new Date(scene.clock.at).toISOString() });
     }
-    child.emit(watchState(scene.stuck, 'running', startedAt));
-    child.emit({ type: 'watch-cycle', root: scene.stuck, at: new Date(scene.clock.at).toISOString() });
+    const completedAt = new Date(scene.clock.at).toISOString();
+    const completed = watchState(scene.stuck, 'running', startedAt);
+    completed.state.lastCycleAt = completedAt;
+    child.emit(completed);
+    child.emit({ type: 'watch-cycle', root: scene.stuck, at: completedAt });
     await scene.step(120_000);
     expect(child.faults).toEqual([]);
     expect(scene.spawned).toEqual([child]);
     expect(child.kills).toEqual([]);
     const reading = readDaemonState(scene.home);
     expect(reading.kind === 'ok' && reading.state.roots.find((row) => row.root === scene.stuck)?.watch).toMatchObject({
-      phase: 'running', cycles: 1,
+      phase: 'running', cycles: 1, startedAt: new Date(startedAt).toISOString(), lastCycleAt: completedAt,
     });
   } finally { await scene.close(); }
 }, SCENE_MS);
