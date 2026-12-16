@@ -83,7 +83,7 @@ test('a managed sandbox launch grants only its own state leaf and its proven sea
   expect(grants).not.toContain(w.dir);
   const io = testIo(w.root); io.callerSources = sources(w, grants);
   expect(await runAck([MINE], io, { home: w.home, now: () => NOW })).toBe(0);
-  expect(existsSync(receiptFile(recordDir(w.root, 'acme', 'helper'), MINE))).toBe(true);
+  expect(existsSync(receiptFile(recordDir(w.root, 'acme', 'helper'), MINE, 'read'))).toBe(true);
 });
 
 test('another seat grant or a parent grant cannot prove this seat, and own placement cannot acknowledge another seat mail', async () => {
@@ -91,12 +91,11 @@ test('another seat grant or a parent grant cannot prove this seat, and own place
   plantRecord(w.home, w.root, 'acme', 'native', THEIRS, 'synthetic peer mail', { from: 'lead', at: NOW.toISOString() });
   for (const roots of [[w.peer], [...grants, w.dir], [...grants, dirname(w.own)]]) {
     const io = testIo(w.root); io.callerSources = sources(w, roots);
-    expect(await runAck([THEIRS], io, { home: w.home, now: () => NOW })).toBe(1);
-    expect(io.err).toContain('unplaced');
+    expect({ code: await runAck([THEIRS], io, { home: w.home, now: () => NOW }), err: io.err }).toMatchObject({ code: 1, err: expect.stringContaining('unplaced') });
   }
   const io = testIo(w.root); io.callerSources = sources(w, grants);
   expect(await runAck([THEIRS], io, { home: w.home, now: () => NOW })).toBe(1);
-  expect(existsSync(receiptFile(recordDir(w.root, 'acme', 'native'), THEIRS))).toBe(false);
+  expect(existsSync(receiptFile(recordDir(w.root, 'acme', 'native'), THEIRS, 'read'))).toBe(false);
 });
 
 test('a linked state leaf refuses before launching and grants no alias', async () => {

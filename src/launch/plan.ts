@@ -2459,6 +2459,7 @@ export function upPlan(input: UpInput): Step[] {
         ...vaultLaunchDirectories(input.home, input.root, input.team), home: input.home,
         readWrite: [...(seatTemp === undefined ? [] : [seatTemp.path]), ...operatorDirectories.readWrite],
         notes: operatorDirectories.notes,
+        ...(profile.cli !== 'codex' || input.stateDir === undefined ? {} : { seatStateDir: input.stateDir }),
         ...(input.cliHooks?.[seat.name] === undefined ? {} : { settingsPath: input.cliHooks[seat.name] }),
       };
       const localLine = seatTemp === undefined ? effectiveCommand : withSeatTemp(effectiveCommand, seatTemp.path);

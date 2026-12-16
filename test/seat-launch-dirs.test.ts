@@ -191,6 +191,6 @@ test('the launch plan carries operator roots and the executor forwards them to t
     managedCodexEndpoint: async (input) => { config = input.config; return { kind: 'unmanaged', why: 'synthetic endpoint boundary' }; },
     paneRun: (_s, _p, line) => { runs.push(line); return true; },
   }));
-  expect(config).toContain(`sandbox_workspace_write.writable_roots=${JSON.stringify([own, w.worktrees, join(w.root, '.git'), w.briefs])}`);
+  expect(config).toContain(`sandbox_workspace_write.writable_roots=${JSON.stringify([own, w.worktrees, join(w.root, '.git'), w.briefs, join(w.root, '.agents', 'seat-state', 'scratch', 'operator')])}`);
   expect(runs).toEqual([]);
 });
