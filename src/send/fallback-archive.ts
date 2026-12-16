@@ -165,7 +165,7 @@ function saveProgress(path: string, store: string, scan: Scan): void {
   const pending: string[][] = [];
   for (const [prefix, group] of scan.pending) for (const files of group.values()) for (const file of files) pending.push([prefix, basename(dirname(file)), basename(file)]);
   const text = `${JSON.stringify({format: 1, done: scan.done, pending})}\n`;
-  if (pending.length > SCAN_PER_PASS || Buffer.byteLength(text) > MAX_PROGRESS_BYTES) throw new Error('the fallback progress exceeds its bound');
+  if (pending.length > SCAN_PER_PASS || Buffer.byteLength(text) > MAX_PROGRESS_BYTES) throw new ArchiveRefusal('progress-bound');
   writeStateFile(path, text, {root: store}); fsyncFolder(dirname(path));
 }
 /** Stream a bounded number of loose names, keeping progress between turns.
@@ -216,7 +216,12 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
     const candidates = scan.pending;
     const checkpoint = () => {
       try { saveProgress(statePath, store, scan!); }
-      catch (error) { progressRefused(error); }
+      catch (error) {
+        // A failed hint write is recoverable; an internal size-bound violation must still
+        // drop the scan through the outer refusal path rather than retain oversized state.
+        if (error instanceof ArchiveRefusal && error.message === 'progress-bound') throw error;
+        progressRefused(error);
+      }
     };
     const expired = () => {
       if (options.deadline === undefined) return false;
