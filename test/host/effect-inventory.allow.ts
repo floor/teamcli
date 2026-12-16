@@ -43,7 +43,7 @@ export const READS: Record<string, string> = {
   'src/herdr.ts#paneRead runner.paneExec(full)': 'herdr pane read',
   'src/herdr.ts#paneReadAsync runner.execText(\'herdr\')': 'herdr pane read',
   'src/herdr.ts#paneReadAsync runner.execText(? --format)': 'herdr pane read',
-  'src/herdr.ts#shellWaitExec node:child_process.spawn': 'herdr agent wait: waits for a state, changes nothing',
+  'src/herdr.ts#shellWaitExec runner.execText(\'herdr\')': 'src/herdr.ts:2154: awaited agent-status wait; reads a state, sends no keys',
   'src/launch/grok-sandbox.ts#gitAnswer node:child_process.execFileSync': 'git rev-parse',
   'src/launch/relaunch-login.ts#readLaunchAuth node:child_process.spawnSync': "the profile's login status read (`claude auth status`, `grok models`, …), asked by restart and reload before a relaunch; never on a hosted line",
   'src/mcp/private-group.ts#readTool node:child_process.execFileSync': 'reads the account and access-list records with fixed system tools',
@@ -57,6 +57,14 @@ export const READS: Record<string, string> = {
   'src/send/push-adapters/relay-runtime.ts#resolveSocketInboundProbe relay.capabilities': 'relay capabilities: a pure table lookup',
   'src/send/push-adapters/relay-runtime.ts#runtimeRelayCapabilities relay.capabilities': 'relay capabilities: a pure table lookup',
   'src/send/session-cli.ts#originUrlOf node:child_process.spawnSync': 'git remote read',
+  // Read audit at c2865097d: fixed arguments below are reads; no changing runner is exempted.
+  'src/process-tools-adapter.ts#execAwaited runner.execText(requireTool(tool))': 'src/process-tools-adapter.ts:76-77: the awaited variant of the fixed process-tool reads already listed above',
+  'src/worktree/place.ts#commonGitDir node:child_process.execFileSync': 'src/worktree/place.ts:274: git rev-parse --git-common-dir only',
+  'src/worktree/place.ts#liteSameRepoWorktreeUnderHome node:child_process.execFileSync': 'src/worktree/place.ts:289: git rev-parse --show-toplevel only',
+  'src/launch/confinement.ts#resolveConfinementRoots node:child_process.execFileSync': 'src/launch/confinement.ts:67: git rev-parse --git-common-dir only',
+  'src/commands/remote-check.ts#defaultWorktreeOf node:child_process.spawnSync': 'src/commands/remote-check.ts:108: git rev-parse --show-toplevel only',
+  'src/policy/cycle-events.ts#git node:child_process.execFileSync': 'src/policy/cycle-events.ts:50-52: called only with head and branch rev-parse reads',
+  'src/daemon/restore/boot-sessions.ts#bootTimeMs runner.execText(-n kern.boottime)': 'src/daemon/restore/boot-sessions.ts:102: boot-time metadata query only',
   // The host's and the client's own bookkeeping, not a hosted line's effect.
   'src/containment/seat-mail.ts#callSeatMail Bun.connect': 'scratch seat CLI entry only, before ordinary dispatch',
   'src/containment/seat-mail.ts#serveSeatMail Bun.listen': 'host scratch launch staging, outside the hosted command',
