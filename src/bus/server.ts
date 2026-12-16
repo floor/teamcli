@@ -53,6 +53,7 @@ import {
   verifySignedEvent,
   pruneEventLog,
   readEventsFromCursorSliced,
+  readNewestEventSeq,
   verifyEventLogSeals,
   type CursorReadResult,
   type EventAppendInput,
@@ -200,6 +201,7 @@ export type BusSubscribeRequest = {
   cursor: number;
   kinds?: EventKind[];
   follow?: boolean;
+  skipBacklog?: boolean;
 };
 
 export type BusRequest = BusPublishRequest | BusNudgeRequest | BusSubscribeRequest;
@@ -315,7 +317,7 @@ const PROBE_TIMEOUT_MS = 400;
 const LOCK_WAIT_MS = 2000;
 const LOCK_POLL_MS = 50;
 const LOCK_YOUNG_MS = 1000;
-const UNKNOWN_REQUEST = 'the request is not one this bus knows';
+export const UNKNOWN_REQUEST = 'the request is not one this bus knows';
 /** A published arrival is refused with fixed words when the record it names does not verify. */
 const UNVERIFIED_ARRIVAL = 'the message.arrived it publishes names no signed drop record for its seat';
 
@@ -574,7 +576,7 @@ export function parseBusRequest(line: string): BusRequest | null {
   }
 
   if (obj.op === 'subscribe') {
-    const allowed = new Set(['op', 'seat', 'pane', 'cursor', 'kinds', 'follow']);
+    const allowed = new Set(['op', 'seat', 'pane', 'cursor', 'kinds', 'follow', 'skipBacklog']);
     for (const k of Object.keys(obj)) {
       if (!allowed.has(k)) return null;
     }
@@ -597,6 +599,11 @@ export function parseBusRequest(line: string): BusRequest | null {
       if (typeof obj.follow !== 'boolean') return null;
       follow = obj.follow;
     }
+    let skipBacklog: boolean | undefined;
+    if ('skipBacklog' in obj && obj.skipBacklog !== undefined) {
+      if (typeof obj.skipBacklog !== 'boolean') return null;
+      skipBacklog = obj.skipBacklog;
+    }
     return {
       op: 'subscribe',
       seat,
@@ -604,6 +611,7 @@ export function parseBusRequest(line: string): BusRequest | null {
       ...(pane !== undefined ? { pane } : {}),
       ...(kinds !== undefined ? { kinds } : {}),
       ...(follow !== undefined ? { follow } : {}),
+      ...(skipBacklog !== undefined ? { skipBacklog } : {}),
     };
   }
 
@@ -1584,6 +1592,35 @@ async function dispatchBusRequest(
   const dropSub = (): void => {
     if (sub !== null) subscribers.delete(sub);
   };
+
+  if (request.skipBacklog === true) {
+    // A follower that asks to skip its backlog needs only the log's newest sequence, never a
+    // cursor-0 history scan: reading the tail attaches the subscriber straight to the live feed
+    // with no gap redial and no concurrent-append source-changed refusal.
+    const head = readNewestEventSeq(input.team.project, input.root, home, { kept: input.keptLogFiles });
+    if (socket.destroyed) {
+      dropSub();
+      return;
+    }
+    if (sub !== null && !subscribers.has(sub)) return;
+    if (!head.ok) {
+      dropSub();
+      answerOnce(socket, { ok: false, at: 'write', message: head.reason });
+      return;
+    }
+    const cursor = Math.max(request.cursor, head.newestSeq);
+    if (sub === null) {
+      answerOnce(socket, { ok: true, kind: 'events', events: [], cursor });
+      return;
+    }
+    sub.queue.push(encodeBusLine({ ok: true, kind: 'events', events: [], cursor }));
+    for (const entry of sub.holding ?? []) {
+      if (entry.seq > cursor) sub.queue.push(entry.line);
+    }
+    sub.holding = null;
+    flushSubscriber(sub, subscribers);
+    return;
+  }
 
   const readCatchUp = () => readEventsFromCursorSliced(input.team.project, input.root, home, request.cursor, {
     kept: input.keptLogFiles,

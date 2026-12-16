@@ -2381,6 +2381,114 @@ export async function readEventsFromCursorSliced(
   return driveSteps(readEventsFromCursorSteps(project, root, home, cursor, options));
 }
 
+/** Matches `CHUNK` (64 KiB) in `src/bus/offsets.ts`: one tail read finds the newest line without
+ *  scanning or caching retained history. */
+const TAIL_READ_CHUNK_BYTES = 64 * 1024;
+
+function readNewestSeqFromFile(
+  file: string,
+  parse: (line: string) => SignedEventRecord | null,
+): { ok: true; seq: number | null } | EventReadFailure {
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | NOFOLLOW);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return { ok: true, seq: null };
+    if (code === 'ELOOP') return { ok: false, reason: 'a symbolic link was found and not followed' };
+    return { ok: false, reason: 'the event log could not be read' };
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return { ok: false, reason: 'the event log path is not a regular file' };
+    if (process.getuid !== undefined && st.uid !== process.getuid()) {
+      return { ok: false, reason: "another user's file" };
+    }
+    if (st.size === 0) return { ok: true, seq: null };
+    const buf = Buffer.allocUnsafe(Math.min(TAIL_READ_CHUNK_BYTES, st.size));
+    let end = st.size;
+    let carry: Buffer = Buffer.alloc(0);
+    while (end > 0) {
+      const start = Math.max(0, end - buf.length);
+      const want = end - start;
+      let got = 0;
+      while (got < want) {
+        const n = readSync(fd, buf, got, want - got, start + got);
+        if (n <= 0) break;
+        got += n;
+      }
+      const chunk = carry.length === 0 ? buf.subarray(0, got) : Buffer.concat([buf.subarray(0, got), carry]);
+      let lineEnd = chunk.length;
+      for (;;) {
+        const nl = lineEnd > 0 ? chunk.lastIndexOf(0x0a, lineEnd - 1) : -1;
+        if (nl < 0) {
+          if (start === 0) {
+            if (lineEnd > 0) {
+              const rec = parse(chunk.subarray(0, lineEnd).toString('utf8'));
+              if (rec !== null) return { ok: true, seq: rec.payload.seq };
+            }
+            carry = Buffer.alloc(0);
+          } else {
+            carry = Buffer.from(chunk.subarray(0, lineEnd));
+          }
+          break;
+        }
+        if (lineEnd > nl + 1) {
+          const rec = parse(chunk.subarray(nl + 1, lineEnd).toString('utf8'));
+          if (rec !== null) return { ok: true, seq: rec.payload.seq };
+        }
+        lineEnd = nl;
+      }
+      end = start;
+    }
+    return { ok: true, seq: null };
+  } catch {
+    return { ok: false, reason: 'the event log could not be read' };
+  } finally {
+    try { closeSync(fd); } catch {}
+  }
+}
+
+/** Returns only the newest valid sequence number across the retained log segments, reading from
+ *  the tail newest-first without scanning history or allocating an offset index. Used when a live
+ *  follower connects with `skipBacklog: true` and asks for no historical events. */
+export function readNewestEventSeq(
+  project: string,
+  root: string,
+  home: string,
+  options: { kept?: number } = {},
+): { ok: true; newestSeq: number } | EventReadFailure {
+  const settings = eventLogSettingsFor(root, home);
+  const kept = options.kept ?? settings.kept;
+  const store = storePath(project, root, home);
+  for (const level of [dirname(storesFolder(home)), storesFolder(home), store]) {
+    const problem = ladderProblem(level);
+    if (problem !== null) return { ok: false, reason: problem };
+  }
+  const path = eventLogPath(project, root, home);
+  const files = Array.from({ length: kept }, (_, at) => at === 0 ? path : `${path}.${String(at)}`);
+  for (const file of files) {
+    const problem = fileProblem(file);
+    if (problem !== null) return { ok: false, reason: problem };
+  }
+  const keyState = settings.signedHistory ? messageKeyState(home) : null;
+  const parse = settings.signedHistory
+    ? (line: string): SignedEventRecord | null => {
+        const record = parseSignedEventLine(line);
+        if (record === null) return null;
+        return keyState?.kind === 'key' && verifyDomain(EVENT_DOMAIN, record.payload as unknown as Json, record.signature, keyState.key)
+          ? record
+          : null;
+      }
+    : parsePlainEventLine;
+  for (const file of files) {
+    const res = readNewestSeqFromFile(file, parse);
+    if (!res.ok) return res;
+    if (res.seq !== null) return { ok: true, newestSeq: res.seq };
+  }
+  return { ok: true, newestSeq: 0 };
+}
+
 /** The cursor answer built from the open segment's verified records: only records past the cursor
  *  are returned, and a cursor past every record stays where it is. `newestSeq` falls back to the
  *  sealed set's newest when the open file is empty. */

@@ -7,7 +7,14 @@
 import { dialing, socketRuntime } from '../runtime/bun-socket.ts';
 import type { EventKind } from './kinds.ts';
 import type { SignedEventRecord } from './log.ts';
-import { busSocket, encodeBusLine, MAX_BUS_ANSWER_BYTES, parseBusAnswer, type BusSubscribeRequest } from './server.ts';
+import {
+  busSocket,
+  encodeBusLine,
+  MAX_BUS_ANSWER_BYTES,
+  parseBusAnswer,
+  UNKNOWN_REQUEST,
+  type BusSubscribeRequest,
+} from './server.ts';
 
 export type BusFollow = {
   /** Ends the subscription. `onDown` is not called for a close the caller asked for. */
@@ -23,12 +30,17 @@ export type FollowHandlers = {
   onDown: (why: string) => void;
 };
 
+// Module-local synchronous flag for the one-shot rolling-upgrade redial against an older bus that
+// rejects the wire `skipBacklog` field, keeping `followBus`'s public signature and effect site intact.
+let suppressWireSkipBacklog = false;
+
 export function followBus(
   root: string,
   request: { seat: string; pane?: string; cursor?: number; kinds?: EventKind[]; skipBacklog?: boolean },
   handlers: FollowHandlers,
   context: { home?: string } = {},
 ): BusFollow {
+  const sendSkipBacklog = request.skipBacklog === true && !suppressWireSkipBacklog;
   const full: BusSubscribeRequest = {
     op: 'subscribe',
     seat: request.seat,
@@ -36,12 +48,22 @@ export function followBus(
     cursor: request.cursor ?? 0,
     ...(request.kinds === undefined ? {} : { kinds: request.kinds }),
     follow: true,
+    ...(sendSkipBacklog ? { skipBacklog: true } : {}),
   };
   let closed = false;
   let down = false;
   let first = true;
   let buffer = '';
   let next: BusFollow | null = null;
+  const redialLegacy = (req: typeof request): void => {
+    if (closed) return;
+    suppressWireSkipBacklog = true;
+    try {
+      next = followBus(root, req, handlers, context);
+    } finally {
+      suppressWireSkipBacklog = false;
+    }
+  };
   const fail = (why: string): void => {
     if (closed || down) return;
     down = true;
@@ -60,16 +82,25 @@ export function followBus(
       buffer = buffer.slice(at + 1);
       const parsed = parseBusAnswer(line, { root, home: context.home });
       if (!parsed) return fail('the bus answered something this build cannot read');
-      if (!parsed.ok) return fail(parsed.message);
+      if (!parsed.ok) {
+        // An older bus built before `skipBacklog` was added to the wire rejects the unknown
+        // field with `UNKNOWN_REQUEST`. Fall back once without the field on the wire so a
+        // rolling upgrade still connects cleanly.
+        if (first && sendSkipBacklog && parsed.at === 'caller' && parsed.message === UNKNOWN_REQUEST) {
+          down = true;
+          conn.destroy();
+          redialLegacy(request);
+          return;
+        }
+        return fail(parsed.message);
+      }
       if (parsed.kind === 'gap') {
-        // A follower that skips its backlog asked for no history, so a backlog too long for one
-        // answer (a long-lived team's log at cursor 0) is no missed event: it dials once more
-        // from the bus's newest record. Without this a seat's server never came up on a live bus
-        // and every push waited for the folder watch (2026-11-21: 63-98 ms instead of ~10 ms).
+        // Backward compatibility for an older bus that ignores `skipBacklog` and answers `gap` at
+        // cursor 0: dial once more from its newest record without re-sending `skipBacklog`.
         if (first && request.skipBacklog === true && (request.cursor ?? 0) < parsed.newest_seq) {
           down = true;
           conn.destroy();
-          if (!closed) next = followBus(root, { ...request, cursor: parsed.newest_seq }, handlers, context);
+          redialLegacy({ ...request, cursor: parsed.newest_seq });
           return;
         }
         return fail('the bus no longer holds this cursor');
