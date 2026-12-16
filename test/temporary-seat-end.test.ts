@@ -383,6 +383,56 @@ describe('temporary seat lifecycle at --until and lead remove', () => {
     expect(getAgent(home, tempAgent.id)?.lifecycle).toBe('retired');
   });
 
+  test('ending an exited --until temporary seat stops a recorded endpoint exactly once before the state drop even when stop does not mutate state', async () => {
+    const { home, root, file, teamText, tempAgent, standing } = makeTeamScene();
+    writeFileSync(join(root, 'done.md'), 'done\n');
+    const leadCaller = { kind: 'seat' as const, session: 'demo', pane: 'pane-1', name: 'lead' };
+    const seen: { seat: string; recordPresent: boolean; fileUnchanged: boolean }[] = [];
+
+    const makeSources = (stopResult: { stopped: true } | { stopped: false; why: string }): RemoveSources => ({
+      home,
+      now: () => NOW,
+      sessionRunning: () => true,
+      agents: () => [
+        { name: 'lead', agent: 'claude', pane: 'pane-1', workspace: 'w1', status: 'working', cwd: root },
+      ],
+      alive: () => false,
+      screen: () => ({ kind: 'unknown' }),
+      screenText: () => '~/repo\n❯ ',
+      status: () => null,
+      foreground: () => ['zsh'],
+      processes: () => ({ shell: 100, foreground: [100] }),
+      standing,
+      codexEndpoint: {
+        stop: ({ dir, session, seat }) => {
+          seen.push({
+            seat,
+            recordPresent: readState(dir).sessions[session]?.seats[seat]?.codex_endpoint !== undefined,
+            fileUnchanged: readFileSync(file, 'utf8') === teamText,
+          });
+          return stopResult;
+        },
+      },
+    });
+
+    // Refused stop: fails once with remove.endpoint before touching state or the team file.
+    const failIo = testIo(root, leadCaller);
+    expect(await runRemove(['tester-1-tmp-01', '--json'], failIo, makeSources({ stopped: false, why: 'not proven' }))).toBe(1);
+    expect(JSON.parse(failIo.out).error.id).toBe('remove.endpoint');
+    expect(seen).toEqual([{ seat: 'tester-1-tmp-01', recordPresent: true, fileUnchanged: true }]);
+    expect(readState(join(root, '.agents')).sessions.demo?.seats['tester-1-tmp-01']?.codex_endpoint).toBeDefined();
+    expect(readFileSync(file, 'utf8')).toBe(teamText);
+
+    // Admitted stop without state mutation: stops exactly once, before state drop, then retires the seat.
+    seen.length = 0;
+    const io = testIo(root, leadCaller);
+    expect(await runRemove(['tester-1-tmp-01'], io, makeSources({ stopped: true }))).toBe(0);
+    expect(io.out).toContain('removed temporary tester-1-tmp-01');
+    expect(seen).toEqual([{ seat: 'tester-1-tmp-01', recordPresent: true, fileUnchanged: true }]);
+    expect(readState(join(root, '.agents')).sessions.demo?.seats['tester-1-tmp-01']).toBeUndefined();
+    expect(getAgent(home, tempAgent.id)?.lifecycle).toBe('retired');
+  });
+
   test('declared seat whose state entry carries a stale temporary record is never auto-closed when --until is met', async () => {
     const { home, root, file, standing } = makeTeamScene();
     writeFileSync(join(root, 'done.md'), 'done\n');

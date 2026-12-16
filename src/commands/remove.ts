@@ -1207,15 +1207,6 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     if (retireNote !== null) logLine(dir, 'remove', whoText, `${name}: ${retireNote}`, sources.now());
     const hadRetained = Boolean(readState(dir).sessions[session]?.retained_seats?.[name]);
     if ((recorded && (!agent || leave)) || (!args.flags.has('keep') && hadRetained)) {
-      if (!leave && sources.codexEndpoint !== undefined && recordedEndpointOf(dir, session, name)) {
-        const endpoint = sources.codexEndpoint.stop({ dir, session, seat: name });
-        if (!endpoint.stopped) {
-          const why = `${name}: ${endpoint.why ?? 'its managed Codex endpoint could not be stopped'}; left as it is`;
-          if (json) refuse(io, json, 'remove', { id: 'remove.stop-failed', message: why, repair: null });
-          else io.stderr(`team remove: ${why}\n`);
-          return 1;
-        }
-      }
       updateState(dir, (file) => {
         const current = file.sessions[session];
         if (!current) return;
