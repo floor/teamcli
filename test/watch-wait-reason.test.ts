@@ -2,7 +2,9 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readWatchState } from '../src/daemon/chores/protocol.ts';
+import { PassThrough } from 'node:stream';
+import { serveChoresChild } from '../src/daemon/chores/child.ts';
+import { readWatchState, type ChoresChildMessage } from '../src/daemon/chores/protocol.ts';
 import { routeOf } from '../src/daemon/routes.ts';
 import { readDaemonState, writeDaemonState } from '../src/daemon/state.ts';
 import { createHostedWatch, createWatchPassGate, type HostedWatch } from '../src/daemon/watch.ts';
@@ -102,6 +104,100 @@ describe('hosted watch next wait diagnostics', () => {
     expect(reports.map((state) => state.nextWaitReason)).toEqual(['ordinary', 'ordinary']);
     await host.stop('scene ended');
     expect(reports).toHaveLength(2);
+  });
+
+  test('the child pipe adds one frame per chosen wait and clears stale wait fields by the next beat after a nudge', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'watch-wait-pipe-'));
+    dirs.push(home);
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const frames: ChoresChildMessage[] = [];
+    let text = '';
+    stdout.on('data', (chunk: Buffer) => {
+      text += chunk.toString('utf8');
+      let end: number;
+      while ((end = text.indexOf('\n')) >= 0) {
+        frames.push(JSON.parse(text.slice(0, end)) as ChoresChildMessage);
+        text = text.slice(end + 1);
+      }
+    });
+    const watches = () => frames.filter((frame): frame is Extract<ChoresChildMessage, { type: 'watch-state' }> => frame.type === 'watch-state');
+    let at = Date.parse(AT);
+    let passes = 0;
+    let choices = 0;
+    let beats = 0;
+    let loopSeen: HostedLoop | undefined;
+    let release!: () => void;
+    const heldPass = new Promise<void>((resolve) => { release = resolve; });
+    const until = async (check: () => boolean): Promise<void> => {
+      const deadline = Date.now() + 3000;
+      while (!check()) {
+        if (Date.now() > deadline) throw new Error('the synthetic child did not reach its watch seam');
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+    };
+    const served = serveChoresChild({
+      config: { version: 1, home, beatMs: 10_000, sliceMs: 5, since: AT,
+        routes: [{ root: ROUTE.root, team: ROUTE.team, session: ROUTE.session,
+          watch: { teamFile: '/synthetic/team.yaml', presence: false } }] },
+      stdin, stdout, now: () => new Date(at), pass: async () => [],
+      // Only the loop is synthetic; host scheduling, child framing and stdout transport are real.
+      watchFactory: (input) => {
+        const host = createHostedWatch({ route: ROUTE, now: () => new Date(at),
+          onWaitState: (state) => input.report(ROUTE.root, state),
+          run: async (loop) => {
+            loopSeen = loop;
+            do {
+              passes++;
+              loop.cycled(new Date(at));
+              if (passes === 3) await heldPass;
+              choices++;
+            } while (await loop.wait(10_000, { between: true, reason: 'ordinary' }));
+            return 0;
+          } });
+        hosts.push(host);
+        return {
+          beat(root, when) { host.tick(when); input.report(root, host.state()); },
+          fault() {},
+          async stop(why) { release(); await host.stop(why); },
+        };
+      },
+    });
+    const beat = (): void => {
+      beats++;
+      stdin.write(`${JSON.stringify({ type: 'watch-beat', root: ROUTE.root, at: new Date(at).toISOString(), presence: null })}\n`);
+    };
+    try {
+      await until(() => watches().length === 1);
+      expect(choices).toBe(1);
+      for (let early = 0; early < 9; early++) {
+        at += 1000;
+        beat();
+      }
+      await until(() => watches().length >= 10);
+      expect(watches()).toHaveLength(beats + choices); // Nine existing beat frames, one registration frame.
+      expect(passes).toBe(1);
+      at += 1000;
+      beat();
+      await until(() => choices === 2);
+      expect(watches()).toHaveLength(beats + choices);
+
+      at += 1000;
+      loopSeen!.nudge?.();
+      await until(() => passes === 3);
+      expect(watches()).toHaveLength(beats + choices); // The nudge/clear adds no new frame.
+      expect(watches().at(-1)?.state.nextWaitAt).toBeDefined(); // Previous saved choice, until the existing beat.
+      at += 1000;
+      beat();
+      await until(() => watches().at(-1)?.state.nextWaitAt === undefined);
+      expect(watches().at(-1)?.state.nextWaitReason).toBeUndefined();
+      expect(watches()).toHaveLength(beats + choices);
+      release();
+      await until(() => choices === 3 && watches().at(-1)?.state.nextWaitAt !== undefined);
+      expect(watches()).toHaveLength(14); // Eleven existing beat frames plus three chosen waits.
+      expect(watches().length - beats).toBe(choices);
+    } finally { release(); stdin.end(); await served; }
+    expect(watches()).toHaveLength(14); // Cancellation adds no frame either.
   });
 
   test('child frames preserve the optional pair and accept older rows without it', () => {
