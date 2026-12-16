@@ -87,3 +87,22 @@ test('a companion introduced while a decided candidate waits prevents its retire
   expect(pending).toBe(false);expect(moved).toEqual(['second']);expect(existsSync(join(folder,'first'))).toBe(true);
   expect(existsSync(join(folder,'first.pending'))).toBe(true);
 });
+
+test('incremental discovery fills the existing backlog allowance after crossing its threshold', async () => {
+  const base=mkdtempSync(join(tmpdir(),'drop-turn-backlog-'));owned.push(base);
+  const root=join(base,'root'),home=join(base,'home'),folder=join(root,'.agents/send-drops/synthetic/worker');
+  mkdirSync(folder,{recursive:true});messageKeyOf(home);
+  for(let n=0;n<10;n++) {
+    const id=`fixture-${n}`;
+    writeFileSync(join(folder,id),JSON.stringify(signRecord({kind:'message',id,to:'worker',to_id:null,root,session:'synthetic',at:OLD,
+      body:'synthetic',from:'lead',from_id:null,rule:'synthetic',thread:id},home))+'\n');
+    writeFileSync(join(folder,`${id}.read.json`),JSON.stringify(signReceiptPayload({kind:'receipt',status:'read',id,to:'worker',root,session:'synthetic',at:OLD},home))+'\n');
+  }
+  const cursor={},moved:string[]=[];let pending=true,turns=0;
+  while(pending && turns++<100) {
+    const report=await retireDropsSliced({root,home,at:NOW,olderThanMs:30*86400000,archiveOlderThanMs:365*86400000,
+      cursor,limit:2,backlogAbove:6,backlogLimit:8,slices:{sliceMs:20,stopping:()=>false,yield:async()=>true}});
+    expect(report.refused).toBeNull();moved.push(...report.archived.map(family=>family.id));pending=report.pending===true;
+  }
+  expect(pending).toBe(false);expect(moved.sort()).toEqual(Array.from({length:8},(_,n)=>`fixture-${n}`));
+});
