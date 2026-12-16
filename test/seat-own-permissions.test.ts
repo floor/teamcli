@@ -108,7 +108,7 @@ function briefsScene() {
     const result = resolveBriefsDir({ raw: briefs, home, entity: 'synthetic', root,
       project: 'synthetic', workspaceMode: 'shared', seats: [{ name: 'worker', cli: 'claude-code', cwd: '.' }], mode: 'launch' });
     const landed = installCliHooks(dir, 'synthetic', [{ name: 'worker', cli: 'claude-code', launcher: 'claude-code',
-      launch: 'claude', role: 'orchestrator', permissionMode: 'default', ...(result.kind === 'ok' ? { briefsDir: result.path } : {}) }],
+      launch: 'claude', role: 'orchestrator', permissionMode: 'default', ...(result.kind === 'ok' ? { briefsDir: result.path } : result.kind === 'refused' ? { refusedBriefsDir: briefs } : {}) }],
       { project: 'synthetic', root, home, entity: 'synthetic' }, root, null);
     expect(landed.worker).toBe(path());
     return result;
@@ -158,4 +158,33 @@ test('revoking managed briefs grants preserves a user-added directory, rules, as
   expect(after.permissions.ask).toEqual(settings.permissions.ask);
   expect(after.permissions.deny).toEqual(settings.permissions.deny);
   scene.revoked();
+});
+
+test('legacy settings remove only the exact refused managed location and retain user entries', () => {
+  const scene = briefsScene();
+  const user = join(base, 'legacy-user'); mkdirSync(user);
+  mkdirSync(dirname(path()), { recursive: true, mode: 0o700 });
+  writeFileSync(path(), JSON.stringify({ permissions: {
+    additionalDirectories: [scene.briefs, user],
+    allow: [`Read(${scene.briefs}/**)`, `Edit(${scene.briefs}/**)`, `Write(${scene.briefs}/**)`, `Read(/${user}/**)`],
+    ask: ['Bash(synthetic *)'], deny: ['Read(//private/**)'],
+  } }), { mode: 0o600 });
+  scene.boundary(root);
+  expect(scene.refresh().kind).toBe('refused');
+  scene.revoked();
+  expect(read().permissions.additionalDirectories).toContain(user);
+  expect(read().permissions.allow).toContain(`Read(/${user}/**)`);
+  expect(read().permissions.ask).toEqual(['Bash(synthetic *)']);
+  expect(read().permissions.deny).toContain('Read(//private/**)');
+});
+
+test('legacy settings keep an allowed declared managed location and unrelated user grants', () => {
+  const scene = briefsScene();
+  mkdirSync(dirname(path()), { recursive: true, mode: 0o700 });
+  writeFileSync(path(), JSON.stringify({ permissions: { additionalDirectories: [scene.briefs],
+    allow: [`Read(${scene.briefs}/**)`, 'Read(//user-preserved/**)'] } }), { mode: 0o600 });
+  expect(scene.refresh().kind).toBe('ok');
+  expect(read().permissions.additionalDirectories).toContain(scene.briefs);
+  expect(read().permissions.allow).toContain(`Read(${scene.briefs}/**)`);
+  expect(read().permissions.allow).toContain('Read(//user-preserved/**)');
 });
