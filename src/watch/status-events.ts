@@ -21,7 +21,7 @@
 // 2. Profiles with `herdr_status: unreliable` (`jules`) keep the screen module as their status
 //    source and are never handed to `herdr agent wait`.
 // 3. Status waiters are strictly read-only and never send text or keys into any pane.
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import type { TeamFile } from '../file/types.ts';
@@ -679,39 +679,247 @@ function openWorkOnDisk(
       : []),
   ];
   for (const eventsPath of candidateEventPaths) {
-    if (!existsSync(eventsPath)) continue;
-    try {
-      const raw = readFileSync(eventsPath, 'utf8');
-      let openClaims = 0;
-      for (const line of raw.split('\n')) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        try {
-          const parsed = JSON.parse(trimmed) as {
-            payload?: { kind?: unknown; seat?: unknown; from?: unknown; subject?: unknown };
-            kind?: unknown;
-            seat?: unknown;
-            from?: unknown;
-            subject?: unknown;
-          };
-          const payload = parsed.payload ?? parsed;
-          const actor = payload.seat ?? payload.from ?? payload.subject;
-          if (actor !== seatName) continue;
-          if (payload.kind === 'work.claimed') openClaims += 1;
-          else if (payload.kind === 'work.done' || payload.kind === 'work.released') {
-            openClaims = Math.max(0, openClaims - 1);
-          }
-        } catch {
-          // Ignore malformed lines.
-        }
-      }
-      if (openClaims > 0) return 'an open work claim';
-    } catch {
-      // Ignore unreadable events log.
-    }
+    if (openWorkClaimsForSeat(eventsPath, seatName) > 0) return 'an open work claim';
   }
 
   return null;
+}
+
+const OPEN_WORK_CHUNK_BYTES = 64 * 1024;
+const OPEN_WORK_RACY_NS = 100_000_000n;
+const OPEN_WORK_RACY_FULL_RESCAN_MAX_BYTES = 4096;
+const OPEN_WORK_MAX_CACHED_FILES = 32;
+const OPEN_WORK_FP_BYTES = 64;
+const WORK_EVENT_MARKER = Buffer.from('work.');
+
+type WorkClaimDelta = { actor: string; delta: 1 | -1 };
+
+type OpenWorkCursor = {
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  racy: boolean;
+  /** Byte offset of the first byte not yet committed into `committedByActor` (always right after a `\n`, or 0). */
+  committedOffset: number;
+  /** Up to 64 bytes at offset 0 and immediately preceding `committedOffset`, confirming append vs in-place rewrite. */
+  headFingerprint: Buffer;
+  tailFingerprint: Buffer;
+  /** Per-seat open claim counts accumulated from `[0, committedOffset)`. */
+  committedByActor: Map<string, number>;
+  /** Pending effect of an unterminated trailing line at `[committedOffset, size)`, if any. */
+  trailingDelta: WorkClaimDelta | null;
+};
+
+const openWorkCursors = new Map<string, OpenWorkCursor>();
+let openWorkScratchBuf: Buffer | null = null;
+
+function parseWorkClaimLine(line: string): WorkClaimDelta | null {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      payload?: { kind?: unknown; seat?: unknown; from?: unknown; subject?: unknown };
+      kind?: unknown;
+      seat?: unknown;
+      from?: unknown;
+      subject?: unknown;
+    };
+    const payload = parsed.payload ?? parsed;
+    const actor = payload.seat ?? payload.from ?? payload.subject;
+    if (typeof actor !== 'string' || actor === '') return null;
+    if (payload.kind === 'work.claimed') return { actor, delta: 1 };
+    if (payload.kind === 'work.done' || payload.kind === 'work.released') return { actor, delta: -1 };
+    return null;
+  } catch {
+    // Ignore malformed lines.
+    return null;
+  }
+}
+
+function applyWorkClaimDelta(counts: Map<string, number>, change: WorkClaimDelta | null): void {
+  if (change === null) return;
+  const current = counts.get(change.actor) ?? 0;
+  const next = change.delta === 1 ? current + 1 : Math.max(0, current - 1);
+  if (next === 0) counts.delete(change.actor);
+  else counts.set(change.actor, next);
+}
+
+function seatOpenWorkCount(cursor: OpenWorkCursor, seatName: string): number {
+  const base = cursor.committedByActor.get(seatName) ?? 0;
+  if (cursor.trailingDelta === null || cursor.trailingDelta.actor !== seatName) return base;
+  return cursor.trailingDelta.delta === 1 ? base + 1 : Math.max(0, base - 1);
+}
+
+function readRangeFingerprint(fd: number, startOffset: number, len: number): Buffer {
+  if (len <= 0) return Buffer.alloc(0);
+  const out = Buffer.allocUnsafe(len);
+  let got = 0;
+  while (got < len) {
+    const n = readSync(fd, out, got, len - got, startOffset + got);
+    if (n === 0) return out.subarray(0, got);
+    got += n;
+  }
+  return out;
+}
+
+function rangeFingerprintMatches(fd: number, startOffset: number, expected: Buffer, scratch: Buffer): boolean {
+  if (expected.length === 0) return true;
+  if (startOffset < 0) return false;
+  let got = 0;
+  while (got < expected.length) {
+    const n = readSync(fd, scratch, got, expected.length - got, startOffset + got);
+    if (n === 0) return false;
+    got += n;
+  }
+  return scratch.subarray(0, expected.length).equals(expected);
+}
+
+function prefixFingerprintsMatch(fd: number, hit: OpenWorkCursor, scratch: Buffer): boolean {
+  if (hit.committedOffset === 0) return hit.headFingerprint.length === 0 && hit.tailFingerprint.length === 0;
+  return rangeFingerprintMatches(fd, 0, hit.headFingerprint, scratch)
+    && rangeFingerprintMatches(fd, hit.committedOffset - hit.tailFingerprint.length, hit.tailFingerprint, scratch);
+}
+
+/**
+ * Counts open `work.claimed` events for `seatName` in `eventsPath`.
+ * Maintains a bounded stat-gated cache with a byte cursor per log file:
+ * - Unchanged settled files answer in O(1) from per-seat state without opening the file.
+ * - Appends on the same inode (verified by head+tail fingerprints) read only the newly appended
+ *   bytes and update the per-seat map incrementally, pre-filtering lines for `work.` before decoding.
+ * - Rotations, truncations, or in-place rewrites fall back to a streaming full scan from byte 0.
+ */
+function openWorkClaimsForSeat(eventsPath: string, seatName: string): number {
+  const hit = openWorkCursors.get(eventsPath);
+  if (hit !== undefined && !hit.racy) {
+    try {
+      const st = statSync(eventsPath, { bigint: true });
+      if (st.ino === hit.ino && st.size === hit.size && st.mtimeNs === hit.mtimeNs && st.ctimeNs === hit.ctimeNs) {
+        return seatOpenWorkCount(hit, seatName);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        openWorkCursors.delete(eventsPath);
+        return 0;
+      }
+      return 0;
+    }
+  }
+
+  let fd: number;
+  try {
+    fd = openSync(eventsPath, 'r');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') openWorkCursors.delete(eventsPath);
+    return 0;
+  }
+
+  let readBuf = openWorkScratchBuf ?? Buffer.allocUnsafe(OPEN_WORK_CHUNK_BYTES * 2);
+  openWorkScratchBuf = null;
+  try {
+    const st = fstatSync(fd, { bigint: true });
+    const changedNs = st.mtimeNs > st.ctimeNs ? st.mtimeNs : st.ctimeNs;
+    const racy = BigInt(Date.now()) * 1_000_000n - changedNs < OPEN_WORK_RACY_NS;
+    const totalSize = Number(st.size);
+
+    // Same-stat racy hit on a large log: verify head+tail fingerprints so sibling seats polled
+    // within 100 ms of an append do not rescan a multi-megabyte log.
+    if (
+      hit !== undefined
+      && st.ino === hit.ino
+      && st.size === hit.size
+      && st.mtimeNs === hit.mtimeNs
+      && st.ctimeNs === hit.ctimeNs
+      && totalSize > OPEN_WORK_RACY_FULL_RESCAN_MAX_BYTES
+      && prefixFingerprintsMatch(fd, hit, readBuf)
+    ) {
+      if (hit.racy && !racy) hit.racy = false;
+      return seatOpenWorkCount(hit, seatName);
+    }
+
+    const canResume = hit !== undefined
+      && st.ino === hit.ino
+      && st.size > hit.size
+      && hit.committedOffset > 0
+      && hit.committedOffset <= totalSize
+      && prefixFingerprintsMatch(fd, hit, readBuf);
+
+    const committedByActor = canResume ? hit.committedByActor : new Map<string, number>();
+    let committedOffset = canResume ? hit.committedOffset : 0;
+    let offset = committedOffset;
+    let buffered = 0;
+
+    while (offset < totalSize) {
+      if (readBuf.length - buffered < OPEN_WORK_CHUNK_BYTES) {
+        const grown = Buffer.allocUnsafe(Math.max(readBuf.length * 2, buffered + OPEN_WORK_CHUNK_BYTES));
+        if (buffered > 0) readBuf.copy(grown, 0, 0, buffered);
+        readBuf = grown;
+      }
+      const toRead = Math.min(OPEN_WORK_CHUNK_BYTES, totalSize - offset);
+      const n = readSync(fd, readBuf, buffered, toRead, offset);
+      if (n === 0) break;
+      offset += n;
+      const total = buffered + n;
+      let start = 0;
+      for (;;) {
+        const end = readBuf.indexOf(10, start);
+        if (end < 0 || end >= total) break;
+        const marker = readBuf.indexOf(WORK_EVENT_MARKER, start);
+        if (marker !== -1 && marker < end) {
+          applyWorkClaimDelta(committedByActor, parseWorkClaimLine(readBuf.toString('utf8', start, end)));
+        }
+        committedOffset += end - start + 1;
+        start = end + 1;
+      }
+      buffered = total - start;
+      if (buffered > 0 && start > 0) readBuf.copy(readBuf, 0, start, total);
+    }
+
+    let trailingDelta: WorkClaimDelta | null = null;
+    if (buffered > 0) {
+      const marker = readBuf.indexOf(WORK_EVENT_MARKER, 0);
+      if (marker !== -1 && marker < buffered) {
+        trailingDelta = parseWorkClaimLine(readBuf.toString('utf8', 0, buffered));
+      }
+    }
+
+    const headFingerprint = canResume
+      ? hit.headFingerprint
+      : readRangeFingerprint(fd, 0, Math.min(OPEN_WORK_FP_BYTES, committedOffset));
+    const tailFingerprint = canResume && committedOffset === hit.committedOffset
+      ? hit.tailFingerprint
+      : readRangeFingerprint(
+          fd,
+          Math.max(0, committedOffset - OPEN_WORK_FP_BYTES),
+          Math.min(OPEN_WORK_FP_BYTES, committedOffset),
+        );
+
+    const cursor: OpenWorkCursor = {
+      ino: st.ino,
+      size: st.size,
+      mtimeNs: st.mtimeNs,
+      ctimeNs: st.ctimeNs,
+      racy,
+      committedOffset,
+      headFingerprint,
+      tailFingerprint,
+      committedByActor,
+      trailingDelta,
+    };
+    if (openWorkCursors.has(eventsPath)) openWorkCursors.delete(eventsPath);
+    openWorkCursors.set(eventsPath, cursor);
+    while (openWorkCursors.size > OPEN_WORK_MAX_CACHED_FILES) {
+      openWorkCursors.delete(openWorkCursors.keys().next().value!);
+    }
+    return seatOpenWorkCount(cursor, seatName);
+  } catch {
+    return 0;
+  } finally {
+    if (readBuf.length === OPEN_WORK_CHUNK_BYTES * 2 && openWorkScratchBuf === null) {
+      openWorkScratchBuf = readBuf;
+    }
+    closeSync(fd);
+  }
 }
 
 /** Whether the seat has work open on disk (`seatOpenWorkOnDisk`). */
