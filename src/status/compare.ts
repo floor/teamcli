@@ -410,7 +410,7 @@ export function seatRecordsOf(home: string, root: string, team: TeamFile): (seat
  *  behind it, kept so a caller can say why a send would skip the socket rather than only that it
  *  would. */
 export type SocketLeg = {
-  /** The word a status row carries: `socket` only while a send would dial. */
+  /** Socket eligibility evidence for the planner, separate from the status row's route. */
   reach: 'socket' | 'typed';
   /** The gate's reason a send would not dial (`socketIneligibleReason`'s words), or null. */
   gate: string | null;

@@ -312,7 +312,7 @@ describe('src/output/ — JSON envelope, error writer, and schema validation', (
           ...(reach === 'unknown' ? { reach_reason: 'the delivery chain cannot be read' } : {}) }],
         notes: [], differences: [], summary: { differences: 0, owner_differences: 0 }, notice: null,
       });
-      expect(assertMatchesOutputSchema(JSON.stringify(doc), STATUS_OUTPUT_SCHEMA)).toEqual(doc);
+      expect(assertMatchesOutputSchema<typeof doc>(JSON.stringify(doc), STATUS_OUTPUT_SCHEMA)).toEqual(doc);
     }
   });
 
