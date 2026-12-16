@@ -1713,7 +1713,11 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const channelLaunch = preview.find((step) => step.do?.do === 'launch' && step.do.seat === name)?.do;
     if (channelLaunch?.do === 'launch' && channelLaunch.channel !== undefined && channelLaunch.cwd !== undefined) {
       try {
-        const folderProblem = channelStartFolderProblem(next, root, teamLobby, channelLaunch.cwd, isLeadSeat(team, name));
+        // An admitted revival clears its sign-off through declare before publication.
+        // Preflight that active declaration without writing it; actual channel preparation
+        // still reloads the registered record and refuses a sign-off that was not cleared.
+        const channelSeat = next.stopped && input.declare !== undefined ? { ...next, stopped: false } : next;
+        const folderProblem = channelStartFolderProblem(channelSeat, root, teamLobby, channelLaunch.cwd, isLeadSeat(team, name));
         if (folderProblem !== null) throw new Error(folderProblem);
         // A caller-supplied settings source is checked without reading arbitrary files. Generated
         // hook settings are installed later; only a line already setting its own source enters here.
