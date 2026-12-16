@@ -715,15 +715,9 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     if (!PROJECT_NAME.test(seatName)) return invocation(io, json, `"${plainLine(seatName)}" is not a valid seat name`);
     const admitted = admitRemoteMain(rawIo, home, ask, store, now());
     if (!admitted.ok) return refused(io, json, admitted.why);
-    const found = (() => { try { return findTeams(home, teamName); } catch { return []; } })();
-    const mine = found.filter((team) => team.entity === entity);
-    if (mine.length !== 1) {
-      return refused(io, json, mine.length === 0
-        ? `no team "${teamName}" of entity ${entity} is registered on this machine`
-        : `"${teamName}" names more than one team of entity ${entity} here`);
-    }
-    const targetTeam = mine[0]!;
-    return runRemoteTeamAdd(rawIo, sources, home, targetTeam.root, seatName, {
+    const bound = bindRemoteTargetConfig(home, teamName, admitted.claim.entity);
+    if (!bound.ok) return refused(io, json, bound.why);
+    return runRemoteTeamAdd(rawIo, sources, home, bound.root, seatName, {
       ...(args.values.preset === undefined ? {} : { preset: args.values.preset }),
       ...(args.values.recipe === undefined ? {} : { recipe: args.values.recipe }),
       ...(args.values.vendor === undefined ? {} : { vendor: args.values.vendor }),
