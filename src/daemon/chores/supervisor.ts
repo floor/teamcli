@@ -32,6 +32,7 @@ import {
   sanitizeHeapTeamLabel,
   type ChoresActivePhase,
   type ChoresChildHeapCensus,
+  type ChoresPhaseGrowth,
   type ProcessHeapCensus,
 } from '../heap-census.ts';
 import type { HostedWatch } from '../watch.ts';
@@ -167,7 +168,7 @@ export type ChoresPresenceAnswer =
   | { kind: 'unavailable'; why: string };
 
 type ChoresHeapCensusAnswer =
-  | { kind: 'answered'; heap: ProcessHeapCensus | null; activePhases: ChoresActivePhase[] }
+  | { kind: 'answered'; heap: ProcessHeapCensus | null; activePhases: ChoresActivePhase[]; phaseGrowth?: ChoresPhaseGrowth[] }
   | { kind: 'unavailable'; why: string };
 
 const DEFAULT_KILL_GRACE_MS = 2_000;
@@ -934,7 +935,12 @@ function handleChildEvent(input: ChoresFleetInput, group: Group, child: ChoresCh
       const settle = group.pendingHeapCensus.get(message.id);
       if (settle === undefined) return;
       group.pendingHeapCensus.delete(message.id);
-      settle({ kind: 'answered', heap: message.heap, activePhases: message.activePhases });
+      settle({
+        kind: 'answered',
+        heap: message.heap,
+        activePhases: message.activePhases,
+        ...(message.phaseGrowth === undefined ? {} : { phaseGrowth: message.phaseGrowth }),
+      });
       return;
     }
     case 'note':
@@ -1388,6 +1394,7 @@ export function createChoresFleet(input: ChoresFleetInput): ChoresFleet {
                 state: 'answered',
                 heap: answer.heap,
                 activePhases: answer.activePhases,
+                ...(answer.phaseGrowth === undefined ? {} : { phaseGrowth: answer.phaseGrowth }),
               });
               return;
             }

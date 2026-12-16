@@ -18,12 +18,16 @@ import {
 import type { ChoresChild, ChoresChildEvent, SpawnChoresInput } from '../src/daemon/chores/spawn.ts';
 import { daemonHealth } from '../src/daemon/health.ts';
 import {
+  HEAP_CENSUS_TOP_PHASES,
   HEAP_CENSUS_TOP_TYPES,
   collectHeapCensus,
   formatHeapCensusLines,
   readChoresActivePhases,
+  readChoresPhaseGrowth,
   readDaemonHeapCensus,
   sanitizeHeapTeamLabel,
+  topChoresPhaseGrowth,
+  type ChoresPhaseGrowth,
   type DaemonHeapCensus,
 } from '../src/daemon/heap-census.ts';
 import { startMachineDaemon } from '../src/daemon/host.ts';
@@ -313,6 +317,34 @@ describe('daemon heap census', () => {
       heap: validHeap,
       activePhases: [{ phase: 'fallback', root: '/secret/path', startedAt: '2026-12-16T07:00:00.000Z' }],
     })).toBeNull();
+
+    // phaseGrowth: top-10 ranking and strict no-path/no-content validation
+    const manyGrowth: ChoresPhaseGrowth[] = Array.from({ length: 15 }, (_, idx) => ({
+      phase: 'fallback',
+      root: `team-${String(idx).padStart(2, '0')}`,
+      runs: idx + 1,
+      heapUsedDeltaBytes: (idx + 1) * 1_000_000,
+      rssDeltaBytes: (idx + 1) * 1_200_000,
+      maxHeapDeltaBytes: (idx + 1) * 1_000_000,
+      lastAt: '2026-12-16T07:00:00.000Z',
+    }));
+    const ranked = topChoresPhaseGrowth(manyGrowth);
+    expect(ranked).toHaveLength(HEAP_CENSUS_TOP_PHASES);
+    expect(ranked[0]!.root).toBe('team-14');
+    expect(ranked[9]!.root).toBe('team-05');
+    expect(readChoresPhaseGrowth(ranked)).toEqual(ranked);
+    expect(readChoresPhaseGrowth([...ranked, ranked[0]!])).toBeNull();
+    expect(readChoresPhaseGrowth([{ ...ranked[0]!, root: '/Users/secret/path' }])).toBeNull();
+    expect(readChoresPhaseGrowth([{ ...ranked[0]!, phase: 'not-a-phase' as unknown as 'fallback' }])).toBeNull();
+    expect(readChoresPhaseGrowth([{ ...ranked[0]!, runs: 0 }])).toBeNull();
+    expect(readChildMessage({
+      type: 'heap-census-result',
+      id: 'c2',
+      at: '2026-12-16T07:00:00.000Z',
+      heap: validHeap,
+      activePhases: [],
+      phaseGrowth: [{ ...ranked[0]!, root: '/tmp/secret' }],
+    })).toBeNull();
   });
 
   test('serveChoresChild reports live heap census and active phase + start time without leaking paths', async () => {
@@ -342,6 +374,7 @@ describe('daemon heap census', () => {
     const passGate = new Promise<void>((resolve) => { releasePass = resolve; });
     let tickCount = 0;
 
+    const retainedByPass: string[] = [];
     const childDone = serveChoresChild({
       config: {
         version: 1,
@@ -355,6 +388,7 @@ describe('daemon heap census', () => {
       stdout,
       now: () => new Date(Date.parse('2026-12-16T07:01:00.000Z') + tickCount * 1000),
       pass: async () => {
+        for (let i = 0; i < 20_000; i += 1) retainedByPass.push(`row-${String(i)}-${'x'.repeat(64)}`);
         passStarted();
         await passGate;
         return [];
@@ -395,7 +429,14 @@ describe('daemon heap census', () => {
     expect(second).toBeDefined();
     if (second && second.type === 'heap-census-result') {
       expect(second.activePhases).toEqual([]);
+      expect(second.phaseGrowth).toBeDefined();
+      const fb = second.phaseGrowth!.find((g) => g.phase === 'fallback' && g.root === 'team-alpha');
+      expect(fb).toBeDefined();
+      expect(fb!.runs).toBe(1);
+      expect(fb!.maxHeapDeltaBytes).toBeGreaterThanOrEqual(0);
+      expect(JSON.stringify(second)).not.toContain(secretCheckoutRoot);
     }
+    expect(retainedByPass.length).toBe(20_000);
 
     stdin.write(`${JSON.stringify({ type: 'stop', why: 'test done' })}\n`);
     stdin.end();
@@ -507,11 +548,27 @@ describe('daemon heap census', () => {
     expect(out).toContain('heap chores ');
     expect(out).toContain('fallback@team-alpha since ');
 
-    // 4. Verify zero heap-snapshot files written on disk
+    // 4. Release the pass and verify post-climb phaseGrowth attribution appears in --heap text & JSON
+    releasePass();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const postTextIo = testIo(root);
+    expect(await runDaemon(['status', '--heap'], postTextIo, { home })).toBe(0);
+    expect(postTextIo.out).toContain('top ');
+    expect(postTextIo.out).toContain('phase growth: fallback@team-alpha (runs=');
+
+    const postJsonIo = testIo(root);
+    expect(await runDaemon(['status', '--heap', '--json'], postJsonIo, { home })).toBe(0);
+    const postParsed = JSON.parse(postJsonIo.out) as { heap: DaemonHeapCensus | null };
+    const postAlpha = postParsed.heap?.chores.find((c) => c.teams.includes('team-alpha'));
+    expect(postAlpha?.phaseGrowth?.some((g) => g.phase === 'fallback' && g.root === 'team-alpha' && g.runs >= 1)).toBe(true);
+    expect(JSON.stringify(postParsed.heap)).not.toContain(root);
+    expect(JSON.stringify(postParsed.heap)).not.toContain(home);
+
+    // 5. Verify zero heap-snapshot files written on disk
     const filesAfter = readdirSync(configDir).sort();
     expect(filesAfter).toEqual(filesBefore);
 
-    // 5. --heap on non-status verb is refused
+    // 6. --heap on non-status verb is refused
     const badIo = testIo(root);
     expect(await runDaemon(['restart', '--heap'], badIo, { home })).toBe(2);
     expect(badIo.err).toContain('--heap belongs to status');

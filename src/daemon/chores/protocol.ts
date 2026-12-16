@@ -15,8 +15,10 @@ import type { TeamFile } from '../../file/types.ts';
 import type { HostedWatchState } from '../../watch/hosted.ts';
 import {
   readChoresActivePhases,
+  readChoresPhaseGrowth,
   readProcessHeapCensus,
   type ChoresActivePhase,
+  type ChoresPhaseGrowth,
   type ProcessHeapCensus,
 } from '../heap-census.ts';
 import type { PresenceSourceStatus } from '../presence/health.ts';
@@ -187,7 +189,7 @@ export type ChoresChildMessage =
   | { type: 'watch-pulse'; root: string; at: string }
   | { type: 'watch-cycle'; root: string; at: string }
   | { type: 'watch-fault-result'; root: string; outcome: 'left' | 'refused'; why: string }
-  | { type: 'heap-census-result'; id: string; at: string; heap: ProcessHeapCensus | null; activePhases: ChoresActivePhase[] }
+  | { type: 'heap-census-result'; id: string; at: string; heap: ProcessHeapCensus | null; activePhases: ChoresActivePhase[]; phaseGrowth?: ChoresPhaseGrowth[] }
   | { type: 'note'; text: string }
   | { type: 'stopped'; why: string };
 
@@ -490,7 +492,20 @@ export function readChildMessage(raw: Record<string, unknown>): ChoresChildMessa
       }
       const activePhases = readChoresActivePhases(raw.activePhases);
       if (activePhases === null) return null;
-      return { type: 'heap-census-result', id: raw.id, at: raw.at, heap, activePhases };
+      let phaseGrowth: ChoresPhaseGrowth[] | undefined;
+      if (raw.phaseGrowth !== undefined) {
+        const parsedGrowth = readChoresPhaseGrowth(raw.phaseGrowth);
+        if (parsedGrowth === null) return null;
+        phaseGrowth = parsedGrowth;
+      }
+      return {
+        type: 'heap-census-result',
+        id: raw.id,
+        at: raw.at,
+        heap,
+        activePhases,
+        ...(phaseGrowth === undefined ? {} : { phaseGrowth }),
+      };
     }
     case 'note':
       return typeof raw.text === 'string' ? { type: 'note', text: raw.text } : null;
