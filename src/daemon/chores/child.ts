@@ -416,7 +416,10 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
     const ms = Math.max(0, now().getTime() - startedAt);
     recordBackoff(route.root, failed || ms >= config.beatMs, passSlowStreak, passNextAllowedAt);
     if (!stopping) {
-      write({ type: 'pass', passes: [{ root: route.root, at, notes, chore: PASS_CHORE, ms, fallback: fallbackStats.reading() }] });
+      // Numeric diagnostics have their own bounded frame: a large refusal-note list must not
+      // make the measurements disappear with an oversized pass frame.
+      write({ type: 'fallback-stats', root: route.root, stats: fallbackStats.reading() });
+      write({ type: 'pass', passes: [{ root: route.root, at, notes, chore: PASS_CHORE, ms }] });
       if (firstPasses.delete(route.root)) {
         diagnostics.complete(route.root);
         write({ type: 'note', text: `first chores pass completed: ${route.root}` });

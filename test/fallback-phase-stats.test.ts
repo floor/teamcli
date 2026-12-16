@@ -1,3 +1,5 @@
+import { PassThrough } from 'node:stream';
+import { serveChoresChild } from '../src/daemon/chores/child.ts';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -150,7 +152,7 @@ test('child frames and persisted status preserve last/slowest per root and rejec
   const emit = (value: ChoresChildMessage) => listener?.({ kind: 'message', message: value });
   try {
     fleet.tick(new Date(AT));
-    const report = (wallMs: number) => emit({ type: 'pass', passes: [{ root: w.root, at: AT, notes: [], chore: 'fallback', ms: wallMs, fallback: { ...sample, wallMs } }] });
+    const report = (wallMs: number) => emit({ type: 'fallback-stats', root: w.root, stats: { ...sample, wallMs } });
     report(40); report(10); report(80); report(20);
     const chores = fleet.stateFor(w.root)!;
     expect(chores.fallback?.last.wallMs).toBe(20); expect(chores.fallback?.slowest.wallMs).toBe(80);
@@ -160,4 +162,24 @@ test('child frames and persisted status preserve last/slowest per root and rejec
     const read = readDaemonState(w.home); expect(read.kind).toBe('ok');
     if (read.kind === 'ok') expect(read.state.roots[0]!.chores?.fallback).toEqual(chores.fallback);
   } finally { await fleet.stop('synthetic completion'); }
+});
+
+test('oversized notes do not hide the separate bounded diagnostics frame', async () => {
+  const w = fixture(), stdin = new PassThrough(), stdout = new PassThrough();
+  const frames: Record<string, unknown>[] = [];
+  stdout.on('data', (chunk: Buffer) => {
+    const frame = JSON.parse(chunk.toString('utf8')) as Record<string, unknown>; frames.push(frame);
+    if (frame.type === 'fallback-stats') setImmediate(() => stdin.end());
+  });
+  const deadline = setTimeout(() => stdin.end(), 1000);
+  try {
+    expect(await serveChoresChild({ config: { version: 1, home: w.home, beatMs: 10, sliceMs: 5, since: AT,
+      routes: [{ root: w.root, team: 'synthetic', session: 'synthetic', teamFile: w.team }] }, stdin, stdout,
+      pass: async () => { fallbackSync('marker-scan', () => fallbackRead(123, 1)); return ['x'.repeat(CHORES_FRAME_LIMIT)]; },
+    })).toBe(0);
+    const stats = frames.find(frame => frame.type === 'fallback-stats')!;
+    expect(stats).toBeDefined(); expect(readChildMessage(stats)?.type).toBe('fallback-stats');
+    expect(Buffer.byteLength(JSON.stringify(stats))).toBeLessThan(CHORES_FRAME_LIMIT);
+    expect(frames.some(frame => frame.type === 'note' && String(frame.text).includes('oversized child pass'))).toBe(true);
+  } finally { clearTimeout(deadline); stdin.end(); }
 });

@@ -165,6 +165,7 @@ export type ChoresChildMessage =
       cpuMs?: number | null;
     }
   | { type: 'pass'; passes: ChoresRootPass[] }
+  | { type: 'fallback-stats'; root: string; stats: FallbackPassStats }
   | {
       type: 'presence-result';
       id: string;
@@ -351,6 +352,11 @@ export function readHostMessage(raw: Record<string, unknown>): ChoresHostMessage
 /** Reads a child frame the supervisor understands, or null for one it drops as malformed. */
 export function readChildMessage(raw: Record<string, unknown>): ChoresChildMessage | null {
   switch (raw.type) {
+    case 'fallback-stats': {
+      if (typeof raw.root !== 'string' || raw.root === '') return null;
+      const stats = readFallbackStats(raw.stats);
+      return stats === null ? null : { type: 'fallback-stats', root: raw.root, stats };
+    }
     case 'ready':
       if (!Number.isInteger(raw.pid) || (raw.pid as number) <= 0) return null;
       if (typeof raw.at !== 'string' || raw.at === '') return null;

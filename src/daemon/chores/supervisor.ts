@@ -827,6 +827,13 @@ function handleChildEvent(input: ChoresFleetInput, group: Group, child: ChoresCh
       }
       return;
     }
+    case 'fallback-stats': {
+      if (!group.routes.some(route => route.route.root === message.root)) return;
+      const previous = group.fallbackStats.get(message.root);
+      group.fallbackStats.set(message.root, { last: message.stats,
+        slowest: previous && previous.slowest.wallMs >= message.stats.wallMs ? previous.slowest : message.stats });
+      return;
+    }
     case 'pass':
       for (const pass of message.passes) {
         group.lastPass.set(pass.root, { at: pass.at, notes: pass.notes });
