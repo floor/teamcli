@@ -899,4 +899,23 @@ describe('daemon heap census', () => {
       expect(missing).not.toHaveProperty('mallocTotalAllocatedBytes');
     }
   });
+
+  test('allocator field rename keeps census rows readable across an install', () => {
+    const mb = 1024 * 1024;
+    const base = { pid: 1234, at: '2026-12-16T08:00:00.000Z', rssBytes: 64,
+      heapSizeBytes: 16, heapCapacityBytes: 24, extraMemoryBytes: 8, objectCount: 1, topTypes: [] };
+    const read = (heap: unknown) => readDaemonHeapCensus({ at: base.at, daemon: heap, chores: [] });
+    // On the red base, the older reader already accepts a newer daemon's optional fields.
+    expect(read({ ...base, mallocCurrentBytes: 32 * mb, mallocTotalAllocatedBytes: 512 * mb })).not.toBeNull();
+    const legacy = { ...base, mallocBytes: 32 * mb };
+    const parsed = read(legacy);
+    expect(parsed?.daemon).toMatchObject({ mallocCurrentBytes: 32 * mb });
+    expect(parsed?.daemon).not.toHaveProperty('mallocTotalAllocatedBytes');
+    expect(formatHeapCensusLines(parsed!).join('\n')).toContain('mallocCurrent=32.0 MB');
+    expect(readChildMessage({ type: 'heap-census-result', id: 'fixture-legacy',
+      at: base.at, heap: legacy, activePhases: [] })).toMatchObject({ heap: { mallocCurrentBytes: 32 * mb } });
+    expect(read({ ...legacy, mallocCurrentBytes: 16 * mb })?.daemon).toMatchObject({ mallocCurrentBytes: 16 * mb });
+    expect(read({ ...legacy, mallocCurrentBytes: -1 })).toBeNull();
+    expect(read({ ...base, mallocBytes: -1 })).toBeNull();
+  });
 });
