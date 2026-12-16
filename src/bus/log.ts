@@ -1512,8 +1512,8 @@ export function verifyEventLogSealsCached(
 }
 
 type SealSummary = { unsealed: number; sealedNewestSeq: number | null };
-// Match the offset reader's 64-root bound. Never cache SealCheckResult here: its
-// explicit verifier API owns a full per-record entries array for each segment.
+// Match the offset reader's 64-root bound. Cache only the collect=false slot
+// descriptors and summary, never the explicit verifier's per-record entries arrays.
 const sealSummaries = new Map<string, { stamp: string; value: SealSummary; segments: SealCheck[] }>();
 function closedSealStamp(project: string, root: string, home: string, kept: number): string {
   const path = eventLogPath(project, root, home);
@@ -2109,9 +2109,9 @@ function briefOfRecord(record: SignedEventRecord): EventBrief {
   return brief;
 }
 
-/** The caller-owned dedupe view from the disk catalog. Signed history verifies
- * original records while indexing; seal metadata is checked separately in slices
- * for migration decisions. Neither reader retains a full payload history. */
+/** The caller-owned dedupe view from the disk catalog. Trusted sealed indexes
+ * supply metadata without opening their segments; unsealed sources are verified
+ * in slices. Neither path retains a full payload history. */
 export function hydrateEventLog(
   project: string,
   root: string,
@@ -2129,8 +2129,8 @@ export function* hydrateEventLogSteps(
   if (!opened.ok) return opened;
   const seals = yield* sealSummarySteps(project, root, home, options.kept ?? settings.kept, settings.signedHistory);
   if (!seals.ok) return seals;
-  // Every indexed record was checked directly when signing is enabled. Serving
-  // the offset index needs no legacy bulk seal migration or full payload cache.
+  // Sealed metadata is authenticated by the signed index triple and chain;
+  // unsealed records were checked directly. No full payload cache is needed.
   return { ok: true, entries: opened.index.entries.map(entry => entry.brief),
     checked: opened.checked(), full: opened.index.full, path: opened.path,
     oldestSeq: opened.index.entries.get(0)?.seq ?? null, newestSeq: opened.index.entries.at(-1)?.seq ?? null,

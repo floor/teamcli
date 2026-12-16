@@ -1,6 +1,6 @@
-// Derived offsets, not event payloads. The plain-history reader owns this cache;
-// delivery authentication never consults it. Existing signed lines are readable
-// without treating their old signatures as a live sender credential.
+// Derived offsets, not event payloads. History readers own this cache; delivery
+// authentication never consults it. Signed metadata comes from verified source
+// records or trusted sealed indexes; selected payloads still verify on read.
 import { constants, openSync, closeSync, fstatSync, readSync, writeSync, unlinkSync, lstatSync, ftruncateSync } from 'node:fs';
 import type { EventBrief, SignedEventRecord } from './log.ts';
 import { createHash, type Hash } from 'node:crypto';
@@ -227,8 +227,8 @@ function decodeCatalogPage(
   return rows;
 }
 /** Disk-backed metadata, with at most eight pages retained per root. The catalog
- * is built from checked source bytes in this process, never trusted on restart.
- * Callers receive one record at a time; payloads are never stored here. */
+ * is built from checked source bytes or trusted sealed indexes in this process,
+ * never trusted on restart. Payloads are never stored here. */
 const offsetFiles = new FinalizationRegistry<number>(fd => { try { closeSync(fd); } catch { /* Already gone. */ } });
 class OffsetFile {
   readonly fd: number;
