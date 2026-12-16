@@ -23,6 +23,8 @@
 import { guardHookProblem, guardProblemWords } from './guard-check.ts';
 import { claudeOwnPermissions, GEMINI_OWN_INBOX_POLICY, mergeClaudeSeatSettings, readSeatSettings } from './seat-permissions.ts';
 import { seatTempOf } from './seat-temp.ts';
+import { addedManagedPermissions, holdManagedPermissionRecord, permissionFileIdentity, permissionTextHash, readManagedPermissions, withoutManagedPermissions, writeManagedPermissions } from './managed-permissions.ts';
+import { acquireLockAt } from './seat-lock.ts';
 import { claudeDirectorySettings, type LaunchDirectories } from './allowed-dirs.ts';
 import { logLine } from '../log.ts';
 import { blockHookSettings, blockHookCommand } from './block-hooks.ts';
@@ -94,6 +96,8 @@ export type CliHookSeat = {
    *  runs in `default` or `dontAsk` permission mode, its settings add this folder to
    *  `permissions.additionalDirectories` and allow `Read`, `Edit` and `Write` scoped to it. */
   briefsDir?: string;
+  /** Exact declared location rejected by the current briefs resolver; legacy grants only. */
+  refusedBriefsDir?: string;
 };
 
 /** Whether a seat's name can become a file name: the team file's own rule (one path segment,
@@ -893,18 +897,8 @@ function writeCliHooks(
     const extra = Object.keys(off).length === 0 ? withBriefs : { ...(withBriefs ?? {}), ...off };
     let text = extra === undefined ? base : `${JSON.stringify({ ...extra, ...(JSON.parse(base) as Record<string, unknown>) }, null, 2)}\n`;
     if (claude) {
-      try {
-        const held = lstatOrNull(settingsPath);
-        const before = held === null ? undefined : settingsBefore(settingsPath);
-        if (held !== null && (before === null || !held.isFile() || held.nlink !== 1 || !mine(held))) continue;
-        const generated = claudeOwnPermissions(readSeatSettings(text), seatTempOf(home, root, session, seat).path);
-        const merged = before === undefined ? generated : mergeClaudeSeatSettings(readSeatSettings(before!.text), generated);
-        text = `${JSON.stringify(merged, null, 2)}\n`;
-        if (Buffer.byteLength(text) > MAX_SETTINGS_BYTES) continue;
-        const current = lstatOrNull(settingsPath);
-        if (held === null ? current !== null : current === null || current.dev !== held.dev || current.ino !== held.ino || current.nlink !== 1
-          || current.size !== held.size || current.mtimeMs !== held.mtimeMs || current.ctimeMs !== held.ctimeMs) continue;
-      } catch { continue; }
+      if (writeClaudeManagedSettings(settingsPath, text, home, root, session, seat, declaration?.refusedBriefsDir)) landed[seat] = settingsPath;
+      continue;
     }
     if (declaration?.cli === 'gemini') {
       const policy = `${settingsPath}.inbox-policy.toml`, held = lstatOrNull(policy);
@@ -915,6 +909,36 @@ function writeCliHooks(
     landed[seat] = settingsPath;
   }
   return landed;
+}
+
+/** One per-settings lock covers the settings and its private ownership record. */
+function writeClaudeManagedSettings(path: string, generatedText: string, home: string, root: string, session: string, seat: string, refused?: string): boolean {
+  const lock = acquireLockAt(`${path}.permissions-lock`, dirname(path));
+  if (!('release' in lock)) return false;
+  try {
+    const held = lstatOrNull(path);
+    const before = held === null ? undefined : settingsBefore(path);
+    if (held !== null && (before === null || !held.isFile() || held.nlink !== 1 || !mine(held))) return false;
+    const binding = { settings: path, root, session, seat };
+    const priorText = before?.text ?? '{}';
+    const previous = readManagedPermissions(binding, priorText);
+    const base = withoutManagedPermissions(readSeatSettings(priorText), previous, refused === undefined ? [] : [refused]);
+    const generated = claudeOwnPermissions(readSeatSettings(generatedText), seatTempOf(home, root, session, seat).path);
+    const next = addedManagedPermissions(base, generated);
+    const text = `${JSON.stringify(mergeClaudeSeatSettings(base, generated), null, 2)}\n`;
+    if (Buffer.byteLength(text) > MAX_SETTINGS_BYTES) return false;
+    const current = lstatOrNull(path);
+    if (held === null ? current !== null : current === null || current.dev !== held.dev || current.ino !== held.ino || current.nlink !== 1
+      || current.size !== held.size || current.mtimeMs !== held.mtimeMs || current.ctimeMs !== held.ctimeMs) return false;
+    writeManagedPermissions(binding, { identity: permissionFileIdentity(path), owned: previous,
+      pending: { before: permissionTextHash(priorText), after: permissionTextHash(text), next } });
+    if (!writeSettings(path, text) || settingsBefore(path)?.text !== text) return false;
+    writeManagedPermissions(binding, { identity: permissionFileIdentity(path), owned: next });
+    return true;
+  } catch {
+    logLine(join(root, '.agents'), 'launch', seat, 'its managed permission record could not be verified or written; generated settings were not installed', new Date());
+    return false;
+  } finally { lock.release(); }
 }
 
 /** The shipped settings with `allow` added to their `permissions.allow`, or the allow alone when
@@ -976,12 +1000,16 @@ export function holdSeatSettings(dir: string, session: string, seat: string): ()
   if (path === null) return () => true;
   const absent = lstatOrNull(path) === null;
   const held = absent ? null : settingsBefore(path);
+  const restoreOwnership = holdManagedPermissionRecord(path);
   return () => {
+    const lock = acquireLockAt(`${path}.permissions-lock`, dirname(path));
+    if (!('release' in lock)) return false;
+    try {
     if (absent) {
-      if (lstatOrNull(path) === null) return true;
+      if (lstatOrNull(path) === null) return restoreOwnership();
       try {
         unlinkSync(path);
-        return true;
+        return restoreOwnership();
       } catch {
         return false;
       }
@@ -992,7 +1020,8 @@ export function holdSeatSettings(dir: string, session: string, seat: string): ()
     } catch {
       // The bytes are back; only the declaration time moved.
     }
-    return true;
+    return restoreOwnership();
+    } finally { lock.release(); }
   };
 }
 

@@ -378,3 +378,16 @@ export function leadBriefsDirForLaunch(
     note,
   });
 }
+
+/** Carry only an exact declared location for legacy grant retirement; never infer ownership
+ * from a permission pattern. Loaded team records have already expanded their folder words. */
+export function leadBriefsHookFields(
+  team: Parameters<typeof leadBriefsDirForLaunch>[0], home: string | undefined, root: string, seat: string,
+  result = leadBriefsDirForLaunch(team, home, root, seat),
+): { briefsDir?: string; refusedBriefsDir?: string } {
+  if (result.kind === 'ok') return { briefsDir: result.path };
+  if (result.kind !== 'refused' || !team || !home || team.orchestrator !== seat || !team.briefs) return {};
+  const candidate = expandHome(team.briefs.trim(), home);
+  if (!isAbsolute(candidate) || /[\x00-\x1f\x7f`*?\[\]{}()]/.test(candidate)) return {};
+  return { refusedBriefsDir: resolve(candidate) };
+}

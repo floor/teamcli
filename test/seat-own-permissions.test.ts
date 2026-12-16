@@ -1,9 +1,9 @@
 // Generated seat settings only. No CLI process, real home, pane or credential store.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, lstatSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { cliHookSettingsPath, installCliHooks } from '../src/launch/cli-hook.ts';
+import { cliHookSettingsPath, holdSeatSettings, installCliHooks } from '../src/launch/cli-hook.ts';
 import { seatTempOf } from '../src/launch/seat-temp.ts';
 import { parseToml } from '../src/launch/toml.ts';
 import { resolveBriefsDir } from '../src/file/briefs.ts';
@@ -187,4 +187,25 @@ test('legacy settings keep an allowed declared managed location and unrelated us
   expect(read().permissions.additionalDirectories).toContain(scene.briefs);
   expect(read().permissions.allow).toContain(`Read(${scene.briefs}/**)`);
   expect(read().permissions.allow).toContain('Read(//user-preserved/**)');
+});
+
+test('the ownership record is private and a different seat binding refuses without changing settings', () => {
+  expect(setup().worker).toBe(path());
+  const recordPath = `${path()}.managed-permissions.json`;
+  expect(lstatSync(recordPath).mode & 0o777).toBe(0o600);
+  const record = JSON.parse(readFileSync(recordPath, 'utf8'));
+  expect(record.binding).toEqual({ settings: path(), root, session: 'synthetic', seat: 'worker' });
+  const before = readFileSync(path(), 'utf8');
+  record.binding.seat = 'other'; writeFileSync(recordPath, JSON.stringify(record));
+  expect(setup().worker).toBeUndefined();
+  expect(readFileSync(path(), 'utf8')).toBe(before);
+});
+
+test('a settings rollback restores the ownership needed by the next revocation', () => {
+  const scene = briefsScene(); expect(scene.refresh().kind).toBe('ok');
+  const restore = holdSeatSettings(dir, 'synthetic', 'worker');
+  scene.boundary(root); expect(scene.refresh().kind).toBe('refused'); scene.revoked();
+  expect(restore()).toBe(true);
+  expect(read().permissions.additionalDirectories).toContain(scene.briefs);
+  expect(scene.refresh().kind).toBe('refused'); scene.revoked();
 });

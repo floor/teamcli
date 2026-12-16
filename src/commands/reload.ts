@@ -59,7 +59,7 @@ import type { Host } from '../launch/execute.ts';
 import { executePlan, launchKind } from '../launch/execute.ts';
 import { codexEndpointPreflight, launchCodexEndpoint, stopSeatCodexEndpoint } from '../launch/codex-endpoint.ts';
 import { currentBriefEpochs, deliverBriefForAttribution, walkBriefDeliveries } from '../launch/general-brief.ts';
-import { leadBriefsDirForLaunch } from '../file/briefs.ts';
+import { leadBriefsDirForLaunch, leadBriefsHookFields } from '../file/briefs.ts';
 import { installCliHooks, plannedCliHooks, refreshCliHooks, resetCliHookState, restorePresenceBinding } from '../launch/cli-hook.ts';
 import { plainLine } from '../launch/plain.ts';
 import { registryLaunches, upPlan } from '../launch/plan.ts';
@@ -467,7 +467,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       cli: seat.cli,
       launch: seat.launch,
       ...(seat.permissionMode === undefined ? {} : { permissionMode: seat.permissionMode }),
-      ...(briefsRes.kind === 'ok' ? { briefsDir: briefsRes.path } : {}),
+      ...leadBriefsHookFields(team, home, root, seat.name, briefsRes),
       desktopControl: seatDesktopControl({ team, seat: seat.name, home: home ?? null, root }),
       ...(seat.inbound === undefined ? {} : { inbound: seat.inbound }),
     }], home === undefined ? undefined : { project: team.project, root, home });
@@ -820,7 +820,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
     // not land is said once, in the log, and relaunches with the file's own line.
     const plannedHooks = plannedCliHooks(dir, session, [planned]);
     const reloadBriefsRes = leadBriefsDirForLaunch(team, home, root, planned.name);
-    const installed = installCliHooks(dir, session, [{ ...planned, fresh: true, ...(reloadBriefsRes.kind === 'ok' ? { briefsDir: reloadBriefsRes.path } : {}), ...(home !== undefined && claudeTokenSeats({ home, root, team, ...(sources.launch.secretStore === undefined ? {} : { store: sources.launch.secretStore }) }).has(planned.name) ? { claudeRoute: true as const } : {}), desktopControl: seatDesktopControl({ team, seat: planned.name, home: home ?? null, root }), ...(team.seats.find((item) => item.name === planned.name)?.inbound === undefined ? {} : { inbound: team.seats.find((item) => item.name === planned.name)!.inbound! }) }], home === undefined ? undefined : { project: team.project, root, home, entity: team.entity }, undefined, undefined, (line: string) => says(`${line}\n`));
+    const installed = installCliHooks(dir, session, [{ ...planned, fresh: true, ...leadBriefsHookFields(team, home, root, planned.name, reloadBriefsRes), ...(home !== undefined && claudeTokenSeats({ home, root, team, ...(sources.launch.secretStore === undefined ? {} : { store: sources.launch.secretStore }) }).has(planned.name) ? { claudeRoute: true as const } : {}), desktopControl: seatDesktopControl({ team, seat: planned.name, home: home ?? null, root }), ...(team.seats.find((item) => item.name === planned.name)?.inbound === undefined ? {} : { inbound: team.seats.find((item) => item.name === planned.name)!.inbound! }) }], home === undefined ? undefined : { project: team.project, root, home, entity: team.entity }, undefined, undefined, (line: string) => says(`${line}\n`));
     if (plannedHooks[planned.name] !== undefined && installed[planned.name] === undefined) {
       logLine(dir, 'reload', who, `${planned.name}: no state hook written; its launch line is the file's own`,
         sources.now ? sources.now() : new Date());

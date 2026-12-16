@@ -70,7 +70,7 @@ import { cleanedIo, type Command, type Io } from '../io.ts';
 import { executePlan, launchKind, type Host } from '../launch/execute.ts';
 import { codexEndpointPreflight, launchCodexEndpoint, stopSeatCodexEndpoint } from '../launch/codex-endpoint.ts';
 import { currentBriefEpochs, deliverBriefForAttribution, walkBriefDeliveries } from '../launch/general-brief.ts';
-import { leadBriefsDirForLaunch } from '../file/briefs.ts';
+import { leadBriefsDirForLaunch, leadBriefsHookFields } from '../file/briefs.ts';
 import { installCliHooks, plannedCliHooks, resetCliHookState, restorePresenceBinding } from '../launch/cli-hook.ts';
 import { launchedIdentity, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
 import { launchLineFinding } from '../launch/line.ts';
@@ -2014,7 +2014,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     const priorBinding = readState(dir).sessions[session]?.seats[planSeat.name]?.presence_binding;
     const plannedHooks = plannedCliHooks(dir, session, [planSeat]);
     const addBriefsRes = leadBriefsDirForLaunch(prepared.team, sources.home, root, planSeat.name);
-    const installed = installCliHooks(dir, session, [{ ...planSeat, fresh: true, ...(addBriefsRes.kind === 'ok' ? { briefsDir: addBriefsRes.path } : {}), ...(sources.home !== undefined && claudeTokenSeats({ home: sources.home, root, team: prepared.team, ...(sources.launch.secretStore === undefined ? {} : { store: sources.launch.secretStore }) }).has(planSeat.name) ? { claudeRoute: true as const } : {}), desktopControl: seatDesktopControl({ team: prepared.team, seat: planSeat.name, home: sources.home ?? null, root }), ...(prepared.team.seats.find((item) => item.name === planSeat.name)?.inbound === undefined ? {} : { inbound: prepared.team.seats.find((item) => item.name === planSeat.name)!.inbound! }) }], { project: prepared.team.project, root, home: sources.home, entity: prepared.team.entity }, undefined, undefined, (line: string) => (json ? io.stderr(`${line}\n`) : io.stdout(`${line}\n`)));
+    const installed = installCliHooks(dir, session, [{ ...planSeat, fresh: true, ...leadBriefsHookFields(prepared.team, sources.home, root, planSeat.name, addBriefsRes), ...(sources.home !== undefined && claudeTokenSeats({ home: sources.home, root, team: prepared.team, ...(sources.launch.secretStore === undefined ? {} : { store: sources.launch.secretStore }) }).has(planSeat.name) ? { claudeRoute: true as const } : {}), desktopControl: seatDesktopControl({ team: prepared.team, seat: planSeat.name, home: sources.home ?? null, root }), ...(prepared.team.seats.find((item) => item.name === planSeat.name)?.inbound === undefined ? {} : { inbound: prepared.team.seats.find((item) => item.name === planSeat.name)!.inbound! }) }], { project: prepared.team.project, root, home: sources.home, entity: prepared.team.entity }, undefined, undefined, (line: string) => (json ? io.stderr(`${line}\n`) : io.stdout(`${line}\n`)));
     if (plannedHooks[planSeat.name] !== undefined && installed[planSeat.name] === undefined) {
       logLine(dir, 'add', who, `${planSeat.name}: no state hook written; its launch line is the file's own`, sources.now());
     }
