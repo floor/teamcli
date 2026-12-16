@@ -114,8 +114,8 @@ describe('command guard: lead gh api writes', () => {
     }
     const closeOnly = { ...leadCtx, writes: ['issue-close'] as readonly LeadGithubWrite[] };
     expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f state_reason=duplicate', ACTIONS_COMMANDS_DEFAULT, closeOnly)).toBeNull();
-    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f status=Done', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-actions');
-    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f status=Done', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f status=Done', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-api-write');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f status=Done', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-api-write');
   });
 
   test('refuses issue-close when policy omits it, or when state/state_reason values are outside exact sets', () => {
@@ -126,7 +126,7 @@ describe('command guard: lead gh api writes', () => {
       'gh api -X PATCH repos/floor/material/issues/1 -f status=Done -f state=closed',
     ];
     for (const cmd of refusedWhenNoClose) {
-      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, noClose)?.rule, cmd).toBe('github-actions');
+      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, noClose)?.rule, cmd).toBe('github-api-write');
     }
     const invalidValues = [
       'gh api -X PATCH repos/floor/material/issues/1 -f state=CLOSED',
@@ -142,7 +142,7 @@ describe('command guard: lead gh api writes', () => {
       'gh api -X POST repos/floor/material/issues/1 -f state=closed -f state_reason=duplicate',
     ];
     for (const cmd of invalidValues) {
-      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx)?.rule, cmd).toBe('github-actions');
+      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx)?.rule, cmd).toBe('github-api-write');
     }
   });
 
@@ -159,8 +159,8 @@ describe('command guard: lead gh api writes', () => {
       expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx), cmd).toBeNull();
     }
     const noIssueMilestone = { ...leadCtx, writes: ['issue-status', 'issue-close', 'milestones', 'milestone-state'] as readonly LeadGithubWrite[] };
-    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/915 -F milestone=9', ACTIONS_COMMANDS_DEFAULT, noIssueMilestone)?.rule).toBe('github-actions');
-    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/915 -F milestone=9 -f status=Todo', ACTIONS_COMMANDS_DEFAULT, noIssueMilestone)?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/915 -F milestone=9', ACTIONS_COMMANDS_DEFAULT, noIssueMilestone)?.rule).toBe('github-api-write');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/915 -F milestone=9 -f status=Todo', ACTIONS_COMMANDS_DEFAULT, noIssueMilestone)?.rule).toBe('github-api-write');
     const refused = [
       'gh api -X PATCH repos/floor/material/issues/915 -F milestone=0',
       'gh api -X PATCH repos/floor/material/issues/915 -F milestone=-1',
@@ -172,7 +172,7 @@ describe('command guard: lead gh api writes', () => {
       'gh api -X PATCH repos/floor/teamcli/issues/915 -F milestone=9',
     ];
     for (const cmd of refused) {
-      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx)?.rule, cmd).toBe('github-actions');
+      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx)?.rule, cmd).toBe('github-api-write');
     }
   });
 
@@ -189,7 +189,7 @@ describe('command guard: lead gh api writes', () => {
       expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx), cmd).toBeNull();
     }
     const noMilestoneState = { ...leadCtx, writes: ['issue-status', 'issue-close', 'issue-milestone', 'milestones'] as readonly LeadGithubWrite[] };
-    expect(refusedByGuard('gh api -X PATCH repos/floor/material/milestones/7 -f state=closed', ACTIONS_COMMANDS_DEFAULT, noMilestoneState)?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/milestones/7 -f state=closed', ACTIONS_COMMANDS_DEFAULT, noMilestoneState)?.rule).toBe('github-api-write');
     const refused = [
       'gh api -X PATCH repos/floor/material/milestones/7 -f state=CLOSED',
       'gh api -X PATCH repos/floor/material/milestones/7 -f state=archived',
@@ -209,7 +209,7 @@ describe('command guard: lead gh api writes', () => {
       'gh api -X POST repos/floor/material/milestones -f title=v1.0 -f state=',
     ];
     for (const cmd of refused) {
-      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx)?.rule, cmd).toBe('github-actions');
+      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx)?.rule, cmd).toBe('github-api-write');
     }
   });
 
@@ -229,13 +229,13 @@ describe('command guard: lead gh api writes', () => {
   test('refuses non-lead seats and narrowed or empty policy', () => {
     const patch = 'gh api -X PATCH repos/floor/material/issues/1492 -f status=Done';
     const post = 'gh api -X POST repos/floor/material/milestones -f title=v1.0';
-    expect(refusedByGuard(patch)?.rule).toBe('github-actions');
-    expect(refusedByGuard(post)?.rule).toBe('github-actions');
-    expect(refusedByGuard(patch, ACTIONS_COMMANDS_DEFAULT, null)?.rule).toBe('github-actions');
-    expect(refusedByGuard(patch, ACTIONS_COMMANDS_DEFAULT, { ...leadCtx, writes: none })?.rule).toBe('github-actions');
-    expect(refusedByGuard(post, ACTIONS_COMMANDS_DEFAULT, { ...leadCtx, writes: none })?.rule).toBe('github-actions');
-    expect(refusedByGuard(post, ACTIONS_COMMANDS_DEFAULT, { ...leadCtx, writes: ['issue-status'] })?.rule).toBe('github-actions');
-    expect(refusedByGuard(patch, ACTIONS_COMMANDS_DEFAULT, { ...leadCtx, writes: ['milestones'] })?.rule).toBe('github-actions');
+    expect(refusedByGuard(patch)?.rule).toBe('github-api-write');
+    expect(refusedByGuard(post)?.rule).toBe('github-api-write');
+    expect(refusedByGuard(patch, ACTIONS_COMMANDS_DEFAULT, null)?.rule).toBe('github-api-write');
+    expect(refusedByGuard(patch, ACTIONS_COMMANDS_DEFAULT, { ...leadCtx, writes: none })?.rule).toBe('github-api-write');
+    expect(refusedByGuard(post, ACTIONS_COMMANDS_DEFAULT, { ...leadCtx, writes: none })?.rule).toBe('github-api-write');
+    expect(refusedByGuard(post, ACTIONS_COMMANDS_DEFAULT, { ...leadCtx, writes: ['issue-status'] })?.rule).toBe('github-api-write');
+    expect(refusedByGuard(patch, ACTIONS_COMMANDS_DEFAULT, { ...leadCtx, writes: ['milestones'] })?.rule).toBe('github-api-write');
   });
 
   test('refuses other repos, disallowed placeholders, path traversal, and non-github.com hostnames', () => {
@@ -253,7 +253,7 @@ describe('command guard: lead gh api writes', () => {
       'gh api -X PATCH https://api.github.com/repos/floor/material/issues/1 -f status=Done',
     ];
     for (const cmd of refused) {
-      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx)?.rule, cmd).toBe('github-actions');
+      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx)?.rule, cmd).toBe('github-api-write');
     }
     expect(
       refusedByGuard(
@@ -261,7 +261,7 @@ describe('command guard: lead gh api writes', () => {
         ACTIONS_COMMANDS_DEFAULT,
         { ...leadCtx, placeholderAllowed: false },
       )?.rule,
-    ).toBe('github-actions');
+    ).toBe('github-api-write');
   });
 
   test('refuses disallowed fields, field smuggling, --input, @file, and empty field writes', () => {
@@ -282,12 +282,12 @@ describe('command guard: lead gh api writes', () => {
       'gh api -X POST repos/floor/material/milestones',
     ];
     for (const cmd of refused) {
-      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx)?.rule, cmd).toBe('github-actions');
+      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx)?.rule, cmd).toBe('github-api-write');
     }
   });
 
   test('refuses wrong HTTP methods, repeated -X, method-override headers, graphql mutations, and always refuses DELETE', () => {
-    const refusedActions = [
+    const refusedApiWrites = [
       'gh api -X POST repos/floor/material/issues/1 -f status=Done',
       'gh api -X PUT repos/floor/material/issues/1 -f status=Done',
       'gh api -X PATCH repos/floor/material/milestones -f title=v1.0',
@@ -299,8 +299,8 @@ describe('command guard: lead gh api writes', () => {
       'gh api -X PATCH --header=X-Method-Override:DELETE repos/floor/material/issues/1 -f status=Done',
       "gh api graphql -f query='mutation { updateIssue(input: {id: \"1\"}) { clientMutationId } }'",
     ];
-    for (const cmd of refusedActions) {
-      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx)?.rule, cmd).toBe('github-actions');
+    for (const cmd of refusedApiWrites) {
+      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx)?.rule, cmd).toBe('github-api-write');
     }
     const refusedDelete = [
       'gh api -X DELETE repos/floor/material/issues/1',
@@ -334,7 +334,7 @@ describe('command guard: lead gh api writes', () => {
       "gh api graphql -ifquery='mutation { hidden }'",
     ];
     for (const cmd of refusedClusters) {
-      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx)?.rule, cmd).toBe('github-actions');
+      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx)?.rule, cmd).toBe('github-api-write');
     }
   });
 });
