@@ -1,6 +1,164 @@
+// A successful lifecycle end requests cleanup, never performs recursive deletion.
+// The daemon detaches the proven old folder atomically, acknowledges that barrier,
+// then deletes only the detached inode in bounded turns. A successor can safely
+// prepare the stable scratch path after the acknowledgement.
 import type { Agent } from '../registry/agents.ts';
-import type { SeatState } from '../state.ts';
+import { getAgent } from '../registry/agents.ts';
+import { getTeam, teamIdOf } from '../registry/teams.ts';
+import { readState, withLock, type SeatState } from '../state.ts';
+import { processHasExited } from '../process-parent-adapter.ts';
+import { randomBytes } from 'node:crypto';
+import { lstatSync, opendirSync, watch, type Dir } from 'node:fs';
+import { basename, isAbsolute, join } from 'node:path';
+import { makeOwnFolder } from '../own-folder.ts';
+import { readStateFile, writeStateFile } from '../file-write.ts';
+import { seatTempOf, type SeatTemp } from '../launch/seat-temp.ts';
+import { CleanupRoot, CleanupTree } from './cleanup-tree.ts';
+import { HYGIENE_ENTRY_LIMIT, HYGIENE_PERIOD_MS, HYGIENE_TURN_MS, HYGIENE_YIELD_CHUNK } from './disk-hygiene.ts';
+
 export type SeatCleanupInput = { home: string; root: string; session: string; seat: string; agent: Agent; state: SeatState };
 export type SeatCleanupTicket = { id: string; slot: string; root: string; session: string; seat: string; agent: string; handle: string; pane: string; conversation?: string; cli: number[]; births: number[]; dev: number; ino: number };
-export function queueSeatScratchEnd(_input: SeatCleanupInput): SeatCleanupTicket | null { return null; }
-export function createSeatCleanup(_input: { home: string; verify?: (ticket: SeatCleanupTicket) => boolean }) { return { async pass() { return { detached: 0, removed: 0 }; }, async close() {} }; }
+function places(home: string) {
+  const queue = join(home, '.config', 'team', 'cleanup-seats');
+  return { queue, work: join(queue, 'work'), acks: join(queue, 'acks'), temp: join(home, '.config', 'team', 'seat-tmp'), retired: join(home, '.config', 'team', 'seat-tmp', '.retired') };
+}
+function prepare(home: string) { const p = places(home); for (const dir of [p.queue, p.work, p.acks, p.retired]) makeOwnFolder(dir); return p; }
+function valid(raw: unknown): raw is SeatCleanupTicket {
+  if (!raw || typeof raw !== 'object') return false;
+  const t = raw as SeatCleanupTicket;
+  return /^[a-f0-9]{32}$/.test(t.id) && /^[a-f0-9]{20}$/.test(t.slot) && typeof t.root === 'string' && isAbsolute(t.root)
+    && typeof t.session === 'string' && t.session !== '' && typeof t.seat === 'string' && t.seat !== ''
+    && /^agt_[a-f0-9]{12}$/.test(t.agent) && /^seat_[a-f0-9]{12}$/.test(t.handle) && typeof t.pane === 'string' && t.pane !== ''
+    && (t.conversation === undefined || typeof t.conversation === 'string')
+    && Array.isArray(t.cli) && t.cli.length > 0 && t.cli.length <= HYGIENE_YIELD_CHUNK && t.cli.every(pid => Number.isSafeInteger(pid) && pid > 0)
+    && Array.isArray(t.births) && t.births.length === t.cli.length && t.births.every(born => Number.isFinite(born) && born > 0)
+    && Number.isSafeInteger(t.dev) && Number.isSafeInteger(t.ino);
+}
+function readTicket(path: string, root: string): SeatCleanupTicket | null {
+  const raw = readStateFile(path, 32 * 1024, root); if (raw === null) return null;
+  const ticket: unknown = JSON.parse(raw); if (!valid(ticket)) throw new Error('seat cleanup ownership record is unreadable'); return ticket;
+}
+function removeRecord(home: string, root: string, name: string): void { const held = new CleanupRoot(home, root); try { held.removeFile(name); } finally { held.close(); } }
+export function queueSeatScratchEnd(input: SeatCleanupInput): SeatCleanupTicket | null {
+  const { agent, state } = input, ids = state.launched?.cli, births = state.launched?.cli_start;
+  if (!ids || !births || ids.length !== births.length || state.id !== agent.seat_handle || !state.pane
+    || state.pane !== agent.reach.pane || agent.reach.agent_session && state.agent_session !== agent.reach.agent_session) return null;
+  const temp = seatTempOf(input.home, input.root, input.session, input.seat);
+  let stat; try { stat = lstatSync(temp.path); } catch { return null; }
+  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) return null;
+  const p = prepare(input.home), slot = basename(temp.path), path = join(p.queue, slot + '.json');
+  const ticket: SeatCleanupTicket = { id: randomBytes(16).toString('hex'), slot, root: input.root, session: input.session, seat: input.seat, agent: agent.id,
+    handle: state.id!, pane: state.pane, ...(state.agent_session ? { conversation: state.agent_session } : {}), cli: [...ids], births: [...births], dev: stat.dev, ino: stat.ino };
+  if (!valid(ticket)) return null;
+  return withLock(p.queue, () => {
+    const prior = readTicket(path, p.queue);
+    if (prior !== null) {
+      if (prior.dev !== ticket.dev || prior.ino !== ticket.ino || prior.agent !== ticket.agent || prior.handle !== ticket.handle) throw new Error('another scratch end is still pending; no cleanup authority was replaced');
+      return prior;
+    }
+    writeStateFile(path, JSON.stringify(ticket), { root: p.queue }); return ticket;
+  }, { waitMs: 0 });
+}
+
+/** No process arguments or environments: a matching current running binding is
+ * live, and a recorded PID that still exists is held even if it may be reused.
+ * Birth metadata is required at creation; unknown legacy records gain no proof. */
+function endIsVerified(home: string, t: SeatCleanupTicket): boolean {
+  try {
+    const agent = getAgent(home, t.agent), team = getTeam(home, teamIdOf(t.root));
+    if (!agent || !team || team.root !== t.root || agent.lifecycle === 'running' || agent.lifecycle === 'registered'
+      || agent.seat_handle !== t.handle || agent.reach.team !== teamIdOf(t.root) || agent.reach.seat !== t.seat || agent.reach.session !== t.session) return false;
+    const current = readState(join(t.root, '.agents')).sessions[t.session]?.seats[t.seat];
+    if (current && (current.id && current.id !== t.handle || current.pane && current.pane !== t.pane || current.agent_session && current.agent_session !== t.conversation)) return false;
+    return t.cli.every(pid => processHasExited(pid));
+  } catch { return false; }
+}
+
+export function createSeatCleanup(input: { home: string; verify?: (ticket: SeatCleanupTicket) => boolean }) {
+  const p = prepare(input.home), verified = input.verify ?? (ticket => endIsVerified(input.home, ticket));
+  let current: { ticket: SeatCleanupTicket; tree: CleanupTree } | null = null, listing: Dir | null = null;
+  let running = false, stopping = false;
+  const finishCurrent = (): void => { current?.tree.close(); current = null; };
+  return {
+    async pass(options: { deadline?: number; limit?: number } = {}) {
+      const report = { detached: 0, removed: 0, visited: 0, held: 0 };
+      if (running || stopping) return report; running = true;
+      const deadline = options.deadline ?? Date.now() + HYGIENE_TURN_MS, limit = options.limit ?? HYGIENE_ENTRY_LIMIT;
+      let pending: Dir | null = null;
+      try {
+        pending = opendirSync(p.queue);
+        while (!stopping && report.visited < HYGIENE_YIELD_CHUNK && Date.now() < deadline) {
+          const entry = pending.readSync(); if (entry === null) break;
+          if (!/^[a-f0-9]{20}\.json$/.test(entry.name)) continue;
+          report.visited++;
+          try { withLock(p.queue, () => {
+            const ticket = readTicket(join(p.queue, entry.name), p.queue); if (!ticket) return;
+            if (ticket.slot + '.json' !== entry.name || basename(seatTempOf(input.home, ticket.root, ticket.session, ticket.seat).path) !== ticket.slot) throw new Error('scratch scope differs');
+            const destination = join(p.retired, ticket.id), original = join(p.temp, ticket.slot);
+            let moved = false;
+            try { const stat = lstatSync(destination); moved = stat.isDirectory() && stat.dev === ticket.dev && stat.ino === ticket.ino; } catch {}
+            if (!moved && !verified(ticket)) { report.held++; return; }
+            // Durable intent precedes the rename: a crash can recover the exact
+            // destination inode and publish the acknowledgement without moving
+            // a new folder that has since appeared at the stable path.
+            writeStateFile(join(p.work, ticket.id + '.json'), JSON.stringify(ticket), { root: p.work });
+            if (!moved) {
+              const source = new CleanupRoot(input.home, p.temp), target = new CleanupRoot(input.home, p.retired);
+              try {
+                source.check(); target.check();
+                const stat = lstatSync(original);
+                if (!stat.isDirectory() || stat.dev !== ticket.dev || stat.ino !== ticket.ino || !verified(ticket)) { report.held++; return; }
+                if (!source.ops.renameatExcl(source.fd, ticket.slot, target.fd, ticket.id).ok) throw new Error('scratch detachment refused');
+                source.check(); target.check();
+              } finally { source.close(); target.close(); }
+            }
+            writeStateFile(join(p.acks, ticket.slot + '.json'), JSON.stringify({ id: ticket.id, detached: true }), { root: p.acks });
+            removeRecord(input.home, p.queue, entry.name); report.detached++;
+          }, { waitMs: 0 }); } catch { report.held++; }
+        }
+        while (!stopping && report.visited < limit && Date.now() < deadline) {
+          if (current === null) {
+            listing ??= opendirSync(p.work); const entry = listing.readSync();
+            if (entry === null) { listing.closeSync(); listing = null; break; }
+            if (!/^[a-f0-9]{32}\.json$/.test(entry.name)) continue;
+            report.visited++;
+            try {
+              const ticket = readTicket(join(p.work, entry.name), p.work); if (!ticket || ticket.id + '.json' !== entry.name) continue;
+              const stat = lstatSync(join(p.retired, ticket.id));
+              if (!stat.isDirectory() || stat.dev !== ticket.dev || stat.ino !== ticket.ino) { report.held++; continue; }
+              current = { ticket, tree: new CleanupTree(new CleanupRoot(input.home, p.retired), ticket.id) };
+            } catch { report.held++; continue; }
+          }
+          try {
+            const result = current.tree.step({ left: Math.min(HYGIENE_YIELD_CHUNK, limit - report.visited), deadline });
+            report.visited += result.visited; report.removed += result.removed;
+            if (result.done) { removeRecord(input.home, p.work, current.ticket.id + '.json'); finishCurrent(); }
+            if (result.visited === 0) break;
+          } catch { finishCurrent(); report.held++; }
+          await new Promise<void>(resolve => setImmediate(resolve));
+        }
+      } finally { pending?.closeSync(); running = false; }
+      return report;
+    },
+    async close() { stopping = true; finishCurrent(); try { listing?.closeSync(); } catch {} listing = null; },
+  };
+}
+
+/** Watch first, then inspect: a detach acknowledgement cannot be lost between
+ * the check and listener installation. Three existing 5s machine beats bound a
+ * daemon that is starting; timeout is a refusal, never permission to reuse a
+ * folder while its queued deletion can still run. */
+export async function awaitScratchRetirement(temp: SeatTemp): Promise<void> {
+  const p = places(temp.home), name = basename(temp.path) + '.json';
+  try { if (!lstatSync(p.queue).isDirectory()) throw new Error('cleanup queue is unsafe'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+  await new Promise<void>((resolve, reject) => {
+    let done = false; let timer: ReturnType<typeof setTimeout>;
+    const finish = (error?: Error): void => { if (done) return; done = true; clearTimeout(timer); listener.close(); error ? reject(error) : resolve(); };
+    const check = (): void => { try { if (readTicket(join(p.queue, name), p.queue) === null) finish(); } catch (error) { finish(error instanceof Error ? error : new Error(String(error))); } };
+    const listener = watch(p.queue, (_kind, changed) => { if (changed === null || changed.toString() === name) check(); });
+    listener.on('error', error => finish(error));
+    timer = setTimeout(() => finish(new Error('the stopped temporary folder is still waiting for the machine daemon; no new launch ran')), 3 * HYGIENE_PERIOD_MS);
+    check();
+  });
+}
