@@ -239,13 +239,23 @@ test('owner-signed general grant already admits a local lead launch edit and rej
   const issued = issueOwnerGeneralGrant(s.home, { clientId: 'synthetic-main', publicKey: pair.publicKey, entities: ['*'], ops: ['config'], mayIssue: false, expires: new Date(NOW.getTime() + 60_000) }, NOW);
   if (!issued.ok) throw new Error(issued.why);
   const line = 'claude --model claude-opus-5-5 --dangerously-skip-permissions';
-  const io = s.io();
-  expect(await runConfig(['set', 'seats.chief.launch', line, '--general', issued.path, '--key', keys.keyPath], io, { home: s.home, now: () => NOW }), io.err).toBe(0);
-  const wrong = writeClientKeyFiles(join(s.home, '.config', 'team-client', 'other-client'), newClientKeyPair());
-  if (!wrong.ok) throw new Error(wrong.why);
-  for (const [key, now] of [[wrong.keyPath, NOW], [keys.keyPath, new Date(NOW.getTime() + 120_000)]] as const) {
-    const denied = s.io();
-    expect(await runConfig(['set', 'seats.chief.launch', 'claude', '--general', issued.path, '--key', key], denied, { home: s.home, now: () => now })).not.toBe(0);
+  // Keep the synthetic home separate from the synthetic machine's temporary directory,
+  // as the real client-key placement guard requires. No real home or key is consulted.
+  const priorTmp = process.env.TMPDIR;
+  process.env.TMPDIR = join(s.base, 'machine-temp');
+  mkdirSync(process.env.TMPDIR);
+  try {
+    const io = s.io();
+    expect(await runConfig(['set', 'seats.chief.launch', line, '--general', issued.path, '--key', keys.keyPath], io, { home: s.home, now: () => NOW }), io.err).toBe(0);
+    const wrong = writeClientKeyFiles(join(s.home, '.config', 'team-client', 'other-client'), newClientKeyPair());
+    if (!wrong.ok) throw new Error(wrong.why);
+    for (const [key, now] of [[wrong.keyPath, NOW], [keys.keyPath, new Date(NOW.getTime() + 120_000)]] as const) {
+      const denied = s.io();
+      expect(await runConfig(['set', 'seats.chief.launch', 'claude', '--general', issued.path, '--key', key], denied, { home: s.home, now: () => now })).not.toBe(0);
+    }
+  } finally {
+    if (priorTmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = priorTmp;
   }
 });
 

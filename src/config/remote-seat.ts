@@ -37,6 +37,9 @@ export function remoteSeatInput(words: string[]): { seat: string; values: Remote
 
 export function remoteSeatArgv(seat: string, values: RemoteSeatValues): string[] {
   const entries = Object.entries(values);
-  return entries.length === 1 ? ['set', `seats.${seat}.${entries[0]![0]}`, entries[0]![1]]
+  // A version is an identifier. Keep a single remote version write a YAML string, just
+  // as the paired version/display editor does (4.10 must never become numeric 4.1).
+  return entries.length === 1 ? ['set', `seats.${seat}.${entries[0]![0]}`,
+    entries[0]![0] === 'version' ? JSON.stringify(entries[0]![1]) : entries[0]![1]]
     : ['set', ...entries.map(([key, value]) => `seats.${seat}.${key}=${value}`)];
 }
