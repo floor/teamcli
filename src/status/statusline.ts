@@ -83,8 +83,8 @@ export function runningModel(cli: string, screen: string): Running | null {
   return found;
 }
 
-/** A Claude Code seat declaring a model from another maker. The CLI's own status line names its
- *  own families only, so no reading of it is ever this seat's model. The family test ignores
+/** A Claude Code seat declaring a model from another maker. Native model rules name Claude's
+ *  families; provider footer ids have their own reading below. The family test ignores
  *  case: the file's spelling is not its model's identity, and the version comparisons here
  *  already read case as spelling. */
 export function foreignModelOnClaudeCode(seat: { cli: string; model: string }): boolean {
@@ -296,10 +296,130 @@ function bannerRunning(id: string, declared: Running): Running {
   return { model: parts.slice(0, at).join(' '), version: parts.slice(at).join('.') };
 }
 
-// The model a seat runs, as far as its screen can say. Claude Code names Claude's families only:
-// for a seat that runs another maker's model through a provider wrapper, its status line prints
-// the CLI's own default whatever the launcher selected, so the launcher's declared model is the
-// live one — or the provider's own id where the wrapper prints one on its banner. Another
+/** Read the third field only below a proved closing composer frame. An opening rule or
+ *  transcript sample is not a footer. The first field row wins over later transcript text. */
+function statusRowField(cli: string, screen: string): string | null {
+  const composer = screenData(cli)?.composer;
+  if (!composer || composer.mode !== 'box-to-rule') return null;
+  const lines = stripSgr(screen).split('\n').map((line) => line.trimEnd()).slice(-20);
+  const ruleWidth = (line: string): number | null => {
+    const hit = composer.rule.exec(line);
+    return hit === null ? null : [...hit[0]].length;
+  };
+  let close = -1;
+  for (let at = lines.length - 1; at >= 0; at -= 1) {
+    if (ruleWidth(lines[at] ?? '') !== null) { close = at; break; }
+  }
+  if (close < 0) return null;
+  let open = -1;
+  for (let at = close - 1; at >= 0; at -= 1) {
+    if (ruleWidth(lines[at] ?? '') !== null) { open = at; break; }
+  }
+  if (open < 0 || ruleWidth(lines[open] ?? '') !== ruleWidth(lines[close] ?? '')
+    || !composer.prompt.test(lines[open + 1] ?? '')) return null;
+  for (let at = close + 1; at < lines.length; at += 1) {
+    const line = lines[at] ?? '';
+    if (!/^\s{2,}\S/.test(line)) continue;
+    const field = line.split(/\s+·\s+/)[2]?.trim();
+    if (field) return field;
+  }
+  return null;
+}
+
+export type StatusLineReading =
+  | { kind: 'match' }
+  | { kind: 'drift'; running: Running }
+  | { kind: 'family'; seen: string }
+  | { kind: 'unread' };
+
+function fieldNamesMatch(rest: string[], name: string[], cut: boolean, partial: boolean): boolean {
+  if (!cut) return sortedTokens(rest) === sortedTokens(name);
+  const pool = [...name];
+  for (const token of partial ? rest.slice(0, -1) : rest) {
+    const at = pool.indexOf(token);
+    if (at === -1) return false;
+    pool.splice(at, 1);
+  }
+  if (!partial) return true;
+  return pool.some((token) => token.startsWith(rest[rest.length - 1] ?? ''));
+}
+
+type VersionShape = { kind: 'open' | 'cutoff' | 'other'; at: number; used: number };
+
+/** Keep a model's letter-bearing name word (such as 2B) out of the version run. */
+function versionShape(tokens: string[], version: string[], cut: boolean, name: string[]): VersionShape | null {
+  for (let at = 0; at < tokens.length; at += 1) {
+    const token = tokens[at] ?? '';
+    if (name.includes(token) && tokenWords(token).some((word) => /[a-z]/.test(word))) continue;
+    const shape = shapeAt(tokens, at, version, cut);
+    if (shape !== null) return shape;
+  }
+  return null;
+}
+
+/** Compare one contiguous ordered version run. A cut inside its last numeric token cannot
+ *  contradict a longer declared token; a visible contradiction elsewhere still can. */
+function shapeAt(tokens: string[], at: number, version: string[], cut: boolean): VersionShape | null {
+  const first = tokenWords(tokens[at] ?? '');
+  const lead = first.length > 1 && /^[a-z]$/.test(first[0] ?? '') && /^[0-9]/.test(first[1] ?? '') && first[0] !== version[0] ? 1 : 0;
+  let words = 0;
+  let used = 0;
+  while (true) {
+    const tokenIndex = at + used;
+    if (tokenIndex >= tokens.length) return used === 0 ? null : { kind: cut ? 'cutoff' : 'other', at, used };
+    const showing = tokenWords(tokens[tokenIndex] ?? '').slice(used === 0 ? lead : 0);
+    if (showing.length === 0) return used === 0 ? null : { kind: 'other', at, used };
+    for (let step = 0; step < showing.length; step += 1) {
+      const want = version[words];
+      const got = showing[step] ?? '';
+      if (want === undefined) return used === 0 ? null : { kind: 'other', at, used };
+      if (got === want) { words += 1; continue; }
+      if (cut && tokenIndex === tokens.length - 1 && step === showing.length - 1 && want.startsWith(got)) {
+        return { kind: 'open', at, used: used + 1 };
+      }
+      return used === 0 && step === 0 ? null : { kind: 'other', at, used };
+    }
+    used += 1;
+    if (words >= version.length) return { kind: 'other', at, used };
+  }
+}
+
+/** Provider footer evidence for direct CLI launches and proven provider wrappers. Native Claude
+ *  family rules keep precedence. A cut never establishes a full model/version match. */
+export function statusLineReading(
+  seat: { cli: string; model: string; version: string; launch?: string; modelFrom?: 'launcher' },
+  screen: string | undefined,
+): StatusLineReading {
+  if (screen === undefined || !foreignModelOnClaudeCode(seat) || launchProof(seat) === 'unknown'
+    || runningModel(seat.cli, screen) !== null) return { kind: 'unread' };
+  const field = statusRowField(seat.cli, screen);
+  if (field === null || !/^[a-z0-9][a-z0-9._ -]*…?$/i.test(field)) return { kind: 'unread' };
+  const cut = field.endsWith('…');
+  const text = cut ? field.slice(0, -1) : field;
+  const tokens = idTokens(text);
+  const version = versionWords(seat.version);
+  const name = nameTokens(seat.model, version, true);
+  const found = findVersion(tokens, version, true);
+  const drift = (): StatusLineReading => ({ kind: 'drift', running: bannerRunning(text, seat) });
+  if (found !== null) {
+    const rest = [...tokens.slice(0, found.at), ...tokens.slice(found.at + found.span)];
+    const partial = cut && found.at + found.span < tokens.length;
+    if (!fieldNamesMatch(rest, name, cut, partial)) return drift();
+    return cut ? { kind: 'family', seen: field } : { kind: 'match' };
+  }
+  const shape = versionShape(tokens, version, cut, name);
+  if (shape !== null && shape.kind !== 'other') {
+    const rest = [...tokens.slice(0, shape.at), ...tokens.slice(shape.at + shape.used)];
+    if (!fieldNamesMatch(rest, name, cut, false)) return drift();
+    return shape.kind === 'open' ? { kind: 'unread' } : { kind: 'family', seen: field };
+  }
+  if (shape !== null) return drift();
+  return fieldNamesMatch(tokens, name, cut, cut) ? { kind: 'family', seen: field } : drift();
+}
+
+// The model a seat runs, as far as its screen can say. A provider wrapper can still print a
+// native Claude default: that line keeps the launcher's declaration. A provider id on the
+// banner, or on a proved footer when the banner is absent, supplies separate evidence. Another
 // maker's model on the CLI's own launch line is unread — the line never names it — and so is one
 // whose launch line this reader cannot follow: only a proven wrapper is shown by its declaration.
 // A seat whose version the caller does not know keeps the unread answer, and every other seat is
@@ -314,7 +434,12 @@ export function seatModel(
   if (seat.version === undefined || seat.version === '') return null;
   const declared: Running = { model: seat.model, version: seat.version };
   const banner = bannerModel(screen);
-  if (banner === null) return declared;
+  if (banner === null) {
+    const footer = statusLineReading({ ...seat, version: seat.version }, screen);
+    if (footer.kind === 'family') return null;
+    if (footer.kind === 'drift') return footer.running;
+    return declared;
+  }
   // The banner's own spelling is compared with the declaration's, like for like: an id naming the
   // declared model confirms it in its own words, and only an id naming another model is read as
   // one — a provider's separator, variant word or version family is not a drift.
@@ -325,7 +450,8 @@ export function seatModel(
  *  watch's signed observation, `team check`, an `up` registry comparison. A wrapper is read from
  *  the declaration it signs or launches (or the provider id on its banner); a plain Claude Code
  *  launch of another maker's model is read off its screen, whose Claude family is then the
- *  contradiction the declared model needs; and a launch line this reader cannot follow leaves
+ *  contradiction the declared model needs, or whose provider footer supplies its own evidence;
+ *  a launch line this reader cannot follow leaves
  *  the model unread, never a measured match. */
 export function signedSeatModel(
   seat: { cli: string; model: string; version: string; launch?: string; modelFrom?: 'launcher' },
@@ -335,7 +461,13 @@ export function signedSeatModel(
   if (!foreignModelOnClaudeCode(seat)) return runningModel(seat.cli, screen);
   const proof = launchProof(seat);
   if (proof === 'wrapper') return seatModel(seat, screen);
-  if (proof === 'cli') return runningModel(seat.cli, screen);
+  if (proof === 'cli') {
+    const native = runningModel(seat.cli, screen);
+    if (native !== null) return native;
+    const footer = statusLineReading(seat, screen);
+    if (footer.kind === 'match') return { model: seat.model, version: seat.version };
+    return footer.kind === 'drift' ? footer.running : null;
+  }
   // An unreadable launch line: the model is unread, and unread is never a drift.
   return null;
 }
@@ -343,17 +475,32 @@ export function signedSeatModel(
 /** A display fallback is not evidence that a provider was observed or that drift was repaired. */
 export type SeatModelObservation =
   | { source: 'unread'; model: null; fields: { model: 'unread'; version: 'unread' } }
+  | { source: 'screen' | 'provider'; model: null; fields: { model: 'screen' | 'provider'; version: 'unread' }; seen: string }
   | { source: 'screen' | 'provider' | 'declaration'; model: Running;
-      fields: { model: 'screen' | 'provider' | 'declaration'; version: 'screen' | 'provider' | 'declaration' } };
+      fields: { model: 'screen' | 'provider' | 'declaration'; version: 'screen' | 'provider' | 'declaration' | 'unread' } };
 
 export function signedSeatModelObservation(
   seat: { cli: string; model: string; version: string; launch?: string; modelFrom?: 'launcher' },
   screen: string | undefined,
 ): SeatModelObservation {
+  // The banner keeps its existing provenance. Without one, a footer can supply evidence;
+  // partial evidence never borrows the declared version or clears a recorded drift episode.
+  const wrapper = wrapperSeat(seat);
+  const banner = wrapper ? bannerModel(screen) : null;
+  if (banner === null) {
+    const footer = statusLineReading(seat, screen);
+    const source = wrapper ? 'provider' : 'screen';
+    if (footer.kind === 'family') return { source, model: null, fields: { model: source, version: 'unread' }, seen: footer.seen };
+    if (footer.kind === 'match') return { source, model: { model: seat.model, version: seat.version }, fields: { model: source, version: source } };
+    if (footer.kind === 'drift') {
+      const field = screen === undefined ? null : statusRowField(seat.cli, screen);
+      const versionVisible = field !== null && !field.endsWith('…') && bannerVersionAt(field).at > 0;
+      return { source, model: footer.running, fields: { model: source, version: versionVisible ? source : 'unread' } };
+    }
+  }
   const model = signedSeatModel(seat, screen);
   if (model === null) return { source: 'unread', model: null, fields: { model: 'unread', version: 'unread' } };
   if (wrapperSeat(seat)) {
-    const banner = bannerModel(screen);
     if (banner === null) return { source: 'declaration', model, fields: { model: 'declaration', version: 'declaration' } };
     // The legacy value can borrow its version from the declaration. A family-only banner
     // proves the family, never that borrowed version (lead finding, 2026-11-11 03:55Z).
@@ -366,8 +513,25 @@ export function signedSeatModelObservation(
 }
 
 export function positiveModelObservation(reading: SeatModelObservation): reading is SeatModelObservation & { model: Running } {
-  return (reading.source === 'screen' || reading.source === 'provider')
-    && reading.fields.model !== 'declaration' && reading.fields.version !== 'declaration';
+  return reading.model !== null && (reading.source === 'screen' || reading.source === 'provider')
+    && reading.fields.model !== 'declaration' && reading.fields.version !== 'declaration'
+    && reading.fields.version !== 'unread';
+}
+
+/** A footer read uses the recorded launch, just like the signed model comparison. */
+export function recordStatusLineReading(
+  seat: { cli: string; model: string; version: string; launch?: string; modelFrom?: 'launcher' },
+  record: { cli?: string; launch?: string },
+  screen: string | undefined,
+): StatusLineReading {
+  const cli = record.cli || seat.cli;
+  const launch = record.launch || seat.launch;
+  const unexplained = launchProof({ cli, model: seat.model, launch }) === 'unknown';
+  return statusLineReading({
+    cli, model: seat.model, version: seat.version,
+    ...(launch === undefined ? {} : { launch }),
+    ...(unexplained && seat.modelFrom === 'launcher' ? { modelFrom: 'launcher' as const } : {}),
+  }, screen);
 }
 
 /** The model a seat runs, read with a registry record's own provenance: the record's cli and
