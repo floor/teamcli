@@ -25,7 +25,7 @@ import { parseYaml, toValue } from '../yaml.ts';
 import { machineConfigDir } from './paths.ts';
 import type { HostedRoute } from './routes.ts';
 
-export const REMOTE_CHECK_KINDS = ['typecheck', 'build', 'test'] as const;
+export const REMOTE_CHECK_KINDS = ['typecheck', 'build', 'test', 'memory-gate'] as const;
 export type RemoteCheckKind = (typeof REMOTE_CHECK_KINDS)[number];
 
 /** Maximum test files in one `remote-check` request. */
@@ -39,6 +39,9 @@ export const REMOTE_CHECK_INLINE_LOG_BYTES = 256 * 1024;
 
 /** Default run timeout for heavy remote checks (10 minutes). */
 export const REMOTE_CHECK_DEADLINE_MS = 10 * 60_000;
+
+/** Run timeout for the 20-minute pre-release memory gate (30 minutes). */
+export const REMOTE_CHECK_MEMORY_GATE_DEADLINE_MS = 30 * 60_000;
 
 /** Strict SSH target syntax for `check_server`: no leading dash, no spaces, no shell chars. */
 export const CHECK_SERVER_TARGET_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,200}$/;
@@ -163,6 +166,10 @@ case "$check" in
     ;;
   build)
     bun run build
+    exit $?
+    ;;
+  memory-gate)
+    bun scripts/memory-gate.ts
     exit $?
     ;;
   test)
@@ -295,14 +302,14 @@ export function readCheckServerConfig(home: string = homedir()): CheckServerConf
   };
 }
 
-/** Validates that `raw` is one of the three allowlisted checks: `typecheck`, `build`, or `test`. */
+/** Validates that `raw` is one of the allowlisted checks: `typecheck`, `build`, `test`, or `memory-gate`. */
 export function validateRemoteCheckKind(raw: unknown): { ok: true; check: RemoteCheckKind } | { ok: false; message: string } {
-  if (raw === 'typecheck' || raw === 'build' || raw === 'test') {
+  if (raw === 'typecheck' || raw === 'build' || raw === 'test' || raw === 'memory-gate') {
     return { ok: true, check: raw };
   }
   return {
     ok: false,
-    message: 'remote check must be one of: typecheck, build, test <files...>',
+    message: 'remote check must be one of: typecheck, build, test <files...>, memory-gate',
   };
 }
 
@@ -330,7 +337,7 @@ export function validateRemoteCheckSpec(
 ): { ok: true; check: RemoteCheckKind; files: string[] } | { ok: false; message: string } {
   const kind = validateRemoteCheckKind(checkRaw);
   if (!kind.ok) return kind;
-  if (kind.check === 'typecheck' || kind.check === 'build') {
+  if (kind.check === 'typecheck' || kind.check === 'build' || kind.check === 'memory-gate') {
     if (filesRaw === undefined) return { ok: true, check: kind.check, files: [] };
     if (!Array.isArray(filesRaw) || filesRaw.length > 0) {
       return { ok: false, message: `remote check "${kind.check}" takes no file paths` };
@@ -832,10 +839,11 @@ export function createRemoteCheckRunner(deps: {
         };
       }
 
+      const runTimeoutMs = deps.timeoutMs ?? (check === 'memory-gate' ? REMOTE_CHECK_MEMORY_GATE_DEADLINE_MS : REMOTE_CHECK_DEADLINE_MS);
       const ran = await exec(
         'ssh',
         buildRemoteRunSshArgs(server.host, runId, sha, check, files),
-        { stdin: REMOTE_CHECK_SCRIPT, timeoutMs },
+        { stdin: REMOTE_CHECK_SCRIPT, timeoutMs: runTimeoutMs },
       );
 
       if (ran.timedOut) {

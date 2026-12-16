@@ -68,7 +68,7 @@ import { canonicalRoot, resolveScope, routeOf, type HostedRoute } from './routes
 import type { NextAnswer, NextClaim, NextHandlerInput } from './next.ts';
 import {
   createRemoteCheckRunner,
-  REMOTE_CHECK_DEADLINE_MS,
+  REMOTE_CHECK_MEMORY_GATE_DEADLINE_MS,
   verifyWorktreeForSeat,
   type RemoteCheckExec,
   type RemoteCheckPrincipalCheck,
@@ -929,7 +929,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     const stuck: DaemonStuckRequest[] = [];
     for (const [id, request] of inFlight) {
       const ageMs = at - request.since;
-      const limit = request.op === 'remote-check' ? REMOTE_CHECK_DEADLINE_MS : stuckMs;
+      const limit = request.op === 'remote-check' ? REMOTE_CHECK_MEMORY_GATE_DEADLINE_MS : stuckMs;
       if (ageMs < limit) continue;
       stuck.push({ id, op: request.op, since: new Date(request.since).toISOString(), ageMs });
     }

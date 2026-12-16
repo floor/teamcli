@@ -8,6 +8,7 @@ import { dialing, socketRuntime } from '../runtime/bun-socket.ts';
 import { DAEMON_PROTOCOL_VERSION } from './protocol.ts';
 import {
   REMOTE_CHECK_DEADLINE_MS,
+  REMOTE_CHECK_MEMORY_GATE_DEADLINE_MS,
   type RemoteCheckAnswer,
   type RemoteCheckErrorCode,
   type RemoteCheckKind,
@@ -92,7 +93,7 @@ export function remoteCheckAnswerOf(value: unknown): RemoteCheckAnswer | null {
     if (!isRecord(r)) return null;
     if (typeof r.exitCode !== 'number' || !Number.isInteger(r.exitCode)) return null;
     if (typeof r.sha !== 'string' || r.sha === '') return null;
-    if (r.check !== 'typecheck' && r.check !== 'build' && r.check !== 'test') return null;
+    if (r.check !== 'typecheck' && r.check !== 'build' && r.check !== 'test' && r.check !== 'memory-gate') return null;
     if (!Array.isArray(r.files) || r.files.some((f) => typeof f !== 'string')) return null;
     if (typeof r.log !== 'string') return null;
     if (r.logPath !== null && typeof r.logPath !== 'string') return null;
@@ -121,7 +122,10 @@ export function askDaemonRemoteCheck(
   request: DaemonRemoteCheckRequest,
   options: { deadlineMs?: number } = {},
 ): Promise<DaemonRemoteCheckOutcome> {
-  const deadlineMs = options.deadlineMs ?? DAEMON_REMOTE_CHECK_DEADLINE_MS;
+  const defaultDeadline = request.check === 'memory-gate'
+    ? REMOTE_CHECK_MEMORY_GATE_DEADLINE_MS + 30_000
+    : DAEMON_REMOTE_CHECK_DEADLINE_MS;
+  const deadlineMs = options.deadlineMs ?? defaultDeadline;
   return new Promise((done) => {
     let settled = false;
     let connected = false;

@@ -1,4 +1,4 @@
-// `team check remote typecheck|build|test <files...> [--json]`: run allowlisted checks on the check server via the machine daemon.
+// `team check remote typecheck|build|test <files...>|memory-gate [--json]`: run allowlisted checks on the check server via the machine daemon.
 //
 // Runs an allowlisted heavy check on the one fixed check server configured in machine config
 // (`check_server` in `~/.config/team/config.yaml` or `config.json`). A placed seat never touches
@@ -33,6 +33,7 @@ import { registeredRootOf } from '../registry/teams.ts';
 export const REMOTE_CHECK_USAGE = `Usage: team check remote typecheck [--json]
        team check remote build [--json]
        team check remote test <test/file...> [--json]
+       team check remote memory-gate [--json]
 
 Runs an allowlisted check for this worktree's HEAD on the check server
 configured in machine config (check_server in ~/.config/team/config.yaml or
@@ -92,7 +93,7 @@ export function parseRemoteCheckArgs(argv: readonly string[]): ParsedRemoteArgs 
   if (checkRaw === undefined) {
     return {
       ok: false,
-      message: 'a check kind is required (typecheck, build, or test <files...>)',
+      message: 'a check kind is required (typecheck, build, test <files...>, or memory-gate)',
       showUsage: true,
     };
   }
