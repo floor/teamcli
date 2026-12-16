@@ -114,10 +114,14 @@ export const CAREFUL_RULES: readonly LaneRule[] = [
       'src/orphan-reaper.ts',
       'src/temp-folders.ts',
       'src/child.ts',
+      // FIFO concurrency pool for host child processes.
+      'src/child-pool.ts',
       'src/entities.ts',
       'src/grant.ts',
       'src/lead.ts',
       'src/lead-chain.ts',
+      // Single switch that relaxes security-layer enforcement points under Lite mode.
+      'src/lite.ts',
       'src/read-gate.ts',
       'src/authority-edit.ts',
       'src/dev_mode.ts',
@@ -129,6 +133,8 @@ export const CAREFUL_RULES: readonly LaneRule[] = [
   {
     name: 'authority-and-security-dirs',
     patterns: dirPrefixes([
+      // Signed alarm pins, wire protocol framing, outbox, and recipient delivery verification.
+      'src/alarms',
       'src/approve',
       'src/broker',
       'src/bus',
@@ -143,6 +149,8 @@ export const CAREFUL_RULES: readonly LaneRule[] = [
       // The change feed: who may read it, and what each line carries.
       'src/events',
       'src/file',
+      // GitHub App entity config, RS256 JWT signing, installation-token minting, role scopes, and per-seat hosts.yml.
+      'src/github-app',
       // The send host: its effect guard, request scope, peer check and supervisor.
       'src/host',
       'src/launch',
@@ -268,6 +276,7 @@ export const ROUTINE_ALLOWLIST: readonly LaneRule[] = [
       'src/io.ts',
       'src/queues.ts',
       'src/run-memo.ts',
+      'src/sessions/launch-context.ts',
       'src/version.ts',
       'src/wait.ts',
       'src/yaml.ts',
@@ -313,6 +322,7 @@ export const ADMISSION_MODULES: readonly string[] = [
   'src/signing/owner-statement.ts',
   'src/delegate.ts',
   'src/grant.ts',
+  'src/lite.ts',
   'src/permissions/grants.ts',
   'src/profiles/credentials.ts',
 ];
