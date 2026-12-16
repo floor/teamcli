@@ -63,9 +63,46 @@ const CACHED_PAGES_PER_ROOT = 8;
 const LOOKUP_SLOT_BYTES = 16;
 const MAX_INDEX_STORES = 64;
 const CHUNK = 64 * 1024;
+const READ_BUF_BYTES = CHUNK * 2;
+const PAGE_BUF_MIN_BYTES = 32 * 1024;
+const MAX_SCRATCH_POOLED = 4;
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 const SCAN_GC_BYTES = 8 * 1024 * 1024;
 const BRIEFS_GC_PAGES = 128;
+
+// Bounded LIFO scratch pools for streaming reads/writes: incremental one-line appends otherwise
+// allocate 128 KB + 64 KB + pageBuf on every event. Each pool retains at most MAX_SCRATCH_POOLED
+// buffers (~1 MB ceiling process-wide) and drops grown buffers instead of pinning them.
+const chunkPool: Buffer[] = [];
+const readBufPool: Buffer[] = [];
+const pageBufPool: Buffer[] = [];
+
+function acquireChunkBuf(): Buffer {
+  return chunkPool.pop() ?? Buffer.allocUnsafe(CHUNK);
+}
+function releaseChunkBuf(buf: Buffer): void {
+  if (buf.length === CHUNK && chunkPool.length < MAX_SCRATCH_POOLED) chunkPool.push(buf);
+}
+function acquireReadBuf(): Buffer {
+  return readBufPool.pop() ?? Buffer.allocUnsafe(READ_BUF_BYTES);
+}
+function releaseReadBuf(buf: Buffer): void {
+  if (buf.length === READ_BUF_BYTES && readBufPool.length < MAX_SCRATCH_POOLED) readBufPool.push(buf);
+}
+function acquirePageBuf(minBytes: number): Buffer {
+  for (let i = pageBufPool.length - 1; i >= 0; i--) {
+    if (pageBufPool[i]!.length >= minBytes) {
+      const [buf] = pageBufPool.splice(i, 1);
+      return buf!;
+    }
+  }
+  return Buffer.allocUnsafe(Math.max(minBytes, PAGE_BUF_MIN_BYTES));
+}
+function releasePageBuf(buf: Buffer): void {
+  if (buf.length >= PAGE_BUF_MIN_BYTES && buf.length <= CHUNK && pageBufPool.length < MAX_SCRATCH_POOLED) {
+    pageBufPool.push(buf);
+  }
+}
 
 /** Prompts a non-blocking minor GC on runtimes that expose it during multi-megabyte streaming
  *  scans so short-lived parser objects do not accumulate across hundreds of thousands of rows. */
@@ -212,7 +249,6 @@ export class OffsetEntries implements Iterable<EventOffset> {
     if (this.internMap.size < 256) this.internMap.set(s, s);
     return s;
   };
-  private pageBuf: Buffer = Buffer.allocUnsafe(0);
   private readonly lookupSlot = Buffer.allocUnsafe(LOOKUP_SLOT_BYTES);
   constructor(
     file: OffsetFile,
@@ -249,15 +285,21 @@ export class OffsetEntries implements Iterable<EventOffset> {
         const start = this.pages[page]!;
         const end = this.pages[page + 1] ?? this.stamp.size;
         const size = end - start;
-        if (this.pageBuf.length < size) this.pageBuf = Buffer.allocUnsafe(Math.max(size, 4096));
-        let count = 0;
-        while (count < size) {
-          const n = readSync(fd, this.pageBuf, count, size - count, start + count);
-          if (n === 0) throw new Error('the offset catalog ended inside a page');
-          count += n;
+        const pageBuf = acquirePageBuf(size);
+        let pageText: string;
+        try {
+          let count = 0;
+          while (count < size) {
+            const n = readSync(fd, pageBuf, count, size - count, start + count);
+            if (n === 0) throw new Error('the offset catalog ended inside a page');
+            count += n;
+          }
+          if (!same(actual, fstatSync(fd))) throw new Error('the offset catalog changed during its read');
+          pageText = pageBuf.toString('utf8', 0, size);
+        } finally {
+          releasePageBuf(pageBuf);
         }
-        if (!same(actual, fstatSync(fd))) throw new Error('the offset catalog changed during its read');
-        rows = decodeCatalogPage(this.pageBuf.toString('utf8', 0, size), this.slotToFile, this.internFn);
+        rows = decodeCatalogPage(pageText, this.slotToFile, this.internFn);
         this.cache.set(page, rows);
         while (this.cache.size > CACHED_PAGES_PER_ROOT) this.cache.delete(this.cache.keys().next().value!);
       }
@@ -276,63 +318,71 @@ export class OffsetEntries implements Iterable<EventOffset> {
     const firstPage = Math.floor(this.rawStart / PAGE_ENTRIES);
     const lastPage = Math.floor((this.rawEnd - 1) / PAGE_ENTRIES);
     let pagesRead = 0;
-    for (let page = firstPage; page <= lastPage; page++) {
-      const actual = fstatSync(fd);
-      if (!actual.isFile() || actual.nlink !== 0 || (process.getuid && actual.uid !== process.getuid())
-        || actual.ino !== this.stamp.ino || actual.size < this.stamp.size
-        || (actual.size === this.stamp.size && !same(actual, this.stamp))) throw new Error('the offset catalog changed');
-      const start = this.pages[page]!;
-      const end = this.pages[page + 1] ?? this.stamp.size;
-      const size = end - start;
-      if (this.pageBuf.length < size) this.pageBuf = Buffer.allocUnsafe(Math.max(size, 4096));
-      let count = 0;
-      while (count < size) {
-        const n = readSync(fd, this.pageBuf, count, size - count, start + count);
-        if (n === 0) throw new Error('the offset catalog ended inside a page');
-        count += n;
-      }
-      if (!same(actual, fstatSync(fd))) throw new Error('the offset catalog changed during its read');
-      const text = this.pageBuf.toString('utf8', 0, size);
-      const pageBase = page * PAGE_ENTRIES;
-      let rowInPage = 0;
-      let pos = 0;
-      const len = text.length;
-      while (pos < len) {
-        let nl = text.indexOf('\n', pos);
-        if (nl < 0) nl = len;
-        if (nl > pos) {
-          const rawIdx = pageBase + rowInPage;
-          rowInPage++;
-          if (rawIdx >= this.rawStart && rawIdx < this.rawEnd) {
-            if (text.charCodeAt(pos) === 91) {
-              const [brief] = JSON.parse(text.slice(pos, nl)) as CatalogRow;
-              yield brief;
-            } else {
-              const t1 = text.indexOf('\t', pos);
-              const t2 = text.indexOf('\t', t1 + 1);
-              const t3 = text.indexOf('\t', t2 + 1);
-              const t4 = text.indexOf('\t', t3 + 1);
-              const t5 = text.indexOf('\t', t4 + 1);
-              const t6 = text.indexOf('\t', t5 + 1);
-              const t7 = text.indexOf('\t', t6 + 1);
-              const t8 = text.indexOf('\t', t7 + 1);
-              const brief: EventBrief = {
-                seq: Number(text.slice(pos, t1)),
-                kind: this.internFn(text.slice(t1 + 1, t2)),
-                record_id: text.slice(t2 + 1, t3),
-                session: this.internFn(text.slice(t3 + 1, t4)),
-              };
-              if (t5 > t4 + 1) brief.ts = text.slice(t4 + 1, t5);
-              if (t6 > t5 + 1) brief.seat = this.internFn(text.slice(t5 + 1, t6));
-              if (t7 > t6 + 1) brief.from = this.internFn(text.slice(t6 + 1, t7));
-              if (t8 > t7 + 1) brief.to = this.internFn(text.slice(t7 + 1, t8));
-              yield brief;
+    let pageBuf = acquirePageBuf(PAGE_BUF_MIN_BYTES);
+    try {
+      for (let page = firstPage; page <= lastPage; page++) {
+        const actual = fstatSync(fd);
+        if (!actual.isFile() || actual.nlink !== 0 || (process.getuid && actual.uid !== process.getuid())
+          || actual.ino !== this.stamp.ino || actual.size < this.stamp.size
+          || (actual.size === this.stamp.size && !same(actual, this.stamp))) throw new Error('the offset catalog changed');
+        const start = this.pages[page]!;
+        const end = this.pages[page + 1] ?? this.stamp.size;
+        const size = end - start;
+        if (pageBuf.length < size) {
+          releasePageBuf(pageBuf);
+          pageBuf = acquirePageBuf(size);
+        }
+        let count = 0;
+        while (count < size) {
+          const n = readSync(fd, pageBuf, count, size - count, start + count);
+          if (n === 0) throw new Error('the offset catalog ended inside a page');
+          count += n;
+        }
+        if (!same(actual, fstatSync(fd))) throw new Error('the offset catalog changed during its read');
+        const text = pageBuf.toString('utf8', 0, size);
+        const pageBase = page * PAGE_ENTRIES;
+        let rowInPage = 0;
+        let pos = 0;
+        const len = text.length;
+        while (pos < len) {
+          let nl = text.indexOf('\n', pos);
+          if (nl < 0) nl = len;
+          if (nl > pos) {
+            const rawIdx = pageBase + rowInPage;
+            rowInPage++;
+            if (rawIdx >= this.rawStart && rawIdx < this.rawEnd) {
+              if (text.charCodeAt(pos) === 91) {
+                const [brief] = JSON.parse(text.slice(pos, nl)) as CatalogRow;
+                yield brief;
+              } else {
+                const t1 = text.indexOf('\t', pos);
+                const t2 = text.indexOf('\t', t1 + 1);
+                const t3 = text.indexOf('\t', t2 + 1);
+                const t4 = text.indexOf('\t', t3 + 1);
+                const t5 = text.indexOf('\t', t4 + 1);
+                const t6 = text.indexOf('\t', t5 + 1);
+                const t7 = text.indexOf('\t', t6 + 1);
+                const t8 = text.indexOf('\t', t7 + 1);
+                const brief: EventBrief = {
+                  seq: Number(text.slice(pos, t1)),
+                  kind: this.internFn(text.slice(t1 + 1, t2)),
+                  record_id: text.slice(t2 + 1, t3),
+                  session: this.internFn(text.slice(t3 + 1, t4)),
+                };
+                if (t5 > t4 + 1) brief.ts = text.slice(t4 + 1, t5);
+                if (t6 > t5 + 1) brief.seat = this.internFn(text.slice(t5 + 1, t6));
+                if (t7 > t6 + 1) brief.from = this.internFn(text.slice(t6 + 1, t7));
+                if (t8 > t7 + 1) brief.to = this.internFn(text.slice(t7 + 1, t8));
+                yield brief;
+              }
             }
           }
+          pos = nl + 1;
         }
-        pos = nl + 1;
+        if (++pagesRead % BRIEFS_GC_PAGES === 0) maybeCollectTransient();
       }
-      if (++pagesRead % BRIEFS_GC_PAGES === 0) maybeCollectTransient();
+    } finally {
+      releasePageBuf(pageBuf);
     }
   }
   *matching(key: string): Generator<EventOffset> {
@@ -384,7 +434,7 @@ class CatalogWriter {
   lookup: OffsetFile;
   capacity: number;
   private readonly slot = Buffer.allocUnsafe(LOOKUP_SLOT_BYTES);
-  private readonly writeBuf = Buffer.allocUnsafe(CHUNK);
+  private writeBuf: Buffer | null = null;
   private writePos = 0;
   readonly startSize: number;
   readonly rawStart: number;
@@ -416,20 +466,22 @@ class CatalogWriter {
     if (!previous) ftruncateSync(this.lookup.fd, this.capacity * LOOKUP_SLOT_BYTES);
     this.startSize = previous?.stamp.size ?? 0;
     this.offset = this.startSize;
+    this.writeBuf = acquireChunkBuf();
   }
   add(entry: EventOffset): void {
     if (this.rawLength % PAGE_ENTRIES === 0) { this.flush(); this.pages.push(this.offset); }
     const line = encodeCatalogRow(entry);
     const byteLen = Buffer.byteLength(line, 'utf8');
-    if (byteLen > this.writeBuf.length) {
+    const writeBuf = this.writeBuf!;
+    if (byteLen > writeBuf.length) {
       this.flush();
       const big = Buffer.from(line, 'utf8');
       let at = 0;
       while (at < big.length) at += writeSync(this.fd, big, at, big.length - at, this.offset + at);
       this.offset += big.length;
     } else {
-      if (this.writePos + byteLen > this.writeBuf.length) this.flush();
-      this.writeBuf.write(line, this.writePos, byteLen, 'utf8');
+      if (this.writePos + byteLen > writeBuf.length) this.flush();
+      writeBuf.write(line, this.writePos, byteLen, 'utf8');
       this.writePos += byteLen;
       this.offset += byteLen;
     }
@@ -465,16 +517,23 @@ class CatalogWriter {
     for (const entry of entries) this.addLookup(offsetKey(entry), ++rawRow);
   }
   private flush(): void {
-    if (this.writePos === 0) return;
+    if (this.writePos === 0 || this.writeBuf === null) return;
     const startOffset = this.offset - this.writePos;
     let at = 0;
     while (at < this.writePos) at += writeSync(this.fd, this.writeBuf, at, this.writePos - at, startOffset + at);
     this.writePos = 0;
   }
+  private releaseWriteBuf(): void {
+    if (this.writeBuf !== null) {
+      releaseChunkBuf(this.writeBuf);
+      this.writeBuf = null;
+    }
+  }
   finish(slotToFile: ReadonlyMap<number, number>): OffsetEntries {
     this.flush();
     const held = fstatSync(this.fd);
     this.closed = true;
+    this.releaseWriteBuf();
     return new OffsetEntries(this.file, this.rawLength - this.rawStart, this.pages, this.lookup, this.capacity, held, this.rawStart, slotToFile);
   }
   abort(): void {
@@ -483,6 +542,7 @@ class CatalogWriter {
       if (this.offset > this.startSize) ftruncateSync(this.fd, this.startSize);
       this.closed = true;
     }
+    this.releaseWriteBuf();
   }
 }
 let catalogSerial = 0;
@@ -576,31 +636,35 @@ export function* eventOffsetsSteps(
   if (match && verifyPrefix && previous?.segments) {
     // A changed file may be a rewrite followed by an append. Recheck the previously
     // authenticated bytes of every reused segment before trusting cached signed metadata.
-    const verifyBuf = Buffer.allocUnsafe(CHUNK);
-    for (let k = 0; k < match.matchedCount; k++) {
-      const prevSeg = previous.segments[match.dropCount + k]!;
-      const size = prevSeg.stamp.size;
-      const segHash = createHash('sha256');
-      if (size > 0) {
-        const fd = openSync(files[k]!, constants.O_RDONLY | NOFOLLOW);
-        try {
-          if (!same(stamps[k], fstatSync(fd))) throw new Error('the event log changed while opening its prefix');
-          let offset = 0;
-          while (offset < size) {
-            const n = readSync(fd, verifyBuf, 0, Math.min(verifyBuf.length, size - offset), offset);
-            if (n === 0) throw new Error('the event log ended inside its verified prefix');
-            segHash.update(verifyBuf.subarray(0, n));
-            offset += n;
-            yield;
-          }
-        } finally { closeSync(fd); }
+    const verifyBuf = acquireChunkBuf();
+    try {
+      for (let k = 0; k < match.matchedCount; k++) {
+        const prevSeg = previous.segments[match.dropCount + k]!;
+        const size = prevSeg.stamp.size;
+        const segHash = createHash('sha256');
+        if (size > 0) {
+          const fd = openSync(files[k]!, constants.O_RDONLY | NOFOLLOW);
+          try {
+            if (!same(stamps[k], fstatSync(fd))) throw new Error('the event log changed while opening its prefix');
+            let offset = 0;
+            while (offset < size) {
+              const n = readSync(fd, verifyBuf, 0, Math.min(verifyBuf.length, size - offset), offset);
+              if (n === 0) throw new Error('the event log ended inside its verified prefix');
+              segHash.update(verifyBuf.subarray(0, n));
+              offset += n;
+              yield;
+            }
+          } finally { closeSync(fd); }
+        }
+        if (segHash.copy().digest('hex') !== prevSeg.digest) {
+          match = null;
+          tailHash = null;
+          break;
+        }
+        if (match.tailGrows && k === match.matchedCount - 1) tailHash = segHash;
       }
-      if (segHash.copy().digest('hex') !== prevSeg.digest) {
-        match = null;
-        tailHash = null;
-        break;
-      }
-      if (match.tailGrows && k === match.matchedCount - 1) tailHash = segHash;
+    } finally {
+      releaseChunkBuf(verifyBuf);
     }
   }
 
@@ -634,89 +698,92 @@ export function* eventOffsetsSteps(
     }
 
     const startFile = reusing ? (match!.tailGrows ? match!.matchedCount - 1 : match!.matchedCount) : 0;
-    // Single reusable read buffer: leftover partial line bytes sit at [0..buffered),
+    // Pooled reusable read buffer: leftover partial line bytes sit at [0..buffered),
     // and each readSync fills directly at [buffered..buffered+CHUNK). Zero Buffer.concat churn.
-    let readBuf = Buffer.allocUnsafe(CHUNK * 2);
+    let readBuf = acquireReadBuf();
     let scannedSinceGc = 0;
+    try {
+      for (let file = startFile; file < files.length; file++) {
+        const expected = stamps[file];
+        if (!expected) continue;
+        const extendingTail = reusing && match!.tailGrows && file === match!.matchedCount - 1;
+        const seg: SegmentSpan = extendingTail
+          ? reusedSegments[reusedSegments.length - 1]!
+          : {
+              slotId: nextSlotId++,
+              stamp: expected,
+              startRow: catalog.rawLength,
+              endRow: catalog.rawLength,
+              unverified: 0,
+              ordered: true,
+              firstSeq: null,
+              lastSeq: null,
+              digest: null,
+              drops: [],
+            };
+        if (!extendingTail) reusedSegments.push(seg);
 
-    for (let file = startFile; file < files.length; file++) {
-      const expected = stamps[file];
-      if (!expected) continue;
-      const extendingTail = reusing && match!.tailGrows && file === match!.matchedCount - 1;
-      const seg: SegmentSpan = extendingTail
-        ? reusedSegments[reusedSegments.length - 1]!
-        : {
-            slotId: nextSlotId++,
-            stamp: expected,
-            startRow: catalog.rawLength,
-            endRow: catalog.rawLength,
-            unverified: 0,
-            ordered: true,
-            firstSeq: null,
-            lastSeq: null,
-            digest: null,
-            drops: [],
-          };
-      if (!extendingTail) reusedSegments.push(seg);
-
-      const segHash: Hash | null = verifyPrefix ? (extendingTail && tailHash ? tailHash : createHash('sha256')) : null;
-      const fd = openSync(files[file]!, constants.O_RDONLY | NOFOLLOW);
-      try {
-        const actual = fstatSync(fd);
-        if (!actual.isFile() || !same(expected, actual)) throw new Error('the event log changed while opening it');
-        let offset = extendingTail ? seg.stamp.size : 0;
-        let lineOffset = offset;
-        let buffered = 0;
-        while (offset < expected.size) {
-          if (readBuf.length - buffered < CHUNK) {
-            const grown = Buffer.allocUnsafe(Math.max(readBuf.length * 2, buffered + CHUNK));
-            if (buffered > 0) readBuf.copy(grown, 0, 0, buffered);
-            readBuf = grown;
-          }
-          const toRead = Math.min(CHUNK, expected.size - offset);
-          const n = readSync(fd, readBuf, buffered, toRead, offset);
-          if (n === 0) throw new Error('the event log ended while reading it');
-          segHash?.update(readBuf.subarray(buffered, buffered + n));
-          offset += n;
-          const total = buffered + n;
-          let start = 0;
-          for (;;) {
-            const end = readBuf.indexOf(10, start);
-            if (end < 0 || end >= total) break;
-            const lineStr = readBuf.toString('utf8', start, end);
-            const record = parse(lineStr);
-            if (record) {
-              const entry = brief(record, seg.slotId, lineOffset, end - start);
-              if (seg.firstSeq === null) seg.firstSeq = entry.seq;
-              if (seg.lastSeq !== null && entry.seq <= seg.lastSeq) seg.ordered = false;
-              seg.lastSeq = entry.seq;
-              if (entry.seq <= previousSeq) ordered = false;
-              previousSeq = entry.seq;
-              catalog.add(entry);
-              if (entry.kind === 'team.event-log-dropped') {
-                seg.drops.push({ brief: entry.brief, slotId: seg.slotId, offset: entry.offset, length: entry.length, attempt: entry.attempt });
-              }
-            } else if (lineStr.trim() !== '') {
-              seg.unverified++;
-              unverified++;
+        const segHash: Hash | null = verifyPrefix ? (extendingTail && tailHash ? tailHash : createHash('sha256')) : null;
+        const fd = openSync(files[file]!, constants.O_RDONLY | NOFOLLOW);
+        try {
+          const actual = fstatSync(fd);
+          if (!actual.isFile() || !same(expected, actual)) throw new Error('the event log changed while opening it');
+          let offset = extendingTail ? seg.stamp.size : 0;
+          let lineOffset = offset;
+          let buffered = 0;
+          while (offset < expected.size) {
+            if (readBuf.length - buffered < CHUNK) {
+              const grown = Buffer.allocUnsafe(Math.max(readBuf.length * 2, buffered + CHUNK));
+              if (buffered > 0) readBuf.copy(grown, 0, 0, buffered);
+              readBuf = grown;
             }
-            lineOffset += end - start + 1;
-            start = end + 1;
+            const toRead = Math.min(CHUNK, expected.size - offset);
+            const n = readSync(fd, readBuf, buffered, toRead, offset);
+            if (n === 0) throw new Error('the event log ended while reading it');
+            segHash?.update(readBuf.subarray(buffered, buffered + n));
+            offset += n;
+            const total = buffered + n;
+            let start = 0;
+            for (;;) {
+              const end = readBuf.indexOf(10, start);
+              if (end < 0 || end >= total) break;
+              const lineStr = readBuf.toString('utf8', start, end);
+              const record = parse(lineStr);
+              if (record) {
+                const entry = brief(record, seg.slotId, lineOffset, end - start);
+                if (seg.firstSeq === null) seg.firstSeq = entry.seq;
+                if (seg.lastSeq !== null && entry.seq <= seg.lastSeq) seg.ordered = false;
+                seg.lastSeq = entry.seq;
+                if (entry.seq <= previousSeq) ordered = false;
+                previousSeq = entry.seq;
+                catalog.add(entry);
+                if (entry.kind === 'team.event-log-dropped') {
+                  seg.drops.push({ brief: entry.brief, slotId: seg.slotId, offset: entry.offset, length: entry.length, attempt: entry.attempt });
+                }
+              } else if (lineStr.trim() !== '') {
+                seg.unverified++;
+                unverified++;
+              }
+              lineOffset += end - start + 1;
+              start = end + 1;
+            }
+            buffered = total - start;
+            if (buffered > 0 && start > 0) readBuf.copy(readBuf, 0, start, total);
+            scannedSinceGc += n;
+            if (scannedSinceGc >= SCAN_GC_BYTES) {
+              scannedSinceGc = 0;
+              maybeCollectTransient();
+            }
+            yield;
           }
-          buffered = total - start;
-          if (buffered > 0 && start > 0) readBuf.copy(readBuf, 0, start, total);
-          scannedSinceGc += n;
-          if (scannedSinceGc >= SCAN_GC_BYTES) {
-            scannedSinceGc = 0;
-            maybeCollectTransient();
-          }
-          yield;
-        }
-        if (buffered > 0) { seg.unverified++; unverified++; complete = false; }
-      } finally { closeSync(fd); }
-      seg.stamp = expected;
-      seg.endRow = catalog.rawLength;
-      if (segHash !== null) seg.digest = segHash.digest('hex');
+          if (buffered > 0) { seg.unverified++; unverified++; complete = false; }
+        } finally { closeSync(fd); }
+        seg.stamp = expected;
+        seg.endRow = catalog.rawLength;
+        if (segHash !== null) seg.digest = segHash.digest('hex');
+      }
+    } finally {
+      releaseReadBuf(readBuf);
     }
 
     if (!files.every((path, at) => same(stamps[at], stamp(path)))) throw new Error('the event log changed during its read');
@@ -772,11 +839,11 @@ export function scanEventRange(
   const expected = stamp(path);
   if (!expected) return null;
   const fd = openSync(path, constants.O_RDONLY | NOFOLLOW);
+  let readBuf = acquireReadBuf();
   try {
     const actual = fstatSync(fd);
     if (!actual.isFile() || !same(expected, actual)) return null;
     let oldest = Infinity, newest = 0, declaredOldest: number | null = null, count = 0;
-    let readBuf = Buffer.allocUnsafe(CHUNK * 2);
     let offset = 0, buffered = 0;
     while (offset < expected.size) {
       if (readBuf.length - buffered < CHUNK) {
@@ -810,7 +877,10 @@ export function scanEventRange(
     }
     if (!same(expected, fstatSync(fd))) return null;
     return count === 0 ? null : { oldest, newest, declaredOldest };
-  } finally { closeSync(fd); }
+  } finally {
+    releaseReadBuf(readBuf);
+    closeSync(fd);
+  }
 }
 
 export function eventAt(index: OffsetIndex, entry: EventOffset, parse: (line: string) => SignedEventRecord | null): SignedEventRecord | null {
