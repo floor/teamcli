@@ -339,7 +339,6 @@ function makeRestartHarness(root: string, home: string, oldScreen: string, newSc
   };
 
   const downLaunch: DownLaunch = {
-    paneText: (_session, pane) => (pane === 'fixture-pane-worker-old' ? oldScreen : newPanes.get(pane)?.text ?? newScreen),
     typeText: () => true,
     pressEnter: () => true,
     pressKey: () => true,
@@ -451,7 +450,9 @@ describe('part 1: recipe and swap preserve provider environment', () => {
     expect(harness.ran[0]).toContain('ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic');
     expect(harness.ran[0]).toContain('ANTHROPIC_MODEL=deepseek-flash');
 
-    const settings = JSON.parse(readFileSync(cliHookSettingsPath(join(root, '.agents'), SESSION, 'builder-deepseek'), 'utf8')) as {
+    const settingsPath = cliHookSettingsPath(join(root, '.agents'), SESSION, 'builder-deepseek');
+    expect(settingsPath).not.toBeNull();
+    const settings = JSON.parse(readFileSync(settingsPath!, 'utf8')) as {
       env?: Record<string, string>;
     };
     expect(settings.env?.ANTHROPIC_BASE_URL).toBe('https://api.deepseek.com/anthropic');
@@ -505,6 +506,7 @@ describe('part 1: recipe and swap preserve provider environment', () => {
       session: SESSION,
       sessionRunning: true,
       watchAlive: true,
+      watchLabel: 'watch',
       team,
       seats: [{
         name: worker.name,
