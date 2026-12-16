@@ -102,3 +102,23 @@ describe('the hosted guard', () => {
     expect(hostedRequest()).toBeNull();
   });
 });
+
+test('installed CLI package metadata remains a read under the hosted guard', async () => {
+  const {mkdtempSync,mkdirSync,writeFileSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');const {join}=await import('node:path');
+  const {packageVersion}=await import('../../src/launch/cli-version.ts');
+  const base=mkdtempSync(join(tmpdir(),'hosted-version-read-'));
+  try {
+    const folder=join(base,'package'),bin=join(folder,'bin','codex'),manifest=join(folder,'package.json');
+    mkdirSync(join(folder,'bin'),{recursive:true});writeFileSync(bin,'synthetic; never executed');
+    writeFileSync(manifest,JSON.stringify({name:'@openai/codex',version:'1.2.3'}));
+    let checked=0;
+    await runAsHostedRequest(scope,async()=>{
+      armHostedGuard(()=>{checked++;return 'a read must not spend the effect fence';});
+      try {
+        expect(packageVersion('codex',bin)).toEqual({binary:bin,version:'1.2.3',manifest});
+        expect(checked).toBe(0);expect(disarmHostedGuard().first).toBeNull();
+      } finally {disarmHostedGuard();}
+    });
+  } finally {rmSync(base,{recursive:true,force:true});}
+});
