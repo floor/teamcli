@@ -30,6 +30,11 @@ import { inboxArchivePass, type InboxArchiveDeps, type InboxArchivePass } from '
 
 import type { ChoresChildConfig } from './protocol.ts';
 
+// Source: the owner's 2026-12-16 follow-up requests about two seconds per
+// housekeeping turn. Stop between durable transactions; an in-flight write
+// finishes before yielding, rather than leaving half a published proof.
+export const FALLBACK_HOUSEKEEPING_TURN_MS = 2_000;
+
 /** Drop-store refusals this process has already said. */
 const SAID_DROP_REFUSALS = new Set<string>();
 
@@ -231,11 +236,6 @@ export function createFallbackPass(
       }
     }
     const notes = passNotes(entry, drops);
-    if (housekeeping && entry.why === null && !slices.stopping()) {
-      const archived = await compactFallbackArchiveSliced(dirname(historyPath(route.team, route.root, config.home)), slices);
-      if (archived.compacted > 0) notes.push(`fallback archive: compacted ${String(archived.compacted)} files; replay proofs retained`);
-      if (archived.reason !== null) notes.push(`fallback archive: ${archived.reason}`);
-    }
     if (housekeeping && entry.why === null && route.teamFile !== undefined && !slices.stopping()) {
       try {
         const pass = await inboxArchivePass({
@@ -253,6 +253,16 @@ export function createFallbackPass(
       } catch (error) {
         notes.push(`drops archive: the daily run stopped (${error instanceof Error ? error.message : String(error)})`);
       }
+    }
+    // Run compaction last so a large archive cannot consume the turn before
+    // daily inbox work gets a chance. Its deadline includes the preceding work.
+    if (housekeeping && entry.why === null && !slices.stopping()) {
+      const archived = await compactFallbackArchiveSliced(
+        dirname(historyPath(route.team, route.root, config.home)), slices,
+        {deadline: passStarted + FALLBACK_HOUSEKEEPING_TURN_MS},
+      );
+      if (archived.compacted > 0) notes.push(`fallback archive: compacted ${String(archived.compacted)} files; replay proofs retained`);
+      if (archived.reason !== null) notes.push(`fallback archive: ${archived.reason}`);
     }
     if (housekeeping && !slices.stopping()) {
       // A slow housekeeping turn must not spend its own next cooldown while
