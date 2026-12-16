@@ -138,8 +138,13 @@ const rowOf = (result: ReturnType<typeof run>, name: string) => result.rows.find
 
 describe('IDENTITY: a seat is bound by its conversation, its name, then its own folder', () => {
   test('worker-grok, alive and unnamed in its own worktree, is bound by its folder, never missing', () => {
-    const result = run(fleet(), fleetLive());
-    expect(rowOf(result, 'worker-grok')).toMatchObject({ state: 'ready', model: 'Grok 4.7', pane: 'w34:p1' });
+    const live = fleetLive();
+    const result = run(fleet(), live);
+    expect(rowOf(result, 'worker-grok')).toMatchObject({
+      state: 'working: background', model: 'Grok 4.7',
+      pane: live.agents.find((one) => one.agent === 'cursor')?.pane,
+      condition: { state: 'working', reason_text: 'background' },
+    });
     // Its pane is the seat's, so it is no stray, and the one difference is the lost name.
     const lines = result.differences.map((one) => one.what).join('\n');
     expect(lines).not.toContain('is running and is not in the file');
