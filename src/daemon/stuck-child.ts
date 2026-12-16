@@ -16,6 +16,10 @@ export type StuckFacts = {
   /** Running-watch deadline, separate from startup progress and process heartbeats. */
   watchLastCycleAtMs?: number;
   watchCycleLimitMs?: number;
+  /** True while the watch is fairly queued in a shared pass gate or paused at a slice yield. */
+  watchWaitingAtGate?: boolean;
+  /** Milliseconds spent waiting at the shared pass gate since `watchLastCycleAtMs`. */
+  watchGateWaitMs?: number;
   /** Heartbeats this daemon has not heard from the chores child. A count at or under the
    *  limit stays up, including one that is briefly late. */
   missed: number;
@@ -78,11 +82,15 @@ export function createStuckBook(): {
  *  A heartbeat count at the limit is still under it: only more than the limit is late. */
 function reasonOf(facts: StuckFacts): string | null {
   const parts: string[] = [];
-  if (facts.watchPhase === 'running' && facts.watchLastCycleAtMs !== undefined && facts.watchCycleLimitMs !== undefined
-    && facts.nowMs - facts.watchLastCycleAtMs >= facts.watchCycleLimitMs) {
-    parts.push(`no completed watch pass for ${Math.floor((facts.nowMs - facts.watchLastCycleAtMs) / 1000)}s, limit ${Math.floor(facts.watchCycleLimitMs / 1000)}s, ${facts.cycles} cycles`);
+  const gateWaitMs = typeof facts.watchGateWaitMs === 'number' && Number.isFinite(facts.watchGateWaitMs) && facts.watchGateWaitMs > 0
+    ? facts.watchGateWaitMs
+    : 0;
+  if (facts.watchPhase === 'running' && facts.watchWaitingAtGate !== true
+    && facts.watchLastCycleAtMs !== undefined && facts.watchCycleLimitMs !== undefined
+    && facts.nowMs - facts.watchLastCycleAtMs - gateWaitMs >= facts.watchCycleLimitMs) {
+    parts.push(`no completed watch pass for ${Math.floor((facts.nowMs - facts.watchLastCycleAtMs - gateWaitMs) / 1000)}s, limit ${Math.floor(facts.watchCycleLimitMs / 1000)}s, ${facts.cycles} cycles`);
   }
-  if (facts.watchPhase === 'starting' && facts.watchProgressAtMs !== null) {
+  if (facts.watchPhase === 'starting' && facts.watchWaitingAtGate !== true && facts.watchProgressAtMs !== null) {
     const elapsed = facts.nowMs - facts.watchProgressAtMs;
     if (elapsed >= facts.watchStartLimitMs) {
       const secs = Math.floor(elapsed / 1000);

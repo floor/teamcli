@@ -4,7 +4,15 @@ import { defaultWatch } from '../file/sections/watch.ts';
 import type { HostedWatchState } from './hosted.ts';
 
 /** Older health readers can carry only the registration; no clock means no proved stall. */
-export type WatchCycleReading = { phase: string; lastCycleAt?: string | null; startedAt?: string; intervalSeconds?: number; ordinaryIntervalSeconds?: number };
+export type WatchCycleReading = {
+  phase: string;
+  lastCycleAt?: string | null;
+  startedAt?: string;
+  intervalSeconds?: number;
+  ordinaryIntervalSeconds?: number;
+  waitingAtGate?: boolean;
+  gateWaitMs?: number;
+};
 
 /** Decision: retain three wait intervals, plus the pass runtime margin below.
  * This is a cycle deadline, not the existing startup or child-heartbeat deadline. */
@@ -23,8 +31,12 @@ export function watchCycleLimitMs(watch: Pick<HostedWatchState, 'intervalSeconds
  * unreadable instant never proves elapsed time and is not grounds for a restart. */
 export function watchCycleStalled(watch: WatchCycleReading, now: Date): boolean {
   if (watch.phase !== 'running') return false;
+  if (watch.waitingAtGate === true) return false;
   const last = Date.parse(watch.lastCycleAt ?? watch.startedAt ?? '');
-  return Number.isFinite(last) && now.getTime() - last >= watchCycleLimitMs(watch);
+  const gateWait = typeof watch.gateWaitMs === 'number' && Number.isFinite(watch.gateWaitMs) && watch.gateWaitMs > 0
+    ? watch.gateWaitMs
+    : 0;
+  return Number.isFinite(last) && now.getTime() - last - gateWait >= watchCycleLimitMs(watch);
 }
 
 export function watchStalledLine(watch: WatchCycleReading, now: Date): string {

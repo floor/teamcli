@@ -42,6 +42,8 @@ export type WatchPassGate = {
   /** Yields execution at a cooperative slice boundary when a fast/quiet root is waiting, loaning
    *  the execution turn only to `fastQueue` while keeping `slowQueue` bounded to `maxConcurrent`. */
   yieldSlice(root: string, signal?: AbortSignal): Promise<void>;
+  /** Whether `root` holds a slot that is currently paused inside `yieldSlice`. */
+  isPaused(root: string): boolean;
   /** Releases `root`'s active-pass slot (idempotent) and records the finished pass duration for slow classification. */
   release(root: string, durationMs?: number): void;
   /** Live counts for diagnostics and tests. */
@@ -250,6 +252,9 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
         drain();
       });
     },
+    isPaused(root: string): boolean {
+      return active.get(root)?.paused === true;
+    },
     release,
     snapshot() {
       const nowMs = now().getTime();
@@ -398,14 +403,34 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
   let nudged = false;
   let passActive = false;
   let passStartedAtMs: number | null = null;
+  let gateWaitStartedAtMs: number | null = null;
+  let gateWaitAccumMs = 0;
+  const beginGateWait = (): void => {
+    if (gateWaitStartedAtMs === null) gateWaitStartedAtMs = now().getTime();
+  };
+  const finishGateWait = (): void => {
+    if (gateWaitStartedAtMs === null) return;
+    gateWaitAccumMs += Math.max(0, now().getTime() - gateWaitStartedAtMs);
+    gateWaitStartedAtMs = null;
+  };
+  const isWaitingAtGate = (): boolean =>
+    cancelPendingGate !== null || (passActive && input.passGate?.isPaused(input.route.root) === true);
+  const currentGateWaitMs = (atMs: number): number =>
+    gateWaitAccumMs + (gateWaitStartedAtMs === null ? 0 : Math.max(0, atMs - gateWaitStartedAtMs));
   const startPass = (at: Date): void => {
     if (passActive) return;
+    finishGateWait();
     passActive = true;
     passStartedAtMs = at.getTime();
+    if (phase === 'starting') {
+      startupProgressAt = Math.max(startupProgressAt, passStartedAtMs);
+      input.onStartupState?.(state());
+    }
     input.onPassStart?.(at);
   };
   const endPass = (at: Date): void => {
     if (!passActive) return;
+    finishGateWait();
     passActive = false;
     const durationMs = passStartedAtMs === null ? undefined : Math.max(0, at.getTime() - passStartedAtMs);
     passStartedAtMs = null;
@@ -428,6 +453,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
     const finishAbort = (): void => {
       if (settled) return;
       settled = true;
+      finishGateWait();
       onAborted();
     };
     const cancelFromGate = input.passGate.request(input.route.root, priority, () => {
@@ -436,6 +462,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
         return;
       }
       cancelPendingGate = null;
+      finishGateWait();
       if (stopped || phase === 'standby' || terminalFailure || pulseClosed || faultArmed) {
         settled = true;
         input.passGate?.release(input.route.root, 0);
@@ -447,10 +474,12 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
       onGranted();
     });
     if (!settled) {
+      beginGateWait();
       cancelPendingGate = () => {
         cancelFromGate();
         finishAbort();
       };
+      if (phase === 'starting') input.onStartupState?.(state());
     }
   };
   const loop: HostedLoop = {
@@ -499,6 +528,8 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
       cycles += 1;
       lastCycleAt = at.toISOString();
       resetPace = true;
+      gateWaitAccumMs = 0;
+      gateWaitStartedAtMs = null;
       lastCycleOutcome = 'pass';
       // A completed pass answers the failure reason a restarted run was carrying.
       why = null;
@@ -579,7 +610,17 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
           },
           yieldSlice() {
             if (stopped || !passActive) return Promise.resolve();
-            return input.passGate!.yieldSlice(input.route.root, controller.signal);
+            const wait = input.passGate!.yieldSlice(input.route.root, controller.signal);
+            if (!input.passGate!.isPaused(input.route.root)) return wait;
+            beginGateWait();
+            if (phase === 'starting') input.onStartupState?.(state());
+            return wait.finally(() => {
+              finishGateWait();
+              if (phase === 'starting' && passActive && !stopped) {
+                startupProgressAt = Math.max(startupProgressAt, now().getTime());
+                input.onStartupState?.(state());
+              }
+            });
           },
         }),
   };
@@ -649,6 +690,8 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
     phase = 'starting';
     startedAt = at.toISOString();
     startupProgressAt = at.getTime();
+    gateWaitAccumMs = 0;
+    gateWaitStartedAtMs = null;
     resetPace = true;
     input.onStartupState?.(state());
     const launchRun = (withActivePass: boolean): void => {
@@ -723,7 +766,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
     if (restartPending && !inFlight) {
       begin(now());
     }
-    if (phase === 'starting' && cancelPendingGate !== null) {
+    if (phase === 'starting' && isWaitingAtGate()) {
       startupProgressAt = Math.max(startupProgressAt, at.getTime());
     }
     const ms = at.getTime();
@@ -742,6 +785,8 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
   };
 
   function state(): HostedWatchState {
+    const waitingAtGate = isWaitingAtGate();
+    const gateWaitMs = Math.round(currentGateWaitMs(now().getTime()));
     return {
       routeId: routeId(input.route),
       root: input.route.root,
@@ -758,6 +803,8 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
       effects: effectsOf(),
       required,
       why,
+      ...(waitingAtGate ? { waitingAtGate: true } : {}),
+      ...(gateWaitMs > 0 ? { gateWaitMs } : {}),
     };
   }
 

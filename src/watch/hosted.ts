@@ -72,6 +72,10 @@ export type HostedWatchState = {
   required: boolean;
   /** The standby reason, the failure, or the stop reason; null while cycling. */
   why: string | null;
+  /** True while this watch is fairly queued in a shared pass gate or paused at a slice yield. */
+  waitingAtGate?: boolean;
+  /** Milliseconds spent waiting at the shared pass gate since `lastCycleAt` (reset on cycle). */
+  gateWaitMs?: number;
 };
 
 /** The host half of one hosted watch. */

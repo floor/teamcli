@@ -3148,6 +3148,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         cycles,
         watchLastCycleAtMs: Date.parse(watchState.lastCycleAt ?? watchState.startedAt),
         watchCycleLimitMs: watchCycleLimitMs(watchState),
+        watchWaitingAtGate: watchState.waitingAtGate === true,
+        watchGateWaitMs: watchState.gateWaitMs ?? 0,
         missed,
         watchStartLimitMs: (team.watch.watchStartLimit ?? 120) * 1000,
         childLateLimit,
