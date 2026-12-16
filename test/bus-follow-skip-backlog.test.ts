@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { followBus, type BusFollow } from '../src/bus/follow.ts';
 import { appendEvent, eventLogPath } from '../src/bus/log.ts';
-import { busSocket, publishBus, startBus, subscribeBusOnce, type BusHandle } from '../src/bus/server.ts';
+import { busSocket, publishToBus, startBus, subscribeBusOnce, type BusHandle } from '../src/bus/server.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { messageKeyOf } from '../src/store/keys.ts';
 import { shortSocketBase } from './helpers.ts';
@@ -282,7 +282,7 @@ test('startBus attaches a skipBacklog follower at newestSeq with no cursor-0 sca
   try {
     expect(raw.first).toEqual({ ok: true, kind: 'events', events: [], cursor: 25 });
 
-    const pub26 = await publishBus(world.root, {
+    const pub26 = await publishToBus(world.root, {
       kind: 'message.arrived',
       record_id: 'live-26',
       session: 'synthetic',
@@ -311,7 +311,7 @@ test('startBus attaches a skipBacklog follower at newestSeq with no cursor-0 sca
     }, { home: world.home }));
   });
   await up;
-  const pub27 = await publishBus(world.root, {
+  const pub27 = await publishToBus(world.root, {
     kind: 'message.arrived',
     record_id: 'live-27',
     session: 'synthetic',
@@ -436,7 +436,7 @@ test('8 followers reconnecting concurrently with skipBacklog while appends arriv
   // Every connected follower receives live events published after attach.
   for (let i = 1; i <= 8; i++) {
     const seat = `worker-${String(i)}`;
-    const pub = await publishBus(world.root, {
+    const pub = await publishToBus(world.root, {
       kind: 'message.arrived',
       record_id: `post-${seat}`,
       session: 'synthetic',
