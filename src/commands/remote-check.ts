@@ -29,6 +29,7 @@ import { readTeamConfig } from '../file/team-config.ts';
 import type { Io } from '../io.ts';
 import { hasJsonFlag, writeJson, writeJsonError } from '../output/index.ts';
 import { registeredRootOf } from '../registry/teams.ts';
+import { plainLine } from '../launch/plain.ts';
 
 export const REMOTE_CHECK_USAGE = `Usage: team check remote typecheck [--json]
        team check remote build [--json]
@@ -228,12 +229,19 @@ export async function runRemoteCheckCommand(
     });
     const outcome = await (sources.askDaemon ?? askDaemonRemoteCheck)(daemonSocketPath(home), request);
     if (outcome.kind === 'unavailable') {
-      return fail(
-        io,
-        parsed.json,
-        'remote-check.daemon-unavailable',
-        'the machine daemon is not running; start it so remote checks can reach the check server',
-      );
+      const code = plainLine(outcome.code ?? 'unknown connect error');
+      const detail = outcome.message === undefined ? code : `${code}: ${plainLine(outcome.message)}`;
+      const socket = plainLine(daemonSocketPath(home));
+      const absent = outcome.code === 'ENOENT' || outcome.code === 'ECONNREFUSED';
+      const denied = outcome.code === 'EPERM' || outcome.code === 'EACCES';
+      // A refused local connect is not proof the daemon process stopped. In particular a
+      // command sandbox may deny a live socket; keep its errno instead of recommending a restart.
+      const message = absent
+        ? `the machine daemon is not listening at ${socket} (${detail}); start it or check its socket path so remote checks can reach the check server`
+        : `cannot connect to the machine daemon at ${socket} (${detail}); ${denied
+          ? 'check this process’s sandbox or socket permissions; a running daemon may still be unreachable'
+          : 'check the runtime and socket access before restarting a daemon that may already be running'}`;
+      return fail(io, parsed.json, 'remote-check.daemon-unavailable', message);
     }
     if (outcome.kind === 'deadline') {
       return fail(io, parsed.json, 'remote-check.deadline', 'timed out waiting for the machine daemon to finish the remote check');
