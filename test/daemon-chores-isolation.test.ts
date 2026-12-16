@@ -2858,8 +2858,7 @@ describe('under the machine daemon', () => {
       // The child is subscribed when the fleet's first beat starts it; only then can a frame
       // reach the daemon, so the scene waits for that beat before answering as the child.
       await waitUntil(() => fake.sends.some((message) => message.type === 'tick'), 5000);
-      // The daemon judges a heartbeat against its own real clock, so these frames carry real
-      // instants; only the watch state below is framed on the scene's fixed instant.
+      // The daemon judges heartbeats and completed watch cycles against its own real clock.
       fake.emit({ type: 'ready', pid: 4730, at: new Date().toISOString() });
       fake.emit({ type: 'heartbeat', at: new Date().toISOString(), rssBytes: 40 * 1024 * 1024, busy: null, markerCache: null });
       await waitUntil(() => fake.sends.some((message) => message.type === 'watch-beat'), 5000);
@@ -2869,14 +2868,16 @@ describe('under the machine daemon', () => {
       expect(beat).toMatchObject({ root: made.root, presence: null });
 
       // The child's frame is the record the daemon publishes: no second state is computed here.
+      // A fixed historical completion would correctly trigger stalled-cycle recovery (5563fff43).
+      const completedAt = new Date().toISOString();
       const state = {
         routeId: '0123456789abcdef0123456789abcdef',
         root: made.root,
         team: 'acme',
         session: 'acme-dev',
         phase: 'running' as const,
-        startedAt: AT,
-        lastCycleAt: AT,
+        startedAt: completedAt,
+        lastCycleAt: completedAt,
         lastCycleOutcome: 'pass' as const,
         cycles: 3,
         failures: 0,
