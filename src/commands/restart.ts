@@ -150,7 +150,7 @@ import { beginSession } from '../sessions/registry.ts';
 import { seatSocketDirs, liveSocketOf } from '../send/address.ts';
 import { livePlacement } from '../send/placement.ts';
 import { launchPermissionMode, runningPermissionMode } from '../status/permission-mode.ts';
-import { bannerModel, modelDiffers, seatModel, wrapperSeat } from '../status/statusline.ts';
+import { bannerModel, bannerNames, modelDiffers, seatModel, wrapperSeat } from '../status/statusline.ts';
 import { quotaSeat, accountQuotaHold, accountQuotaWords } from '../quota/account-hold.ts';
 import { approvalStanding, findStore, readApproval, type Ceilings, type Standing } from '../store/store.ts';
 import { seatSessionName, senderNameModeFor } from '../send/names.ts';
@@ -1358,7 +1358,7 @@ export type PerformResult =
   /** A self-restart's conversation could not be resumed: the seat was stopped, nothing fresh started. */
   | { kind: 'continuity'; message: string }
   /** `folder`: where a launch that went out and did not reach ready was started. */
-  | { kind: 'not-ready'; message: string; folder?: string }
+  | { kind: 'not-ready'; message: string; folder?: string; modelMismatch?: true }
   | { kind: 'herdr' }
   | { kind: 'run-lock'; held: number; startedAt: number | null }
   | {
@@ -2538,6 +2538,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const restartTalkyOn = isTalkyCarrierEnabled({ home, root, team, env: out.env });
     const report = await executePlan(plan, session, host, {
       exitStateDir: dir,
+      stopOnModelMismatch: true,
       ...(restartTalkyOn ? { talkyCarrier: { root, team: team.project, lite: liteMode, env: out.env } } : {}),
       restoreGuard: () => { const hold = quotaHoldOf(); return hold === undefined ? bindings.guard(name) : accountQuotaWords(hold); },
       ...(deadShell === undefined ? {} : { beforeLaunchLine: (_seat, pane) => {
@@ -2625,7 +2626,12 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         : exited
           ? `${name}: the CLI exited to the shell`
           : failure !== undefined ? `${name}: ${failure}` : `${name} did not reach a ready prompt`;
-      return { kind: 'not-ready', message: `${message}${keptAt(draftCopy)}`, folder: planSeat.cwd };
+      return {
+        kind: 'not-ready',
+        message: `${message}${keptAt(draftCopy)}`,
+        folder: planSeat.cwd,
+        ...(report.modelMismatches?.includes(name) ? { modelMismatch: true as const } : {}),
+      };
     }
     // The launch reached a ready prompt: the sign-off this run lifted stays off from here on,
     // whatever the binding reads below say about the record.
@@ -2842,7 +2848,8 @@ export function readBackOf(seat: Seat, screen: string | undefined): ReadBack {
         const wantedVer = wantedBase.slice(1).map((w) => (/^k[0-9]/.test(w) ? w.slice(1) : w));
         return stripped.length === wantedVer.length && stripped.every((w, idx) => wantedVer[idx] === w);
       })();
-    return exactSame || baseSame || suffixSame || kimiSame ? { kind: 'match', model: banner } : { kind: 'mismatch', expected, shown: banner };
+    const providerSame = fromLaunch === null && bannerNames(banner, seat);
+    return exactSame || baseSame || suffixSame || kimiSame || providerSame ? { kind: 'match', model: banner } : { kind: 'mismatch', expected, shown: banner };
   }
   return { kind: 'unread' };
 }

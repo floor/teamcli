@@ -212,7 +212,10 @@ function commandWord(word: string): string | null {
  * word this reader cannot follow names no program at all.
  */
 export function launchProgram(launch: string): string | null {
-  const words = launch.trim().split(/\s+/).filter((word) => word !== '');
+  // Read shell words so quoted leading assignments with spaces (e.g. secret lookup
+  // commands `ANTHROPIC_AUTH_TOKEN="$(...)"`) stay one assignment word instead of
+  // splitting into false program tokens.
+  const words = wordsOf(launch);
   let at = 0;
   while (at < words.length && ASSIGNMENT.test(words[at]!)) at += 1;
   if (at < words.length && (words[at]!.split('/').pop() ?? words[at]!) === 'env') {

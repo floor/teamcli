@@ -688,6 +688,7 @@ async function execute(argv: string[], rawIo: Io, options: SwapCommandOptions): 
       version: choice.recipe.version,
       display: choice.recipe.display,
       launch: choice.recipe.launch,
+      ...(choice.recipe.launcher ? { launcher: choice.recipe.launcher } : {}),
       ...(choice.recipe.modelFrom ? { modelFrom: choice.recipe.modelFrom } : {}),
       ...(choice.recipe.effort ? { effort: choice.recipe.effort } : {}),
       ...(choice.recipe.account ? { account: choice.recipe.account } : {}),
