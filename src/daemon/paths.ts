@@ -73,6 +73,13 @@ export function daemonStatePath(home: string = homedir()): string {
   return join(machineConfigDir(home), 'daemon.state.json');
 }
 
+/** Bounded marker written by a planned daemon restart (`team daemon restart` or `team daemon install`)
+ *  so the activation floor check does not roll active queue roots back to dark while the planned
+ *  restart completes. */
+export function daemonPlannedRestartPath(home: string = homedir()): string {
+  return join(machineConfigDir(home), 'daemon.planned-restart.json');
+}
+
 /** The daemon's one log file. */
 export function daemonLogPath(home: string = homedir()): string {
   return join(machineConfigDir(home), 'daemon.log');
