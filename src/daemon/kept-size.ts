@@ -6,11 +6,18 @@ import { lstatSync, opendirSync, type Dir, type Stats } from 'node:fs';
 import { join } from 'node:path';
 import { ownSizeRoot } from './disk-pressure.ts';
 import { HYGIENE_ENTRY_LIMIT, HYGIENE_TURN_MS, HYGIENE_YIELD_CHUNK } from './disk-hygiene.ts';
-export type KeptSizeProgress = { bytes: number; entries: number; selectedFolders: number; completedFolders: number; skippedEntries: number; skippedSubtrees: number; pendingDirectories: number; complete: boolean };
+export type KeptSizeProgress = {
+  bytes: number; entries: number; selectedFolders: number; completedFolders: number;
+  skippedEntries: number; skippedSubtrees: number; pendingDirectories: number; complete: boolean;
+  statFailures: number; foreignOwnedEntries: number; multiplyLinkedFiles: number; invalidBlockCounts: number;
+};
+type EntryOmission = 'statFailures' | 'foreignOwnedEntries' | 'multiplyLinkedFiles' | 'invalidBlockCounts';
 type Frame = { path: string; dir: Dir; stat: Stats; depth: number };
 export function createKeptSize(input: { home: string; root: string; select: (name: string) => boolean }) {
   const stack: Frame[] = [];
-  const progress: KeptSizeProgress = { bytes: 0, entries: 0, selectedFolders: 0, completedFolders: 0, skippedEntries: 0, skippedSubtrees: 0, pendingDirectories: 0, complete: false };
+  const progress: KeptSizeProgress = { bytes: 0, entries: 0, selectedFolders: 0, completedFolders: 0, skippedEntries: 0, skippedSubtrees: 0, pendingDirectories: 0, complete: false,
+    statFailures: 0, foreignOwnedEntries: 0, multiplyLinkedFiles: 0, invalidBlockCounts: 0 };
+  const omit = (reason: EntryOmission): void => { progress.skippedEntries++; progress[reason]++; };
   let started = false, closed = false, running = false;
   const snapshot = (): KeptSizeProgress => ({ ...progress, pendingDirectories: stack.length });
   const close = (): void => { closed = true; for (const frame of stack) try { frame.dir.closeSync(); } catch {} stack.length = 0; };
@@ -43,11 +50,13 @@ export function createKeptSize(input: { home: string; root: string; select: (nam
           else if (frame.depth !== 0 || input.select(entry.name)) {
             const path = join(frame.path, entry.name);
             let st: Stats;
-            try { st = lstatSync(path); } catch { progress.skippedEntries++; continue; }
+            try { st = lstatSync(path); } catch { omit('statFailures'); continue; }
             // Top-level inventory counts directories only. An owned link below
             // one contributes only its own blocks; its target is never opened.
             if (frame.depth === 0 && !st.isDirectory()) continue;
-            if (st.uid !== process.getuid?.() || st.isFile() && st.nlink > 1 || !Number.isSafeInteger(st.blocks) || st.blocks < 0) { progress.skippedEntries++; continue; }
+            if (st.uid !== process.getuid?.()) { omit('foreignOwnedEntries'); continue; }
+            if (st.isFile() && st.nlink > 1) { omit('multiplyLinkedFiles'); continue; }
+            if (!Number.isSafeInteger(st.blocks) || st.blocks < 0) { omit('invalidBlockCounts'); continue; }
             if (st.isDirectory() && st.dev !== stack[0]!.stat.dev) { progress.skippedSubtrees++; continue; }
             progress.entries++; progress.bytes += st.blocks * 512;
             if (st.isDirectory()) {
@@ -77,5 +86,14 @@ export function keptSizeText(size: KeptSizeProgress, knownFolders: number): stri
   const full = size.complete && unfinished === 0 && size.skippedEntries === 0 && size.skippedSubtrees === 0;
   const measured = `${(size.bytes / (1024 * 1024)).toFixed(1)} MiB allocated observed`;
   if (full) return `${measured}; fully measured ${size.completedFolders} folders / ${size.entries} metadata entries (non-atomic scan)`;
-  return `at least ${measured}; not fully measured: ${unfinished} unfinished folders, ${size.pendingDirectories} open directory cursors, ${size.skippedSubtrees} skipped subtrees, ${size.skippedEntries} unmeasured entries; unread remainder bytes unknown`;
+  // Source: the 2026-12-16 kept-folder notice had no unfinished traversal but
+  // 267145 omitted entries. Traversal completion is not allocation coverage:
+  // retain each refusal's reason rather than implying the pass budget lost it.
+  const reasons = [
+    size.statFailures > 0 ? `${size.statFailures} metadata reads failed` : '',
+    size.foreignOwnedEntries > 0 ? `${size.foreignOwnedEntries} entries owned by another user` : '',
+    size.multiplyLinkedFiles > 0 ? `${size.multiplyLinkedFiles} multiply-linked files (allocation not attributed)` : '',
+    size.invalidBlockCounts > 0 ? `${size.invalidBlockCounts} invalid allocated-block counts` : '',
+  ].filter(Boolean).join(', ');
+  return `at least ${measured}; not fully measured: ${unfinished} unfinished folders, ${size.pendingDirectories} open directory cursors, ${size.skippedSubtrees} skipped subtrees, ${size.skippedEntries} unmeasured entries${reasons ? '; ' + reasons : ''}${size.complete ? '; directory traversal finished' : ''}; unread remainder bytes unknown`;
 }

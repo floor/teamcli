@@ -110,6 +110,8 @@ test('a finished walk names hard-linked entries and keeps removal proof separate
     for (let turn = 0; turn < 100 && !size.complete; turn++) size = await scan.step({ limit: 16 });
     expect(size.complete).toBe(true); expect(size.completedFolders).toBe(20);
     expect(size.pendingDirectories).toBe(0); expect(size.skippedSubtrees).toBe(0); expect(size.skippedEntries).toBe(40);
+    expect(size.multiplyLinkedFiles).toBe(40); expect(size.statFailures).toBe(0);
+    expect(size.foreignOwnedEntries).toBe(0); expect(size.invalidBlockCounts).toBe(0);
     const text = keptSizeText(size, 20);
     console.log('kept-size scene:', JSON.stringify(size), text);
     expect(text).toContain('0 unfinished folders, 0 open directory cursors, 0 skipped subtrees, 40 unmeasured entries');

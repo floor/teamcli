@@ -11,7 +11,7 @@ import { readStateFile, writeStateFile } from '../file-write.ts';
 import { ownSizeRoot } from './disk-pressure.ts';
 import { createKeptSize, keptSizeText } from './kept-size.ts';
 import { HYGIENE_ENTRY_LIMIT, HYGIENE_TOP_LEVEL_LIMIT, HYGIENE_TURN_MS } from './disk-hygiene.ts';
-type Ledger = { v: 2; day: string; id: string; text: string; sent: boolean; stage: 'measuring' | 'complete' };
+type Ledger = { v: 3; day: string; id: string; text: string; sent: boolean; stage: 'measuring' | 'complete' };
 type NoticeInput = { home: string; now?: () => Date; liveScratch?: () => ReadonlySet<string>; notify: (notice: {id: string; text: string}) => Promise<boolean> };
 // Only current roster records are inspected, one agent file at a time; historical
 // agent registries and project payloads are never materialized for this inventory.
@@ -61,10 +61,11 @@ function createKeptNotice(input: NoticeInput, kind: 'runs' | 'scratch') {
         const raw = readStateFile(path, kind === 'runs' ? 8192 : 64 * 1024, dir);
         const saved = raw === null ? null : JSON.parse(raw);
         if (saved && (typeof saved.day !== 'string' || typeof saved.id !== 'string' || typeof saved.text !== 'string' || typeof saved.sent !== 'boolean'
-          || saved.v === 2 && saved.stage !== 'measuring' && saved.stage !== 'complete')) throw new Error('kept-folder notice ledger is unreadable');
-        // v1 froze a depth/node-limited sample for the day. Re-measure it once
-        // after upgrade, including a truthful in-progress correction notice.
-        let notice: Ledger | null = saved?.v === 2 ? saved : null;
+          || (saved.v === 2 || saved.v === 3) && saved.stage !== 'measuring' && saved.stage !== 'complete')) throw new Error('kept-folder notice ledger is unreadable');
+        // v1 froze a shallow sample; v2 omitted the reasons entries were not
+        // measured. Re-measure either once on upgrade, including that day's
+        // completed notices, rather than replaying the ambiguous old result.
+        let notice: Ledger | null = saved?.v === 3 ? saved : null;
         const today = now().toISOString().slice(0, 10);
         if (notice && !notice.sent) { latest = notice.text; await deliver(notice); if (!notice.sent) { report.pending = notice.stage === 'measuring'; return report; } }
         if (notice?.day === today && notice.stage === 'complete') { latest = notice.text; return report; }
@@ -104,11 +105,13 @@ function createKeptNotice(input: NoticeInput, kind: 'runs' | 'scratch') {
         if (closed) return report;
         let paths = '', named = 0;
         if (kind === 'scratch') for (const name of names) { const next = (paths ? ', ' : '') + join(root, name); if (Buffer.byteLength(paths + next) > 16 * 1024) break; paths += next; named++; }
-        latest = `${label} kept: no end proof: ${count} ${noun}; ${keptSizeText(size, count)}; oldest folder age estimate ${(oldest / 3600000).toFixed(1)}h${paths ? '; ' + paths : ''}${kind === 'scratch' && named < count ? `; ${count - named} more (bounded name list)` : ''}`;
+        // End proof authorizes removal, independently of whether size traversal
+        // finished. A complete measurement never grants cleanup permission.
+        latest = `${label} kept: no end proof for removal: ${count} ${noun}; ${keptSizeText(size, count)}; oldest folder age estimate ${(oldest / 3600000).toFixed(1)}h${paths ? '; ' + paths : ''}${kind === 'scratch' && named < count ? `; ${count - named} more (bounded name list)` : ''}`;
         report.pending = !size.complete;
         if (!size.complete && size.entries === 0) return report;
         if (!size.complete && notice?.day === today && notice.stage === 'measuring') return report; // one progress notice, not one per beat
-        notice = { v: 2, day: today, id: notice?.day === today && notice.stage === 'measuring' ? notice.id + '-complete' : `kept-${kind}-${randomUUID()}`, text: latest,
+        notice = { v: 3, day: today, id: notice?.day === today && notice.stage === 'measuring' ? notice.id + '-complete' : `kept-${kind}-${randomUUID()}`, text: latest,
           sent: count === 0, stage: size.complete ? 'complete' : 'measuring' };
         save(notice); await deliver(notice);
         if (size.complete) { measurement.close(); measurement = null; }
