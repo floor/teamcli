@@ -75,6 +75,35 @@ describe('hosted watch next wait diagnostics', () => {
     } finally { release(); }
   });
 
+  test('each chosen wait reports once, with no extra reports during beats, nudge release or stop', async () => {
+    let at = Date.parse(AT);
+    let loopSeen!: HostedLoop;
+    const reports: HostedWatchState[] = [];
+    const host = createHostedWatch({ route: ROUTE, now: () => new Date(at),
+      onWaitState: (state) => { reports.push(state); },
+      run: async (loop) => {
+        loopSeen = loop;
+        do { loop.cycled(new Date(at)); }
+        while (await loop.wait(10_000, { between: true, reason: 'ordinary' }));
+        return 0;
+      } });
+    hosts.push(host);
+    expect(reports).toHaveLength(1);
+    for (let beat = 0; beat < 9; beat++) {
+      at += 1000;
+      host.tick(new Date(at));
+    }
+    expect(host.state().cycles).toBe(1);
+    expect(reports).toHaveLength(1);
+    loopSeen.nudge?.();
+    await flush();
+    expect(host.state().cycles).toBe(2);
+    expect(reports).toHaveLength(2);
+    expect(reports.map((state) => state.nextWaitReason)).toEqual(['ordinary', 'ordinary']);
+    await host.stop('scene ended');
+    expect(reports).toHaveLength(2);
+  });
+
   test('child frames preserve the optional pair and accept older rows without it', () => {
     const pair = { nextWaitAt: AT, nextWaitReason: 'cut-retry' };
     expect(readWatchState({ ...legacy(), ...pair })).toMatchObject(pair);
