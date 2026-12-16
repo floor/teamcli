@@ -1,6 +1,6 @@
 // A launch profile, read from the CLI's YAML file. The screen is loaded separately.
 import { rulesTextFile } from '../launch/rules-text.ts';
-import { antigravityOwnPermissions, claudeAbsoluteRule, grokOwnAllows, readSeatSettings } from '../launch/seat-permissions.ts';
+import { antigravityOwnPermissions, claudeAbsoluteRule, grokOwnAllows, OWN_INBOX_TOOLS, readSeatSettings } from '../launch/seat-permissions.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -381,7 +381,7 @@ export type SettingsBlock = { option: string; value: string };
  *  install's runner — the executable and its entry script — which reach the inbox server
  *  whether or not `team` is on the PATH. `file` is the team file the launch read, when it read
  *  one: the server resolves the team from it, whatever folder it starts in. */
-export type InboxPlace = { seat: string; session: string; command: string; entry: string; file?: string; epoch?: string; env?: Record<string, string>; scratch?: string };
+export type InboxPlace = { seat: string; session: string; command: string; entry: string; file?: string; epoch?: string; env?: Record<string, string>; scratch?: string; nativePolicy?: string };
 
 /**
  * This seat's own entry name in a CLI's user-level MCP store:
@@ -688,6 +688,25 @@ export function launchCommandOrRefusal(
   }
   if (place) {
     for (const word of profile.mcpInbox?.launchArgs ?? []) options.push(fillInboxPlace(word, place));
+    if (profile.cli === 'codex') {
+      // Supported by the pinned rust-v0.167.0 config.schema.json, RawMcpServerConfig.tools.
+      // Merge per-tool leaves; never replace the server's tools table or approval default.
+      const held = cliWordList(profile.cli, launch) ?? [];
+      const configured = held.flatMap((word, at) => word === '-c' || word === '--config' ? [held[at + 1] ?? ''] : word.startsWith('--config=') ? [word.slice(9)] : []);
+      for (const tool of OWN_INBOX_TOOLS) {
+        const key = `mcp_servers.team_inbox.tools.${tool}.approval_mode`;
+        if (!configured.some(word => word.split('=')[0]?.trim() === key)) options.push('-c', `${key}="auto"`);
+      }
+    }
+    if (profile.cli === 'gemini') {
+      if (place.scratch !== undefined) {
+        if (place.scratch.includes(',')) return { command: '', refusal: 'its private scratch path cannot be expressed as one native directory argument' };
+        const held = cliWordList(profile.cli, launch) ?? [];
+        const directories = held.flatMap((word, at) => word === '--include-directories' ? (held[at + 1] ?? '').split(',') : word.startsWith('--include-directories=') ? word.slice(22).split(',') : []);
+        if (!directories.includes(place.scratch)) options.push('--include-directories', place.scratch);
+      }
+      if (place.nativePolicy !== undefined && !(cliWordList(profile.cli, launch) ?? []).includes(place.nativePolicy)) options.push('--policy', place.nativePolicy);
+    }
     if (profile.cli === 'grok' && place.scratch !== undefined) {
       try {
         const held = cliWordList(profile.cli, launch) ?? [];

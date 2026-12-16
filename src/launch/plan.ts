@@ -2159,6 +2159,7 @@ export function upPlan(input: UpInput): Step[] {
       seat: seat.name,
       session,
       ...(input.home === undefined ? {} : { scratch: seatTempOf(input.home, input.root, session, seat.name).path }),
+      ...(profile.cli !== 'gemini' || input.cliHooks?.[seat.name] === undefined ? {} : { nativePolicy: `${input.cliHooks[seat.name]}.inbox-policy.toml` }),
       ...seatRunner(input.home),
       ...(input.teamFile === undefined ? {} : { file: input.teamFile }),
       ...(input.briefEpochs?.[seat.name] === undefined ? {} : { epoch: input.briefEpochs[seat.name] }),

@@ -21,7 +21,7 @@
 // is one this run names on the seat's launch line, and the hooks take nothing from the CLI's
 // stdin — no session id, no transcript path, no environment.
 import { guardHookProblem, guardProblemWords } from './guard-check.ts';
-import { claudeAbsoluteRule, claudeOwnPermissions, mergeClaudeSeatSettings, readSeatSettings } from './seat-permissions.ts';
+import { claudeAbsoluteRule, claudeOwnPermissions, GEMINI_OWN_INBOX_POLICY, mergeClaudeSeatSettings, readSeatSettings } from './seat-permissions.ts';
 import { seatTempOf } from './seat-temp.ts';
 import { claudeDirectorySettings, type LaunchDirectories } from './allowed-dirs.ts';
 import { logLine } from '../log.ts';
@@ -904,6 +904,11 @@ function writeCliHooks(
         if (held === null ? current !== null : current === null || current.dev !== held.dev || current.ino !== held.ino || current.nlink !== 1
           || current.size !== held.size || current.mtimeMs !== held.mtimeMs || current.ctimeMs !== held.ctimeMs) continue;
       } catch { continue; }
+    }
+    if (declaration?.cli === 'gemini') {
+      const policy = `${settingsPath}.inbox-policy.toml`, held = lstatOrNull(policy);
+      if (held !== null && (!held.isFile() || !mine(held) || held.nlink !== 1 || settingsBefore(policy)?.text !== GEMINI_OWN_INBOX_POLICY)) continue;
+      if (!writeSettings(policy, GEMINI_OWN_INBOX_POLICY)) continue;
     }
     if (!writeSettings(settingsPath, text)) continue;
     landed[seat] = settingsPath;

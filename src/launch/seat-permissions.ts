@@ -6,6 +6,10 @@ import { PROVIDER_SWITCHES } from '../settings/claude-auth.ts';
 export const OWN_INBOX_TOOLS = ['ack', 'inbox_ack', 'inbox_check', 'inbox_read'] as const;
 export const ownInboxAllows = (server = 'team-inbox'): string[] => OWN_INBOX_TOOLS.map(tool => `mcp__${server}__${tool}`);
 
+/** Gemini's documented per-tool MCP policy, not its server-wide trust switch. This file
+ * lives beside managed hooks, outside the writable scratch root. */
+export const GEMINI_OWN_INBOX_POLICY = `# TeamCLI owned inbox operations only.\n[[rule]]\nmcpName = "team-inbox"\ntoolName = ${JSON.stringify(OWN_INBOX_TOOLS)}\ndecision = "allow"\npriority = 200\n`;
+
 function object(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('the existing seat settings must be an object');
   return value as Record<string, unknown>;
