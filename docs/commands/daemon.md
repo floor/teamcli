@@ -16,7 +16,7 @@ machine with no broker handler never falls back to a per-clone broker.
 
 ## Synopsis
 
-    team daemon status [--json]
+    team daemon status [--heap] [--json]
     team daemon run [--root <folder>] [--started-by <source>] [--presence] [--watch] [--send-server]
     team daemon install [--home <folder>] [--root <folder>] [--presence] [--watch] [--send-server] [--no-presence] [--no-watch] [--no-send-server] [--dry-run] [--request] [--reason <text>] [--approval <request-id>] [--json]
     team daemon restart [--dry-run] [--json]
@@ -62,6 +62,16 @@ declared session does not bypass a stopped team's lifecycle.
 - `team daemon: unknown (<why>); socket <path>` — the state record or the socket cannot be read,
   so the reading cannot tell;
 - `team daemon: not running; socket <path>` — there is neither a live state record nor a socket.
+
+`status --heap` adds an opt-in census for the daemon and its chores children; ordinary status
+does not collect it. Text prints `mallocCurrent` for allocator-reported outstanding bytes and
+`mallocTotalAllocated` for cumulative bytes allocated. JSON carries `mallocCurrentBytes` and
+`mallocTotalAllocatedBytes` in `heap.daemon` and each `heap.chores[].heap`. These are the sums of
+the underlying allocator's normal and huge counters, rounded and updated by the allocator;
+neither is resident memory (`rssBytes`) or a total of JavaScript object sizes. Each metric is
+omitted when its complete raw counters are unavailable. A newer reader accepts an older daemon's
+`mallocBytes` as current only, and never derives a cumulative total from it. Older readers accept
+the new optional fields but may omit those metrics from their display.
 
 `run` starts the daemon in the foreground and serves until it receives SIGINT or SIGTERM. It
 prints `team daemon: running (pid <pid>); socket <path>; roots <n> (send <n>, bus <n>); broker not
