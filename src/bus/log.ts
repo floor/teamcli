@@ -39,7 +39,7 @@ import {
   type EventKind,
 } from './kinds.ts';
 import { eventLogSettingsFor } from './log-settings.ts';
-import { eventOffsetsSteps, eventAt, offsetKey, type OffsetIndex } from './offsets.ts';
+import { eventOffsetsSteps, eventAt, offsetKey, scanEventRange, type OffsetIndex } from './offsets.ts';
 import {
   INDEX_SUFFIX,
   SEAL_DOMAIN,
@@ -568,17 +568,7 @@ function verifiedRangeOf(
 ): { oldest: number; newest: number; declaredOldest: number | null } | null {
   if (!signedHistory) {
     try {
-      const index = drainSteps(eventOffsetsSteps([path], parsePlainEventLine));
-      if (index.entries.length === 0) return null;
-      let oldest = Infinity, newest = 0, declaredOldest: number | null = null;
-      for (const entry of index.entries) {
-        oldest = Math.min(oldest, entry.seq); newest = Math.max(newest, entry.seq);
-        if (entry.kind === 'team.event-log-dropped') {
-          const value = eventAt(index, entry, parsePlainEventLine)?.payload.dropped_oldest_seq;
-          if (value !== undefined) declaredOldest = Math.min(declaredOldest ?? value, value);
-        }
-      }
-      return { oldest, newest, declaredOldest };
+      return scanEventRange(path, parsePlainEventLine);
     } catch { return null; }
   }
   const keyState = messageKeyState(home);
@@ -1081,7 +1071,7 @@ function streamAppendIndexOf(project: string, root: string, home: string, kept: 
   const opened = drainSteps(streamOffsetsOf(project, root, home, kept, signedHistory));
   if (!opened.ok) return opened;
   const duplicates = new Map<string, SignedEventRecord>();
-  const entries = wanted === 'all' ? opened.index.entries.filter(entry => entry.kind === 'team.event-log-dropped')
+  const entries = wanted === 'all' ? opened.index.drops
     : wanted === null ? [] : opened.index.entries.matching(wanted.key);
   for (const entry of entries) {
     const record = eventAt(opened.index, entry, opened.parse);
@@ -1133,7 +1123,7 @@ export function* openEventBriefCatalogSteps(project: string, root: string, home:
     oldestSeq: opened.index.entries.at(0)?.seq ?? null,
     newestSeq: opened.index.entries.at(-1)?.seq ?? null,
     unverified: opened.index.unverified, unsealed: 0, sealedNewestSeq: null,
-    *entries() { for (const entry of opened.index.entries) yield entry.brief; },
+    *entries() { yield* opened.index.entries.briefs(); },
     find(wanted) {
       try {
         for (const entry of opened.index.entries.matching(offsetKey(wanted))) {

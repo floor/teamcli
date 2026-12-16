@@ -2542,6 +2542,23 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
    * answer and the final re-check — and sends the measured readings to the root's chores child,
    * which runs the durable half. A root with no ready child runs both halves here.
    */
+  let inlinePresenceTurn: Promise<void> = Promise.resolve();
+  const withInlinePresenceSlot = async (fn: () => Promise<void>): Promise<void> => {
+    const prior = inlinePresenceTurn;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    inlinePresenceTurn = prior.then(() => gate);
+    try {
+      await prior;
+      if (closed) return;
+      await fn();
+    } finally {
+      release();
+    }
+  };
+
   const runPresence = (one: (typeof presenceWork)[number]): Promise<void> => {
     let run: Promise<void>;
     run = traceBeatWork(`presence (wall):${one.route.root}`, () => (async () => {
@@ -2606,46 +2623,53 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         }
         return;
       }
-      try {
-        // The transitions are consumed under the state lock only after the step that appended
-        // them resolved, so the projection is at least as new as the lines read.
-        const applied = await one.activity(now());
-        if (applied.failed !== null) logPresenceOnce(one.route, `the activity step failed: ${applied.failed}`);
-        const bad = applied.seats.find((seat) => seat.bad !== null)?.bad;
-        if (typeof bad === 'string') logPresenceOnce(one.route, bad);
-      } catch (error) {
-        logPresenceOnce(one.route, `the activity step failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      // Only after the activity step may a source's staged identity be proven applied: the
-      // ingester wrote the projection and the activity reconciler fenced it in this pass.
-      traceBeatWork(`presence proof reconciliation (sync):${one.route.root}`, () => reconcileSeats(one));
-      try {
-        // Publication is a separate concern from the native channel's health: a bus append that
-        // fails is reported and retried by a later pass, and never marks presence unhealthy.
-        const published = await one.publisher(now());
-        if (published.failed !== null) logPresenceOnce(one.route, `the publish step failed: ${published.failed}`);
-        const failed = published.seats.find((seat) => seat.failure !== null)
-          ?? published.seats.find((seat) => seat.bad !== null);
-        if (failed !== undefined) {
-          logPresenceOnce(one.route, `the publish step failed: ${failed.failure ?? failed.bad ?? ''}`);
+      // Serialize inline fallback passes across routes so many hosted checkouts starting before
+      // the chores child is ready do not run activity/publish/held concurrently on the daemon heap.
+      await withInlinePresenceSlot(async () => {
+        if (closed || one.detaching) return;
+        try {
+          // The transitions are consumed under the state lock only after the step that appended
+          // them resolved, so the projection is at least as new as the lines read.
+          const applied = await one.activity(now());
+          if (applied.failed !== null) logPresenceOnce(one.route, `the activity step failed: ${applied.failed}`);
+          const bad = applied.seats.find((seat) => seat.bad !== null)?.bad;
+          if (typeof bad === 'string') logPresenceOnce(one.route, bad);
+        } catch (error) {
+          logPresenceOnce(one.route, `the activity step failed: ${error instanceof Error ? error.message : String(error)}`);
         }
-      } catch (error) {
-        logPresenceOnce(one.route, `the publish step failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      try {
-        // The held-frame step runs last and belongs to the receiver, never to the sender: it looks
-        // at a seat's pane only after a socket delivery of this route's history, and raises `held`
-        // when the frame sat at its dialog. A look that cannot answer is retried by a later pass.
-        const held = await one.held(now());
-        if (held.failed !== null) logPresenceOnce(one.route, `the held step failed: ${held.failed}`);
-        for (const id of held.raised) logPresenceOnce(one.route, `a socket frame was held at its seat's dialog: ${id}`);
-      } catch (error) {
-        logPresenceOnce(one.route, `the held step failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    })().finally(() => {
+        // Only after the activity step may a source's staged identity be proven applied: the
+        // ingester wrote the projection and the activity reconciler fenced it in this pass.
+        traceBeatWork(`presence proof reconciliation (sync):${one.route.root}`, () => reconcileSeats(one));
+        try {
+          // Publication is a separate concern from the native channel's health: a bus append that
+          // fails is reported and retried by a later pass, and never marks presence unhealthy.
+          const published = await one.publisher(now());
+          if (published.failed !== null) logPresenceOnce(one.route, `the publish step failed: ${published.failed}`);
+          const failed = published.seats.find((seat) => seat.failure !== null)
+            ?? published.seats.find((seat) => seat.bad !== null);
+          if (failed !== undefined) {
+            logPresenceOnce(one.route, `the publish step failed: ${failed.failure ?? failed.bad ?? ''}`);
+          }
+        } catch (error) {
+          logPresenceOnce(one.route, `the publish step failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        try {
+          // The held-frame step runs last and belongs to the receiver, never to the sender: it looks
+          // at a seat's pane only after a socket delivery of this route's history, and raises `held`
+          // when the frame sat at its dialog. A look that cannot answer is retried by a later pass.
+          const held = await one.held(now());
+          if (held.failed !== null) logPresenceOnce(one.route, `the held step failed: ${held.failed}`);
+          for (const id of held.raised) logPresenceOnce(one.route, `a socket frame was held at its seat's dialog: ${id}`);
+        } catch (error) {
+          logPresenceOnce(one.route, `the held step failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      });
+    })()).finally(() => {
       if (presenceRuns.get(one.route.root) === run) presenceRuns.delete(one.route.root);
-      if (presenceDirty.delete(one.route.root) && !closed && !one.detaching) requestPresence(one);
-    }));
+      if (presenceDirty.delete(one.route.root) && !closed && !one.detaching) {
+        setImmediate(() => requestPresence(one));
+      }
+    });
     return run;
   };
 
