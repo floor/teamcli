@@ -415,21 +415,46 @@ export const RELAY_PER_PASS = 3;
  *  is unknown, and the seat is told so rather than left waiting. */
 export const TAKEN_STALE_MS = 5 * 60_000;
 
-/** Whether any seat outbox in this session currently holds an unfinished `.taking` file (for
- *  example from a crashed prior relay) that will need `recoverTaken` once `TAKEN_STALE_MS` elapses. */
-export function hasPendingTakes(dir: string, session: string, seats: readonly string[]): boolean {
+/** Remaining milliseconds until the earliest unfinished `.taking` file in this session reaches
+ *  `TAKEN_STALE_MS` (5 min), or `null` when no `.taking` file exists. Used by the event-driven
+ *  outbox relay lane to arm a single one-shot recovery timer at the exact stale deadline. */
+export function nextStaleTakeDelayMs(
+  dir: string,
+  session: string,
+  seats: readonly string[],
+  nowMs: number,
+): number | null {
   const sessionDir = cliHookSessionDir(dir, session);
-  if (sessionDir === null || !existsSync(sessionDir)) return false;
+  if (sessionDir === null || !existsSync(sessionDir)) return null;
+  let earliestRemaining: number | null = null;
   for (const seat of seats) {
+    const p1 = outboxFolder(dir, session, seat, 1);
+    if (p1 === null || !existsSync(dirname(p1))) continue;
     for (const protocol of [1, 2] as const) {
-      const folder = outboxFolder(dir, session, seat, protocol);
+      const folder = protocol === 1 ? p1 : outboxFolder(dir, session, seat, 2);
       if (folder === null || !existsSync(folder)) continue;
-      for (const name of readdirSafe(folder)) {
-        if (name.endsWith('.taking')) return true;
+      const names = readdirSafe(folder);
+      for (const name of names) {
+        if (!name.endsWith('.taking')) continue;
+        const id = name.slice(0, -'.taking'.length);
+        if (!/^[0-9a-f-]{36}$/.test(id)) continue;
+        // Mirror `recoverTaken`: once `.result.json` or `.consumed` already stands, the take has
+        // been answered (it waits only for requester consumption/retire) and needs no stale timer.
+        if (names.includes(`${id}${RESULT_SUFFIX}`) || names.includes(`${id}${CONSUMED_SUFFIX}`)) continue;
+        try {
+          const stat = lstatSync(join(folder, name));
+          if (!stat.isFile() || stat.isSymbolicLink()) continue;
+          const remaining = Math.max(0, (stat.mtimeMs + TAKEN_STALE_MS) - nowMs);
+          if (earliestRemaining === null || remaining < earliestRemaining) {
+            earliestRemaining = remaining;
+          }
+        } catch {
+          // Disappeared between readdir and stat; no timer needed for it.
+        }
       }
     }
   }
-  return false;
+  return earliestRemaining;
 }
 
 /** The watch's side: runs up to `RELAY_PER_PASS` waiting requests of the named seats, oldest

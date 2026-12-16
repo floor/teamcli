@@ -27,7 +27,7 @@ import { basename, join, sep } from 'node:path';
 import { relayConfinedOutboxes } from '../commands/watch.ts';
 import type { TeamFile } from '../file/types.ts';
 import { cliHookSessionDir } from '../launch/cli-hook.ts';
-import { hasPendingTakes, RELAY_PER_PASS, TAKEN_STALE_MS } from '../send/confined-outbox.ts';
+import { nextStaleTakeDelayMs, RELAY_PER_PASS } from '../send/confined-outbox.ts';
 
 /** Narrow degraded-only fallback interval (ms) used ONLY for a route whose `fs.watch` failed
  *  to attach or errored (never a blanket poll for watched routes). `pollMs: 0` disables it. */
@@ -383,21 +383,20 @@ export function startOutboxRelayLane(input: OutboxRelayLaneInput): OutboxRelayLa
   const armStaleTakeIfNeeded = (route: OutboxRelayRoute, team: TeamFile): void => {
     if (stopped) return;
     const prev = staleTakeTimers.get(route.root);
+    if (prev !== undefined) {
+      clearTimeout(prev);
+      staleTakeTimers.delete(route.root);
+    }
     const dir = join(route.root, '.agents');
     const seatNames = team.seats.map((seat) => seat.name);
-    if (!hasPendingTakes(dir, route.session, seatNames)) {
-      if (prev !== undefined) {
-        clearTimeout(prev);
-        staleTakeTimers.delete(route.root);
-      }
-      return;
-    }
-    if (prev !== undefined) return;
-    // One-shot crash-recovery timer ONLY when an unfinished `.taking` file actually stands on disk.
+    const delayMs = nextStaleTakeDelayMs(dir, route.session, seatNames, input.now().getTime());
+    if (delayMs === null) return;
+    // One-shot crash-recovery timer ONLY when an unfinished `.taking` file actually stands on disk,
+    // scheduled for its exact stale deadline (+ 25 ms margin so `nowMs - mtimeMs >= TAKEN_STALE_MS`).
     const timer = setTimeout(() => {
       staleTakeTimers.delete(route.root);
       if (!stopped) scheduleRoute(route.root);
-    }, TAKEN_STALE_MS);
+    }, delayMs + 25);
     timer.unref?.();
     staleTakeTimers.set(route.root, timer);
   };
