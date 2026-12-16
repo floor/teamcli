@@ -244,6 +244,10 @@ export function* compactFallbackArchiveSteps(store: string, options: {deadline?:
       totals.scanned++; scannedThisTurn++; fallbackEntries(1, 0, phase === 0 ? 'markers' : 'attempts');
       const hash = phase === 0 ? markerHash(entry.name) : attemptsHash(entry.name);
       fallbackCheck('compaction-entry-skipped', hash === null || !entry.isFile());
+      if (hash !== null && !entry.isFile()) {
+        fallbackCheck('compaction-file-refused', true); scan.retry = true;
+        report.reason ??= `archive proof ${entry.name} is not a regular file; it stays and other proofs continue`;
+      }
       if (hash !== null && entry.isFile()) {
         const prefix = hash.slice(0, 2), group = candidates.get(prefix) ?? new Map<string, string[]>();
         const files = group.get(hash) ?? []; files.push(join(folder, entry.name)); group.set(hash, files); candidates.set(prefix, group);
