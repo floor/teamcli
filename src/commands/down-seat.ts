@@ -26,7 +26,7 @@ import { refuse, writeJson } from '../output/index.ts';
 import { profileFor } from '../profiles/index.ts';
 import { boxHoldsOwnExit, isBlockingDialogKind, restingStatus } from '../launch/stop-guard.ts';
 import { stopRunning } from './remove.ts';
-import { stateOfPane, WAIT_SECONDS, type DownSources } from './down.ts';
+import { readStateOfPane, WAIT_SECONDS, type DownSources } from './down.ts';
 import type { SelfRequest } from './restart.ts';
 
 export async function runDownSeat(name: string, args: Args, io: Io, sources: DownSources, internal: { selfRequest?: SelfRequest }): Promise<number> {
@@ -94,9 +94,10 @@ export async function runDownSeat(name: string, args: Args, io: Io, sources: Dow
       const cwd = sources.foregroundCwd?.(session, pane) ?? null;
       const screen = sources.screen(session, pane, seat.cli, cwd);
       const blockingDialog = isBlockingDialogKind(screen.kind) && !(screen.kind === 'login' && screen.composer === 'unsent');
-      let state = stateOfPane(agent.status, screen, { cli: seat.cli, foreground: sources.foreground(session, pane), shellBack: sources.shellBack?.(session, pane) ?? null, processNames: profile?.processNames ?? [] });
+      const activity = readStateOfPane(agent.status, screen, { cli: seat.cli, foreground: sources.foreground(session, pane), shellBack: sources.shellBack?.(session, pane) ?? null, processNames: profile?.processNames ?? [] });
+      let state = activity.decision;
       if (state === 'unsent' && restingStatus(agent.status, seat.cli) && boxHoldsOwnExit(seat.cli, sources.screenText(session, pane, seat.cli), { home, cwd: cwd ?? undefined })) state = 'free';
-      return { state, agent, blockingDialog, kind: screen.kind };
+      return { state, agent, blockingDialog, kind: screen.kind, reason: activity.reason };
     };
     let seen = read();
     if (args.flags.has('wait') && seen.state === 'working') {
@@ -112,7 +113,7 @@ export async function runDownSeat(name: string, args: Args, io: Io, sources: Dow
       if (seen.state === 'blocked') {
         return no(`${name}: blocked${seen.kind === undefined ? '' : ` (${seen.kind})`}; left as it is; the owner must inspect the pane and resolve its dialog, then retry team down ${name}; only the owner may choose team down ${name} --abandon to discard the pane`, undefined, owner ? `team down ${name} --abandon` : null);
       }
-      return no(`${name}: ${seen.state}; left as it is`);
+      return no(`${name}: ${seen.state === 'unknown' ? ('reason' in seen ? seen.reason : seen.state) : seen.state}; left as it is`);
     }
     const unnamed = seen.agent?.name === null ? recordedUnnamedStop(dir, session, name, seat.cli, sources, held) : null;
     if (!abandon && seen.agent?.name === null && unnamed === null) return no(`${name}: its unnamed CLI is not the recorded launch; left as it is`, 'down.held');

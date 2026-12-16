@@ -1,3 +1,4 @@
+import { readScreenHost } from './screen-host.ts';
 // The one guard of a seat's stop. Each of its three questions is answered from readings taken
 // right there, with nothing between the last reading and the effect, and every one fails closed:
 // evidence that is missing, empty, garbled or scrolled back is a refusal with its reason.
@@ -194,6 +195,9 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   const frame = reads.screen();
   const parsedScreen = typeof frame === 'string' ? readScreen(seat.cli, frame, { cwd, home: reads.home }) : undefined;
   const screenKind = parsedScreen?.kind;
+  const composer = typeof frame === 'string' ? classifyComposer(seat.cli, frame.split('\n'), { cwd, home: reads.home }).kind : 'unknown';
+  const activity = readScreenHost({ cli: seat.cli, status, kind: parsedScreen === undefined ? 'unknown' : stopReading(parsedScreen).kind,
+    composer: composer === 'idle' ? 'empty' : composer === 'unsent' || composer === 'uncapturable' ? 'draft' : 'unread' });
   const atBlockingDialog = reads.allowBlockingDialog === true
     && isBlockingDialogKind(screenKind)
     && !(parsedScreen?.kind === 'login' && parsedScreen.composer === 'unsent');
@@ -211,7 +215,7 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
     && (typeof frame !== 'string' || classifyComposer(seat.cli, frame.split('\n'), { cwd, home: reads.home }).kind !== 'unsent');
   if (entry?.status === 'working' || status === 'working') return 'it is no longer free (working)';
   if (entry?.status === 'blocked' && !admittedBlocked && !atDeadConnection && !atHome) return `it is no longer free (${entry.status})`;
-  if (!restingStatus(status, seat.cli) && !(grok !== undefined && (status == null || status === 'unknown')) && !admittedBlocked && !atDeadConnection && !atLiteUnknownIdle && !atHome) {
+  if (!restingStatus(status, seat.cli) && activity.decision !== 'free' && !(grok !== undefined && (status == null || status === 'unknown')) && !admittedBlocked && !atDeadConnection && !atLiteUnknownIdle && !atHome) {
     return `it is no longer free (${status === 'working' ? 'working' : `herdr reports ${status ?? 'no status'}`})`;
   }
   if (grok !== undefined && (typeof frame !== 'string' || !grokLaunchFrame(frame, grok))) return 'its screen does not match the recorded Grok launch';

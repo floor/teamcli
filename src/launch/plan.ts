@@ -2774,6 +2774,8 @@ export interface DownSeat {
    *  `exited` comes from the process reading alone — the pane's own shell is back in front and
    *  no CLI process is in its foreground list — never from an unrecognised screen. */
   state: 'free' | 'working' | 'blocked' | 'unknown' | 'unsent' | 'exited';
+  /** Why a reading is unknown, without mislabelling a host-word failure as a bad screen. */
+  stateReason?: string;
   /** The pane is a human's: the file marks it `human: true`. No exit line or key is typed into
    *  it, and the seat is left running; the plan says why. */
   human?: true;
@@ -3004,7 +3006,7 @@ export function downPlan(input: DownInput): Step[] {
           kind: 'skip',
           text: seat.atExitQuestion
             ? `${seat.name}: sits at its own exit question; left running (team down --abandon closes it)`
-            : `${seat.name}: ${LEFT[seat.state]}; left running`,
+            : `${seat.name}: ${seat.state === 'unknown' ? seat.stateReason ?? LEFT.unknown : LEFT[seat.state]}; left running`,
         });
         left++;
         continue;

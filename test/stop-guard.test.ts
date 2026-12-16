@@ -1,3 +1,4 @@
+import { readScreenHost } from '../src/launch/screen-host.ts';
 // The one guard of a seat's stop (src/launch/stop-guard.ts): when a SIGTERM, a SIGKILL and the
 // close of a workspace may go, and that every other evidence refuses. Frames are captures; no real
 // process, pane or host is read.
@@ -318,4 +319,23 @@ for (const signal of ['SIGTERM', 'SIGKILL'] as const) test(`${signal}: a recogni
   expect(ask(signal, { status: () => 'unknown', agents: () => [entry({ status: 'unknown' })] })).toBeNull();
   expect(ask(signal, { status: () => 'unknown', screen: () => 'unrecognized fixture frame' })).not.toBeNull();
   expect(ask(signal, { status: () => 'unknown', screen: () => claudeBox('draft') })).not.toBeNull();
+});
+
+test('the shared reading carries its decision source, cause and composer evidence', () => {
+  expect(readScreenHost({ cli: 'claude-code', kind: 'idle', status: 'unknown' })).toEqual({
+    decision: 'free', source: 'screen', reason: 'shows its recognized empty prompt', composer: 'empty',
+  });
+  for (const status of ['working', 'blocked']) {
+    expect(readScreenHost({ cli: 'claude-code', kind: 'idle', status })).toMatchObject({ decision: status, source: 'terminal-host', composer: 'empty' });
+  }
+  expect(readScreenHost({ cli: 'claude-code', kind: 'idle', composer: 'unread', status: 'unknown' }))
+    .toMatchObject({ decision: 'unknown', source: 'screen', composer: 'unread' });
+  expect(readScreenHost({ cli: 'claude-code', kind: 'idle', status: null }))
+    .toMatchObject({ decision: 'unknown', source: 'terminal-host', reason: 'has no readable terminal host status' });
+  expect(readScreenHost({ cli: 'claude-code', kind: 'unknown', status: 'unknown' }))
+    .toMatchObject({ decision: 'unknown', source: 'screen', reason: 'shows a screen the profile does not recognise' });
+  expect(readScreenHost({ cli: 'claude-code', kind: 'unsent', status: 'unknown' })).toMatchObject({ decision: 'unsent', composer: 'draft' });
+  expect(readScreenHost({ cli: 'claude-code', kind: 'permission', status: 'unknown' })).toMatchObject({ decision: 'blocked', source: 'screen' });
+  expect(readScreenHost({ cli: 'claude-code', kind: 'working', status: 'unknown' })).toMatchObject({ decision: 'working', source: 'screen' });
+  expect(readScreenHost({ cli: 'jules', kind: 'idle', status: null })).toMatchObject({ decision: 'free', source: 'profile' });
 });
