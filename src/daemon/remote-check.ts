@@ -156,7 +156,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM HUP
 git clone -q -- "$bundle" "$scratch" || { printf '%s\\n' 'check server: clone failed' >&2; exit 2; }
-git -C "$scratch" checkout -q -- "$sha" || { printf '%s\\n' 'check server: checkout failed' >&2; exit 2; }
+git -C "$scratch" -c advice.detachedHead=false checkout -q --detach "$sha" -- || { printf '%s\\n' 'check server: checkout failed' >&2; exit 2; }
 cd "$scratch" || exit 2
 bun install >/dev/null 2>&1 || { printf '%s\\n' 'check server: bun install failed' >&2; exit 2; }
 case "$check" in

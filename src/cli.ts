@@ -240,7 +240,13 @@ export async function main(argv: string[], io: Io): Promise<number> {
   const command = await load();
   // The one path for every command's `--help`/`-h`: it prints the command's usage and stops,
   // before any option parsing, file reading, caller check or herdr call in the command itself.
-  if (rest.includes('--help') || rest.includes('-h')) return printHelp(io, command.USAGE);
+  if (rest.includes('--help') || rest.includes('-h')) {
+    if (name === 'check' && rest[0] === 'remote') {
+      const { REMOTE_CHECK_USAGE } = await import('./commands/remote-check.ts');
+      return printHelp(io, REMOTE_CHECK_USAGE);
+    }
+    return printHelp(io, command.USAGE);
+  }
   // The general door (src/client/general-door.ts): `--general <grant.json> --key <client.key>` on
   // any command is verified here, once, for the op the line reaches; a grant that lists entities
   // is refused, whatever it names. up, init and config read it themselves, after this door has refused
