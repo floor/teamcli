@@ -2678,7 +2678,10 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         needsRetry = true;
       }
       // The channel's fixed liveness is that typed outcome: only a step that finished with no
-      // persistent fault and no known backlog vouches for the grace window.
+      // persistent fault and no known backlog vouches for the grace window. Clear inFlightSince
+      // now that ingester.step() has completed so a slow chores IPC reply past 2 s cannot
+      // invalidate an already-finished ingest pass, while a hung ingester.step() still trips it.
+      one.watcherState.inFlightSince = null;
       one.health.stepped(healthy, now(), why);
       // Each managed seat's runtime evidence is sampled from memory and fenced at the instant it
       // arrives: this daemon epoch, the seat's current managed binding. Each source runs in its
