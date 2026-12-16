@@ -71,14 +71,14 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
 
   const active = new Map<string, ActiveSlot>();
   const slowRoots = new Set<string>();
-  const knownFastRoots = new Set<string>();
   const fastQueue: QueuedRequest[] = [];
   const slowQueue: QueuedRequest[] = [];
   const resumeQueue: PausedWaiter[] = [];
   let draining = false;
 
-  const hasKnownFastWaiting = (): boolean =>
-    fastQueue.some((entry) => !entry.cancelled && knownFastRoots.has(entry.root));
+  const hasFastWaiting = (): boolean => fastQueue.some((entry) => !entry.cancelled);
+  const hasNudgedFastWaiting = (): boolean =>
+    fastQueue.some((entry) => !entry.cancelled && entry.priority === 'nudged');
 
   const countRunning = (): number => {
     let count = 0;
@@ -119,16 +119,13 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
     try {
       for (;;) {
         let progressed = false;
-        // 1. Fast/quiet roots run first. Known-fast roots (already observed < slowThresholdMs) may
-        //    borrow a slot temporarily loaned by a paused slow pass at a slice boundary; unclassified
-        //    cold-start roots obey active.size < maxConcurrent so startup never cascades > maxConcurrent.
+        // 1. Unmeasured and measured-fast roots both start in `fastQueue` (a heavy root costs at
+        //    most one pass before demotion to `slowRoots`). At most one fast-class root may borrow
+        //    a paused slot (`active.size < maxConcurrent + 1`) so cold start never cascades past
+        //    maxConcurrent + 1 in memory while quiet roots preempt heavy passes immediately.
         while (countRunning() < maxConcurrent && fastQueue.length > 0) {
-          const canBorrow = active.size >= maxConcurrent;
-          const idx = canBorrow
-            ? fastQueue.findIndex((item) => !item.cancelled && knownFastRoots.has(item.root))
-            : 0;
-          if (idx === -1) break;
-          const entry = fastQueue.splice(idx, 1)[0]!;
+          if (active.size >= maxConcurrent + 1) break;
+          const entry = fastQueue.shift()!;
           if (entry.cancelled || active.has(entry.root)) continue;
           active.set(entry.root, { startedAtMs: now().getTime(), slow: false, paused: false });
           progressed = true;
@@ -138,9 +135,9 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
             active.delete(entry.root);
           }
         }
-        // 2. Resume slow passes paused at slice boundaries once no known-fast root is waiting
-        //    (or whenever a running slot is free and nothing else can borrow it).
-        while (!hasKnownFastWaiting() && countRunning() < maxConcurrent && resumeQueue.length > 0) {
+        // 2. Resume slow passes paused at slice boundaries once fastQueue is drained (or the
+        //    single borrow slot is full and a running turn is free).
+        while (countRunning() < maxConcurrent && resumeQueue.length > 0 && (!hasFastWaiting() || active.size >= maxConcurrent + 1)) {
           const waiter = resumeQueue.shift()!;
           if (waiter.done) continue;
           const slot = active.get(waiter.root);
@@ -184,13 +181,8 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
       }
     }
     const elapsed = durationMs ?? Math.max(0, now().getTime() - held.startedAtMs);
-    if (elapsed >= slowThresholdMs) {
-      slowRoots.add(root);
-      knownFastRoots.delete(root);
-    } else {
-      slowRoots.delete(root);
-      knownFastRoots.add(root);
-    }
+    if (elapsed >= slowThresholdMs) slowRoots.add(root);
+    else slowRoots.delete(root);
     drain();
   };
 
@@ -224,9 +216,16 @@ export function createWatchPassGate(options: WatchPassGateOptions = {}): WatchPa
       }
     },
     yieldSlice(root: string, signal?: AbortSignal): Promise<void> {
-      if (signal?.aborted || !hasKnownFastWaiting()) return Promise.resolve();
+      if (signal?.aborted || active.size >= maxConcurrent + 1) return Promise.resolve();
       const slot = active.get(root);
       if (slot === undefined || slot.paused) return Promise.resolve();
+      const nowMs = now().getTime();
+      if (!slot.slow && nowMs - slot.startedAtMs >= slowThresholdMs) {
+        slot.slow = true;
+        slowRoots.add(root);
+      }
+      const shouldYield = hasNudgedFastWaiting() || (slot.slow && hasFastWaiting());
+      if (!shouldYield) return Promise.resolve();
       slot.paused = true;
       return new Promise<void>((resolve) => {
         const waiter: PausedWaiter = { root, resume: resolve, done: false };
@@ -302,6 +301,9 @@ export type HostedWatchInput = {
   onSubstep?: (substep: WatchSubstep | null) => void;
   /** Optional shared concurrency gate bounding active passes across routes in a shared child. */
   passGate?: WatchPassGate;
+  /** When true, `begin()` launches `run(loop)` immediately so startup arrival watchers attach at
+   *  t=0, and the loop acquires its first pass slot via `loop.acquirePass()` at pass start. */
+  deferPassAcquire?: boolean;
   now?: () => Date;
 };
 
@@ -559,6 +561,22 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
     ...(input.passGate === undefined
       ? {}
       : {
+          acquirePass() {
+            if (stopped || phase === 'standby' || terminalFailure || pulseClosed) return Promise.resolve(false);
+            if (faultArmed) {
+              faultArmed = false;
+              return Promise.resolve(false);
+            }
+            if (passActive) return Promise.resolve(true);
+            const priority = nudged ? 'nudged' : 'normal';
+            nudged = false;
+            return new Promise<boolean>((resolve) => {
+              grantOrQueue(priority, () => {
+                startPass(now());
+                resolve(true);
+              }, () => resolve(false));
+            });
+          },
           yieldSlice() {
             if (stopped || !passActive) return Promise.resolve();
             return input.passGate!.yieldSlice(input.route.root, controller.signal);
@@ -633,8 +651,8 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
     startupProgressAt = at.getTime();
     resetPace = true;
     input.onStartupState?.(state());
-    const launchRun = (): void => {
-      startPass(now());
+    const launchRun = (withActivePass: boolean): void => {
+      if (withActivePass) startPass(now());
       let result: Promise<number>;
       try {
         result = Promise.resolve(input.run(loop));
@@ -649,9 +667,13 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
         }
       })();
     };
-    grantOrQueue('normal', launchRun, () => {
-      recordExit(0);
-    });
+    if (input.deferPassAcquire === true && input.passGate !== undefined) {
+      launchRun(false);
+    } else {
+      grantOrQueue('normal', () => launchRun(true), () => {
+        recordExit(0);
+      });
+    }
   };
 
   if (input.standby === undefined) begin(born);

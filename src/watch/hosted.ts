@@ -32,6 +32,9 @@ export type HostedLoop = {
   nudge?(): void;
   /** Records the pass's current allowlisted substep for the opt-in heap census; null clears it. */
   step?(substep: WatchSubstep | null): void;
+  /** Called at the start of a pass when `deferPassAcquire` is enabled so arrival watchers attach
+   *  immediately at startup while pass work still enters the shared concurrency gate. */
+  acquirePass?(): Promise<boolean>;
   /** Called at cooperative slice boundaries (`yieldBeat`) so a long slow pass can temporarily
    *  yield execution to a queued fast/quiet root without admitting another slow pass into memory. */
   yieldSlice?(): Promise<void>;

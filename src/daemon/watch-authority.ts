@@ -570,6 +570,12 @@ async function runAuthoritativeHost(
       // A nudge ends the wait early; the wait above still asks the authority before the pass.
       ...(loop.nudge === undefined ? {} : { nudge: () => loop.nudge?.() }),
       ...(loop.step === undefined ? {} : { step: (substep) => loop.step?.(substep) }),
+      ...(loop.acquirePass === undefined ? {} : {
+        acquirePass: async () => {
+          if (loss.signal.aborted) return false;
+          return loop.acquirePass!();
+        },
+      }),
       ...(loop.yieldSlice === undefined ? {} : {
         yieldSlice: async () => {
           if (loss.signal.aborted) return;

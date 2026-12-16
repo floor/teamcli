@@ -1331,6 +1331,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
     const runOnePass = async (): Promise<PassOutcome> => {
       // A hosted pass starts only while the host still wants one.
       if (hosted?.signal.aborted) return { stop: true };
+      if (hosted?.acquirePass !== undefined && !(await hosted.acquirePass())) return { stop: true };
       finishWatchPass = beginBeatWork(`watch pass (wall):${first.root}`);
       let afterCycle: (() => void) | undefined;
       // A daemon that hosts this route asks the live pane watch to hand over before it takes the

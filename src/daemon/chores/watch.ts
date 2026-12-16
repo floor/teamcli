@@ -159,7 +159,7 @@ function startRoute(
     onPassStart: (at) => input.passStart?.(hosted.root, at),
     onPassEnd: (at) => input.passEnd?.(hosted.root, at),
     ...(input.passSubstep === undefined ? {} : { onSubstep: (substep) => input.passSubstep?.(hosted.root, substep) }),
-    ...(passGate === undefined ? {} : { passGate }),
+    ...(passGate === undefined ? {} : { passGate, deferPassAcquire: true }),
   });
   return { host, reading };
 }
