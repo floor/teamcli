@@ -34,10 +34,10 @@ test('Claude setup pre-allows only the four owned inbox operations and the exact
 });
 
 test('setup preserves existing permission lists and unrelated settings, and adds no duplicates on a second setup',()=>{
-  const file=path();mkdirSync(dirname(file),{recursive:true});
+  const file=path();mkdirSync(dirname(file),{recursive:true,mode:0o700});
   const before={theme:'synthetic',env:{SYNTHETIC_KEEP:'yes'},permissions:{allow:['Read(//preserved/**)'],ask:['Bash(synthetic *)'],deny:['Read(//private/**)']}};
   writeFileSync(file,JSON.stringify(before),{mode:0o600});
-  setup();const once=read();setup();const twice=read();
+  expect(setup().worker).toBe(file);const once=read();expect(setup().worker).toBe(file);const twice=read();
   expect(twice.theme).toBe('synthetic');expect(twice.env.SYNTHETIC_KEEP).toBe('yes');
   expect(twice.permissions.allow).toContain('Read(//preserved/**)');expect(twice.permissions.ask).toEqual(before.permissions.ask);expect(twice.permissions.deny).toContain('Read(//private/**)');
   expect(twice.permissions).toEqual(once.permissions);
@@ -56,6 +56,6 @@ test('different seats and sessions never acquire each other’s scratch or the s
 });
 
 test('malformed existing permission lists are refused rather than replaced',()=>{
-  const file=path();mkdirSync(dirname(file),{recursive:true});const text='{"permissions":{"allow":"not a list"}}\n';writeFileSync(file,text,{mode:0o600});
+  const file=path();mkdirSync(dirname(file),{recursive:true,mode:0o700});const text='{"permissions":{"allow":"not a list"}}\n';writeFileSync(file,text,{mode:0o600});
   expect(setup().worker).toBeUndefined();expect(readFileSync(file,'utf8')).toBe(text);
 });
