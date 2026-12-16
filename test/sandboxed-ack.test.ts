@@ -23,6 +23,8 @@ afterEach(() => { for (const w of made.splice(0)) w.cleanup(); });
 
 function fixture() {
   const w = world(null); made.push(w);
+  const home = join(dirname(w.root), 'isolated-home');
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   const cwd = join(dirname(w.root), 'private-worktree'); mkdirSync(cwd);
   updateState(w.dir, (state) => {
     state.sessions.acme = { seats: { helper: { stage: 'ready', pane: 'pane-self' }, native: { stage: 'ready', pane: 'pane-peer' } }, worktrees: {} };
@@ -30,7 +32,7 @@ function fixture() {
   const own = dirname(cliHookStatePath(w.dir, 'acme', 'helper')!);
   const peer = dirname(cliHookStatePath(w.dir, 'acme', 'native')!);
   mkdirSync(peer, { recursive: true });
-  return { ...w, cwd, own, peer };
+  return { ...w, home, cwd, own, peer };
 }
 type Fixture = ReturnType<typeof fixture>;
 
@@ -81,7 +83,7 @@ test('a managed sandbox launch grants only its own state leaf and its proven sea
   expect(grants).not.toContain(w.dir);
   const io = testIo(w.root); io.callerSources = sources(w, grants);
   expect(await runAck([MINE], io, { home: w.home, now: () => NOW })).toBe(0);
-  expect(existsSync(receiptFile(join(recordDir(w.root, 'acme', 'helper'), MINE)))).toBe(true);
+  expect(existsSync(receiptFile(recordDir(w.root, 'acme', 'helper'), MINE))).toBe(true);
 });
 
 test('another seat grant or a parent grant cannot prove this seat, and own placement cannot acknowledge another seat mail', async () => {
@@ -94,7 +96,7 @@ test('another seat grant or a parent grant cannot prove this seat, and own place
   }
   const io = testIo(w.root); io.callerSources = sources(w, grants);
   expect(await runAck([THEIRS], io, { home: w.home, now: () => NOW })).toBe(1);
-  expect(existsSync(receiptFile(join(recordDir(w.root, 'acme', 'native'), THEIRS)))).toBe(false);
+  expect(existsSync(receiptFile(recordDir(w.root, 'acme', 'native'), THEIRS))).toBe(false);
 });
 
 test('a linked state leaf refuses before launching and grants no alias', async () => {
