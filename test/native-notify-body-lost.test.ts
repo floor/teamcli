@@ -189,18 +189,25 @@ for (const stamped of [false, true]) {
       const script = join(held.root, 'restarted-reader.ts');
       const drops = pathToFileURL(join(import.meta.dir, '../src/commands/drops.ts')).href;
       writeFileSync(script, `import {runDrops} from ${JSON.stringify(drops)};
-const [root,home]=process.argv.slice(2);let out='',err='';
+const [root,home,asked]=process.argv.slice(2);let out='',err='';
 const io={cwd:root,env:{HOME:home},stdinIsTTY:false,caller:{kind:'seat',name:${JSON.stringify(SEAT)},pane:${JSON.stringify(PANE)},session:${JSON.stringify(SESSION)}},stdout:(s)=>out+=s,stderr:(s)=>err+=s};
-const code=await runDrops(['--read','--seat',${JSON.stringify(SEAT)}],io,{home});
+const args=['--read','--seat',${JSON.stringify(SEAT)}];if(asked)args.push('--id',asked);
+const code=await runDrops(args,io,{home});
 console.log(JSON.stringify({code,out,err}));
 `);
-      const readAgain = () => JSON.parse(execFileSync(process.execPath, [script, held.root, held.home], {
+      const readAgain = (asked = '') => JSON.parse(execFileSync(process.execPath, [script, held.root, held.home, asked], {
         cwd: held.root, encoding: 'utf8', env: {HOME: held.home, PATH: process.env.PATH},
       }).trim()) as {code: number; out: string; err: string};
+      const late = readAgain(id);
+      expect(late.code, late.err).toBe(0);
+      expect(late.out).not.toContain(ALREADY);
+      expect(late.out).not.toContain(UNREAD);
       const restarted = readAgain();
       expect(restarted.code, restarted.err).toBe(0);
       expect(restarted.out).toContain(UNREAD);
       expect(restarted.out).not.toContain(ALREADY);
+      const nextAck = seatIo(held.root, held.home);
+      expect(await runAck([next], nextAck.io, {home: held.home, now: () => new Date()}), nextAck.err()).toBe(0);
       const repeated = readAgain();
       expect(repeated.code, repeated.err).toBe(0);
       expect(repeated.out).not.toContain(ALREADY);
