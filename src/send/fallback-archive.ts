@@ -131,7 +131,7 @@ export function* compactFallbackArchiveSteps(store: string): Generator<void, Com
       while (scans.size > 64) { const key = scans.keys().next().value!; closeScan(scans.get(key)!); scans.delete(key); }
     }
     if (scan.done === before) { totals.skipped++; return report; }
-    if (scan.expected !== before) { closeScan(scan); scan.phase = 0; scan.wrote = false; scan.retry = false; scan.retry = false; scan.done = null; }
+    if (scan.expected !== before) { closeScan(scan); scan.phase = 0; scan.wrote = false; scan.retry = false; scan.done = null; }
     scan.expected = before;
     const candidates = new Map<string, Map<string, string[]>>();
     // No whole-folder readdir result. Each root retains only its directory

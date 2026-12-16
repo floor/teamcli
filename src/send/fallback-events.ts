@@ -994,7 +994,7 @@ export function* escalationSteps(
 
   for (const found of markersUnderSteps(ctx.root)) {
     yield;
-    if (found === undefined) continue;
+    if (typeof found !== 'object') continue;
     if (found.kind === 'unreadable') {
       report.unreadable.push(found.path);
       continue;
@@ -1187,7 +1187,7 @@ export function* planRetirementSteps(
   const ordered: { order: string; candidate: RetirementCandidate }[] = [];
   let count = 0;
   for (const found of markersUnderSteps(ctx.root)) {
-    if (found === undefined) { yield; continue; }
+    if (typeof found !== 'object') { yield; continue; }
     count += 1;
     if (count % DIR_SCAN_CHUNK === 0) yield;
     if (found.kind === 'unreadable') {
@@ -1955,7 +1955,7 @@ const DIR_SCAN_CHUNK = FALLBACK_STEP_CHUNK_ENTRIES;
 type FoundMarker = { kind: 'ok'; path: string; marker: ScanMarker } | { kind: 'unreadable'; path: string };
 /** Stream markers instead of retaining every parsed marker and filename until
  * the whole root has been enumerated. Retirement separately orders candidates. */
-function* markersUnderSteps(root: string): Generator<FoundMarker | undefined, void, void> {
+function* markersUnderSteps(root: string): Generator<FoundMarker | void, void, void> {
   const base = mailTreeOf(root);
   let scanned = 0;
   for (const session of yield* folderNamesSteps(base)) {

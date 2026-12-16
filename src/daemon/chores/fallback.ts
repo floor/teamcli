@@ -161,10 +161,11 @@ export function createFallbackPass(
     if (slices.stopping()) return [];
     // The first pass in this child only escalates: a restart's early ticks never rewrite history
     // a caller may still be reading, the same wait the daemon's beat keeps.
+    const passStarted = performance.now();
     const previous = lastStorePass.get(route.root);
     const startedAt = at.getTime();
     const housekeeping = previous !== undefined && startedAt - previous >= FALLBACK_STORE_PASS_MS;
-    if (previous === undefined || housekeeping) lastStorePass.set(route.root, startedAt);
+    if (previous === undefined) lastStorePass.set(route.root, startedAt);
     const given: SweepRoot | string =
       route.teamFile === undefined ? route.root : { root: route.root, team: route.teamFile };
     // The pass runs under the child's own slice budget: the sweep's work items are taken a slice
@@ -252,6 +253,11 @@ export function createFallbackPass(
       } catch (error) {
         notes.push(`drops archive: the daily run stopped (${error instanceof Error ? error.message : String(error)})`);
       }
+    }
+    if (housekeeping && !slices.stopping()) {
+      // A slow housekeeping turn must not spend its own next cooldown while
+      // running. Slow-pass backoff otherwise makes every later turn due again.
+      lastStorePass.set(route.root, startedAt + Math.max(0, performance.now() - passStarted));
     }
     return notes;
   };
