@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, readdirSync, linkSync, mkdirSync, renameSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, linkSync, lstatSync, symlinkSync, mkdirSync, renameSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { logLine } from '../src/log.ts';
@@ -87,8 +87,43 @@ describe('the log is evidence, never a decision', () => {
     expect(recentLeadChurn(agents(), now)).toBe(1);
   });
 
-  test('send and reply still write their signed drops when logging and its warning sink both fail', async () => {
-    for (const command of ['send', 'reply']) {
+  test('hard-linked retained slots are preserved aside and the over-cap live log recovers automatically', () => {
+    mkdirSync(agents()); const path = join(agents(), LOG_FILE);
+    writeFileSync(path, 'x'.repeat(1_000_013));
+    const snapshots: string[] = [];
+    for (const n of [1, 2]) {
+      const slot = `${path}.${n}`; writeFileSync(slot, `old evidence ${n}`);
+      const snapshot = join(dir, `snapshot-${n}`); snapshots.push(snapshot);
+      linkSync(slot, snapshot); linkSync(slot, join(dir, `other-snapshot-${n}`));
+    }
+    const warnings: string[] = [];
+    const stderr = spyOn(process.stderr, 'write').mockImplementation(chunk => { warnings.push(String(chunk)); return true; });
+    try { logLine(agents(), 'reply', 'lead', 'fresh evidence'); }
+    finally { stderr.mockRestore(); }
+    expect(readFileSync(path, 'utf8')).toContain('fresh evidence');
+    expect(statSync(path).size).toBeLessThan(1_000_000);
+    expect(readdirSync(agents()).filter(name => name.includes('.quarantine-'))).toHaveLength(2);
+    for (const [at, snapshot] of snapshots.entries()) {
+      expect(readFileSync(snapshot, 'utf8')).toBe(`old evidence ${at + 1}`);
+      expect(statSync(snapshot).nlink).toBe(3);
+    }
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('quarantin');
+  });
+
+  test('a symlinked retained slot is moved as a link and never writes through its target', () => {
+    mkdirSync(agents()); const path = join(agents(), LOG_FILE), target = join(dir, 'unrelated-target');
+    writeFileSync(path, 'x'.repeat(1_000_013)); writeFileSync(target, 'untouched target'); symlinkSync(target, `${path}.1`);
+    logLine(agents(), 'reply', 'lead', 'fresh evidence');
+    expect(readFileSync(path, 'utf8')).toContain('fresh evidence');
+    expect(readFileSync(target, 'utf8')).toBe('untouched target');
+    const parked = readdirSync(agents()).find(name => name.includes('.quarantine-'));
+    expect(parked).toBeDefined();
+    expect(lstatSync(join(agents(), parked!)).isSymbolicLink()).toBe(true);
+  });
+
+  for (const sink of ['throw', 'capture']) for (const command of ['send', 'reply']) {
+    test(`${command} delivers its signed drop when the log refuses and the warning sink is ${sink}`, async () => {
       const made = world(['drop']);
       try {
         updateState(made.dir, state => { state.sessions.acme = { seats: { helper: { stage: 'ready', pane: 'pane-helper' }, lead: { stage: 'ready', pane: 'pane-lead-1' } }, worktrees: {} }; });
@@ -97,10 +132,19 @@ describe('the log is evidence, never a decision', () => {
         if (command === 'reply') plantRecord(made.home, made.root, 'acme', 'helper', answered, 'synthetic question', { from: 'lead', at: MAIL_NOW.toISOString() });
         const path = join(made.dir, LOG_FILE);
         if (existsSync(path)) renameSync(path, join(made.root, 'earlier-evidence.log'));
-        mkdirSync(path);
+        if (sink === 'throw') mkdirSync(path);
+        else {
+          writeFileSync(path, 'x'.repeat(1_000_013));
+          writeFileSync(`${path}.1`, 'retained evidence');
+          linkSync(`${path}.1`, join(made.root, 'retained-snapshot'));
+        }
         const io = testIo(made.root, { kind: 'seat', name: 'helper', pane: 'pane-helper', session: 'acme' });
         let code: number | undefined, error: string | undefined;
-        const stderr = spyOn(process.stderr, 'write').mockImplementation(() => { throw new Error('synthetic warning sink failure'); });
+        const warnings: string[] = [];
+        const stderr = spyOn(process.stderr, 'write').mockImplementation(chunk => {
+          if (sink === 'throw') throw new Error('synthetic warning sink failure');
+          warnings.push(String(chunk)); return true;
+        });
         try {
           code = command === 'send'
             ? await runSend(['lead', 'synthetic send'], io, fake(made))
@@ -111,7 +155,8 @@ describe('the log is evidence, never a decision', () => {
         const drops = recordDir(made.root, 'acme', 'lead');
         const records = readdirSync(drops).filter(name => /^[a-f0-9]{8}-[a-f0-9-]+$/.test(name));
         expect(records.some(name => recordAt(join(drops, name)).payload.body.includes(`synthetic ${command}`))).toBe(true);
+        if (sink === 'capture') expect(warnings).toHaveLength(1);
       } finally { made.cleanup(); }
-    }
-  });
+    });
+  }
 });
