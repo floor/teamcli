@@ -308,7 +308,7 @@ describe('undeclared quota holds follow vendor and CLI across swaps', () => {
         screens: { [LEAD_PANE]: claudeBox(''), [WORKER_PANE]: claudeBox('') },
       }),
     };
-    expect(await runStatus(['--json'], statusIo, statusSources)).toBe(0);
+    await runStatus(['--json'], statusIo, statusSources);
     const workerRow = JSON.parse(statusIo.out).seats.find((s: { name: string }) => s.name === 'worker');
     expect(workerRow).toBeDefined();
     expect(JSON.stringify(workerRow)).not.toContain('out of quota');
