@@ -1,6 +1,8 @@
 import { readPulledOrigin } from '../remote-main/pull.ts';
+import { fallbackEntries, fallbackLstatSync, fallbackOpendirSync } from '../diagnostics/fallback-stats.ts';
 import { directoryEntriesSteps } from '../file/directory-snapshot.ts';
 import { finishReadSteps } from '../file/read-steps.ts';
+import { FALLBACK_STEP_CHUNK_ENTRIES } from '../send/fallback-events.ts';
 import { copyFor } from '../queue/handover.ts';
 import { isStampedPayload } from '../send/record.ts';
 // `team messages`: verify a record that is already waiting, publish the read receipt that proves
@@ -261,33 +263,162 @@ function mailCandidateFields(
   } catch { return null; }
 }
 
+// Legacy `.agents/messages/<seat>/` streaming & compact unacked cache.
+// Never inserts legacy folders into `directory-snapshot.ts`'s shared 65,536-name cache,
+// and never builds >32k Dirent/name arrays or Sets during a cold or changed scan.
+// Sources for bounds & sizing:
+// - Yield cadence: `FALLBACK_STEP_CHUNK_ENTRIES` (64, `src/send/fallback-events.ts`, same as
+//   `src/file/directory-snapshot.ts:13-14`).
+// - Folder cap: `MAX_FOLDERS = 256` (`src/file/directory-snapshot.ts:12`).
+// - Byte cap: `UNACKED_STAMP_CACHE_BYTES` (2 MiB, matching `MARKER_CACHE_BYTES_PER_ROOT`).
+// - Entry byte estimate: UTF-16 at 2 bytes per JS code unit plus `UNACKED_ENTRY_OVERHEAD_BYTES`
+//   (256 B, shared with `cacheUnackedEntry` below and `estimatePassRecordBytes` in `mail-pass.ts:172`).
+const LEGACY_FOLDER_CACHE_LIMIT = 256;
+const LEGACY_FOLDER_CACHE_BYTES = 2 * 1024 * 1024;
+const UTF16_BYTES_PER_UNIT = 2;
+const UNACKED_ENTRY_OVERHEAD_BYTES = 256;
+
+type LegacyFolderCacheEntry = {
+  stamp: string;
+  scope: string;
+  unacked: readonly UnackedMessage[];
+  bytes: number;
+};
+
+const legacyRootSeatsCache = new Map<string, { stamp: string; seats: readonly string[] }>();
+const legacyFolderUnackedCache = new Map<string, LegacyFolderCacheEntry>();
+let legacyFolderUnackedBytes = 0;
+
+function unackedMessageChars(item: UnackedMessage): number {
+  return item.id.length + item.to.length + item.at.length + item.from.length
+    + (item.from_id?.length ?? 0) + item.body.length + (item.subject?.length ?? 0);
+}
+
+function legacyDirStampOf(dir: string): string | null {
+  try {
+    const stat = fallbackLstatSync(dir, { bigint: true });
+    // Preserve ordinary reads for links; never cache a followed link's target.
+    if (!stat.isDirectory()) return null;
+    return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch {
+    return null;
+  }
+}
+
+function forgetLegacyFolder(seatDir: string): void {
+  const prev = legacyFolderUnackedCache.get(seatDir);
+  if (prev !== undefined) {
+    legacyFolderUnackedBytes -= prev.bytes;
+    legacyFolderUnackedCache.delete(seatDir);
+  }
+}
+
+function cacheLegacyFolder(seatDir: string, stamp: string, scope: string, unacked: readonly UnackedMessage[]): void {
+  forgetLegacyFolder(seatDir);
+  let chars = seatDir.length + stamp.length + scope.length;
+  for (const item of unacked) chars += unackedMessageChars(item);
+  const bytes = chars * UTF16_BYTES_PER_UNIT + (unacked.length + 1) * UNACKED_ENTRY_OVERHEAD_BYTES;
+  if (bytes > LEGACY_FOLDER_CACHE_BYTES) return;
+  while (
+    legacyFolderUnackedCache.size >= LEGACY_FOLDER_CACHE_LIMIT
+    || legacyFolderUnackedBytes + bytes > LEGACY_FOLDER_CACHE_BYTES
+  ) {
+    const oldest = legacyFolderUnackedCache.keys().next().value;
+    if (oldest === undefined) break;
+    forgetLegacyFolder(oldest);
+  }
+  legacyFolderUnackedCache.set(seatDir, { stamp, scope, unacked, bytes });
+  legacyFolderUnackedBytes += bytes;
+}
+
+function* legacySeatNamesSteps(messagesDir: string): Generator<void, readonly string[], void> {
+  const stamp = legacyDirStampOf(messagesDir);
+  if (stamp !== null) {
+    const held = legacyRootSeatsCache.get(messagesDir);
+    if (held !== undefined && held.stamp === stamp) {
+      legacyRootSeatsCache.delete(messagesDir);
+      legacyRootSeatsCache.set(messagesDir, held);
+      fallbackEntries(0, 1);
+      return held.seats;
+    }
+  }
+  legacyRootSeatsCache.delete(messagesDir);
+  const seats: string[] = [];
+  let seen = 0;
+  let reader;
+  try {
+    reader = fallbackOpendirSync(messagesDir);
+  } catch {
+    return [];
+  }
+  try {
+    for (;;) {
+      const entry = reader.readSync();
+      if (entry === null) break;
+      fallbackEntries();
+      seen += 1;
+      if (NAME.test(entry.name)) seats.push(entry.name);
+      if (seen % FALLBACK_STEP_CHUNK_ENTRIES === 0) yield;
+    }
+  } finally {
+    reader.closeSync();
+  }
+  seats.sort(compareSeatNames);
+  if (stamp !== null && legacyDirStampOf(messagesDir) === stamp) {
+    while (legacyRootSeatsCache.size >= LEGACY_FOLDER_CACHE_LIMIT) {
+      const oldest = legacyRootSeatsCache.keys().next().value;
+      if (oldest === undefined) break;
+      legacyRootSeatsCache.delete(oldest);
+    }
+    legacyRootSeatsCache.set(messagesDir, { stamp, seats });
+  }
+  return seats;
+}
+
 function legacyCandidates(root: string): Candidate[] {
   return finishReadSteps(legacyCandidatesSteps(root));
 }
 
-function* legacyCandidatesSteps(root: string, priority = false): Generator<void, Candidate[], void> {
+function* legacyCandidatesSteps(root: string): Generator<void, Candidate[], void> {
   const dir = join(root, '.agents', 'messages');
   if (!isDir(dir)) return [];
   const out: Candidate[] = [];
   // Seat directories in the seats' own order, not the filesystem's string order: builder-9
   // before builder-10 before builder-100. Message ids inside a seat keep their code-unit sort.
-  for (const seat of [...(yield* directoryEntriesSteps(dir))].map((entry) => entry.name).sort(compareSeatNames)) {
+  for (const seat of yield* legacySeatNamesSteps(dir)) {
     yield;
-    if (!NAME.test(seat)) continue;
     const seatDir = join(dir, seat);
     if (!isDir(seatDir)) continue;
-    const names = [...(yield* directoryEntriesSteps(seatDir))].map((entry) => entry.name).sort();
-    const hints = new Set(names);
-    for (const name of names) {
-      yield;
-      if (!name.endsWith('.json') || name.endsWith('.read.json')) continue;
-      const id = name.slice(0, -'.json'.length);
-      if (!NAME.test(id)) continue;
-      const path = join(seatDir, name);
-      const fields = mailCandidateFields(path, hints, id, priority);
-      if (fields === null) continue;
-      out.push({ store: 'legacy', seat, id, path, ...fields });
+    const seatCandidates: Candidate[] = [];
+    let seen = 0;
+    let reader;
+    try {
+      reader = fallbackOpendirSync(seatDir);
+    } catch {
+      continue;
     }
+    try {
+      for (;;) {
+        const entry = reader.readSync();
+        if (entry === null) break;
+        fallbackEntries();
+        seen += 1;
+        const name = entry.name;
+        if (name.endsWith('.json') && !name.endsWith('.read.json')) {
+          const id = name.slice(0, -'.json'.length);
+          if (NAME.test(id)) {
+            const path = join(seatDir, name);
+            const regular = entry.isFile() || (!entry.isSymbolicLink() && !entry.isDirectory() && isFile(path));
+            if (regular) seatCandidates.push({ store: 'legacy', seat, id, path });
+          }
+        }
+        if (seen % FALLBACK_STEP_CHUNK_ENTRIES === 0) yield;
+      }
+    } finally {
+      reader.closeSync();
+    }
+    seatCandidates.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const candidate of seatCandidates) out.push(candidate);
   }
   return out;
 }
@@ -387,11 +518,8 @@ function cacheUnackedEntry(path: string, stamp: string, scope: string, value: Un
     unackedStampCache.delete(path);
   }
   let chars = path.length + stamp.length + scope.length;
-  if (value !== null) {
-    chars += value.id.length + value.to.length + value.at.length + value.from.length
-      + (value.from_id?.length ?? 0) + value.body.length + (value.subject?.length ?? 0);
-  }
-  const bytes = chars * 2 + 256;
+  if (value !== null) chars += unackedMessageChars(value);
+  const bytes = chars * UTF16_BYTES_PER_UNIT + UNACKED_ENTRY_OVERHEAD_BYTES;
   if (bytes > UNACKED_STAMP_CACHE_BYTES) return;
   while (
     unackedStampCache.size >= UNACKED_STAMP_CACHE_LIMIT
@@ -445,6 +573,121 @@ export function listUnackedMessages(
   return finishReadSteps(listUnackedMessageSteps(root, session, home, records, lead, measure));
 }
 
+function verifyLegacyUnacked(
+  path: string,
+  id: string,
+  seat: string,
+  root: string,
+  session: string,
+  key: KeyObject,
+  keyPrint: string,
+  realRoot: string,
+): UnackedMessage | null {
+  const stamp = fileStatStamp(path);
+  const scope = `legacy\0${keyPrint}\0${id}\0${seat}\0${session}\0${realRoot}`;
+  if (stamp !== null && keyPrint !== '') {
+    const cached = unackedStampCache.get(path);
+    if (cached !== undefined && cached.stamp === stamp && cached.scope === scope) {
+      return cached.value;
+    }
+  }
+  const parsed = readJson(path);
+  const payload = messagePayload(parsed);
+  let entry: UnackedMessage | null = null;
+  if (
+    payload &&
+    isRecord(parsed) &&
+    text(parsed.signature) &&
+    payload.id === id &&
+    payload.to === seat &&
+    payload.session === session &&
+    samePath(payload.root, root) &&
+    verifyDomain(MESSAGE_DOMAIN, payload as Json, parsed.signature, key)
+  ) {
+    // A legacy message carries no agent id and no subject: its sender is its signed `from`.
+    entry = {
+      id: ownedSummaryText(id),
+      to: ownedSummaryText(seat),
+      at: ownedSummaryText(payload.at),
+      from: ownedSummaryText(payload.from),
+      from_id: null,
+      body: boundedUnackedBody(payload.body),
+    };
+  }
+  if (stamp !== null && keyPrint !== '') {
+    cacheUnackedEntry(path, stamp, scope, entry);
+  }
+  return entry;
+}
+
+function* scanLegacySeatUnackedSteps(
+  root: string,
+  seat: string,
+  seatDir: string,
+  session: string,
+  key: KeyObject,
+  keyPrint: string,
+  realRoot: string,
+  measure?: (source: 'drops' | 'messages', ms: number, count: number) => void,
+): Generator<void, readonly UnackedMessage[], void> {
+  const stamp = legacyDirStampOf(seatDir);
+  if (stamp === null && !isDir(seatDir)) return [];
+  const scope = `${keyPrint}\0${session}\0${realRoot}`;
+  if (stamp !== null && keyPrint !== '') {
+    const held = legacyFolderUnackedCache.get(seatDir);
+    if (held !== undefined && held.stamp === stamp && held.scope === scope) {
+      legacyFolderUnackedCache.delete(seatDir);
+      legacyFolderUnackedCache.set(seatDir, held);
+      fallbackEntries(0, 1);
+      return held.unacked;
+    }
+  }
+  forgetLegacyFolder(seatDir);
+  const unacked: UnackedMessage[] = [];
+  let reader;
+  try {
+    reader = fallbackOpendirSync(seatDir);
+  } catch {
+    return [];
+  }
+  let seen = 0;
+  try {
+    for (;;) {
+      const entry = reader.readSync();
+      if (entry === null) break;
+      fallbackEntries();
+      seen += 1;
+      const name = entry.name;
+      if (name.endsWith('.json') && !name.endsWith('.read.json')) {
+        const id = name.slice(0, -'.json'.length);
+        if (NAME.test(id)) {
+          const path = join(seatDir, name);
+          const regular = entry.isFile() || (!entry.isSymbolicLink() && !entry.isDirectory() && isFile(path));
+          if (regular) {
+            const started = performance.now();
+            try {
+              if (!legacyReceiptMatches(receiptFile(root, seat, id), seat, id, root, session, key)) {
+                const verified = verifyLegacyUnacked(path, id, seat, root, session, key, keyPrint, realRoot);
+                if (verified !== null) unacked.push(verified);
+              }
+            } finally {
+              measure?.('messages', performance.now() - started, 1);
+            }
+          }
+        }
+      }
+      if (seen % FALLBACK_STEP_CHUNK_ENTRIES === 0) yield;
+    }
+  } finally {
+    reader.closeSync();
+  }
+  unacked.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  if (stamp !== null && keyPrint !== '' && legacyDirStampOf(seatDir) === stamp) {
+    cacheLegacyFolder(seatDir, stamp, scope, unacked);
+  }
+  return unacked;
+}
+
 export function* listUnackedMessageSteps(
   root: string,
   session: string,
@@ -466,16 +709,16 @@ export function* listUnackedMessageSteps(
   }
   const out: UnackedMessage[] = [];
   const drops = yield* recordNamesSteps(root, session, order !== undefined);
-  const messages = yield* legacyCandidatesSteps(root, order !== undefined);
-  const candidates = [...drops, ...messages];
-  for (const candidate of order === undefined ? candidates : order(candidates)) {
+  for (const candidate of order === undefined ? drops : order(drops)) {
     yield;
     const started = performance.now();
     try {
-    if (candidate.store === 'legacy') {
-      if (candidate.receiptHint !== false && legacyReceiptMatches(receiptFile(root, candidate.seat, candidate.id), candidate.seat, candidate.id, root, session, state.key)) continue;
+      if (candidate.receiptHint !== false && recordReadHeld(candidate, root, session, state.key, lead)) continue;
+      const targetSession = candidate.session ?? session;
       const stamp = fileStatStamp(candidate.path);
-      const scope = `legacy\0${keyPrint}\0${candidate.id}\0${candidate.seat}\0${session}\0${realRoot}`;
+      // The clearance depends on the team's lead, so the lead is part of the cached scope: a
+      // caller that knows the team and one that does not never share an answer.
+      const scope = `record\0${keyPrint}\0${candidate.id}\0${candidate.seat}\0${targetSession}\0${realRoot}\0${lead ?? ''}`;
       if (stamp !== null && keyPrint !== '') {
         const cached = unackedStampCache.get(candidate.path);
         if (cached !== undefined && cached.stamp === stamp && cached.scope === scope) {
@@ -483,68 +726,38 @@ export function* listUnackedMessageSteps(
           continue;
         }
       }
-      const parsed = readJson(candidate.path);
-      const payload = messagePayload(parsed);
+      const payload = readRecordAt(candidate.path, candidate.id) ?? foreignRecordPayload(candidate.path, state.key);
       let entry: UnackedMessage | null = null;
-      if (
-        payload &&
-        isRecord(parsed) &&
-        text(parsed.signature) &&
-        payload.id === candidate.id &&
-        payload.to === candidate.seat &&
-        payload.session === session &&
-        samePath(payload.root, root) &&
-        verifyDomain(MESSAGE_DOMAIN, payload as Json, parsed.signature, state.key)
-      ) {
-        // A legacy message carries no agent id and no subject: its sender is its signed `from`.
+      if (payload !== null && payload.id === candidate.id && payload.to === candidate.seat &&
+          payload.session === targetSession && samePath(payload.root, root)) {
         entry = {
           id: candidate.id,
           to: candidate.seat,
           at: ownedSummaryText(payload.at),
           from: ownedSummaryText(payload.from),
-          from_id: null,
+          from_id: payload.from_id === null ? null : ownedSummaryText(payload.from_id),
           body: boundedUnackedBody(payload.body),
+          ...(payload.subject === undefined ? {} : { subject: ownedSummaryText(payload.subject) }),
         };
       }
       if (stamp !== null && keyPrint !== '') {
         cacheUnackedEntry(candidate.path, stamp, scope, entry);
       }
       if (entry !== null) out.push(entry);
-      continue;
-    }
-    if (candidate.receiptHint !== false && recordReadHeld(candidate, root, session, state.key, lead)) continue;
-    const targetSession = candidate.session ?? session;
-    const stamp = fileStatStamp(candidate.path);
-    // The clearance depends on the team's lead, so the lead is part of the cached scope: a
-    // caller that knows the team and one that does not never share an answer.
-    const scope = `record\0${keyPrint}\0${candidate.id}\0${candidate.seat}\0${targetSession}\0${realRoot}\0${lead ?? ''}`;
-    if (stamp !== null && keyPrint !== '') {
-      const cached = unackedStampCache.get(candidate.path);
-      if (cached !== undefined && cached.stamp === stamp && cached.scope === scope) {
-        if (cached.value !== null) out.push(cached.value);
-        continue;
-      }
-    }
-    const payload = readRecordAt(candidate.path, candidate.id) ?? foreignRecordPayload(candidate.path, state.key);
-    let entry: UnackedMessage | null = null;
-    if (payload !== null && payload.id === candidate.id && payload.to === candidate.seat &&
-        payload.session === targetSession && samePath(payload.root, root)) {
-      entry = {
-        id: candidate.id,
-        to: candidate.seat,
-        at: ownedSummaryText(payload.at),
-        from: ownedSummaryText(payload.from),
-        from_id: payload.from_id === null ? null : ownedSummaryText(payload.from_id),
-        body: boundedUnackedBody(payload.body),
-        ...(payload.subject === undefined ? {} : { subject: ownedSummaryText(payload.subject) }),
-      };
-    }
-    if (stamp !== null && keyPrint !== '') {
-      cacheUnackedEntry(candidate.path, stamp, scope, entry);
-    }
-    if (entry !== null) out.push(entry);
     } finally {
-      measure?.(candidate.store === 'record' ? 'drops' : 'messages', performance.now() - started, 1);
+      measure?.('drops', performance.now() - started, 1);
+    }
+  }
+  const messagesDir = join(root, '.agents', 'messages');
+  if (isDir(messagesDir)) {
+    const seats = yield* legacySeatNamesSteps(messagesDir);
+    for (const seat of seats) {
+      yield;
+      const seatDir = join(messagesDir, seat);
+      const legacyUnacked = yield* scanLegacySeatUnackedSteps(
+        root, seat, seatDir, session, state.key, keyPrint, realRoot, measure,
+      );
+      for (const entry of legacyUnacked) out.push(entry);
     }
   }
   return out;
