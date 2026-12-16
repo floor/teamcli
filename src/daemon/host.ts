@@ -1,4 +1,5 @@
 import { createFallbackStatsWriter } from './fallback-stats-store.ts';
+import { createDaemonRootsWriter, daemonRootsPath } from './roots-store.ts';
 import type { AlarmStreamsStatus } from './alarm-stream-status.ts';
 import { createBeatWork, observeBeatWork, traceBeatWork } from '../diagnostics/beat-work.ts';
 // The one machine-wide daemon process: it serves the machine socket (protocol v1, health only
@@ -1059,6 +1060,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // delays only the file, never the answer.
   const stateWriter = input.stateWriter ?? writeDaemonStateText;
   const writeStats = createFallbackStatsWriter(home, logLine);
+  const rootsWriter = createDaemonRootsWriter(home, logLine);
   let stateWriteError: string | null = null;
   let lastWrittenStateText: string | null = null;
   let writingStateText: string | null = null;
@@ -1094,6 +1096,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   };
   const flushStateWrites = async (): Promise<void> => {
     while (stateWriteDrain !== null) await stateWriteDrain;
+    await rootsWriter.flush();
   };
 
   const writeState = (afterClose = false): Promise<void> => traceBeatWork('state snapshot (sync)', () => {
@@ -1132,7 +1135,9 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       ...(input.tempDir === undefined ? {} : { tempDir: input.tempDir }),
     };
     writeStats(snapshot);
-    return queueStateWrite(serializeDaemonState(snapshot));
+    const rootsWrite = rootsWriter.write(snapshot);
+    const coreWrite = queueStateWrite(serializeDaemonState(snapshot));
+    return Promise.all([rootsWrite, coreWrite]).then(() => undefined);
   }, 'sync');
 
   /**
@@ -3793,6 +3798,11 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       if (existsSync(daemonStatePath(home))) unlinkSync(daemonStatePath(home));
     } catch {
       // The state record is refreshed by the next start; a stale dead pid reads not-running.
+    }
+    try {
+      if (existsSync(daemonRootsPath(home))) unlinkSync(daemonRootsPath(home));
+    } catch {
+      // Epoch-checked on read; a predecessor companion file is ignored.
     }
     releaseLock();
     ownershipReleased = true;

@@ -58,7 +58,8 @@ import {
   type BusHandle,
 } from '../src/bus/server.ts';
 import { startMachineDaemon, type MachineDaemon } from '../src/daemon/host.ts';
-import { daemonSocketPath, daemonStatePath } from '../src/daemon/paths.ts';
+import { daemonSocketPath } from '../src/daemon/paths.ts';
+import { readDaemonState } from '../src/daemon/state.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { messageKeyOf, signDomain, type Json } from '../src/store/keys.ts';
@@ -280,8 +281,8 @@ describe('fix/presence-cold-scan independent verification', () => {
     let finalRows: NonNullable<DaemonStateShape['roots']> = [];
     while (true) {
       try {
-        const parsed = JSON.parse(readFileSync(daemonStatePath(world.home), 'utf8')) as DaemonStateShape;
-        const rows = parsed.roots ?? [];
+        const read = readDaemonState(world.home);
+        const rows = read.kind === 'ok' ? read.state.roots : [];
         if (
           rows.length === 3 &&
           rows.every((row) => row.firstPass !== undefined && row.firstPass.running === false)
@@ -846,8 +847,8 @@ describe('fix/presence-cold-scan independent verification', () => {
     let finalRows: NonNullable<DaemonStateShape['roots']> = [];
     while (true) {
       try {
-        const parsed = JSON.parse(readFileSync(daemonStatePath(world.home), 'utf8')) as DaemonStateShape;
-        const rows = parsed.roots ?? [];
+        const read = readDaemonState(world.home);
+        const rows = read.kind === 'ok' ? read.state.roots : [];
         if (rows.length === 1 && rows[0]?.firstPass !== undefined && rows[0].firstPass.running === false) {
           finalRows = rows;
           break;
