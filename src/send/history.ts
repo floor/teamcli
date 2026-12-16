@@ -405,7 +405,11 @@ export function appendStoreLine(
   }
 }
 
+/** Mirrors `CHUNK = 64 * 1024` in `src/bus/offsets.ts`, replacing `readNoFollow`'s previous
+ *  8 KiB per-chunk `Buffer.alloc(8192)` + `Buffer.from` loop with one pooled chunk read size. */
 const HISTORY_SCRATCH_BYTES = 65_536;
+/** Mirrors `MAX_SCRATCH_POOLED = 4` in `src/bus/offsets.ts` and bounds peak pooled scratch to
+ *  256 KiB across the chores child's `maxConcurrent = 2` concurrent pass classes (`child.ts`). */
 const HISTORY_SCRATCH_POOL_LIMIT = 4;
 const readNoFollowScratchPool: Buffer[] = [];
 
