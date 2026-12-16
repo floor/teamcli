@@ -10,6 +10,7 @@ import { ceilingsOf } from '../approve/approval.ts';
 import { callerLabel, describeCaller, fileOwnerRefusal, isOwner, judgeCallerOf, mayChangeTeamVerdict, standingOf, walkCaller } from '../caller.ts';
 import type { SwapCommandOptions } from '../commands/swap.ts';
 import { performRestart, realSources } from '../commands/restart.ts';
+import { quotaSeat, stampLegacySeatQuotaHold } from '../quota/account-hold.ts';
 import { hasSeat, rewriteSeatPreset, type SeatModelFields } from '../file/lines.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { readTeamText, writeTeamText } from '../file/team-text.ts';
@@ -533,6 +534,7 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
     const written = writeTeamText(path, text, { home, command: 'swap', keepWords: true });
     if (!written.ok) return fail('swap.run-failed', written.errors.map(p => p.message).join('; '));
     recordLedger(storePath(team.project, root, home), [declared, next]);
+    stampLegacySeatQuotaHold(home, quotaSeat(root, team.session, declared), now.getTime());
     const rulesProblem = refreshSeatRules(team, next, root, home, rulesOriginOf(current.source));
     if (rulesProblem !== null) return fail('swap.run-failed', `preset saved; ${rulesProblem}`);
     const notes = ['session is not running; the next team up will launch this preset'];

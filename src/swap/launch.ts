@@ -6,6 +6,7 @@
 // nothing here answers a dialog or writes a trust setting.
 
 import { performRestart, dropSeatRecord, type PerformInput, type PerformResult } from '../commands/restart.ts';
+import { quotaSeat, stampLegacySeatQuotaHold } from '../quota/account-hold.ts';
 import { rewriteSeatPreset, type SeatModelFields } from '../file/lines.ts';
 import { readTeamText, writeTeamText } from '../file/team-text.ts';
 import { recordLedger, storePath } from '../store/store.ts';
@@ -239,7 +240,13 @@ export async function performSwapLaunch(
     if (!wroteNew) throw error;
     performed = { kind: 'not-ready', message: `the launch failed (${messageOf(error)})` };
   }
-  if (!wroteNew || performed.kind === 'ready') return { performed, declared: wroteNew };
+  if (!wroteNew || performed.kind === 'ready') {
+    if (wroteNew && performed.kind === 'ready') {
+      const at = (typeof sources.now === 'function' ? sources.now() : input.now()).getTime();
+      stampLegacySeatQuotaHold(home, quotaSeat(input.root, session, declared), at);
+    }
+    return { performed, declared: wroteNew };
+  }
 
   // What the failed launch left is read before its pane is closed.
   const recorded = readState(dir).sessions[session]?.seats[name];
