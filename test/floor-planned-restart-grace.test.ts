@@ -200,3 +200,51 @@ test('team daemon install writes the planned-restart marker during install and c
   expect(floorState(fixture.root, fixture.home).kind).toBe('active');
   expect(existsSync(daemonPlannedRestartPath(fixture.home))).toBe(false);
 });
+
+test('one planned restart covers every active root the restarting daemon hosts without darkening any of them', async () => {
+  const fixture = refreshFixture(false, true, process.cwd());
+  scratch.push(fixture.base);
+  fixture.seedPrevious();
+  messageKeyOf(fixture.home);
+
+  // Four active roots hosted under the same machine daemon home.
+  const roots = [fixture.root];
+  for (const name of ['root-b', 'root-c', 'root-d']) {
+    const extra = join(fixture.base, name);
+    mkdirSync(extra, { recursive: true });
+    roots.push(extra);
+  }
+  for (const root of roots) {
+    expect(activate(root, { home: fixture.home, build: 'b', actors: () => [daemonAtFloor] }).kind).toBe('activated');
+  }
+
+  const t0 = Date.parse('2026-12-16T03:30:00.000Z');
+  const midStates: string[] = [];
+  const origRestart = fixture.manager.restart.bind(fixture.manager);
+  fixture.manager.restart = (home: string) => {
+    // Simulate unreadable daemon state spanning > 90 s across every hosted root during one restart.
+    for (const root of roots) checkActors(root, home, null, t0);
+    for (const root of roots) {
+      midStates.push(checkActors(root, home, null, t0 + UNREADABLE_ACTORS_ROLLBACK_MS + 20_000).kind);
+    }
+    return origRestart(home);
+  };
+
+  const io = testIo(fixture.root, ownerCaller);
+  io.env = { HOME: fixture.home };
+  const code = await runDaemon(['restart'], io, {
+    home: fixture.home,
+    program: fixture.program,
+    service: fixture.manager,
+    health: fixture.health,
+    sleep: fixture.healthSleep,
+    now: () => new Date(t0),
+  });
+
+  expect(code, io.out + io.err).toBe(0);
+  expect(midStates).toEqual(['active', 'active', 'active', 'active']);
+  for (const root of roots) {
+    expect(floorState(root, fixture.home).kind).toBe('active');
+  }
+  expect(existsSync(daemonPlannedRestartPath(fixture.home))).toBe(false);
+});
