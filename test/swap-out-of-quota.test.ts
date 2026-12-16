@@ -296,38 +296,43 @@ describe('undeclared quota holds follow vendor and CLI across swaps', () => {
     const statusSources: StatusSources = {
       home: w.home,
       now: () => NOW,
-      sessionRunning: () => true,
-      agents: () => [
-        { name: 'lead', agent: 'claude', pane: LEAD_PANE, workspace: LEAD_SPACE, status: 'idle', cwd: w.root },
-        { name: 'worker', agent: 'claude', pane: WORKER_PANE, workspace: WORKER_SPACE, status: 'idle', cwd: w.root },
-      ],
-      screen: () => ({ kind: 'idle' }),
-      foreground: () => ['claude'],
-      processes: () => ({ shell: 100, foreground: [101] }),
+      branch: () => 'main',
       standing: () => ({ kind: 'none' }),
+      live: () => ({
+        running: true,
+        agents: [
+          { name: 'lead', agent: 'claude', pane: LEAD_PANE, workspace: LEAD_SPACE, status: 'idle', cwd: w.root },
+          { name: 'worker', agent: 'claude', pane: WORKER_PANE, workspace: WORKER_SPACE, status: 'idle', cwd: w.root },
+        ],
+        workspaces: [{ id: LEAD_SPACE, label: 'lead' }, { id: WORKER_SPACE, label: 'worker' }],
+        screens: { [LEAD_PANE]: claudeBox(''), [WORKER_PANE]: claudeBox('') },
+      }),
     };
     expect(await runStatus(['--json'], statusIo, statusSources)).toBe(0);
-    const workerRow = JSON.parse(statusIo.out).seats.find((s: { seat: string }) => s.seat === 'worker');
+    const workerRow = JSON.parse(statusIo.out).seats.find((s: { name: string }) => s.name === 'worker');
+    expect(workerRow).toBeDefined();
     expect(JSON.stringify(workerRow)).not.toContain('out of quota');
 
-    const typed: string[] = [];
-    const sendIo = testIo(w.root, { kind: 'seat', name: 'lead', pane: LEAD_PANE, session: SESSION });
+    const socketsDir = join(w.base, 'socks');
+    mkdirSync(socketsDir, { recursive: true });
+    const sendIo = testIo(w.root, { kind: 'owner' });
     const sendHost: SendHost = {
       home: w.home,
       now: () => NOW,
-      sessionRunning: () => true,
       agents: () => [
-        { name: 'lead', agent: 'claude', pane: LEAD_PANE, workspace: LEAD_SPACE, status: 'idle', cwd: w.root },
-        { name: 'worker', agent: 'claude', pane: WORKER_PANE, workspace: WORKER_SPACE, status: 'idle', cwd: w.root },
+        { name: 'lead', pane: LEAD_PANE, cli: 'claude' },
+        { name: 'worker', pane: WORKER_PANE, cli: 'claude' },
       ],
-      paneText: () => claudeBox(''),
-      screen: () => ({ kind: 'idle' }),
-      status: () => 'idle',
-      foreground: () => ['claude'],
-      processes: () => ({ shell: 100, foreground: [101] }),
-      typeText: (_s, _p, text) => { typed.push(text); return true; },
-      pressEnter: () => true,
-      sleep: async () => {},
+      processInfo: () => ({ shell: 100, foreground: [101] }),
+      socketsDir,
+      deliver: async () => ({ ok: true }),
+      native: {
+        status: () => 'idle',
+        paneText: () => claudeBox(''),
+        typeText: () => true,
+        pressEnter: () => true,
+        wait: async () => {},
+      },
     };
     expect(await runSend(['worker', 'hello after swap'], sendIo, sendHost)).toBe(0);
     expect(sendIo.err).not.toContain('out of quota');
