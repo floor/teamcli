@@ -1557,14 +1557,22 @@ async function dispatchBusRequest(
     if (sub !== null) subscribers.delete(sub);
   };
 
+  const readCatchUp = () => readEventsFromCursorSliced(input.team.project, input.root, home, request.cursor, {
+    kept: input.keptLogFiles,
+    // Cold catch-up must not materialize unrelated historical payloads. This repeats only
+    // the kind restriction; matchesSubscriber below remains the recipient/routing proof.
+    ...(selfKinds === null ? {} : { filter: (entry: { kind: string }) => selfKinds.has(entry.kind as EventKind) }),
+  });
   let fromCursor: CursorReadResult;
   try {
-    fromCursor = await readEventsFromCursorSliced(input.team.project, input.root, home, request.cursor, {
-      kept: input.keptLogFiles,
-      // Cold catch-up must not materialize unrelated historical payloads. This repeats only
-      // the kind restriction; matchesSubscriber below remains the recipient/routing proof.
-      ...(selfKinds === null ? {} : { filter: (entry: { kind: string }) => selfKinds.has(entry.kind as EventKind) }),
-    });
+    fromCursor = await readCatchUp();
+    // The 2026-12-16 cold-subscribe scene appends while the sliced snapshot yields. Discard
+    // that refused snapshot and take one fresh reading without dropping the bounded holding
+    // queue. No cursor advances or events escape until a complete reading passes every check;
+    // repeated instability or a permanent source refusal still answers explicitly below.
+    if (!fromCursor.ok && !socket.destroyed && (sub === null || subscribers.has(sub))) {
+      fromCursor = await readCatchUp();
+    }
   } catch {
     dropSub();
     answerOnce(socket, { ok: false, at: 'write', message: 'the event log could not be read' });
