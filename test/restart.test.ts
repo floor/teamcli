@@ -3956,10 +3956,12 @@ describe('team restart resumes the seat\'s own recorded session', () => {
   test.each([false, true])('a guarded native same-pane restart records the launch before its exit hook (dev mode %s)', async (dev) => {
     const { fixture, run } = seeded({ registry: AGY_CONVERSATION, cli: 'antigravity',
       model: 'Gemini Flash', version: '3.8',
-      yaml: AGY_TEAM_YAML.replace('    launch: agy', '    launch: agy\n    mode: shared\n    cwd: .'),
+      yaml: AGY_TEAM_YAML.replace('    launch: agy', '    launch: agy\n    mode: shared\n    cwd: work')
+        .replace('workspace:\n  mode: shared', 'workspace:\n  mode: shared\n  protected: []'),
       launch: 'agy', workerSession: AGY_CONVERSATION, launched: true,
       foregroundArgv0: 'agy', newPaneScreen: AGY_IDLE });
-    updateState(fixture.dir, state => { state.sessions.acme!.seats.worker!.start_cwd = fixture.root; });
+    const start = join(fixture.root, 'work'); mkdirSync(start);
+    updateState(fixture.dir, state => { state.sessions.acme!.seats.worker!.start_cwd = start; });
     const stopped = () => run.did.signals.length > 0;
     run.sources.doctor = { ...run.sources.doctor, version: () => '1.4.2' };
     run.sources.screenText = () => AGY_IDLE;
@@ -3984,7 +3986,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(run.did.closed).toEqual([]);
     expect(run.did.created).toBe(0);
     expect(readState(fixture.dir).sessions.acme!.seats.worker).toMatchObject({
-      pane: 'pane-old', workspace: 'ws-old', stage: 'ready', id: 'seat_0123456789ab', start_cwd: fixture.root,
+      pane: 'pane-old', workspace: 'ws-old', stage: 'ready', id: 'seat_0123456789ab', start_cwd: start,
     });
   });
 
