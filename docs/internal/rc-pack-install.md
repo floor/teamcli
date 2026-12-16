@@ -6,6 +6,8 @@ it does not cover tagging, publishing, the changelog or starting the team.
 
 ## What the candidate must be
 
+Before packing a release candidate, run the pre-release gates in [the release checklist](../release.md), including the 20-minute memory gate (`team check remote memory-gate`, or `bun scripts/memory-gate.ts` directly on the check server).
+
 The version is already committed at HEAD. `bun run pack` refuses a changed working tree, a version
 edited but not committed, and an unpinned compressor or tar builder; it packs from a temporary
 staging copy, so a crash cannot leave the tracked manifest altered.

@@ -150,9 +150,11 @@ afterEach(async () => {
 });
 
 describe('remote-check allowlist and path validation', () => {
-  test('accepts only typecheck, build, and test <test/...>', () => {
+  test('accepts only typecheck, build, memory-gate, and test <test/...>', () => {
     expect(validateRemoteCheckSpec('typecheck', undefined)).toEqual({ ok: true, check: 'typecheck', files: [] });
     expect(validateRemoteCheckSpec('build', [])).toEqual({ ok: true, check: 'build', files: [] });
+    expect(validateRemoteCheckSpec('memory-gate', [])).toEqual({ ok: true, check: 'memory-gate', files: [] });
+    expect(validateRemoteCheckSpec('memory-gate', ['test/a.test.ts']).ok).toBe(false);
     expect(validateRemoteCheckSpec('test', ['test/a.test.ts', 'test/sub/b_1-2.test.ts'])).toEqual({
       ok: true,
       check: 'test',
@@ -395,6 +397,7 @@ describe('exact git, scp, and ssh command construction (no shell injection)', ()
     expect(REMOTE_CHECK_SCRIPT).toContain('bun install');
     expect(REMOTE_CHECK_SCRIPT).toContain('bun run typecheck');
     expect(REMOTE_CHECK_SCRIPT).toContain('bun run build');
+    expect(REMOTE_CHECK_SCRIPT).toContain('bun scripts/memory-gate.ts');
     expect(REMOTE_CHECK_SCRIPT).toContain('bun test "$f"');
     expect(REMOTE_CHECK_SCRIPT).toContain('exit "$overall"');
   });

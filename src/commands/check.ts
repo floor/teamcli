@@ -40,7 +40,7 @@ can't run.
 
 Remote heavy checks on the machine-configured check server:
 
-Usage: team check remote typecheck|build|test <test/file...> [--json]
+Usage: team check remote typecheck|build|test <test/file...>|memory-gate [--json]
 
   Bundles this worktree's HEAD, transfers it to the check server via the
   machine daemon, runs the allowlisted check, removes the scratch clone, and
