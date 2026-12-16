@@ -4627,7 +4627,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
       const loaded = loadTeamFile(fixture.root, { home: fixture.home });
       if (!loaded.ok) throw new Error('synthetic team does not load');
       const target = loaded.team.seats.find(seat => seat.name === 'worker')!;
-      const inspected = inspectSeat(fixture.root, 'acme', 'worker', target, state, run.sources.agents('acme'),
+      const inspected = inspectSeat(fixture.root, 'acme', 'worker', target, state, run.sources.agents('acme') ?? [],
         false, false, run.sources, false, true, undefined, readState(fixture.dir).sessions.acme?.seats);
       expect(inspected).toMatchObject({ kind: 'ok' });
     } else expect(state?.launched).toBeUndefined();
