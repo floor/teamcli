@@ -101,7 +101,7 @@ test('inbox reads stay responsive and client cancellation does not claim the dae
   }); expect(result).toBeUndefined(); expect(dispatches).toBe(1);
 });
 test('the daemon still refuses foreign worktrees and escaped test files through MCP', async () => {
-  const w = world(); mkdirSync(machineConfigDir(w.home), { recursive: true }); writeFileSync(join(machineConfigDir(w.home), 'config.yaml'), 'check_server: builder@synthetic-check-host\n');
+  const w = world(); mkdirSync(machineConfigDir(w.home), { recursive: true }); writeFileSync(join(machineConfigDir(w.home), 'config.yaml'), 'check_server: builder@synthetic-check-host\n', { mode: 0o600 });
   let executions = 0; const exec: RemoteCheckExec = async () => { executions++; throw new Error('must not execute'); };
   const started = await startMachineDaemon({ home: w.home, roots: [w.root], version: 'fixture', startedBy: 'test', heartbeatMs: 60000, restoreSweep: false, selfRestart: false, remoteCheckExec: exec });
   expect(started.kind).toBe('serving'); if (started.kind !== 'serving') return; stops.push(() => started.daemon.close());
