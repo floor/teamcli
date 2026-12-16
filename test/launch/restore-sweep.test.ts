@@ -625,6 +625,11 @@ test.each([
     mkdirSync(startCwd, { recursive: true, mode: 0o700 });
     writeFileSync(teamFile, readFileSync(teamFile, 'utf8').replace('~/.config/team/lobby', join(startCwd, '..')).replace('    launch: claude', `    launch: claude\n    cwd: ${relative(root, startCwd)}`));
   }
+  if (missingChannel) {
+    // Explicitly remove the launch channel; absolute trust now correctly enables
+    // it by default, so a bare recipe alone is no longer a missing-channel scene.
+    writeFileSync(teamFile, readFileSync(teamFile, 'utf8').replace('    launch: claude', '    channel: off\n    launch: claude'));
+  }
   recordSeat();
   await approve();
   const made = world();
