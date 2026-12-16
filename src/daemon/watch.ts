@@ -47,6 +47,10 @@ export type HostedWatchInput = {
   onStartupState?: (state: HostedWatchState) => void;
   /** Runs when a hosted pass finishes one loop turn. */
   onCycle?: (at: Date) => void;
+  /** Runs when a hosted pass begins active work (initial start or waking from a between-pass wait). */
+  onPassStart?: (at: Date) => void;
+  /** Runs when a hosted pass finishes or yields into a between-pass wait or exits. */
+  onPassEnd?: (at: Date) => void;
   now?: () => Date;
 };
 
@@ -132,6 +136,17 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
 
   // A nudge that landed while the run was mid-pass: its next wait ends at once.
   let nudged = false;
+  let passActive = false;
+  const startPass = (at: Date): void => {
+    if (passActive) return;
+    passActive = true;
+    input.onPassStart?.(at);
+  };
+  const endPass = (at: Date): void => {
+    if (!passActive) return;
+    passActive = false;
+    input.onPassEnd?.(at);
+  };
   const loop: HostedLoop = {
     signal: controller.signal,
     paced(seconds, ordinarySeconds) {
@@ -145,6 +160,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
     },
     wait(ms, options) {
       const between = options?.between === true;
+      if (between) endPass(now());
       // A wait registered after the stop resolves false at once: a loop that slept through its
       // own cancellation never starts another pass.
       if (stopped) return Promise.resolve(false);
@@ -157,6 +173,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
       // A nudge is answered only at the between-pass wait; a pass's own sleeps keep it pending.
       if (between && nudged) {
         nudged = false;
+        startPass(now());
         return Promise.resolve(true);
       }
       return new Promise<boolean>((resolve) => {
@@ -175,6 +192,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
         phase = 'running';
         input.onStartupState?.(state());
       }
+      endPass(at);
       input.onCycle?.(at);
     },
     nudge() {
@@ -187,6 +205,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
         nudged = true;
         return;
       }
+      startPass(now());
       for (const waiter of between) {
         waiters.delete(waiter);
         waiter.resolve(true);
@@ -219,6 +238,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
    * earns a counted failure and one restart on the next beat.
    */
   const recordExit = (code: number | undefined, error?: unknown): void => {
+    endPass(now());
     inFlight = false;
     current = undefined;
     settleWaiters(false);
@@ -279,6 +299,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
     startupProgressAt = at.getTime();
     resetPace = true;
     input.onStartupState?.(state());
+    startPass(at);
     let result: Promise<number>;
     try {
       result = Promise.resolve(input.run(loop));
@@ -345,6 +366,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
     for (const waiter of [...waiters]) {
       if (ms < waiter.due) continue;
       waiters.delete(waiter);
+      if (waiter.between) startPass(at);
       waiter.resolve(true);
     }
   };

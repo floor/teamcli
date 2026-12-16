@@ -45,6 +45,10 @@ export type ChoresWatchInput = {
   pulse(root: string, at: Date): void;
   /** The route's pass finished one loop turn. */
   cycle?: (root: string, at: Date) => void;
+  /** The route's hosted watch pass started active work. */
+  passStart?: (root: string, at: Date) => void;
+  /** The route's hosted watch pass finished or entered its between-pass wait. */
+  passEnd?: (root: string, at: Date) => void;
   /** The answer to one diagnostic: `left` when a faulted run's exit has been recorded, `refused`
    *  when the child had no run to end. */
   faultResult(root: string, outcome: 'left' | 'refused', why: string): void;
@@ -139,6 +143,8 @@ function startRoute(input: ChoresWatchInput, route: ChoresChildRoute, now: () =>
     onBeat: () => input.pulse(hosted.root, now()),
     onStartupState: (state) => input.report(hosted.root, state),
     onCycle: (at) => input.cycle?.(hosted.root, at),
+    onPassStart: (at) => input.passStart?.(hosted.root, at),
+    onPassEnd: (at) => input.passEnd?.(hosted.root, at),
   });
   return { host, reading };
 }

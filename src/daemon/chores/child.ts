@@ -241,20 +241,49 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
   const lastPresencePublicationNote = new Map<string, string>();
   /** Currently executing chores phases, keyed by phase + route, for opt-in heap census. */
   const activePhases = new Map<string, ChoresActivePhase>();
-  /** Cumulative per-`(phase, root)` `heapUsed`/RSS deltas since child start (bounded to 256 buckets). */
+  /** In-flight phase delta trackers; any concurrent phase marks both sides overlapped so
+   *  overlapping spans never pollute another phase's heapUsed/RSS delta attribution. */
+  const activePhaseRuns = new Map<string, {
+    phase: ChoresPhaseName;
+    teamLabel: string | null;
+    beforeHeap: number;
+    beforeRss: number;
+    overlapped: boolean;
+  }>();
+  /** Cumulative per-`(phase, root)` non-overlapping `heapUsed`/RSS deltas since child start (bounded to 256 buckets). */
   const phaseGrowth = new Map<string, ChoresPhaseGrowth>();
   const recordPhaseDelta = (
     phase: ChoresPhaseName,
     teamLabel: string | null,
     beforeHeap: number,
     beforeRss: number,
+    overlapped: boolean,
   ): void => {
-    const after = process.memoryUsage();
-    const dHeap = Math.trunc(after.heapUsed - beforeHeap);
-    const dRss = Math.trunc(after.rss - beforeRss);
     const bucketKey = `${phase}:${teamLabel ?? ''}`;
     const existing = phaseGrowth.get(bucketKey);
     const at = now().toISOString();
+    if (overlapped) {
+      if (existing !== undefined) {
+        existing.overlappingRuns = (existing.overlappingRuns ?? 0) + 1;
+        existing.lastAt = at;
+        return;
+      }
+      if (phaseGrowth.size >= 256) return;
+      phaseGrowth.set(bucketKey, {
+        phase,
+        root: teamLabel,
+        runs: 0,
+        overlappingRuns: 1,
+        heapUsedDeltaBytes: 0,
+        rssDeltaBytes: 0,
+        maxHeapDeltaBytes: 0,
+        lastAt: at,
+      });
+      return;
+    }
+    const after = process.memoryUsage();
+    const dHeap = Math.trunc(after.heapUsed - beforeHeap);
+    const dRss = Math.trunc(after.rss - beforeRss);
     if (existing !== undefined) {
       existing.runs += 1;
       existing.heapUsedDeltaBytes += dHeap;
@@ -268,11 +297,44 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
       phase,
       root: teamLabel,
       runs: 1,
+      overlappingRuns: 0,
       heapUsedDeltaBytes: dHeap,
       rssDeltaBytes: dRss,
       maxHeapDeltaBytes: Math.max(0, dHeap),
       lastAt: at,
     });
+  };
+  const beginPhase = (
+    key: string,
+    phase: ChoresPhaseName,
+    team: string | null | undefined,
+  ): void => {
+    if (activePhaseRuns.has(key)) return;
+    const teamLabel = sanitizeHeapTeamLabel(team);
+    const overlapped = activePhaseRuns.size > 0;
+    if (overlapped) {
+      for (const runningPhase of activePhaseRuns.values()) runningPhase.overlapped = true;
+    }
+    const before = process.memoryUsage();
+    activePhaseRuns.set(key, {
+      phase,
+      teamLabel,
+      beforeHeap: before.heapUsed,
+      beforeRss: before.rss,
+      overlapped,
+    });
+    activePhases.set(key, {
+      phase,
+      root: teamLabel,
+      startedAt: now().toISOString(),
+    });
+  };
+  const endPhase = (key: string): void => {
+    const run = activePhaseRuns.get(key);
+    activePhaseRuns.delete(key);
+    activePhases.delete(key);
+    if (run === undefined) return;
+    recordPhaseDelta(run.phase, run.teamLabel, run.beforeHeap, run.beforeRss, run.overlapped);
   };
   const withActivePhase = <T>(
     key: string,
@@ -280,16 +342,9 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
     team: string | null | undefined,
     fn: () => Promise<T>,
   ): Promise<T> => {
-    const teamLabel = sanitizeHeapTeamLabel(team);
-    const before = process.memoryUsage();
-    activePhases.set(key, {
-      phase,
-      root: teamLabel,
-      startedAt: now().toISOString(),
-    });
+    beginPhase(key, phase, team);
     return fn().finally(() => {
-      activePhases.delete(key);
-      recordPhaseDelta(phase, teamLabel, before.heapUsed, before.rss);
+      endPhase(key);
     });
   };
   /** Where the next round-robin turn starts. */
@@ -679,6 +734,7 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
   // state, pulse and fault answer crosses the same newline-framed pipe as the chores messages.
   let watch: ChoresWatch | null = null;
   if (config.routes.some((route) => route.watch !== undefined)) {
+    const teamByRoot = new Map(config.routes.map((route) => [route.root, route.team]));
     const make = input.watchFactory ?? (await import('./watch.ts')).createChoresWatch;
     watch = make({
       routes: config.routes,
@@ -693,6 +749,8 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
           finishDiagnostics();
         }
       },
+      passStart: (root) => beginPhase(`watch:${root}`, 'watch', teamByRoot.get(root)),
+      passEnd: (root) => endPhase(`watch:${root}`),
       faultResult: (root, outcome, why) => write({ type: 'watch-fault-result', root, outcome, why }),
       now,
       ...(input.watchBase === undefined ? {} : { base: input.watchBase }),
@@ -775,21 +833,7 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
       } else if (message.type === 'presence') {
         withChildRoot(message.root, () => runPresence(message));
       } else if (message.type === 'watch-beat') {
-        const route = config.routes.find((item) => item.root === message.root);
-        const teamLabel = sanitizeHeapTeamLabel(route?.team);
-        const phaseKey = `watch:${message.root}`;
-        const before = process.memoryUsage();
-        activePhases.set(phaseKey, {
-          phase: 'watch',
-          root: teamLabel,
-          startedAt: now().toISOString(),
-        });
-        try {
-          watch?.beat(message.root, new Date(message.at), message.presence);
-        } finally {
-          activePhases.delete(phaseKey);
-          recordPhaseDelta('watch', teamLabel, before.heapUsed, before.rss);
-        }
+        watch?.beat(message.root, new Date(message.at), message.presence);
       } else if (message.type === 'heap-census') {
         const heap = collectHeapCensus(now);
         write({
