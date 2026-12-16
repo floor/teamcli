@@ -89,12 +89,16 @@ describe('the default routing table', () => {
 });
 
 describe('privileged kinds', () => {
-  test('the release kinds cover grant and policy records, a seat at a prompt, and the two refusals', () => {
-    expect(PRIVILEGED_KINDS).toEqual(['team.grant-*', 'team.policy-*', 'seat.at-prompt', 'seat.prompt-escalated', 'record.invalid', 'security.refused']);
+  // c683570da5 adds cycle privileges; 131d02c1ff adds blocking-dialog privileges.
+  test('the release kinds cover grants, policies, cycles, prompts, blocking dialogs and refusals', () => {
+    expect(PRIVILEGED_KINDS).toEqual(['team.grant-*', 'team.policy-*', 'cycle.*', 'seat.at-prompt', 'seat.prompt-escalated', 'seat.dialog-blocked', 'record.invalid', 'security.refused']);
     expect(isPrivilegedKind('team.grant-issued')).toBe(true);
     expect(isPrivilegedKind('team.policy-changed')).toBe(true);
     expect(isPrivilegedKind('team.policy-refused')).toBe(true);
     expect(isPrivilegedKind('seat.at-prompt')).toBe(true);
+    expect(isPrivilegedKind('seat.dialog-blocked')).toBe(true);
+    expect(isPrivilegedKind('cycle.milestone-opened')).toBe(true);
+    expect(isPrivilegedKind('cycle.milestone-closed')).toBe(true);
     expect(isPrivilegedKind('record.invalid')).toBe(true);
     expect(isPrivilegedKind('security.refused')).toBe(true);
     expect(isPrivilegedKind('seat.blocked')).toBe(false);
@@ -165,6 +169,9 @@ describe("the owner's immediacy list (Amendment 01 §10)", () => {
       'team.grant-revoked',
       'team.grant-expired',
       'team.policy-changed',
+      // c683570da5 makes milestone transitions immediate owner events.
+      'cycle.milestone-opened',
+      'cycle.milestone-closed',
       'team.policy-refused',
       'release.ready',
       'decision.needed',
