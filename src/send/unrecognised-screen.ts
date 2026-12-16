@@ -49,7 +49,7 @@ export function leadOfRoot(root: string, home: string): string {
 
 /** The notice's whole text: names only, never anything read off the pane. */
 export function unrecognisedScreenText(seat: string, pane: string): string {
-  return `${seat} (pane ${pane}): screen not recognised, capture needed. A wake found a screen its profile cannot place, so nothing was typed; the seat's mail waits in its inbox for the next try.`;
+  return `${seat} (pane ${pane}): screen not recognised, capture needed. The wake could not be confirmed; its mail waits in its inbox. Any unsubmitted wake text is withdrawn only when its exact contents and pane ownership can be proved; no Enter is sent on an unrecognised screen.`;
 }
 
 /** The episode marker's record: when the episode began and the notice's own record id. It is

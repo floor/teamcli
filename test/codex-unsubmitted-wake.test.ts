@@ -27,7 +27,8 @@ function scene(options: { unknown?: number; draft?: boolean; proof?: boolean } =
       if (box === '') return IDLE;
       if (reads++ < (options.unknown ?? 3)) return UNKNOWN;
       if (options.draft) box = 'the owner typed a draft';
-      return HELD.replace(LINE, box).replace(padding ? '\u0000' : `${box}\n\n`, `${box}\n`);
+      const frame = HELD.replace(LINE, box);
+      return padding ? frame : frame.replace(`${box}\n\n`, `${box}\n`);
     },
     type: (_pane, text) => { box = text; return true; },
     enter: () => { enters++; box = ''; submitted = true; return true; },
