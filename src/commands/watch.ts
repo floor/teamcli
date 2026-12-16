@@ -1476,6 +1476,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       const liveCall = gate.take();
       let live: Live | null = null;
       let liveSkipped = false;
+      hosted?.step?.('live');
       if (liveCall === null) {
         // The budget was spent (or the loop stopped) before the session read: nothing is said
         // and nothing is forgotten; the next pass starts again at its cursor.
@@ -1596,6 +1597,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           now: sources.now(),
         });
         if (!foreign && sources.statusSource !== undefined) {
+          hosted?.step?.('status-engine');
           // The engine judges from the file the watch reads now: a changed record (a seat stopped,
           // parked or added, another lead, other thresholds) is handed to it, never left behind.
           // Constructed via `ensureStatusEngine` outside `runOnePass` so its callbacks never pin
@@ -1706,6 +1708,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // pass reads what they read, and nothing else. Only their state is ever said — a
         // contract failure or a timeout says `unreadable`, never a line of what they printed.
         if (checksAt === null || now - checksAt >= budget.checkEvery * 1000) {
+          hosted?.step?.('checks');
           await yieldBeat();
           const checkCall = gate.take();
           // A pass whose budget is spent before the checks leaves `checksAt` where it is, so the
@@ -1766,6 +1769,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // that acts on these figures is elsewhere and unchanged. Awaited when the source supplies
         // the child-bounded read; a pass whose budget is spent before it reads the unread shape.
         const machineCall = gate.take();
+        hosted?.step?.('machine');
         const machine = machineCall === null
           ? unreadMachine()
           : sources.machineAsync !== undefined
@@ -1835,6 +1839,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           }
           return { mailbox, queued };
         };
+        hosted?.step?.('scan-mail');
         const scanned = hosted === undefined
           ? finishReadSteps(scanMail())
           : await traceChildStep('watch mailbox scan', () => sliceReadSteps(
@@ -1919,6 +1924,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // reading another writer landed while the pass ran is kept; an unchanged result skips
         // the write. A watch on a foreign session still folds, for its reports, and saves
         // nothing.
+        hosted?.step?.('fold');
         const snapshot = traceChildStep('readings stored snapshot', () => loadReadings(dir));
         await yieldBeat();
         const computed = traceChildStep('watch fold', () => run(snapshot));
@@ -1974,6 +1980,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // cannot prove idle is typed at by nobody. `--no-nudge` is the watch that types nothing:
         // it dispatches nothing at all rather than spending an episode on a route it was told
         // not to use.
+        hosted?.step?.('dispatch');
         const idleDispatch: IdleDispatchResult = dispatchHeld
           ? { pushed: [], suppressed: [] }
           : await traceChildStep('watch idle dispatch', () => dispatchIdleWork({
@@ -2480,6 +2487,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               missingRoutes,
             );
           };
+          hosted?.step?.('unread-recovery');
           if (proofBudget === null) {
             await traceChildStep('watch unread recovery', recoverUnread);
           } else {
@@ -2496,6 +2504,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // Temporary seats whose `--until` condition is met end themselves on every watch pass
         // (pane closed, endpoint stopped, state dropped). Merged worktree removal remains
         // explicit when hosted.
+        hosted?.step?.('close-ended');
         await closeEnded({ team, root, dir, session, live, sources, say, io, told, closeWorktrees: hosted === undefined });
         // The queue is carried out here, after the pass typed everything it had to type, so a
         // run inspects the boundary it will act on. `--no-nudge` is the watch that types
@@ -2603,6 +2612,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       }
       finishWatchPass();
       finishWatchPass = noopWatchPass;
+      hosted?.step?.(null);
       afterCycle?.();
       const waitSeconds = readWait(inForce.interval, gate.cut, cutPasses);
       // The label sweep, inside the wait: a running seat's own status line reaches line 2 in
@@ -2764,15 +2774,27 @@ function* mailboxWaiting(team: TeamFile, live: Live, now: Date, scan: MailPass):
   // template are read on the first record, never once per record.
   let words: WakeWords | undefined;
   const wordsNow = (): WakeWords => (words ??= wakeWordsFor(home, { root, session: team.session, team }, now));
+  // The unacked records for this pass, read once so the send-history lookup below only parses
+  // entries matching these ids and strips multi-KB bodies.
+  const unacked = yield* scan.unackedSteps();
+  const wantedHistoryIds = new Set<string>();
+  for (const record of unacked) {
+    if (record.to !== 'owner') wantedHistoryIds.add(record.id);
+  }
   // The send history, grouped by message id, read once per call and only when a record asks.
   let history: Map<string, HistoryEntry[]> | undefined;
   function* historyFor(id: string): Generator<void, HistoryEntry[], void> {
     if (history === undefined) {
       history = new Map();
-      const read = yield* readHistorySteps(team.project, root, home);
+      const read = yield* readHistorySteps(team.project, root, home, 64, {
+        wanted: wantedHistoryIds,
+        metadataOnly: true,
+      });
       if (read.ok) {
+        let grouped = 0;
         for (const entry of read.entries) {
-          yield;
+          grouped += 1;
+          if (grouped % 64 === 0) yield;
           const list = history.get(entry.id);
           if (list === undefined) history.set(entry.id, [entry]);
           else list.push(entry);
@@ -2784,7 +2806,7 @@ function* mailboxWaiting(team: TeamFile, live: Live, now: Date, scan: MailPass):
   // The owner's inbox is delivered by the Runtime, not a seat's message: a record there never
   // counts as mail waiting in a pane.
   const mailbox: MailboxWaiting[] = [];
-  for (const record of yield* scan.unackedSteps()) {
+  for (const record of unacked) {
     yield;
     if (record.to === 'owner') continue;
     const named = live.agents.filter((agent) => agent.name === record.to);

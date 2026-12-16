@@ -36,7 +36,24 @@ export const CHORES_PHASE_NAMES = [
 
 export type ChoresPhaseName = (typeof CHORES_PHASE_NAMES)[number];
 
+/** Fixed allowlist of watch pass substeps reported on active `watch` phases. */
+export const WATCH_SUBSTEPS = [
+  'bus-sync',
+  'live',
+  'status-engine',
+  'checks',
+  'machine',
+  'scan-mail',
+  'fold',
+  'dispatch',
+  'unread-recovery',
+  'close-ended',
+] as const;
+
+export type WatchSubstep = (typeof WATCH_SUBSTEPS)[number];
+
 const CHORES_PHASE_SET = new Set<string>(CHORES_PHASE_NAMES);
+const WATCH_SUBSTEP_SET = new Set<string>(WATCH_SUBSTEPS);
 const SAFE_TEAM_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const SAFE_TYPE_NAME = /^[^\x00-\x1f\x7f/\\]{1,80}$/;
 
@@ -50,6 +67,7 @@ export type ChoresActivePhase = {
   phase: ChoresPhaseName;
   root: string | null;
   startedAt: string;
+  substep?: WatchSubstep;
 };
 
 /**
@@ -297,10 +315,16 @@ export function readChoresActivePhases(raw: unknown): ChoresActivePhase[] | null
       root = safe;
     }
     if (typeof entry.startedAt !== 'string' || !Number.isFinite(Date.parse(entry.startedAt))) return null;
+    let substep: WatchSubstep | undefined;
+    if (entry.substep !== undefined) {
+      if (typeof entry.substep !== 'string' || !WATCH_SUBSTEP_SET.has(entry.substep)) return null;
+      substep = entry.substep as WatchSubstep;
+    }
     phases.push({
       phase: entry.phase as ChoresPhaseName,
       root,
       startedAt: entry.startedAt,
+      ...(substep === undefined ? {} : { substep }),
     });
   }
   return phases;
@@ -485,7 +509,7 @@ export function formatHeapCensusLines(census: DaemonHeapCensus): string[] {
     const phasesText = child.activePhases.length === 0
       ? 'idle'
       : child.activePhases
-          .map((p) => `${p.phase}${p.root === null ? '' : `@${p.root}`} since ${p.startedAt}`)
+          .map((p) => `${p.phase}${p.root === null ? '' : `@${p.root}`}${p.substep === undefined ? '' : `:${p.substep}`} since ${p.startedAt}`)
           .join(', ');
     if (child.state !== 'answered' || child.heap === null) {
       lines.push(

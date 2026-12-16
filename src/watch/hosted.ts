@@ -3,6 +3,8 @@
 // cancellation signal, and the loop owns one serial pass. These types are internal: nothing a
 // command line can spell selects a hosted watch.
 
+import type { WatchSubstep } from '../daemon/heap-census.ts';
+
 /** What a hosted watch loop reads from its host. */
 export type HostedLoop = {
   /** Aborted when the host stops; a loop that reads it between passes leaves promptly. */
@@ -28,6 +30,8 @@ export type HostedLoop = {
    *  between-pass wait, which then ends at once. It never stands in for a stop, a standby or a
    *  fault. Absent, the loop keeps its interval. */
   nudge?(): void;
+  /** Records the pass's current allowlisted substep for the opt-in heap census; null clears it. */
+  step?(substep: WatchSubstep | null): void;
 };
 
 /**

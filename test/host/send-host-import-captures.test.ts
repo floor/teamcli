@@ -246,6 +246,7 @@ const MUTABLE: Record<string, string> = {
   'src/send/deliver.ts: DIALOGS': 'constant',
   'src/send/delivery.ts: inboxLedChains': 'content',
   'src/send/fallback-events.ts: markerCache': 'content',
+  'src/send/history.ts: readNoFollowScratchPool': 'process',
   'src/send/legacy-inbox-retention.ts: inProcess': 'process',
   'src/send/pending.ts: FALLBACK_LEGS': 'constant',
   'src/send/record.ts: receiptStampCache': 'content',

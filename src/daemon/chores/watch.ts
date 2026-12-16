@@ -27,6 +27,7 @@ import { paneProcessesAsync } from '../../herdr.ts';
 import { WATCH_DIRECT_WORK, verifyWatchAuthority } from '../../watch/authority.ts';
 import { loggedWatchDirectIo, sendWatchDirect } from '../../watch/direct-send.ts';
 import type { HostedWatchState } from '../../watch/hosted.ts';
+import type { WatchSubstep } from '../heap-census.ts';
 import type { HostedRoute } from '../routes.ts';
 import { createHostedWatch, type HostedWatch } from '../watch.ts';
 import { hostedWatchAuthority } from '../watch-authority.ts';
@@ -49,6 +50,8 @@ export type ChoresWatchInput = {
   passStart?: (root: string, at: Date) => void;
   /** The route's hosted watch pass finished or entered its between-pass wait. */
   passEnd?: (root: string, at: Date) => void;
+  /** The route's hosted watch pass entered or cleared an allowlisted substep. */
+  passSubstep?: (root: string, substep: WatchSubstep | null) => void;
   /** The answer to one diagnostic: `left` when a faulted run's exit has been recorded, `refused`
    *  when the child had no run to end. */
   faultResult(root: string, outcome: 'left' | 'refused', why: string): void;
@@ -145,6 +148,7 @@ function startRoute(input: ChoresWatchInput, route: ChoresChildRoute, now: () =>
     onCycle: (at) => input.cycle?.(hosted.root, at),
     onPassStart: (at) => input.passStart?.(hosted.root, at),
     onPassEnd: (at) => input.passEnd?.(hosted.root, at),
+    ...(input.passSubstep === undefined ? {} : { onSubstep: (substep) => input.passSubstep?.(hosted.root, substep) }),
   });
   return { host, reading };
 }

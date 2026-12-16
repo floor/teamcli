@@ -19,6 +19,7 @@
 // beat). It never signals a process, never touches another route and never starts a run.
 
 import { routeId, type HostedRoute } from './routes.ts';
+import type { WatchSubstep } from './heap-census.ts';
 import type { HostedLoop, HostedWatchHandle, HostedWatchState } from '../watch/hosted.ts';
 import { defaultWatch } from '../file/sections/watch.ts';
 
@@ -51,6 +52,8 @@ export type HostedWatchInput = {
   onPassStart?: (at: Date) => void;
   /** Runs when a hosted pass finishes or yields into a between-pass wait or exits. */
   onPassEnd?: (at: Date) => void;
+  /** Runs when a hosted pass enters or leaves an allowlisted substep. */
+  onSubstep?: (substep: WatchSubstep | null) => void;
   now?: () => Date;
 };
 
@@ -145,6 +148,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
   const endPass = (at: Date): void => {
     if (!passActive) return;
     passActive = false;
+    input.onSubstep?.(null);
     input.onPassEnd?.(at);
   };
   const loop: HostedLoop = {
@@ -228,6 +232,14 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
             if (stopped) return;
             if (phase === 'starting') startupProgressAt = Math.max(startupProgressAt, now().getTime());
             input.onBeat?.();
+          },
+        }),
+    ...(input.onSubstep === undefined
+      ? {}
+      : {
+          step(substep: WatchSubstep | null) {
+            if (stopped || !passActive) return;
+            input.onSubstep?.(substep);
           },
         }),
   };

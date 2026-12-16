@@ -41,6 +41,7 @@ import {
   type ChoresActivePhase,
   type ChoresPhaseGrowth,
   type ChoresPhaseName,
+  type WatchSubstep,
 } from '../heap-census.ts';
 import {
   CHORES_FRAME_LIMIT,
@@ -337,6 +338,12 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
     activePhases.delete(key);
     if (run === undefined) return;
     recordPhaseDelta(run.phase, run.teamLabel, run.beforeHeap, run.beforeRss, run.overlapped);
+  };
+  const setPhaseSubstep = (key: string, substep: WatchSubstep | null): void => {
+    const active = activePhases.get(key);
+    if (active === undefined) return;
+    if (substep === null) delete active.substep;
+    else active.substep = substep;
   };
   const withActivePhase = <T>(
     key: string,
@@ -753,6 +760,7 @@ async function servePooledChoresChild(input: ServeChoresChildInput): Promise<num
       },
       passStart: (root) => beginPhase(`watch:${root}`, 'watch', teamByRoot.get(root)),
       passEnd: (root) => endPhase(`watch:${root}`),
+      passSubstep: (root, substep) => setPhaseSubstep(`watch:${root}`, substep),
       faultResult: (root, outcome, why) => write({ type: 'watch-fault-result', root, outcome, why }),
       now,
       ...(input.watchBase === undefined ? {} : { base: input.watchBase }),
