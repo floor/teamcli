@@ -15,7 +15,7 @@ export const managedPermissionsPath = (settings: string, writer?: 'launch-direct
 const empty = (): ManagedPermissions => ({ allow: [], additionalDirectories: [] });
 export const permissionTextHash = (text: string): string => createHash('sha256').update(text).digest('hex');
 function strings(value: unknown): string[] {
-  if (!Array.isArray(value) || value.length > 4096 || value.some(item => typeof item !== 'string')) throw new Error('managed permission list is invalid');
+  if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) throw new Error('managed permission list is invalid');
   return value;
 }
 function owned(value: unknown): ManagedPermissions {
