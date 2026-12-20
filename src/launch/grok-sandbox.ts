@@ -211,6 +211,15 @@ function agentGrants(root: string, session: string, seat: string): string[] {
   return grants;
 }
 
+function containedCommonChild(common: string, name: string): string | null {
+  const commonReal = realFolder(common);
+  const literal = join(commonReal, name);
+  const stat = lstatOrNull(literal);
+  if (stat !== null && stat.isSymbolicLink()) return null;
+  const resolved = realFolder(literal);
+  return insideFolder(resolved, commonReal) ? resolved : null;
+}
+
 /** `objects/`, `refs/`, `logs/`, and this worktree's own `worktrees/<name>`
  *  under the git common dir. The common dir itself, `hooks/`, `config` and `info/` are not
  *  grants. A folder that is not a checkout names nothing. `packed-refs` is never granted:
@@ -218,7 +227,9 @@ function agentGrants(root: string, session: string, seat: string): string[] {
 function gitGrants(folder: string): string[] {
   const common = gitAnswer(folder, '--git-common-dir');
   if (common === undefined) return [];
-  const grants = ['objects', 'refs', 'logs'].map((name) => realFolder(join(common, name)));
+  const grants = (['objects', 'refs', 'logs'] as const)
+    .map((name) => containedCommonChild(common, name))
+    .filter((grant): grant is string => grant !== null);
   const gitDir = gitAnswer(folder, '--git-dir');
   const ownPrefix = `${realFolder(common)}/worktrees/`;
   if (gitDir !== undefined) {
@@ -307,7 +318,10 @@ export function withGrokWorktreeGitGrants(
     const direct = linkedWorktreeCommonOf(folder);
     if (direct !== null) {
       addGrant(direct.common, false);
-      for (const name of ['objects', 'refs', 'logs'] as const) addGrant(realFolder(join(direct.common, name)), true);
+      for (const name of ['objects', 'refs', 'logs'] as const) {
+        const child = containedCommonChild(direct.common, name);
+        if (child !== null) addGrant(child, true);
+      }
       addGrant(direct.gitDir, false);
       continue;
     }
@@ -328,8 +342,12 @@ export function withGrokWorktreeGitGrants(
   }
   for (const common of [...containerCommons].sort()) {
     addGrant(common, false);
-    for (const name of ['objects', 'refs', 'logs'] as const) addGrant(realFolder(join(common, name)), true);
-    addGrant(realFolder(join(common, 'worktrees')), false);
+    for (const name of ['objects', 'refs', 'logs'] as const) {
+      const child = containedCommonChild(common, name);
+      if (child !== null) addGrant(child, true);
+    }
+    const worktreesChild = containedCommonChild(common, 'worktrees');
+    if (worktreesChild !== null) addGrant(worktreesChild, false);
   }
   return {
     ...sandbox,

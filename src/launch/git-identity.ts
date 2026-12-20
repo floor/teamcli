@@ -7,21 +7,26 @@ import { plainExecLine } from './cli-scope.ts';
 /** Source for the seat's shell. The token is looked up only when that shell runs. */
 export type GitIdentityLaunch = { setup: string };
 
-export function gitIdentityFor(home: string, entity: string, store: SecretStore | null):
-  { binding: GitIdentityLaunch } | { why: string } {
+export function gitIdentityFor(
+  home: string,
+  entity: string,
+  store: SecretStore | null,
+  options: { refusePush?: boolean } = {},
+): { binding: GitIdentityLaunch } | { why: string } {
   const identity = identityFor(home, entity);
   if ('why' in identity) return identity;
   if (store === null) return { why: NO_SECRET_STORE };
   const lookup = store.lookupCommand({ keychain: identity.keychain, secret: identity.secret, prefix: GITHUB_TOKEN_PREFIX });
   if (!lookup.ok) return { why: lookup.reason };
-  const words = {
+  const refusePush = options.refusePush === true;
+  const words: Record<string, string> = {
     GH_CONFIG_DIR: join(home, '.config', 'team', 'gh-none'),
     GIT_AUTHOR_NAME: identity.authorName,
     GIT_AUTHOR_EMAIL: identity.authorEmail,
     GIT_COMMITTER_NAME: identity.authorName,
     GIT_COMMITTER_EMAIL: identity.authorEmail,
     GIT_TERMINAL_PROMPT: '0',
-    GIT_CONFIG_COUNT: '5',
+    GIT_CONFIG_COUNT: refusePush ? '8' : '5',
     GIT_CONFIG_KEY_0: 'credential.helper',
     GIT_CONFIG_VALUE_0: '',
     GIT_CONFIG_KEY_1: 'credential.https://github.com.helper',
@@ -32,6 +37,14 @@ export function gitIdentityFor(home: string, entity: string, store: SecretStore 
     GIT_CONFIG_VALUE_3: 'ssh://git@github.com/',
     GIT_CONFIG_KEY_4: 'core.sshCommand',
     GIT_CONFIG_VALUE_4: 'false',
+    ...(refusePush ? {
+      GIT_CONFIG_KEY_5: 'url.refused-push:.pushInsteadOf',
+      GIT_CONFIG_VALUE_5: 'https://',
+      GIT_CONFIG_KEY_6: 'url.refused-push:.pushInsteadOf',
+      GIT_CONFIG_VALUE_6: 'ssh://',
+      GIT_CONFIG_KEY_7: 'url.refused-push:.pushInsteadOf',
+      GIT_CONFIG_VALUE_7: 'git@',
+    } : {}),
     CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: 'false',
     POWERLEVEL9K_DISABLE_GITSTATUS: 'true',
   };

@@ -17,6 +17,7 @@ export function githubAppLaunchEnv(
   session: string,
   seatName: string,
   team: TeamFile,
+  options: { refusePush?: boolean } = {},
 ): GitHubAppLaunchEnv {
   const entity = team.entity;
   if (typeof entity !== 'string' || entity === '') return { kind: 'absent' };
@@ -34,6 +35,7 @@ export function githubAppLaunchEnv(
     return { kind: 'refuse', why: (error as Error).message };
   }
   const dirWord = /^[A-Za-z0-9._/+-]+$/.test(ghConfigDir) ? ghConfigDir : shellQuote(ghConfigDir);
+  const refusePush = options.refusePush === true;
   return {
     kind: 'ok',
     ghConfigDir,
@@ -44,13 +46,21 @@ export function githubAppLaunchEnv(
       'GITHUB_ENTERPRISE_TOKEN=',
       `GH_CONFIG_DIR=${dirWord}`,
       'GIT_TERMINAL_PROMPT=0',
-      'GIT_CONFIG_COUNT=3',
+      `GIT_CONFIG_COUNT=${refusePush ? '6' : '3'}`,
       'GIT_CONFIG_KEY_0=credential.helper',
       'GIT_CONFIG_VALUE_0=',
       'GIT_CONFIG_KEY_1=core.sshCommand',
       'GIT_CONFIG_VALUE_1=false',
       'GIT_CONFIG_KEY_2=credential.https://github.com.helper',
       `GIT_CONFIG_VALUE_2=${shellQuote('!gh auth git-credential')}`,
+      ...(refusePush ? [
+        'GIT_CONFIG_KEY_3=url.refused-push:.pushInsteadOf',
+        'GIT_CONFIG_VALUE_3=https://',
+        'GIT_CONFIG_KEY_4=url.refused-push:.pushInsteadOf',
+        'GIT_CONFIG_VALUE_4=ssh://',
+        'GIT_CONFIG_KEY_5=url.refused-push:.pushInsteadOf',
+        'GIT_CONFIG_VALUE_5=git@',
+      ] : []),
       'SSH_AUTH_SOCK=',
     ],
   };

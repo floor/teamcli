@@ -1971,8 +1971,9 @@ export function upPlan(input: UpInput): Step[] {
       // git no credential helper, so the owner's own GitHub login is never used by a seat. GitHub
       // goes through `team git` and `team gh`, which hold the entity's token per command. Local
       // commits carry the entity's identity when it declares one.
+      const grokPushRefuse = profile.cli === 'grok' && shipped !== null;
       const appLaunch = input.home !== undefined && input.team !== undefined
-        ? githubAppLaunchEnv(input.home, input.session, seat.name, input.team)
+        ? githubAppLaunchEnv(input.home, input.session, seat.name, input.team, { refusePush: grokPushRefuse })
         : ({ kind: 'absent' } as const);
       if (appLaunch.kind === 'refuse') {
         const why = `GitHub App identity cannot be bound: ${appLaunch.why}`;
@@ -1992,7 +1993,7 @@ export function upPlan(input: UpInput): Step[] {
         const home = input.home;
         const bound = shipped === null || !entity || home === undefined
           ? { why: 'a shipped launcher and the team entity are required' }
-          : gitIdentityFor(home, entity, input.secretStore !== undefined ? input.secretStore : systemSecretStore({ home, entity }));
+          : gitIdentityFor(home, entity, input.secretStore !== undefined ? input.secretStore : systemSecretStore({ home, entity }), { refusePush: grokPushRefuse });
         if ('why' in bound) {
           const why = `its entity GitHub identity cannot be bound: ${bound.why}`;
           steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
@@ -2000,7 +2001,6 @@ export function upPlan(input: UpInput): Step[] {
         }
         gitIdentity = bound.binding;
       } else if (shipped !== null && input.home !== undefined) {
-        const grokPushRefuse = profile.cli === 'grok';
         envWords.push(
           'GH_TOKEN=', 'GITHUB_TOKEN=', `GH_CONFIG_DIR=${join(input.home, '.config', 'team', 'gh-none')}`,
           'GIT_TERMINAL_PROMPT=0',

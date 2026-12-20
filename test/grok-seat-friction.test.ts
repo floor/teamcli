@@ -7,13 +7,15 @@
 //    branch deletion, plus objects, refs, logs, and worktree admin dir), never the main checkout.
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateTeamFile } from '../src/file/validate.ts';
+import { githubAppLaunchEnv } from '../src/github-app/launch.ts';
 import { commandGuardScriptPath, refusedByGrokPushGuard } from '../src/launch/command-guard.ts';
 import { executePlan, type Host } from '../src/launch/execute.ts';
-import { grokSandboxOf, withGrokWorktreeGitGrants } from '../src/launch/grok-sandbox.ts';
+import { gitIdentityFor } from '../src/launch/git-identity.ts';
+import { grokSandboxOf, settleGrokSandbox, withGrokWorktreeGitGrants } from '../src/launch/grok-sandbox.ts';
 import { upPlan } from '../src/launch/plan.ts';
 import { parseToml } from '../src/launch/toml.ts';
 import { shippedLauncher } from '../src/launchers/shipped.ts';
@@ -289,6 +291,72 @@ describe('Fault 1: Grok compound commands do not prompt while git push stays den
       expect(parsed.hookSpecificOutput?.permissionDecision, `${toolName}: ${denied}`).toBe('deny');
     }
   });
+
+  test('Layer 2 pushInsteadOf composes into GitHub App mode and git_identity: entity for Grok while preserving existing helpers', () => {
+    const base = tempDir('grok-git-modes-');
+    const home = join(base, 'home');
+    mkdirSync(join(home, '.config', 'team', 'entities', 'acme'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(home, '.config', 'team', 'entities', 'acme', 'identity.yaml'), `format: 1
+github:
+  account: acme-bot
+  author_name: Acme Bot
+  author_email: bot@acme.example
+  keychain: acme-keychain
+  secret: acme-github-token
+github_app:
+  app_id: "12345"
+  keychain: acme-keychain
+  secret: GITHUB_APP_PRIVATE_KEY
+`, { mode: 0o600 });
+    const team = makeTeam('builder', 'seat', 'acme');
+
+    // 1. GitHub App mode
+    const appGrok = githubAppLaunchEnv(home, 'acme', 'grok-worker', team, { refusePush: true });
+    expect(appGrok.kind).toBe('ok');
+    if (appGrok.kind === 'ok') {
+      expect(appGrok.envWords).toContain('GIT_CONFIG_COUNT=6');
+      expect(appGrok.envWords).toContain('GIT_CONFIG_KEY_0=credential.helper');
+      expect(appGrok.envWords).toContain('GIT_CONFIG_KEY_1=core.sshCommand');
+      expect(appGrok.envWords).toContain('GIT_CONFIG_KEY_2=credential.https://github.com.helper');
+      expect(appGrok.envWords).toContain('GIT_CONFIG_KEY_3=url.refused-push:.pushInsteadOf');
+      expect(appGrok.envWords).toContain('GIT_CONFIG_VALUE_3=https://');
+      expect(appGrok.envWords).toContain('GIT_CONFIG_KEY_4=url.refused-push:.pushInsteadOf');
+      expect(appGrok.envWords).toContain('GIT_CONFIG_VALUE_4=ssh://');
+      expect(appGrok.envWords).toContain('GIT_CONFIG_KEY_5=url.refused-push:.pushInsteadOf');
+      expect(appGrok.envWords).toContain('GIT_CONFIG_VALUE_5=git@');
+    }
+    const appOther = githubAppLaunchEnv(home, 'acme', 'grok-worker', team);
+    expect(appOther.kind).toBe('ok');
+    if (appOther.kind === 'ok') {
+      expect(appOther.envWords).toContain('GIT_CONFIG_COUNT=3');
+      expect(appOther.envWords.join(' ')).not.toContain('refused-push:');
+    }
+
+    // 2. git_identity: entity mode
+    const fakeStore = {
+      name: 'synthetic',
+      lookupCommand: () => ({ ok: true as const, command: 'echo ghp_synthetic_token' }),
+    };
+    const idGrok = gitIdentityFor(home, 'acme', fakeStore as any, { refusePush: true });
+    expect('binding' in idGrok).toBe(true);
+    if ('binding' in idGrok) {
+      expect(idGrok.binding.setup).toContain('GIT_CONFIG_COUNT=8');
+      expect(idGrok.binding.setup).toContain('GIT_CONFIG_KEY_1=credential.https://github.com.helper');
+      expect(idGrok.binding.setup).toContain('GIT_CONFIG_KEY_4=core.sshCommand');
+      expect(idGrok.binding.setup).toContain('GIT_CONFIG_KEY_5=url.refused-push:.pushInsteadOf');
+      expect(idGrok.binding.setup).toContain('GIT_CONFIG_VALUE_5=https://');
+      expect(idGrok.binding.setup).toContain('GIT_CONFIG_KEY_6=url.refused-push:.pushInsteadOf');
+      expect(idGrok.binding.setup).toContain('GIT_CONFIG_VALUE_6=ssh://');
+      expect(idGrok.binding.setup).toContain('GIT_CONFIG_KEY_7=url.refused-push:.pushInsteadOf');
+      expect(idGrok.binding.setup).toContain('GIT_CONFIG_VALUE_7=git@');
+    }
+    const idOther = gitIdentityFor(home, 'acme', fakeStore as any);
+    expect('binding' in idOther).toBe(true);
+    if ('binding' in idOther) {
+      expect(idOther.binding.setup).toContain('GIT_CONFIG_COUNT=5');
+      expect(idOther.binding.setup).not.toContain('refused-push:');
+    }
+  });
 });
 
 describe('Fault 2: Linked worktree git writes (including packed-refs.lock) are granted in Grok sandbox', () => {
@@ -517,6 +585,60 @@ describe('Fault 2: Linked worktree git writes (including packed-refs.lock) are g
     const expanded = withGrokWorktreeGitGrants(sandbox, home, [otherWt]);
     expect(expanded.readWrite).not.toContain(otherCommon);
     expect(expanded.readWrite).not.toContain(otherGitDir);
+  });
+
+  test('redirected logs symlink outside common dir is omitted from readWrite and prepare across planning, direct, container, and settlement', () => {
+    const base = tempDir();
+    const home = join(base, 'home');
+    const root = join(base, 'team-repo');
+    const seatWt = join(base, 'seat-wt');
+    const otherRepo = join(base, 'other-repo');
+    const container = join(base, 'wt-container');
+    const otherWt = join(container, 'other-wt');
+    const externalArchive = join(otherRepo, 'log-archive');
+    const grokHome = join(base, 'grok-home');
+    mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
+    mkdirSync(container, { recursive: true });
+    mkdirSync(grokHome, { recursive: true });
+    makeRepoWithCommit(root);
+    git(root, ['worktree', 'add', '-b', 'seat-b', seatWt]);
+    makeRepoWithCommit(otherRepo);
+    mkdirSync(externalArchive, { recursive: true });
+    const otherCommon = realpathSync(join(otherRepo, '.git'));
+    rmSync(join(otherCommon, 'logs'), { recursive: true, force: true });
+    symlinkSync(externalArchive, join(otherCommon, 'logs'));
+    git(otherRepo, ['worktree', 'add', '-b', 'other-b', otherWt]);
+
+    const archiveReal = realpathSync(externalArchive);
+    // 1. Planning path (grokSandboxOf directly on otherWt)
+    const planned = grokSandboxOf({
+      home, root: otherRepo, project: 'acme', seat: 'grok-worker', session: 'acme',
+      cwd: otherWt, worktree: otherWt, grokHome,
+    });
+    expect(planned.readWrite).not.toContain(archiveReal);
+    expect(planned.prepare).not.toContain(archiveReal);
+
+    // 2. Direct expansion + settlement
+    const seatSandbox = grokSandboxOf({
+      home, root, project: 'acme', seat: 'grok-worker', session: 'acme',
+      cwd: seatWt, worktree: seatWt, grokHome,
+    });
+    const directExpanded = withGrokWorktreeGitGrants(seatSandbox, home, [otherWt]);
+    expect(directExpanded.readWrite).toContain(otherCommon);
+    expect(directExpanded.readWrite).not.toContain(archiveReal);
+    expect(directExpanded.prepare).not.toContain(archiveReal);
+    const directSettled = settleGrokSandbox(directExpanded);
+    expect(directSettled.ok).toBe(true);
+    if (directSettled.ok) expect(directSettled.sandbox.readWrite).not.toContain(archiveReal);
+
+    // 3. Explicit container expansion + settlement
+    const containerExpanded = withGrokWorktreeGitGrants(seatSandbox, home, [container], [container]);
+    expect(containerExpanded.readWrite).toContain(otherCommon);
+    expect(containerExpanded.readWrite).not.toContain(archiveReal);
+    expect(containerExpanded.prepare).not.toContain(archiveReal);
+    const containerSettled = settleGrokSandbox(containerExpanded);
+    expect(containerSettled.ok).toBe(true);
+    if (containerSettled.ok) expect(containerSettled.sandbox.readWrite).not.toContain(archiveReal);
   });
 
   test('customized private .claude/settings.json with guard flag, custom interpreter, or extra timeout property is refused and unchanged byte-for-byte', async () => {
