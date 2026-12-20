@@ -183,6 +183,14 @@ describe('Fault 1: Grok compound commands do not prompt while git push stays den
     expect(runs).toHaveLength(1);
     expect(runs[0]).toContain('--always-approve');
     expect(runs[0]).not.toContain('--deny');
+    // Layer 2: parse-free GIT_CONFIG pushInsteadOf in launch environment
+    expect(runs[0]).toContain('GIT_CONFIG_COUNT=5');
+    expect(runs[0]).toContain('GIT_CONFIG_KEY_2=url.refused-push:.pushInsteadOf');
+    expect(runs[0]).toContain('GIT_CONFIG_VALUE_2=https://');
+    expect(runs[0]).toContain('GIT_CONFIG_KEY_3=url.refused-push:.pushInsteadOf');
+    expect(runs[0]).toContain('GIT_CONFIG_VALUE_3=ssh://');
+    expect(runs[0]).toContain('GIT_CONFIG_KEY_4=url.refused-push:.pushInsteadOf');
+    expect(runs[0]).toContain('GIT_CONFIG_VALUE_4=git@');
 
     const settingsPath = join(seatCwd, '.claude', 'settings.json');
     expect(existsSync(settingsPath)).toBe(true);
@@ -202,18 +210,17 @@ describe('Fault 1: Grok compound commands do not prompt while git push stays den
       return res.stdout.trim();
     };
 
-    // Direct parser checks for full compound/denied matrix
+    // Layer 1 conservative guard: allows normal compound commands and local git; denies any
+    // command containing both `git` and `push` across all lines without fragile shell parsing.
     for (const allowed of [
       'cd /tmp/wt && bun run typecheck && bun test',
       'for f in a.pw.ts b.pw.ts; do\n  bun run scripts/count.ts "$f"\ndone',
-      "cat <<'EOF' > /tmp/note.txt\ngit push origin main\nEOF\necho done",
-      'cd /tmp/wt && git add -A && git commit -m "fix git push prompt"',
+      "cat <<'EOF' > /tmp/note.txt\nhello world\nEOF\necho done",
+      'cd /tmp/wt && git add -A && git commit -m "fix local workflow"',
       'git -C /tmp/wt merge --ff-only origin/main',
       'git -C /tmp/wt branch -d temp-branch',
       'git -C /tmp/wt checkout HEAD -- src/a.ts',
       'team send orchestrator "all green"',
-      "cat <<'EOF'\n$(git push)\nEOF",
-      'echo ok; # mention git push in a comment',
     ]) {
       expect(refusedByGrokPushGuard(allowed), allowed).toBeNull();
     }
@@ -238,6 +245,31 @@ describe('Fault 1: Grok compound commands do not prompt while git push stays den
       '# comment \\\ngit -C /tmp/wt push --help',
     ]) {
       expect(refusedByGrokPushGuard(denied)?.rule, denied).toBe('git-push');
+    }
+
+    // Layer 2 parse-free check: GIT_CONFIG_COUNT=5 rewrites push URLs to refused-push: while fetch still works
+    const gitPushEnv = {
+      ...process.env,
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_CONFIG_COUNT: '5',
+      GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '',
+      GIT_CONFIG_KEY_1: 'core.sshCommand', GIT_CONFIG_VALUE_1: 'false',
+      GIT_CONFIG_KEY_2: 'url.refused-push:.pushInsteadOf', GIT_CONFIG_VALUE_2: 'https://',
+      GIT_CONFIG_KEY_3: 'url.refused-push:.pushInsteadOf', GIT_CONFIG_VALUE_3: 'ssh://',
+      GIT_CONFIG_KEY_4: 'url.refused-push:.pushInsteadOf', GIT_CONFIG_VALUE_4: 'git@',
+    };
+    const pushUrlRepo = join(base, 'push-url-repo');
+    makeRepoWithCommit(pushUrlRepo);
+    for (const [remoteName, url] of [
+      ['r-https', 'https://github.com/example/repo.git'],
+      ['r-ssh', 'ssh://git@github.com/example/repo.git'],
+      ['r-scp', 'git@github.com:example/repo.git'],
+    ] as const) {
+      git(pushUrlRepo, ['remote', 'add', remoteName, url]);
+      const pushUrl = execFileSync('git', ['-C', pushUrlRepo, 'remote', 'get-url', '--push', remoteName], { env: gitPushEnv, encoding: 'utf8' }).trim();
+      const fetchUrl = execFileSync('git', ['-C', pushUrlRepo, 'remote', 'get-url', remoteName], { env: gitPushEnv, encoding: 'utf8' }).trim();
+      expect(pushUrl, remoteName).toStartWith('refused-push:');
+      expect(fetchUrl, remoteName).toBe(url);
     }
 
     // End-to-end hook process execution for Grok's actual tool_name ("run_terminal_command") and "Bash"

@@ -2000,13 +2000,23 @@ export function upPlan(input: UpInput): Step[] {
         }
         gitIdentity = bound.binding;
       } else if (shipped !== null && input.home !== undefined) {
+        const grokPushRefuse = profile.cli === 'grok';
         envWords.push(
           'GH_TOKEN=', 'GITHUB_TOKEN=', `GH_CONFIG_DIR=${join(input.home, '.config', 'team', 'gh-none')}`,
-          'GIT_TERMINAL_PROMPT=0', 'GIT_CONFIG_COUNT=2', 'GIT_CONFIG_KEY_0=credential.helper', 'GIT_CONFIG_VALUE_0=',
+          'GIT_TERMINAL_PROMPT=0',
+          `GIT_CONFIG_COUNT=${grokPushRefuse ? '5' : '2'}`,
+          'GIT_CONFIG_KEY_0=credential.helper', 'GIT_CONFIG_VALUE_0=',
           // No SSH either (review finding 4): the owner's SSH agent would otherwise let a builder
           // push an ssh GitHub URL as the owner. The agent socket is cleared and git's ssh command
           // is `false`, so an ssh remote fails at once; GitHub goes through team git over HTTPS.
           'GIT_CONFIG_KEY_1=core.sshCommand', 'GIT_CONFIG_VALUE_1=false', 'SSH_AUTH_SOCK=',
+          // Parse-free second push-denial layer for Grok seats: rewrite remote push URLs to an
+          // invalid scheme so any git binary in any script shape fails to push while fetch works.
+          ...(grokPushRefuse ? [
+            'GIT_CONFIG_KEY_2=url.refused-push:.pushInsteadOf', 'GIT_CONFIG_VALUE_2=https://',
+            'GIT_CONFIG_KEY_3=url.refused-push:.pushInsteadOf', 'GIT_CONFIG_VALUE_3=ssh://',
+            'GIT_CONFIG_KEY_4=url.refused-push:.pushInsteadOf', 'GIT_CONFIG_VALUE_4=git@',
+          ] : []),
         );
         const entity = input.team?.entity;
         const id = entity ? identityFor(input.home, entity) : null;
