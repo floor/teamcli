@@ -103,7 +103,7 @@ import { readLoadedCodexThreads, type CodexLoadedThreadsRead } from '../daemon/p
 import { inspectRecordedCodexEndpoint } from '../daemon/presence/endpoint-record.ts';
 import { GENERAL_BRIEF_SHA256, currentBriefEpochs, deliverBriefForAttribution, walkBriefDeliveries } from '../launch/general-brief.ts';
 import { leadBriefsDirForLaunch, leadBriefsHookFields } from '../file/briefs.ts';
-import { installCliHooks, plannedCliHooks, resetCliHookState, setsSettings } from '../launch/cli-hook.ts';
+import { installCliHooks, plannedCliHooks, resetCliHookState, setsSettings, withoutOwnCliHookSettings } from '../launch/cli-hook.ts';
 import { bindPane, boxHoldsOwnExit, closeProblem, isBlockingDialogKind, isOwnerReservedDialogKind, isWalledScreenKind, restingStatus, walledScreenStop, type PaneBinding } from '../launch/stop-guard.ts';
 import { cliExitedInRecordedShell, launchedIdentity, paneHoldsOnlyShell, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
 import { bareShellEmptyPrompt, screenShowsAgentMarker } from '../launch/bare-shell.ts';
@@ -1605,7 +1605,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     if (covered !== null) return { kind: 'not-ready', message: covered };
   }
   const launcherDiscovery = resolveLaunch ? loadTeamLaunchers(root) : undefined;
-  if (input.registryLaunch) planSeat.launch = input.registryLaunch;
+  if (input.registryLaunch) planSeat.launch = withoutOwnCliHookSettings(next.cli, input.registryLaunch, dir, session, next.name);
   if (next.cli === 'codex') {
     const recipe = currentCodexRecipe(planSeat.launch);
     if (recipe === null) return { kind: 'not-ready', message: `${name}: its obsolete Codex feature override cannot be safely removed from its launch line; update that recipe before restarting` };

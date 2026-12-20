@@ -95,7 +95,7 @@ import { cleanedIo, type Command, type Io } from '../io.ts';
 import { endpointCleanupHost } from '../launch/endpoint-cleanup.ts';
 import { reportedLiveAgent } from '../launch/agent.ts';
 import { leadBriefsHookFields } from '../file/briefs.ts';
-import { dropClaudeRoutes, installCliHooks, plannedCliHooks, resetCliHookState, restorePresenceBinding } from '../launch/cli-hook.ts';
+import { dropClaudeRoutes, installCliHooks, plannedCliHooks, resetCliHookState, restorePresenceBinding, withoutOwnCliHookSettings } from '../launch/cli-hook.ts';
 import { executePlan, launchKind, restoreSummaryOf, type Report, type RestoreSweepSummary } from '../launch/execute.ts';
 import { launcherCoverRefusal } from '../launch/launcher-cover.ts';
 import { isShippedLauncher, launcherFieldsOf } from '../launchers/shipped.ts';
@@ -1058,13 +1058,14 @@ function seatPlan(
     : undefined;
   const continuitySession = continuityIdOf(bound, recorded);
   const resumeSession = binding.kind === 'bound' ? binding.recorded.sessionId : undefined;
+  const registryLaunch = registry?.launch === undefined ? undefined : withoutOwnCliHookSettings(seat.cli, registry.launch, join(root, '.agents'), session, seat.name);
   // An explicitly configured shipped recipe takes its model from the signed declaration.
   // Keep the registry's separate continuity proof for a resume.
   const declaredRecipe = seat.launcher === 'muse' || seat.gitIdentity !== undefined || seat.permissionMode !== undefined;
   const planned: UpSeat = {
     name: seat.name,
     cli: seat.cli,
-    launch: declaredRecipe ? seat.launch : registry?.launch ?? seat.launch,
+    launch: declaredRecipe ? seat.launch : registryLaunch ?? seat.launch,
     ...(launchMismatch === undefined ? {} : { freshStart: `started fresh: ${launchMismatch}` }),
     ...(mismatchHold === undefined ? {} : { resumeHold: mismatchHold }),
     ...(seat.channelOff === true ? { channelOff: true as const } : {}),
@@ -1077,7 +1078,7 @@ function seatPlan(
     version: declaredRecipe ? seat.version : registry?.version ?? seat.version,
     // `sessionId` is the resume id, and only the state-agreeing reader offers one: a restored
     // seat's record can prove the pane without the launch line resuming anything.
-    ...(registry ? { registry: { launch: registry.launch, model: registry.model, version: registry.version, ...(resumeSession === undefined ? {} : { sessionId: resumeSession }) } } : {}),
+    ...(registry ? { registry: { launch: registryLaunch ?? registry.launch, model: registry.model, version: registry.version, ...(resumeSession === undefined ? {} : { sessionId: resumeSession }) } } : {}),
     ...(seat.effort ? { effort: seat.effort } : {}),
     // The team file's own repair for this seat — a lead seat is told only the whole-team
     // sequence, never a `remove --keep` its file refuses (`lead.ts`).
@@ -3855,7 +3856,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         planned = {
           ...base,
           ...provenResume(base, target.id),
-          launch: held?.launch_line ?? base.launch,
+          launch: held?.launch_line !== undefined ? withoutOwnCliHookSettings(seat.cli, held.launch_line, dir, session, seat.name) : base.launch,
           resolveSession: target.id,
           resumeRequired: true,
           ...(held?.start_cwd === undefined ? {} : { startCwd: held.start_cwd }),
@@ -3877,7 +3878,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         && base.pane === target.pane && base.workspace === target.workspace) {
         managedTargets.set(seat.name, target);
         managedFinishing.add(seat.name);
-        planned = { ...base, launch: held?.launch_line ?? base.launch, resolveSession: target.id, resumeRequired: true };
+        planned = { ...base, launch: held?.launch_line !== undefined ? withoutOwnCliHookSettings(seat.cli, held.launch_line, dir, session, seat.name) : base.launch, resolveSession: target.id, resumeRequired: true };
       } else {
         const reason = why ?? 'its recorded CLI cannot yet finish its ready proof without another launch';
         const kept = { reason, uncertain: true };

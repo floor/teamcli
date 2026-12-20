@@ -3110,6 +3110,34 @@ export function withoutResume(cli: string, command: string): string | null {
   return `${trimmed.slice(0, body.start)}${stripped}${trimmed.slice(body.end)}`;
 }
 
+/** Removes every `--settings <path>` / `--settings=<path>` occurrence whose decoded value matches
+ *  one of `paths` (TeamCLI's own generated per-seat settings path). Any other `--settings` flag
+ *  (a seat's own declared settings) is left untouched, and every other character of the launch
+ *  line — quotes, escapes and spacing — stays intact. */
+export function withoutSettingsPaths(cli: string, command: string, paths: readonly string[]): string {
+  const wanted = new Set(paths.filter((path) => path !== ''));
+  if (wanted.size === 0) return command;
+  const binary = profileFor(cli)?.binary;
+  if (binary === undefined) return command;
+  const trimmed = command.trimEnd();
+  if (shellWords(trimmed) === null) return command;
+  const body = shellScriptWordOf(trimmed) === null ? plainBodyOf(trimmed) : cliBodyOn(binary, trimmed);
+  if (body === null) return command;
+  let text = body.text;
+  for (;;) {
+    const words = shellWords(text);
+    if (words === null) return command;
+    const delimiter = words.findIndex((word) => word.text === '--');
+    const options = delimiter === -1 ? words : words.slice(0, delimiter);
+    const site = flagValueSite(options, ['--settings'], (value) => wanted.has(value));
+    if (site === null) break;
+    text = stripResumeSite(text, site);
+  }
+  if (text === body.text) return command;
+  if (body.start === 0 && body.end === trimmed.length) return text.trimEnd();
+  return `${trimmed.slice(0, body.start)}${text}${trimmed.slice(body.end)}`;
+}
+
 /** The screen a resume of a missing conversation leaves (Claude Code 2.1.x: "No conversation
  *  found with session ID: <id>", then the shell). */
 export function conversationMissingOnScreen(cli: string, screen: string): boolean {

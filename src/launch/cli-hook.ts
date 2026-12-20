@@ -48,7 +48,7 @@ import { namesRuntimeCopy, stableHookPath } from '../daemon/runtime-entry.ts';
 export { namesRuntimeCopy } from '../daemon/runtime-entry.ts';
 import { installSeatProgram, seatRunner } from './seat-program.ts';
 import type { CliHookReading } from '../labels/state.ts';
-import { cliWordList, profileFor, shellQuote, supportsCliHook } from '../profiles/profile.ts';
+import { cliWordList, profileFor, shellQuote, supportsCliHook, withoutSettingsPaths } from '../profiles/profile.ts';
 import { STATE_FILE, emptySession, readState, updateState } from '../state.ts';
 import { isPresenceBinding, mintPresenceBinding } from '../daemon/presence/contract.ts';
 import { currentBriefClaim } from './general-brief.ts';
@@ -217,6 +217,18 @@ function flatSessionStatePath(dir: string, session: string, seat: string): strin
 function legacyStatePath(dir: string, seat: string): string | null {
   if (!seatFileName(seat)) return null;
   return join(dir, 'seat-state', `${seat}.json`);
+}
+
+/** TeamCLI's own generated per-seat settings paths for one session and seat (current and legacy). */
+export function ownCliHookSettingsPaths(dir: string, session: string, seat: string): string[] {
+  return [...new Set([cliHookSettingsPath(dir, session, seat), cliHookLegacySettingsPath(dir, session, seat)].filter((p): p is string => p !== null))];
+}
+
+/** Strips `--settings <path>` / `--settings=<path>` when the value is TeamCLI's own generated
+ *  hooks path for this session and seat. A `--settings` flag naming any other path (declared by
+ *  the seat itself) is left untouched. */
+export function withoutOwnCliHookSettings(cli: string, launch: string, dir: string, session: string, seat: string): string {
+  return withoutSettingsPaths(cli, launch, ownCliHookSettingsPaths(dir, session, seat));
 }
 
 /** The launch line already sets its own settings: the seat is left alone — no file is written
@@ -508,7 +520,7 @@ export function cliHookSettings(
 export function plannedCliHooks(dir: string, session: string, seats: readonly CliHookSeat[]): Record<string, string> {
   const planned: Record<string, string> = {};
   for (const seat of seats) {
-    if (seat.human === true || (!supportsCliHook(seat.cli) && seat.cli !== 'gemini' && seat.cli !== 'vibe') || setsSettings(seat.cli, seat.launch)) continue;
+    if (seat.human === true || (!supportsCliHook(seat.cli) && seat.cli !== 'gemini' && seat.cli !== 'vibe') || setsSettings(seat.cli, withoutOwnCliHookSettings(seat.cli, seat.launch, dir, session, seat.name))) continue;
     const path = cliHookSettingsPath(dir, session, seat.name);
     if (path !== null) planned[seat.name] = path;
   }
@@ -962,7 +974,7 @@ function writeCliHooks(
   if (refusals !== undefined) {
     for (const seat of seats) {
       if (seat.human === true || (!supportsCliHook(seat.cli) && seat.cli !== 'gemini' && seat.cli !== 'vibe')) continue;
-      if (setsSettings(seat.cli, seat.launch)) {
+      if (setsSettings(seat.cli, withoutOwnCliHookSettings(seat.cli, seat.launch, dir, session, seat.name))) {
         refusals[seat.name] = 'the launch line declares its own --settings flag';
       } else if (cliHookSettingsPath(dir, session, seat.name) === null) {
         refusals[seat.name] = 'the session or seat name cannot form a generated settings path';
