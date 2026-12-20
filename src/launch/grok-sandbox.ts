@@ -16,7 +16,7 @@
 // `~/.grok/sandbox.toml`): a project `.grok/sandbox.toml` would put a machine-specific map
 // inside a repository, and the user-level file is read when the project has none.
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, realpathSync, type Stats } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, type Stats } from 'node:fs';
 import { OWN_FOLDER_MODE, makeOwnFolder } from '../own-folder.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { syncChildTimeout } from '../child.ts';
@@ -24,7 +24,7 @@ import { cliHookStatePath } from './cli-hook.ts';
 import { tomlString, writePrivateAtomic } from './private-file.ts';
 import { parseToml } from './toml.ts';
 import { seatMailDirIn } from '../queue/mail-tree.ts';
-import { grokCredentialPathOverrides, grokSandboxDenies, hasDeniedAncestor, type GrokDenyScope } from './grok-sandbox-deny.ts';
+import { credentialGrantBoundaries, grokCredentialPathOverrides, grokSandboxDenies, hasDeniedAncestor, type GrokDenyScope } from './grok-sandbox-deny.ts';
 import { seatLockPath } from './seat-lock.ts';
 
 /** The filesystem root Grok reads beside its own home, and the profile TeamCLI keeps there. */
@@ -227,6 +227,89 @@ function gitGrants(folder: string): string[] {
     if (name !== '' && !name.includes('/')) grants.push(own);
   }
   return grants;
+}
+
+function linkedWorktreeCommonOf(folder: string): { common: string; gitDir: string } | null {
+  const dotGit = join(folder, '.git');
+  const stat = lstatOrNull(dotGit);
+  if (stat === null || !stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) return null;
+  let text: string;
+  try {
+    text = readFileSync(dotGit, 'utf8');
+  } catch {
+    return null;
+  }
+  const match = /^gitdir:\s*(.+?)\s*$/m.exec(text);
+  if (match === null || match[1] === '') return null;
+  const raw = match[1]!;
+  const gitDir = realFolder(isAbsolute(raw) ? raw : resolve(folder, raw));
+  if (lstatOrNull(gitDir)?.isDirectory() !== true) return null;
+  const parent = dirname(gitDir);
+  if (basename(parent) !== 'worktrees') return null;
+  const common = realFolder(dirname(parent));
+  if (lstatOrNull(common)?.isDirectory() !== true) return null;
+  return { common, gitDir };
+}
+
+function isSafeGitGrant(home: string, path: string, boundaries: readonly string[]): boolean {
+  if (coveredByTeamConfig(home, path)) return false;
+  const resolved = realFolder(path);
+  return !boundaries.some((boundary) => insideFolder(resolved, boundary) || insideFolder(boundary, resolved));
+}
+
+/** Expands a Grok sandbox's `readWrite` with extra launch directories and git metadata grants
+ *  for any linked worktree (including newly created seat worktrees and linked worktrees inside
+ *  granted directories such as an operator's `{worktrees}` folder). Grants the git common dir
+ *  (needed for `packed-refs.lock` on branch deletion, plus `objects/`, `refs/`, `logs/`, and
+ *  the worktree admin dir) — never the main checkout. */
+export function withGrokWorktreeGitGrants(
+  sandbox: GrokSandbox,
+  home: string,
+  extraReadWrite: readonly string[] = [],
+): GrokSandbox {
+  const baseFolders = [...new Set([...sandbox.readWrite, ...extraReadWrite])];
+  const readWrite = [...baseFolders];
+  const prepare = [...sandbox.prepare];
+  const boundaries = credentialGrantBoundaries(realFolder(home)).map(realFolder);
+  const addGrant = (grant: string, shouldPrepare: boolean): void => {
+    if (!isSafeGitGrant(home, grant, boundaries)) return;
+    readWrite.push(grant);
+    if (shouldPrepare) prepare.push(grant);
+  };
+  const containerCommons = new Set<string>();
+  for (const folder of baseFolders) {
+    if (lstatOrNull(folder)?.isDirectory() !== true) continue;
+    const direct = linkedWorktreeCommonOf(folder);
+    if (direct !== null) {
+      addGrant(direct.common, false);
+      for (const name of ['objects', 'refs', 'logs'] as const) addGrant(realFolder(join(direct.common, name)), true);
+      addGrant(direct.gitDir, false);
+      continue;
+    }
+    if (lstatOrNull(join(folder, '.git')) !== null) continue;
+    let entries: string[];
+    try {
+      entries = readdirSync(folder);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const child = join(folder, entry);
+      if (lstatOrNull(child)?.isDirectory() !== true) continue;
+      const linked = linkedWorktreeCommonOf(child);
+      if (linked !== null) containerCommons.add(linked.common);
+    }
+  }
+  for (const common of [...containerCommons].sort()) {
+    addGrant(common, false);
+    for (const name of ['objects', 'refs', 'logs'] as const) addGrant(realFolder(join(common, name)), true);
+    addGrant(realFolder(join(common, 'worktrees')), false);
+  }
+  return {
+    ...sandbox,
+    readWrite: [...new Set(readWrite)],
+    prepare: [...new Set(prepare)],
+  };
 }
 
 function gitAnswer(folder: string, flag: '--git-common-dir' | '--git-dir'): string | undefined {

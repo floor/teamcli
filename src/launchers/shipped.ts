@@ -59,6 +59,13 @@ function grokBuild(options: ShippedOptions): LauncherDefinition {
   // by the caller's validation; here it is kept out of the argv.
   const version = options.version !== undefined && /^\d+(\.\d+)*$/.test(options.version) ? options.version : '4.7';
   const model = `grok-${version}`;
+  // Builder/operator seats run `--always-approve` without CLI Bash `--deny` rules (which make
+  // Grok prompt on every compound command); their git push denial is enforced per simple command
+  // by the seat-owned PreToolUse hook in `.claude/settings.json`. Read-only and lite seats run
+  // `--permission-mode dontAsk` and keep the explicit push deny rules on the launch line.
+  const pushDeny = readOnly || isLite()
+    ? GROK_GIT_PUSH_DENY.flatMap(rule => ['--deny', rule])
+    : [];
   return {
     format: 1,
     name: 'grok-build',
@@ -68,7 +75,7 @@ function grokBuild(options: ShippedOptions): LauncherDefinition {
     // fresh empty folder: with it the CLI opened straight on its prompt; without it every fresh
     // start of a seat drew the "Do you trust the contents of this directory?" dialog, in the
     // same folder each time. The folder is the seat's own, made for it by the team.
-    argv: ['grok', '--trust', '--model', model, '--no-subagents', ...permission, ...GROK_GIT_PUSH_DENY.flatMap(rule => ['--deny', rule]), ...effort],
+    argv: ['grok', '--trust', '--model', model, '--no-subagents', ...permission, ...pushDeny, ...effort],
   };
 }
 

@@ -74,9 +74,11 @@ import { formatSeatBlocked, readSeatBlock } from '../watch/seat-block.ts';
 import { launchContainment, type LaunchContainment } from './containment-preview.ts';
 import { canShowModel, modelDiffers, runningModel, signedSeatModel, type Running } from '../status/statusline.ts';
 import { ownStartFolderProblem } from '../worktree/place.ts';
-import { GROK_SANDBOX_UNAPPLIED, grokSandboxUnapplied, grokStartFolderProblem, settleGrokSandbox, writeGrokSandbox } from './grok-sandbox.ts';
+import { GROK_SANDBOX_UNAPPLIED, grokSandboxUnapplied, grokStartFolderProblem, settleGrokSandbox, withGrokWorktreeGitGrants, writeGrokSandbox } from './grok-sandbox.ts';
 import { writeCursorCommandDeny } from './grok-command-deny.ts';
-import { writeGrokDontAskSettings } from './grok-settings.ts';
+import { writeGrokDontAskSettings, writeGrokPushGuardSettings } from './grok-settings.ts';
+import { grokPushGuardHookCommand } from './command-guard.ts';
+import { FAILED_SEAT_GUARD } from './seat-program.ts';
 import { readWithPs } from '../caller.ts';
 import { freshLaunchedIdentity, launchedIdentity, paneHoldsOnlyShell, replacedSeat, seatProcessVerdict, type LaunchedIdentity } from './identity.ts';
 import { processHasExited } from '../process-parent-adapter.ts';
@@ -2497,6 +2499,24 @@ export async function executePlan(
           grokSettingsChecks.set(op.seat, written.check);
           if (!guardStart(op)) break;
         }
+        if (op.grokPushGuard !== undefined) {
+          if (op.ownStartFolder === undefined) {
+            leftOut(op.seat, 'its push-guard settings have no guarded own start folder; nothing was launched');
+            break;
+          }
+          const hookCommand = grokPushGuardHookCommand(op.grokPushGuard, session, op.seat);
+          if (hookCommand === null || hookCommand === FAILED_SEAT_GUARD) {
+            leftOut(op.seat, 'its push-guard hook could not be prepared; nothing was launched');
+            break;
+          }
+          const written = writeGrokPushGuardSettings(op.ownStartFolder, hookCommand);
+          if (!written.ok) {
+            leftOut(op.seat, `its push-guard settings file was not written and verified: ${written.why}; nothing was launched`);
+            break;
+          }
+          grokSettingsChecks.set(op.seat, written.check);
+          if (!guardStart(op)) break;
+        }
         if (op.cursorCommandDeny !== undefined || op.cli === 'cursor' && op.seatTemp !== undefined) {
           if (op.ownStartFolder === undefined) {
             leftOut(op.seat, 'its command-deny policy has no guarded own start folder; nothing was launched');
@@ -2602,9 +2622,12 @@ export async function executePlan(
         // be written refuses the seat. Nothing is launched without it. The record names the
         // cause and the repair.
         if (op.grokSandbox !== undefined) {
-          const settled = settleGrokSandbox({
-            ...op.grokSandbox, readWrite: [...new Set([...op.grokSandbox.readWrite, ...(directoryGrants?.readWrite ?? (tempDir === undefined ? [] : [tempDir]))])],
-          });
+          const extra = directoryGrants?.readWrite ?? (tempDir === undefined ? [] : [tempDir]);
+          const settled = settleGrokSandbox(withGrokWorktreeGitGrants(
+            op.grokSandbox,
+            op.grokSandbox.denyScope?.home ?? host.home ?? homedir(),
+            extra,
+          ));
           if (!settled.ok) {
             leftOut(op.seat, settled.why);
             break;

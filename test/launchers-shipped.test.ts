@@ -19,10 +19,9 @@ test('grok-build ships, and an unknown name does not', () => {
   expect(shippedLauncher('made-up', {})).toBeNull();
 });
 
-test('a builder seat gets the always-approve line with the model named', () => {
+test('a builder seat gets the always-approve line with the model named and no Bash --deny rules', () => {
   const made = shippedLauncher('grok-build', { role: 'builder' });
-  expect(made?.argv).toEqual(['grok', '--trust', '--model', 'grok-4.7', '--no-subagents', '--always-approve',
-    '--deny', 'Bash(git push*)', '--deny', 'Bash(git -* push*)', '--deny', 'Bash(*/git push*)', '--deny', 'Bash(*/git -* push*)']);
+  expect(made?.argv).toEqual(['grok', '--trust', '--model', 'grok-4.7', '--no-subagents', '--always-approve']);
 });
 
 test('a reviewer seat gets the read-only line: no always-approve, writes, edits, push and bun denied', () => {

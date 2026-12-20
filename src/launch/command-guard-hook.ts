@@ -18,7 +18,7 @@ import {
   type ActionsCommand,
   type LeadGithubWrite,
 } from '../policy/types.ts';
-import { lineRunsGh, refusedByGuard, type LeadGithubWriteContext } from './command-guard.ts';
+import { lineRunsGh, refusedByGrokPushGuard, refusedByGuard, type LeadGithubWriteContext } from './command-guard.ts';
 import { plainLine } from './plain.ts';
 
 /** The one decision this hook can make about a tool call. */
@@ -159,7 +159,8 @@ function decideActions(input: unknown, policy: GuardPolicies, context: RefusalCo
 
 function bashCommand(input: unknown): string | null {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) return null;
-  const tool = (input as { tool_input?: unknown }).tool_input;
+  const record = input as { tool_input?: unknown; toolInput?: unknown };
+  const tool = record.tool_input ?? record.toolInput;
   if (tool === null || typeof tool !== 'object' || Array.isArray(tool)) return null;
   const command = (tool as { command?: unknown }).command;
   return typeof command === 'string' ? command : null;
@@ -227,6 +228,19 @@ function main(argv: readonly string[]): void {
     return;
   }
   const command = bashCommand(input);
+  if (argv.includes('--grok-push-guard')) {
+    const record = input !== null && typeof input === 'object' && !Array.isArray(input)
+      ? input as { tool_name?: unknown; toolName?: unknown }
+      : null;
+    const toolName = record?.tool_name ?? record?.toolName;
+    if ((toolName !== 'Bash' && toolName !== 'run_terminal_command') || command === null || command === '') return;
+    const match = refusedByGrokPushGuard(command);
+    if (match === null) return;
+    process.stdout.write(guardDenyOutput(match.guidance));
+    const refusal = guardContext(argv.filter((arg) => arg !== '--grok-push-guard'));
+    if (refusal !== null) raiseGuardRefusal(refusal, match.rule);
+    return;
+  }
   const gh = command !== null && lineRunsGh(command);
   const context = gh ? guardContext(argv) : null;
   const decision = !gh

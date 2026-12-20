@@ -49,7 +49,8 @@ import { identityFor } from '../commands/git.ts';
 import { seatTempOf, withSeatTemp, type SeatTemp } from './seat-temp.ts';
 import { gitIdentityFor, withGitIdentity, type GitIdentityLaunch } from './git-identity.ts';
 import { grokCommandDenyLine, grokCommandDenyPolicy } from './grok-command-deny.ts';
-import { grokLaunchUsesDontAsk } from './grok-settings.ts';
+import { grokLaunchUsesBypass, grokLaunchUsesDontAsk } from './grok-settings.ts';
+import type { CommandGuardContext } from './command-guard.ts';
 import { getRelativeDirOps } from '../send/drop-retention.ts';
 import type { GrokCommandDeny } from '../settings/grok-command-deny.ts';
 import { launchedCliBinary } from './line.ts';
@@ -176,6 +177,9 @@ export type Op =
       /** When set, write and verify `<seat-cwd>/.claude/settings.json` with
        *  `permissions.defaultMode: "dontAsk"` before submitting the Grok launch line. */
       grokDenyByDefault?: true;
+      /** When set, write and verify `<seat-cwd>/.claude/settings.json` with a PreToolUse Bash
+       *  push-guard hook before submitting a Grok bypass/always-approve launch line. */
+      grokPushGuard?: CommandGuardContext;
       /** Verified team policy, regenerated and checked before each Cursor/Grok launch. */
       cursorCommandDeny?: Exclude<GrokCommandDeny, 'off'>;
       /** When set, materialize per-seat worktree confinement files before launching. */
@@ -2517,11 +2521,15 @@ export function upPlan(input: UpInput): Step[] {
       const previewLine = seatTemp === undefined ? effectiveSubmitted ?? effectiveCommand
         : gitIdentity === undefined ? localLine : withGitIdentity(localLine, gitIdentity) ?? localLine;
       const grokDenyByDefault = profile.cli === 'grok' && grokLaunchUsesDontAsk(effectiveCommand);
+      const grokPushGuard = profile.cli === 'grok' && shippedLaunch && !grokDenyByDefault && grokLaunchUsesBypass(effectiveCommand)
+        && input.home !== undefined && input.team !== undefined
+        ? { project: input.team.project, root: input.root, home: input.home }
+        : undefined;
       steps.push({
         kind: 'run',
         argv: herdr(session, 'pane', 'run', pane, previewLine),
         note: [fullLaunchNote, ...operatorDirectories.notes].filter(Boolean).join('; '),
-        do: { do: 'launch', seat: seat.name, label: seat.label, command: effectiveCommand, ...(profile.cli === 'vibe' && input.stateDir !== undefined && input.cliHooks?.[seat.name] !== undefined ? { projectBlockHooks: { dir: input.stateDir, settings: input.cliHooks[seat.name]! } } : {}), pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(noticeWithBriefs ? { notice: noticeWithBriefs } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(seatTemp === undefined ? {} : { seatTemp }), ...(directoryAccess === undefined ? {} : { directoryAccess }), ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, conversationProvider: vendor, authKind: claudeToken ? 'subscription' : recipeAuthKind, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(grokDenyByDefault ? { grokDenyByDefault: true as const } : {}), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(confinementMeta === undefined ? {} : { confinement: confinementMeta }), ...(claudeSettingsLink === undefined ? {} : { claudeSettingsLink }), ...(desktopControl ? {} : { desktopControl: false as const }) },
+        do: { do: 'launch', seat: seat.name, label: seat.label, command: effectiveCommand, ...(profile.cli === 'vibe' && input.stateDir !== undefined && input.cliHooks?.[seat.name] !== undefined ? { projectBlockHooks: { dir: input.stateDir, settings: input.cliHooks[seat.name]! } } : {}), pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(noticeWithBriefs ? { notice: noticeWithBriefs } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(seatTemp === undefined ? {} : { seatTemp }), ...(directoryAccess === undefined ? {} : { directoryAccess }), ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, conversationProvider: vendor, authKind: claudeToken ? 'subscription' : recipeAuthKind, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(grokDenyByDefault ? { grokDenyByDefault: true as const } : {}), ...(grokPushGuard === undefined ? {} : { grokPushGuard }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(confinementMeta === undefined ? {} : { confinement: confinementMeta }), ...(claudeSettingsLink === undefined ? {} : { claudeSettingsLink }), ...(desktopControl ? {} : { desktopControl: false as const }) },
       });
     }
     const rules = profile.rulesMode;

@@ -45,6 +45,7 @@ export type GuardRule =
   | 'system-power'
   | 'persistent-job'
   | 'pipe-to-shell'
+  | 'git-push'
   | 'git-push-force'
   | 'git-reset-hard'
   | 'git-clean'
@@ -74,6 +75,7 @@ const GUIDANCE: Record<GuardRule, string> = {
   'system-power': 'refused in team seats: the owner restarts the machine',
   'persistent-job': 'refused in team seats: a job that outlives the seat waits for the owner',
   'pipe-to-shell': 'refused in team seats: save the download, read it, then run it',
+  'git-push': 'refused in Grok seats: git push is denied',
   'git-push-force': 'refused in team seats: push a branch and open a pull request',
   'git-reset-hard': 'refused in team seats: use `git restore --source=<sha> -- <path>`',
   'git-clean': 'refused in team seats: delete only the paths you created, never the untracked tree',
@@ -1123,6 +1125,114 @@ export function refusedByGuard(
   return null;
 }
 
+const SHELL_CONTROL_WORDS = new Set(['if', 'then', 'elif', 'else', 'do', 'done', 'fi', 'while', 'until', '!', '{', '(', 'time']);
+
+function extractCommandSubstitutions(text: string): string[] {
+  const found: string[] = [];
+  let inSingle = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (escaped) { escaped = false; continue; }
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (ch === '\\') { escaped = true; continue; }
+    if (ch === "'") { inSingle = true; continue; }
+    if (ch === '$' && text[i + 1] === '(' && text[i + 2] !== '(') {
+      let depth = 1;
+      let j = i + 2;
+      let q: '"' | "'" | null = null;
+      let esc = false;
+      for (; j < text.length && depth > 0; j++) {
+        const c = text[j]!;
+        if (esc) { esc = false; continue; }
+        if (q === "'") { if (c === "'") q = null; continue; }
+        if (c === '\\') { esc = true; continue; }
+        if (q === '"') { if (c === '"') q = null; continue; }
+        if (c === '"' || c === "'") { q = c; continue; }
+        if (c === '(') depth++;
+        else if (c === ')') depth--;
+      }
+      if (depth === 0) found.push(text.slice(i + 2, j - 1));
+    } else if (ch === '`') {
+      let j = i + 1;
+      let esc = false;
+      for (; j < text.length; j++) {
+        const c = text[j]!;
+        if (esc) { esc = false; continue; }
+        if (c === '\\') { esc = true; continue; }
+        if (c === '`') break;
+      }
+      if (j < text.length) {
+        found.push(text.slice(i + 1, j));
+        i = j;
+      }
+    }
+  }
+  return found;
+}
+
+function shellInlineScript(args: readonly string[]): string | null {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--') return null;
+    if (a === '-c' || /^-[A-Za-z]*c[A-Za-z]*$/.test(a)) {
+      return args[i + 1] ?? null;
+    }
+    if (!a.startsWith('-')) return null;
+  }
+  return null;
+}
+
+function stripLeadingShellWords(words: readonly string[]): string[] {
+  let at = 0;
+  while (at < words.length) {
+    const w = words[at]!;
+    if (SHELL_CONTROL_WORDS.has(w)) { at++; continue; }
+    if (w.startsWith('(') || w.startsWith('{')) {
+      const trimmed = w.replace(/^[({]+/, '');
+      if (trimmed === '') { at++; continue; }
+      return [trimmed, ...words.slice(at + 1)];
+    }
+    break;
+  }
+  return words.slice(at);
+}
+
+/** Splits compound commands into simple commands and denies any `git push` (bare, with global
+ *  options, path-qualified, in loops/chains, in subshells or `sh -c`), while allowing all other
+ *  compound commands (heredocs, multi-line scripts, `cd ... && ...`, loops, local git). */
+export function refusedByGrokPushGuard(line: string, depth = 0): GuardMatch | null {
+  if (depth > 4) return null;
+  const text = withoutHeredocBodies(line);
+  for (const sub of extractCommandSubstitutions(text)) {
+    const nested = refusedByGrokPushGuard(sub, depth + 1);
+    if (nested !== null) return nested;
+  }
+  const parsed = segments(text);
+  for (const segment of parsed) {
+    const cleaned = stripLeadingShellWords(segment.words).map((w, idx, arr) =>
+      idx === arr.length - 1 ? w.replace(/[)}]+$/, '') : w);
+    const command = commandOf(cleaned);
+    if (command.length === 0) continue;
+    const word = base(command[0]!);
+    const args = command.slice(1);
+    if (word === 'git' && gitSubcommand(args).sub === 'push') {
+      return { rule: 'git-push', guidance: GUIDANCE['git-push'] };
+    }
+    if (/^(?:sh|bash|zsh|dash|ksh)$/.test(word)) {
+      const inline = shellInlineScript(args);
+      if (inline !== null) {
+        const nested = refusedByGrokPushGuard(inline, depth + 1);
+        if (nested !== null) return nested;
+      }
+    }
+  }
+  return null;
+}
+
 /** Where the hook script a settings file names lives beside this module: the source file under
  *  this install's interpreter, the compiled one in a built package. A run from a daemon runtime
  *  copy resolves to the installed package the copy was made from; null when it cannot, so a
@@ -1159,6 +1269,14 @@ export function commandGuardHookCommand(context: CommandGuardContext, session: s
     '--session', shellQuote(session),
     '--seat', shellQuote(seat),
   ].join(' ');
+}
+
+/** PreToolUse Bash command hook for Grok bypass seats: splits compound commands per simple
+ *  command and denies `git push` without triggering Grok's `--always-approve` deny-rule prompts. */
+export function grokPushGuardHookCommand(context: CommandGuardContext, session: string, seat: string): string | null {
+  const base = commandGuardHookCommand(context, session, seat);
+  if (base === null || base === FAILED_SEAT_GUARD) return base;
+  return `${base} --grok-push-guard`;
 }
 
 /** True when the hook script this build would name is there: a settings file that names a

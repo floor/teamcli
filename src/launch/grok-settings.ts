@@ -70,6 +70,90 @@ export function grokLaunchUsesDontAsk(command: string): boolean {
   return modes.length > 0 && modes.every((mode) => mode === 'dontAsk');
 }
 
+/** Whether a Grok launch line runs in bypass/always-approve mode (`--always-approve`, `--yolo`,
+ *  `--dangerously-skip-permissions`, or `--permission-mode bypassPermissions`) without `dontAsk`. */
+export function grokLaunchUsesBypass(command: string): boolean {
+  const words = cliWordList('grok', command);
+  if (words === null) return false;
+  let at = 0;
+  while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[at] ?? '')) at++;
+  if (basename(words[at] ?? '') === 'env') {
+    at++;
+    while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[at] ?? '') || words[at] === '--') at++;
+  }
+  if (words[at] === 'exec' || words[at] === 'command') at++;
+  if (basename(words[at] ?? '') === 'grok') at++;
+
+  let bypass = false;
+  const modes: string[] = [];
+  for (; at < words.length; at++) {
+    const word = words[at]!;
+    if (word === '--') break;
+    if (word === '--always-approve' || word === '--yolo' || word === '--dangerously-skip-permissions') {
+      bypass = true;
+      continue;
+    }
+    if (word === '--permission-mode') {
+      const val = words[++at];
+      if (val === undefined) return false;
+      modes.push(val);
+      continue;
+    }
+    if (word.startsWith('--permission-mode=')) {
+      modes.push(word.slice('--permission-mode='.length));
+      continue;
+    }
+    if (GROK_VALUE_OPTIONS.has(word)) {
+      at++;
+      continue;
+    }
+    if (GROK_OPTIONAL_VALUE_OPTIONS.has(word)) {
+      if (words[at + 1] !== undefined && !words[at + 1]!.startsWith('-')) at++;
+      continue;
+    }
+  }
+  if (modes.some((mode) => mode !== 'bypassPermissions')) return false;
+  return bypass || modes.includes('bypassPermissions');
+}
+
+export function grokPushGuardSettings(hookCommand: string): string {
+  return `${JSON.stringify({
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: 'Bash|run_terminal_command',
+          hooks: [{ type: 'command', command: hookCommand, onFailure: 'block' }],
+        },
+      ],
+    },
+  }, null, 2)}\n`;
+}
+
+function isManagedGrokSettings(text: string): boolean {
+  if (text === GROK_DONT_ASK_SETTINGS || text === LEGACY_DONT_ASK_SETTINGS) return true;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const keys = Object.keys(parsed as Record<string, unknown>);
+    if (keys.length !== 1 || keys[0] !== 'hooks') return false;
+    const hooks = (parsed as { hooks?: unknown }).hooks;
+    if (hooks === null || typeof hooks !== 'object' || Array.isArray(hooks)) return false;
+    const hookKeys = Object.keys(hooks as Record<string, unknown>);
+    if (hookKeys.length !== 1 || hookKeys[0] !== 'PreToolUse') return false;
+    const pre = (hooks as { PreToolUse?: unknown }).PreToolUse;
+    if (!Array.isArray(pre) || pre.length !== 1) return false;
+    const entry = pre[0] as { matcher?: unknown; hooks?: unknown };
+    if ((entry.matcher !== 'Bash|run_terminal_command' && entry.matcher !== 'Bash') || !Array.isArray(entry.hooks) || entry.hooks.length !== 1) return false;
+    const cmd = entry.hooks[0] as { type?: unknown; command?: unknown; onFailure?: unknown };
+    return cmd.type === 'command'
+      && typeof cmd.command === 'string'
+      && cmd.command.includes('--grok-push-guard')
+      && cmd.onFailure === 'block';
+  } catch {
+    return false;
+  }
+}
+
 function sameDirInode(a: Stats, b: Stats): boolean {
   return a.dev === b.dev && a.ino === b.ino && b.isDirectory();
 }
@@ -125,6 +209,25 @@ export function writeGrokDontAskSettings(
   // Project scope alone cannot contain git -C. Only a launch with the verified seat sandbox
   // may add this allow; opaque/custom launchers keep their earlier dontAsk-only settings.
   const settings = options.allowLocalGit === true ? GROK_DONT_ASK_SETTINGS : LEGACY_DONT_ASK_SETTINGS;
+  return writeManagedGrokSettings(place, settings, supplied);
+}
+
+/** Write and verify `<seat start folder>/.claude/settings.json` with a PreToolUse Bash push-guard
+ *  hook for bypass/always-approve Grok seats. Refuses foreign or symlinked files and returns a
+ *  pre-launch `check()` that re-verifies the directory and file inodes and bytes before submit. */
+export function writeGrokPushGuardSettings(
+  place: OwnStartFolderInput,
+  hookCommand: string,
+  supplied?: RelativeDirOps | null,
+): GrokDontAskWrite {
+  return writeManagedGrokSettings(place, grokPushGuardSettings(hookCommand), supplied);
+}
+
+function writeManagedGrokSettings(
+  place: OwnStartFolderInput,
+  settings: string,
+  supplied?: RelativeDirOps | null,
+): GrokDontAskWrite {
   const problem = ownStartFolderProblem(place);
   if (problem !== null) return { ok: false, why: problem };
   const ops = supplied === undefined ? getRelativeDirOps() : supplied;
@@ -187,7 +290,7 @@ export function writeGrokDontAskSettings(
     guardFolder();
 
     const before = readSettingsAt(ops, folderFd);
-    if (before !== null && before.text !== GROK_DONT_ASK_SETTINGS && before.text !== LEGACY_DONT_ASK_SETTINGS) {
+    if (before !== null && !isManagedGrokSettings(before.text)) {
       throw new Error('the seat .claude/settings.json is a foreign settings file; refusing to overwrite it');
     }
 
