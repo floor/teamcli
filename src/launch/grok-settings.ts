@@ -8,6 +8,8 @@ import { cliWordList } from '../profiles/profile.ts';
 import { getRelativeDirOps, type RelativeDirOps } from '../send/drop-retention.ts';
 import { GROK_OWN_GIT_ALLOW, GROK_GIT_PUSH_DENY } from '../settings/grok-local-git.ts';
 import { ownStartFolderProblem, type OwnStartFolderInput } from '../worktree/place.ts';
+import { commandGuardScriptPath } from './command-guard.ts';
+import { seatProgramPath } from './seat-program.ts';
 import { readShellWords } from './shell-words.ts';
 
 /** Canonical seat-owned project settings file that sets Grok's permission manager prompt policy
@@ -134,21 +136,30 @@ function isGeneratedGrokPushGuardCommand(command: string): boolean {
   const parsed = readShellWords(command);
   if ('unreadable' in parsed || parsed.words.some((w) => w.expands)) return false;
   const words = parsed.words.map((w) => w.text);
-  // Source checkout: <runner> <.../command-guard-hook.(ts|js)> --project <p> --root <r> --home <h> --session <s> --seat <seat> --grok-push-guard
-  // Installed build: /bin/sh <.../seat-programs/runner.sh> command-guard --project <p> --root <r> --home <h> --session <s> --seat <seat> --grok-push-guard
+  // Source checkout: <process.execPath> <commandGuardScriptPath> --project <p> --root <r> --home <h> --session <s> --seat <seat> --grok-push-guard
+  // Installed build: /bin/sh <seatProgramPath(home)> command-guard --project <p> --root <r> --home <h> --session <s> --seat <seat> --grok-push-guard
   let flagsAt = -1;
-  if (words.length === 13 && /(?:^|\/)command-guard-hook\.(?:ts|js)$/.test(words[1]!)) {
+  let installed = false;
+  if (words.length === 13) {
+    const script = commandGuardScriptPath();
+    if (script === null || words[0] !== process.execPath || words[1] !== script) return false;
     flagsAt = 2;
-  } else if (words.length === 14 && words[0] === '/bin/sh' && /(?:^|\/)seat-programs\/runner\.sh$/.test(words[1]!) && words[2] === 'command-guard') {
+  } else if (words.length === 14) {
+    if (words[0] !== '/bin/sh' || words[2] !== 'command-guard') return false;
+    installed = true;
     flagsAt = 3;
   } else {
     return false;
   }
   const expectedFlags = ['--project', '--root', '--home', '--session', '--seat'] as const;
+  let homeArg = '';
   for (let i = 0; i < expectedFlags.length; i++) {
     if (words[flagsAt + i * 2] !== expectedFlags[i]) return false;
-    if ((words[flagsAt + i * 2 + 1] ?? '') === '') return false;
+    const val = words[flagsAt + i * 2 + 1] ?? '';
+    if (val === '') return false;
+    if (expectedFlags[i] === '--home') homeArg = val;
   }
+  if (installed && words[1] !== seatProgramPath(homeArg)) return false;
   return words[flagsAt + expectedFlags.length * 2] === '--grok-push-guard';
 }
 

@@ -264,7 +264,7 @@ function linkedWorktreeCommonOf(folder: string): { common: string; gitDir: strin
   const backGitDirText = readSmallRegularFile(join(gitDir, 'gitdir'));
   if (backGitDirText === null || backGitDirText.trim() === '') return null;
   const backDotGit = realFolder(resolve(gitDir, backGitDirText.trim()));
-  if (dirname(backDotGit) !== realFolder(folder)) return null;
+  if (backDotGit !== join(realFolder(folder), '.git')) return null;
 
   const reportedGitDir = gitAnswer(folder, '--git-dir');
   const reportedCommon = gitAnswer(folder, '--git-common-dir');

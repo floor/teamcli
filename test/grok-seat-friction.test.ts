@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateTeamFile } from '../src/file/validate.ts';
-import { refusedByGrokPushGuard } from '../src/launch/command-guard.ts';
+import { commandGuardScriptPath, refusedByGrokPushGuard } from '../src/launch/command-guard.ts';
 import { executePlan, type Host } from '../src/launch/execute.ts';
 import { grokSandboxOf, withGrokWorktreeGitGrants } from '../src/launch/grok-sandbox.ts';
 import { upPlan } from '../src/launch/plan.ts';
@@ -233,16 +233,23 @@ describe('Fault 1: Grok compound commands do not prompt while git push stays den
       'echo ok && \\\ngit -C /tmp/wt push --help',
       'git -C /tmp/wt \\\npush --help',
       'cat <<EOF\n$(git push)\nEOF',
+      'cat <<< foo\ngit -C /tmp/wt push --help',
+      'echo "don\'t" && \\\ngit -C /tmp/wt push --help',
+      '# comment \\\ngit -C /tmp/wt push --help',
     ]) {
       expect(refusedByGrokPushGuard(denied)?.rule, denied).toBe('git-push');
     }
 
     // End-to-end hook process execution for Grok's actual tool_name ("run_terminal_command") and "Bash"
     expect(runHook('run_terminal_command', 'cd /tmp/wt && for x in a b; do echo "$x"; done')).toBe('');
+    expect(runHook('run_terminal_command', 'git -C /tmp/wt status')).toBe('');
     for (const [toolName, denied] of [
       ['run_terminal_command', 'git -C /tmp/wt push --help'],
       ['run_terminal_command', '/usr/bin/git -C /tmp/wt push --help'],
-      ['Bash', 'git push origin main'],
+      ['run_terminal_command', 'cat <<< foo\ngit -C /tmp/wt push --help'],
+      ['run_terminal_command', 'echo "don\'t" && \\\ngit -C /tmp/wt push --help'],
+      ['run_terminal_command', '# comment \\\ngit -C /tmp/wt push --help'],
+      ['Bash', 'cat <<< foo\ngit -C /tmp/wt push --help'],
     ] as const) {
       const out = runHook(toolName, denied);
       expect(out, `${toolName}: ${denied}`).not.toBe('');
@@ -452,13 +459,54 @@ describe('Fault 2: Linked worktree git writes (including packed-refs.lock) are g
     }
   });
 
-  test('customized private .claude/settings.json with guard flag or extra timeout property is refused and unchanged byte-for-byte', async () => {
+  test('reciprocal gitdir pointing to .git.old instead of .git receives no common grant', () => {
+    const base = tempDir();
+    const home = join(base, 'home');
+    const root = join(base, 'team-repo');
+    const seatWt = join(base, 'seat-wt');
+    const otherRepo = join(base, 'other-repo');
+    const otherWt = join(base, 'other-wt');
+    const grokHome = join(base, 'grok-home');
+    mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
+    mkdirSync(grokHome, { recursive: true });
+    makeRepoWithCommit(root);
+    git(root, ['worktree', 'add', '-b', 'seat-b', seatWt]);
+    makeRepoWithCommit(otherRepo);
+    git(otherRepo, ['worktree', 'add', '-b', 'other-b', otherWt]);
+
+    const otherCommon = realpathSync(join(otherRepo, '.git'));
+    const otherGitDir = realpathSync(join(otherCommon, 'worktrees', 'other-wt'));
+    writeFileSync(join(otherGitDir, 'gitdir'), `${join(realpathSync(otherWt), '.git.old')}\n`);
+
+    const sandbox = grokSandboxOf({
+      home, root, project: 'acme', seat: 'grok-worker', session: 'acme',
+      cwd: seatWt, worktree: seatWt, grokHome,
+    });
+    const expanded = withGrokWorktreeGitGrants(sandbox, home, [otherWt]);
+    expect(expanded.readWrite).not.toContain(otherCommon);
+    expect(expanded.readWrite).not.toContain(otherGitDir);
+  });
+
+  test('customized private .claude/settings.json with guard flag, custom interpreter, or extra timeout property is refused and unchanged byte-for-byte', async () => {
+    const script = commandGuardScriptPath()!;
     for (const [label, customDoc] of [
       ['custom-command', {
         hooks: {
           PreToolUse: [{
             matcher: 'Bash|run_terminal_command',
             hooks: [{ type: 'command', command: '/usr/local/bin/my-hook --grok-push-guard', onFailure: 'block' }],
+          }],
+        },
+      }],
+      ['custom-interpreter', {
+        hooks: {
+          PreToolUse: [{
+            matcher: 'Bash|run_terminal_command',
+            hooks: [{
+              type: 'command',
+              command: `/tmp/custom-runner ${script} --project acme --root /tmp/p --home /tmp/h --session acme --seat grok-worker --grok-push-guard`,
+              onFailure: 'block',
+            }],
           }],
         },
       }],

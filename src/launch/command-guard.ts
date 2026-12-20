@@ -1127,46 +1127,14 @@ export function refusedByGuard(
 
 const SHELL_CONTROL_WORDS = new Set(['if', 'then', 'elif', 'else', 'do', 'done', 'fi', 'while', 'until', '!', '{', '(', 'time']);
 
-function stripLineContinuations(text: string): string {
-  let out = '';
-  let inSingle = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    if (inSingle) {
-      out += ch;
-      if (ch === "'") inSingle = false;
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      out += ch;
-      continue;
-    }
-    if (ch === '\\') {
-      if (text[i + 1] === '\n') { i += 1; continue; }
-      if (text[i + 1] === '\r' && text[i + 2] === '\n') { i += 2; continue; }
-      out += ch;
-      if (i + 1 < text.length) { out += text[++i]!; }
-      continue;
-    }
-    out += ch;
-  }
-  return out;
-}
-
-function stripShellComments(text: string): string {
+/** Single lexical pass handling quoting, backslash-newline continuations (outside single quotes),
+ *  and unquoted `#` comments (where trailing backslashes do not continue the comment). */
+function normalizeGrokShell(text: string): string {
   let out = '';
   let quote: '"' | "'" | null = null;
-  let escaped = false;
   let wordStart = true;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!;
-    if (escaped) {
-      out += ch;
-      escaped = false;
-      wordStart = false;
-      continue;
-    }
     if (quote === "'") {
       out += ch;
       if (ch === "'") quote = null;
@@ -1174,15 +1142,24 @@ function stripShellComments(text: string): string {
       continue;
     }
     if (quote === '"') {
+      if (ch === '\\') {
+        if (text[i + 1] === '\n') { i += 1; continue; }
+        if (text[i + 1] === '\r' && text[i + 2] === '\n') { i += 2; continue; }
+        out += ch;
+        if (i + 1 < text.length) out += text[++i]!;
+        wordStart = false;
+        continue;
+      }
       out += ch;
-      if (ch === '\\') escaped = true;
-      else if (ch === '"') quote = null;
+      if (ch === '"') quote = null;
       wordStart = false;
       continue;
     }
     if (ch === '\\') {
+      if (text[i + 1] === '\n') { i += 1; continue; }
+      if (text[i + 1] === '\r' && text[i + 2] === '\n') { i += 2; continue; }
       out += ch;
-      escaped = true;
+      if (i + 1 < text.length) out += text[++i]!;
       wordStart = false;
       continue;
     }
@@ -1226,7 +1203,13 @@ function heredocsOnLine(line: string): GrokHeredoc[] {
     if (ch === '\\') { escaped = true; wordStart = false; continue; }
     if (ch === '"' || ch === "'") { quote = ch; wordStart = false; continue; }
     if (ch === '#' && wordStart) break;
-    if (ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
+    if (ch === '<' && line[i + 1] === '<') {
+      if (line[i + 2] === '<') {
+        // Consume the entire here-string operator `<<<` so the trailing `<<` is not misread as a heredoc.
+        i += 2;
+        wordStart = false;
+        continue;
+      }
       let j = i + 2;
       const stripTabs = line[j] === '-';
       if (stripTabs) j++;
@@ -1368,7 +1351,7 @@ export function refusedByGrokPushGuard(line: string, depth = 0): GuardMatch | nu
       if (nested !== null) return nested;
     }
   }
-  const normalized = stripShellComments(stripLineContinuations(code));
+  const normalized = normalizeGrokShell(code);
   for (const sub of extractCommandSubstitutions(normalized, true)) {
     const nested = refusedByGrokPushGuard(sub, depth + 1);
     if (nested !== null) return nested;
