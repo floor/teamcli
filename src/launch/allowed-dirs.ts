@@ -50,12 +50,16 @@ export function vaultLaunchDirectories(home: string, root: string, team: TeamFil
  * integration branch. Existence and credential boundaries are rechecked before launch. */
 export function operatorLaunchDirectories(home: string, root: string, team: TeamFile, seatName: string): { readWrite: string[]; notes: string[]; worktreeContainers: string[] } {
   const readWrite: string[] = [], notes: string[] = [], worktreeContainers: string[] = [];
-  if (team.seats.find((seat) => seat.name === seatName)?.role !== 'operator') return { readWrite, notes, worktreeContainers };
+  const seat = team.seats.find((entry) => entry.name === seatName);
+  const isOperator = seat?.role === 'operator';
+  const explicitWrite = !isOperator && seat?.access === 'write';
+  if (!isOperator && !explicitWrite) return { readWrite, notes, worktreeContainers };
   const worktrees = filledPath('{worktrees}', home, team.entity ?? null);
   if (worktrees.ok) {
     readWrite.push(worktrees.path);
     worktreeContainers.push(worktrees.path);
-  } else notes.push(`operator worktrees folder was not resolved: ${worktrees.why}`);
+  } else notes.push(`${isOperator ? 'operator' : 'write-access'} worktrees folder was not resolved: ${worktrees.why}`);
+  if (!isOperator) return { readWrite, notes, worktreeContainers };
   const common = git(root, ['rev-parse', '--git-common-dir']);
   if (common.code === 0 && common.stdout.trim() !== '') readWrite.push(resolve(root, common.stdout.trim()));
   else notes.push('operator Git common directory was not resolved; no Git root was added');

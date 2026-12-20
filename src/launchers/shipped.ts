@@ -292,7 +292,7 @@ function vibeEnv(options: ShippedOptions): string[] {
   return [
     ...(model === null ? [] : [`VIBE_ACTIVE_MODEL=${model}`]),
     ...(effortEnv === null ? [] : [effortEnv]),
-    'VIBE_OUTSIDE_WORKDIR=deny',
+    ...(options.access === 'write' ? [] : ['VIBE_OUTSIDE_WORKDIR=deny']),
     ...(rulesGrant === null ? [] : [rulesGrant]),
     'VIBE_TOOLS__BASH__PERMISSION=always',
     'VIBE_TOOLS__WEB_FETCH__PERMISSION=never',
