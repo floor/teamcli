@@ -229,25 +229,47 @@ function gitGrants(folder: string): string[] {
   return grants;
 }
 
-function linkedWorktreeCommonOf(folder: string): { common: string; gitDir: string } | null {
-  const dotGit = join(folder, '.git');
-  const stat = lstatOrNull(dotGit);
+function readSmallRegularFile(path: string): string | null {
+  const stat = lstatOrNull(path);
   if (stat === null || !stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) return null;
-  let text: string;
   try {
-    text = readFileSync(dotGit, 'utf8');
+    return readFileSync(path, 'utf8');
   } catch {
     return null;
   }
-  const match = /^gitdir:\s*(.+?)\s*$/m.exec(text);
+}
+
+/** Verifies a true linked Git worktree: `<folder>/.git` points to `<common>/worktrees/<name>`,
+ *  `<gitDir>/commondir` resolves back to `<common>` (with `HEAD` and `objects/`), `<gitDir>/gitdir`
+ *  reciprocally points back to `<folder>/.git`, and `git rev-parse` agrees on both canonical paths.
+ *  A separate-git-dir checkout (`git init --separate-git-dir=...`) has no `commondir` or reciprocal
+ *  `gitdir` registration and returns null. */
+function linkedWorktreeCommonOf(folder: string): { common: string; gitDir: string } | null {
+  const dotGitText = readSmallRegularFile(join(folder, '.git'));
+  if (dotGitText === null) return null;
+  const match = /^gitdir:\s*(.+?)\s*$/m.exec(dotGitText);
   if (match === null || match[1] === '') return null;
   const raw = match[1]!;
   const gitDir = realFolder(isAbsolute(raw) ? raw : resolve(folder, raw));
   if (lstatOrNull(gitDir)?.isDirectory() !== true) return null;
-  const parent = dirname(gitDir);
-  if (basename(parent) !== 'worktrees') return null;
-  const common = realFolder(dirname(parent));
-  if (lstatOrNull(common)?.isDirectory() !== true) return null;
+
+  const commondirText = readSmallRegularFile(join(gitDir, 'commondir'));
+  if (commondirText === null || commondirText.trim() === '') return null;
+  const common = realFolder(resolve(gitDir, commondirText.trim()));
+  if (common === gitDir || lstatOrNull(common)?.isDirectory() !== true) return null;
+  if (dirname(gitDir) !== join(common, 'worktrees')) return null;
+  if (lstatOrNull(join(common, 'HEAD'))?.isFile() !== true) return null;
+  if (lstatOrNull(join(common, 'objects'))?.isDirectory() !== true) return null;
+
+  const backGitDirText = readSmallRegularFile(join(gitDir, 'gitdir'));
+  if (backGitDirText === null || backGitDirText.trim() === '') return null;
+  const backDotGit = realFolder(resolve(gitDir, backGitDirText.trim()));
+  if (dirname(backDotGit) !== realFolder(folder)) return null;
+
+  const reportedGitDir = gitAnswer(folder, '--git-dir');
+  const reportedCommon = gitAnswer(folder, '--git-common-dir');
+  if (reportedGitDir === undefined || reportedCommon === undefined) return null;
+  if (realFolder(reportedGitDir) !== gitDir || realFolder(reportedCommon) !== common) return null;
   return { common, gitDir };
 }
 
@@ -258,19 +280,22 @@ function isSafeGitGrant(home: string, path: string, boundaries: readonly string[
 }
 
 /** Expands a Grok sandbox's `readWrite` with extra launch directories and git metadata grants
- *  for any linked worktree (including newly created seat worktrees and linked worktrees inside
- *  granted directories such as an operator's `{worktrees}` folder). Grants the git common dir
- *  (needed for `packed-refs.lock` on branch deletion, plus `objects/`, `refs/`, `logs/`, and
- *  the worktree admin dir) — never the main checkout. */
+ *  for verified linked worktrees (newly created seat worktrees, directly granted linked worktrees,
+ *  and direct children of explicit `worktreeContainers` such as an operator's `{worktrees}`).
+ *  Grants the git common dir (needed for `packed-refs.lock` on branch deletion, plus `objects/`,
+ *  `refs/`, `logs/`, and the worktree admin dir) — never the main checkout or an unverified
+ *  separate-git-dir parent. */
 export function withGrokWorktreeGitGrants(
   sandbox: GrokSandbox,
   home: string,
   extraReadWrite: readonly string[] = [],
+  worktreeContainers: readonly string[] = [],
 ): GrokSandbox {
   const baseFolders = [...new Set([...sandbox.readWrite, ...extraReadWrite])];
   const readWrite = [...baseFolders];
   const prepare = [...sandbox.prepare];
   const boundaries = credentialGrantBoundaries(realFolder(home)).map(realFolder);
+  const explicitContainers = new Set(worktreeContainers.map(realFolder));
   const addGrant = (grant: string, shouldPrepare: boolean): void => {
     if (!isSafeGitGrant(home, grant, boundaries)) return;
     readWrite.push(grant);
@@ -286,6 +311,7 @@ export function withGrokWorktreeGitGrants(
       addGrant(direct.gitDir, false);
       continue;
     }
+    if (!explicitContainers.has(realFolder(folder))) continue;
     if (lstatOrNull(join(folder, '.git')) !== null) continue;
     let entries: string[];
     try {

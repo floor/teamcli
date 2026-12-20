@@ -1127,7 +1127,161 @@ export function refusedByGuard(
 
 const SHELL_CONTROL_WORDS = new Set(['if', 'then', 'elif', 'else', 'do', 'done', 'fi', 'while', 'until', '!', '{', '(', 'time']);
 
-function extractCommandSubstitutions(text: string): string[] {
+function stripLineContinuations(text: string): string {
+  let out = '';
+  let inSingle = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inSingle) {
+      out += ch;
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '\\') {
+      if (text[i + 1] === '\n') { i += 1; continue; }
+      if (text[i + 1] === '\r' && text[i + 2] === '\n') { i += 2; continue; }
+      out += ch;
+      if (i + 1 < text.length) { out += text[++i]!; }
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function stripShellComments(text: string): string {
+  let out = '';
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  let wordStart = true;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (escaped) {
+      out += ch;
+      escaped = false;
+      wordStart = false;
+      continue;
+    }
+    if (quote === "'") {
+      out += ch;
+      if (ch === "'") quote = null;
+      wordStart = false;
+      continue;
+    }
+    if (quote === '"') {
+      out += ch;
+      if (ch === '\\') escaped = true;
+      else if (ch === '"') quote = null;
+      wordStart = false;
+      continue;
+    }
+    if (ch === '\\') {
+      out += ch;
+      escaped = true;
+      wordStart = false;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      out += ch;
+      quote = ch;
+      wordStart = false;
+      continue;
+    }
+    if (ch === '#' && wordStart) {
+      while (i < text.length && text[i] !== '\n') i++;
+      if (i < text.length) {
+        out += '\n';
+        wordStart = true;
+      }
+      continue;
+    }
+    out += ch;
+    wordStart = ch === ' ' || ch === '\t' || ch === '\n' || ch === ';' || ch === '&' || ch === '|' || ch === '(' || ch === ')';
+  }
+  return out;
+}
+
+type GrokHeredoc = { delimiter: string; stripTabs: boolean; quoted: boolean };
+
+function heredocsOnLine(line: string): GrokHeredoc[] {
+  const found: GrokHeredoc[] = [];
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  let wordStart = true;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (escaped) { escaped = false; wordStart = false; continue; }
+    if (quote === "'") { if (ch === "'") quote = null; wordStart = false; continue; }
+    if (quote === '"') {
+      if (ch === '\\') escaped = true;
+      else if (ch === '"') quote = null;
+      wordStart = false;
+      continue;
+    }
+    if (ch === '\\') { escaped = true; wordStart = false; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; wordStart = false; continue; }
+    if (ch === '#' && wordStart) break;
+    if (ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
+      let j = i + 2;
+      const stripTabs = line[j] === '-';
+      if (stripTabs) j++;
+      while (j < line.length && (line[j] === ' ' || line[j] === '\t')) j++;
+      let delimiter = '';
+      let quoted = false;
+      let dq: '"' | "'" | null = null;
+      let desc = false;
+      for (; j < line.length; j++) {
+        const c = line[j]!;
+        if (desc) { delimiter += c; desc = false; continue; }
+        if (dq !== null) {
+          if (c === dq) { dq = null; continue; }
+          if (dq === '"' && c === '\\') { desc = true; quoted = true; continue; }
+          delimiter += c;
+          continue;
+        }
+        if (c === '\\') { desc = true; quoted = true; continue; }
+        if (c === '"' || c === "'") { dq = c; quoted = true; continue; }
+        if (/[ \t;&|<>()]/.test(c)) break;
+        delimiter += c;
+      }
+      if (delimiter !== '') found.push({ delimiter, stripTabs, quoted });
+      i = j - 1;
+      wordStart = false;
+      continue;
+    }
+    wordStart = ch === ' ' || ch === '\t' || ch === ';' || ch === '&' || ch === '|' || ch === '(' || ch === ')';
+  }
+  return found;
+}
+
+function splitHeredocsForGrok(line: string): { code: string; unquotedBodies: string[] } {
+  const lines = line.split('\n');
+  const kept: string[] = [];
+  const unquotedBodies: string[] = [];
+  for (let at = 0; at < lines.length; at++) {
+    const text = lines[at]!;
+    kept.push(text);
+    const docs = heredocsOnLine(text);
+    for (const doc of docs) {
+      const bodyLines: string[] = [];
+      for (at += 1; at < lines.length; at++) {
+        const bodyLine = lines[at]!;
+        const cmp = doc.stripTabs ? bodyLine.replace(/^\t+/, '') : bodyLine;
+        if (cmp === doc.delimiter) break;
+        if (!doc.quoted) bodyLines.push(bodyLine);
+      }
+      if (!doc.quoted && bodyLines.length > 0) unquotedBodies.push(bodyLines.join('\n'));
+    }
+  }
+  return { code: kept.join('\n'), unquotedBodies };
+}
+
+function extractCommandSubstitutions(text: string, allowSingleQuotes = true): string[] {
   const found: string[] = [];
   let inSingle = false;
   let escaped = false;
@@ -1139,7 +1293,7 @@ function extractCommandSubstitutions(text: string): string[] {
       continue;
     }
     if (ch === '\\') { escaped = true; continue; }
-    if (ch === "'") { inSingle = true; continue; }
+    if (allowSingleQuotes && ch === "'") { inSingle = true; continue; }
     if (ch === '$' && text[i + 1] === '(' && text[i + 2] !== '(') {
       let depth = 1;
       let j = i + 2;
@@ -1202,16 +1356,24 @@ function stripLeadingShellWords(words: readonly string[]): string[] {
 }
 
 /** Splits compound commands into simple commands and denies any `git push` (bare, with global
- *  options, path-qualified, in loops/chains, in subshells or `sh -c`), while allowing all other
- *  compound commands (heredocs, multi-line scripts, `cd ... && ...`, loops, local git). */
+ *  options, path-qualified, across backslash-newline continuations, in loops/chains, subshells,
+ *  unquoted heredoc substitutions, or `sh -c`), while keeping quoted heredoc data and shell
+ *  comments literal and allowing all other compound commands. */
 export function refusedByGrokPushGuard(line: string, depth = 0): GuardMatch | null {
   if (depth > 4) return null;
-  const text = withoutHeredocBodies(line);
-  for (const sub of extractCommandSubstitutions(text)) {
+  const { code, unquotedBodies } = splitHeredocsForGrok(line);
+  for (const body of unquotedBodies) {
+    for (const sub of extractCommandSubstitutions(body, false)) {
+      const nested = refusedByGrokPushGuard(sub, depth + 1);
+      if (nested !== null) return nested;
+    }
+  }
+  const normalized = stripShellComments(stripLineContinuations(code));
+  for (const sub of extractCommandSubstitutions(normalized, true)) {
     const nested = refusedByGrokPushGuard(sub, depth + 1);
     if (nested !== null) return nested;
   }
-  const parsed = segments(text);
+  const parsed = segments(normalized);
   for (const segment of parsed) {
     const cleaned = stripLeadingShellWords(segment.words).map((w, idx, arr) =>
       idx === arr.length - 1 ? w.replace(/[)}]+$/, '') : w);

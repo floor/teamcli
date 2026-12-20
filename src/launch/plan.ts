@@ -2503,13 +2503,14 @@ export function upPlan(input: UpInput): Step[] {
         if (effectiveSubmitted !== undefined) effectiveSubmitted = `${carrierPrefix}${effectiveSubmitted}`;
       }
       const seatTemp = input.home === undefined ? undefined : seatTempOf(input.home, input.root, session, seat.name);
-      const operatorDirectories = input.home === undefined || input.team === undefined ? { readWrite: [], notes: [] }
+      const operatorDirectories = input.home === undefined || input.team === undefined ? { readWrite: [], notes: [], worktreeContainers: [] }
         : operatorLaunchDirectories(input.home, input.root, input.team, seat.name);
       const directoryAccess = input.home === undefined || input.team === undefined || !['claude-code', 'codex', 'grok'].includes(profile.cli) ? undefined : {
         ...vaultLaunchDirectories(input.home, input.root, input.team), home: input.home,
         settingsBinding: { root: input.root, session, seat: seat.name },
         readWrite: [...(seatTemp === undefined ? [] : [seatTemp.path]), ...operatorDirectories.readWrite],
         notes: operatorDirectories.notes,
+        ...(operatorDirectories.worktreeContainers.length === 0 ? {} : { worktreeContainers: operatorDirectories.worktreeContainers }),
         ...(profile.cli !== 'codex' || input.stateDir === undefined ? {} : { seatStateDir: input.stateDir }),
         ...(input.cliHooks?.[seat.name] !== undefined
           ? { settingsPath: input.cliHooks[seat.name] }

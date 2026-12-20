@@ -2627,6 +2627,7 @@ export async function executePlan(
             op.grokSandbox,
             op.grokSandbox.denyScope?.home ?? host.home ?? homedir(),
             extra,
+            op.directoryAccess?.worktreeContainers ?? [],
           ));
           if (!settled.ok) {
             leftOut(op.seat, settled.why);

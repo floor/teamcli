@@ -8,6 +8,7 @@ import { cliWordList } from '../profiles/profile.ts';
 import { getRelativeDirOps, type RelativeDirOps } from '../send/drop-retention.ts';
 import { GROK_OWN_GIT_ALLOW, GROK_GIT_PUSH_DENY } from '../settings/grok-local-git.ts';
 import { ownStartFolderProblem, type OwnStartFolderInput } from '../worktree/place.ts';
+import { readShellWords } from './shell-words.ts';
 
 /** Canonical seat-owned project settings file that sets Grok's permission manager prompt policy
  *  to Deny without prompting for unlisted tools. */
@@ -129,8 +130,31 @@ export function grokPushGuardSettings(hookCommand: string): string {
   }, null, 2)}\n`;
 }
 
-function isManagedGrokSettings(text: string): boolean {
+function isGeneratedGrokPushGuardCommand(command: string): boolean {
+  const parsed = readShellWords(command);
+  if ('unreadable' in parsed || parsed.words.some((w) => w.expands)) return false;
+  const words = parsed.words.map((w) => w.text);
+  // Source checkout: <runner> <.../command-guard-hook.(ts|js)> --project <p> --root <r> --home <h> --session <s> --seat <seat> --grok-push-guard
+  // Installed build: /bin/sh <.../seat-programs/runner.sh> command-guard --project <p> --root <r> --home <h> --session <s> --seat <seat> --grok-push-guard
+  let flagsAt = -1;
+  if (words.length === 13 && /(?:^|\/)command-guard-hook\.(?:ts|js)$/.test(words[1]!)) {
+    flagsAt = 2;
+  } else if (words.length === 14 && words[0] === '/bin/sh' && /(?:^|\/)seat-programs\/runner\.sh$/.test(words[1]!) && words[2] === 'command-guard') {
+    flagsAt = 3;
+  } else {
+    return false;
+  }
+  const expectedFlags = ['--project', '--root', '--home', '--session', '--seat'] as const;
+  for (let i = 0; i < expectedFlags.length; i++) {
+    if (words[flagsAt + i * 2] !== expectedFlags[i]) return false;
+    if ((words[flagsAt + i * 2 + 1] ?? '') === '') return false;
+  }
+  return words[flagsAt + expectedFlags.length * 2] === '--grok-push-guard';
+}
+
+function isManagedGrokSettings(text: string, expectedSettings?: string): boolean {
   if (text === GROK_DONT_ASK_SETTINGS || text === LEGACY_DONT_ASK_SETTINGS) return true;
+  if (expectedSettings !== undefined && text === expectedSettings) return true;
   try {
     const parsed = JSON.parse(text) as unknown;
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
@@ -142,13 +166,23 @@ function isManagedGrokSettings(text: string): boolean {
     if (hookKeys.length !== 1 || hookKeys[0] !== 'PreToolUse') return false;
     const pre = (hooks as { PreToolUse?: unknown }).PreToolUse;
     if (!Array.isArray(pre) || pre.length !== 1) return false;
-    const entry = pre[0] as { matcher?: unknown; hooks?: unknown };
-    if ((entry.matcher !== 'Bash|run_terminal_command' && entry.matcher !== 'Bash') || !Array.isArray(entry.hooks) || entry.hooks.length !== 1) return false;
-    const cmd = entry.hooks[0] as { type?: unknown; command?: unknown; onFailure?: unknown };
-    return cmd.type === 'command'
-      && typeof cmd.command === 'string'
-      && cmd.command.includes('--grok-push-guard')
-      && cmd.onFailure === 'block';
+    const entry = pre[0] as Record<string, unknown>;
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return false;
+    const entryKeys = Object.keys(entry);
+    if (entryKeys.length !== 2 || entryKeys[0] !== 'matcher' || entryKeys[1] !== 'hooks') return false;
+    const matcher = entry.matcher;
+    if (matcher !== 'Bash|run_terminal_command' && matcher !== 'Bash') return false;
+    if (!Array.isArray(entry.hooks) || entry.hooks.length !== 1) return false;
+    const cmd = entry.hooks[0] as Record<string, unknown>;
+    if (cmd === null || typeof cmd !== 'object' || Array.isArray(cmd)) return false;
+    const cmdKeys = Object.keys(cmd);
+    if (cmdKeys.length !== 3 || cmdKeys[0] !== 'type' || cmdKeys[1] !== 'command' || cmdKeys[2] !== 'onFailure') return false;
+    if (cmd.type !== 'command' || typeof cmd.command !== 'string' || cmd.onFailure !== 'block') return false;
+    if (!isGeneratedGrokPushGuardCommand(cmd.command)) return false;
+    const canonical = `${JSON.stringify({
+      hooks: { PreToolUse: [{ matcher, hooks: [{ type: 'command', command: cmd.command, onFailure: 'block' }] }] },
+    }, null, 2)}\n`;
+    return text === canonical;
   } catch {
     return false;
   }
@@ -290,7 +324,7 @@ function writeManagedGrokSettings(
     guardFolder();
 
     const before = readSettingsAt(ops, folderFd);
-    if (before !== null && !isManagedGrokSettings(before.text)) {
+    if (before !== null && !isManagedGrokSettings(before.text, settings)) {
       throw new Error('the seat .claude/settings.json is a foreign settings file; refusing to overwrite it');
     }
 

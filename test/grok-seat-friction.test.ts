@@ -212,6 +212,8 @@ describe('Fault 1: Grok compound commands do not prompt while git push stays den
       'git -C /tmp/wt branch -d temp-branch',
       'git -C /tmp/wt checkout HEAD -- src/a.ts',
       'team send orchestrator "all green"',
+      "cat <<'EOF'\n$(git push)\nEOF",
+      'echo ok; # mention git push in a comment',
     ]) {
       expect(refusedByGrokPushGuard(allowed), allowed).toBeNull();
     }
@@ -228,6 +230,9 @@ describe('Fault 1: Grok compound commands do not prompt while git push stays den
       'for r in origin; do git push "$r"; done',
       "sh -c 'git push origin main'",
       'echo $(git push)',
+      'echo ok && \\\ngit -C /tmp/wt push --help',
+      'git -C /tmp/wt \\\npush --help',
+      'cat <<EOF\n$(git push)\nEOF',
     ]) {
       expect(refusedByGrokPushGuard(denied)?.rule, denied).toBe('git-push');
     }
@@ -415,5 +420,93 @@ describe('Fault 2: Linked worktree git writes (including packed-refs.lock) are g
     expect(expanded.readWrite).toContain(join(otherCommon, 'logs'));
     expect(expanded.readWrite).toContain(otherGitDir);
     expect(expanded.readWrite).not.toContain(realpathSync(otherRepo));
+  });
+
+  test('negative split-directory fixture: separate-git-dir under main/worktrees/admin is not treated as a linked worktree', () => {
+    const base = tempDir();
+    const home = join(base, 'home');
+    const root = join(base, 'team-repo');
+    const seatWt = join(base, 'seat-wt');
+    const mainDir = join(base, 'main');
+    const separateGitDir = join(mainDir, 'worktrees', 'admin');
+    const splitWt = join(base, 'split-checkout');
+    const grokHome = join(base, 'grok-home');
+    mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
+    mkdirSync(join(mainDir, 'worktrees'), { recursive: true });
+    mkdirSync(splitWt, { recursive: true });
+    mkdirSync(grokHome, { recursive: true });
+    makeRepoWithCommit(root);
+    git(root, ['worktree', 'add', '-b', 'seat-b', seatWt]);
+    git(splitWt, ['init', `--separate-git-dir=${separateGitDir}`, '-b', 'main']);
+
+    const sandbox = grokSandboxOf({
+      home, root, project: 'acme', seat: 'grok-worker', session: 'acme',
+      cwd: seatWt, worktree: seatWt, grokHome,
+    });
+    const expanded = withGrokWorktreeGitGrants(sandbox, home, [splitWt]);
+    const mainReal = realpathSync(mainDir);
+
+    for (const forbidden of [mainReal, join(mainReal, 'objects'), join(mainReal, 'refs'), join(mainReal, 'logs')]) {
+      expect(expanded.readWrite).not.toContain(forbidden);
+      expect(expanded.prepare).not.toContain(forbidden);
+    }
+  });
+
+  test('customized private .claude/settings.json with guard flag or extra timeout property is refused and unchanged byte-for-byte', async () => {
+    for (const [label, customDoc] of [
+      ['custom-command', {
+        hooks: {
+          PreToolUse: [{
+            matcher: 'Bash|run_terminal_command',
+            hooks: [{ type: 'command', command: '/usr/local/bin/my-hook --grok-push-guard', onFailure: 'block' }],
+          }],
+        },
+      }],
+      ['extra-timeout', {
+        hooks: {
+          PreToolUse: [{
+            matcher: 'Bash|run_terminal_command',
+            hooks: [{
+              type: 'command',
+              command: '/bin/sh /tmp/seat-programs/runner.sh command-guard --project acme --root /tmp/p --home /tmp/h --session acme --seat grok-worker --grok-push-guard',
+              onFailure: 'block',
+              timeout: 10,
+            }],
+          }],
+        },
+      }],
+    ] as const) {
+      const base = tempDir(`grok-custom-${label}-`);
+      const home = join(base, 'home');
+      const root = join(base, 'project');
+      const seatCwd = join(root, 'seat');
+      const grokHome = join(base, 'grok-home');
+      mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
+      mkdirSync(join(root, '.agents'), { recursive: true });
+      mkdirSync(join(seatCwd, '.claude'), { recursive: true, mode: 0o700 });
+      mkdirSync(grokHome, { recursive: true });
+      process.env.GROK_HOME = grokHome;
+
+      const settingsPath = join(seatCwd, '.claude', 'settings.json');
+      const before = `${JSON.stringify(customDoc, null, 2)}\n`;
+      writeFileSync(settingsPath, before, { mode: 0o600 });
+
+      const team = makeTeam('builder', 'seat');
+      const seat = team.seats.find((s) => s.name === 'grok-worker')!;
+      const runs: string[] = [];
+      const said: string[] = [];
+      const plan = upPlan({
+        root, home, team, session: 'acme', sessionRunning: true, watchLabel: 'watch',
+        seats: [{
+          name: seat.name, label: seat.label, cli: seat.cli, cwd: seatCwd,
+          launch: seat.launch, launcher: seat.launcher, rules: 'Stay within your sandbox.',
+          role: seat.role, vendor: seat.vendor, model: seat.model, version: seat.version,
+          repairLine: seat.launch, stopped: false,
+        }],
+      });
+      await executePlan(plan, 'acme', makeHost(home, runs, said));
+      expect(runs, label).toHaveLength(0);
+      expect(readFileSync(settingsPath, 'utf8'), label).toBe(before);
+    }
   });
 });

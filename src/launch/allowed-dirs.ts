@@ -16,7 +16,7 @@ import { ensureStateDirectory } from '../file-write.ts';
 import { cliHookStatePath } from './cli-hook.ts';
 
 export type LaunchDirectories = { readOnly: string[]; readWrite: string[] };
-export type LaunchDirectoryRequest = LaunchDirectories & { home: string; settingsBinding?: { root: string; session: string; seat: string }; settingsPath?: string; settingsRefusal?: string; notes?: string[]; seatStateDir?: string };
+export type LaunchDirectoryRequest = LaunchDirectories & { home: string; settingsBinding?: { root: string; session: string; seat: string }; settingsPath?: string; settingsRefusal?: string; notes?: string[]; seatStateDir?: string; worktreeContainers?: readonly string[] };
 
 /** The existing confined-caller proof and mail relay use this one writable leaf. Never grant
  * its session folder or team-state parent: their sandbox refusal is part of that proof. */
@@ -48,12 +48,14 @@ export function vaultLaunchDirectories(home: string, root: string, team: TeamFil
 
 /** Role grants come from the loaded entity configuration, never a seat name or a guessed
  * integration branch. Existence and credential boundaries are rechecked before launch. */
-export function operatorLaunchDirectories(home: string, root: string, team: TeamFile, seatName: string): { readWrite: string[]; notes: string[] } {
-  const readWrite: string[] = [], notes: string[] = [];
-  if (team.seats.find((seat) => seat.name === seatName)?.role !== 'operator') return { readWrite, notes };
+export function operatorLaunchDirectories(home: string, root: string, team: TeamFile, seatName: string): { readWrite: string[]; notes: string[]; worktreeContainers: string[] } {
+  const readWrite: string[] = [], notes: string[] = [], worktreeContainers: string[] = [];
+  if (team.seats.find((seat) => seat.name === seatName)?.role !== 'operator') return { readWrite, notes, worktreeContainers };
   const worktrees = filledPath('{worktrees}', home, team.entity ?? null);
-  if (worktrees.ok) readWrite.push(worktrees.path);
-  else notes.push(`operator worktrees folder was not resolved: ${worktrees.why}`);
+  if (worktrees.ok) {
+    readWrite.push(worktrees.path);
+    worktreeContainers.push(worktrees.path);
+  } else notes.push(`operator worktrees folder was not resolved: ${worktrees.why}`);
   const common = git(root, ['rev-parse', '--git-common-dir']);
   if (common.code === 0 && common.stdout.trim() !== '') readWrite.push(resolve(root, common.stdout.trim()));
   else notes.push('operator Git common directory was not resolved; no Git root was added');
@@ -68,7 +70,7 @@ export function operatorLaunchDirectories(home: string, root: string, team: Team
     else if (briefs.kind === 'missing') notes.push(briefs.note);
     else if (briefs.kind === 'refused') notes.push(`operator briefs folder was not granted: ${briefs.why}`);
   }
-  return { readWrite, notes };
+  return { readWrite, notes, worktreeContainers };
 }
 
 export function existingLaunchDirectories(home: string, requested: LaunchDirectories, ownTemp?: string):
