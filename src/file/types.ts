@@ -150,6 +150,10 @@ export type Seat = {
    *  and `team`, `write` lets it write whatever its role. Omitted: the role decides (reviewer,
    *  tester and assistant read; every other role writes). */
   access?: 'read' | 'write';
+  /** Explicit single-segment worktree names under the entity `{worktrees}` directory granted
+   *  to a non-operator seat with `access: write`. Never grants `{worktrees}` itself, the team
+   *  root's `.git`, or `briefs`. */
+  worktrees?: readonly string[];
   /** Set when the file names no cwd and placement supplies a private seat folder. Not a file word: the
    *  approved record keeps the `.` the file implies, so a record approved before the seat folder
    *  existed keeps its signature (team-record-c14n-v1 is frozen). */

@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { claudeAbsoluteRule } from './seat-permissions.ts';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { TeamFile } from '../file/types.ts';
@@ -52,14 +52,68 @@ export function operatorLaunchDirectories(home: string, root: string, team: Team
   const readWrite: string[] = [], notes: string[] = [], worktreeContainers: string[] = [];
   const seat = team.seats.find((entry) => entry.name === seatName);
   const isOperator = seat?.role === 'operator';
-  const explicitWrite = !isOperator && seat?.access === 'write';
-  if (!isOperator && !explicitWrite) return { readWrite, notes, worktreeContainers };
+  const assignedWorktrees = !isOperator && seat?.access === 'write' && seat.worktrees !== undefined && seat.worktrees.length > 0
+    ? seat.worktrees : null;
+  if (!isOperator && assignedWorktrees === null) return { readWrite, notes, worktreeContainers };
   const worktrees = filledPath('{worktrees}', home, team.entity ?? null);
+  if (!isOperator) {
+    if (!worktrees.ok) {
+      notes.push(`assigned worktrees folder was not resolved: ${worktrees.why}`);
+      return { readWrite, notes, worktreeContainers };
+    }
+    const worktreesBaseReal = physical(worktrees.path);
+    const rootCommonRes = git(root, ['rev-parse', '--git-common-dir']);
+    const rootCommonReal = rootCommonRes.code === 0 && rootCommonRes.stdout.trim() !== ''
+      ? physical(resolve(root, rootCommonRes.stdout.trim())) : null;
+    let briefsReal: string | null = null;
+    if (team.briefs !== undefined) {
+      const briefs = resolveBriefsDir({ raw: team.briefs, home, entity: team.entity, root, project: team.project,
+        ...(team.workspace === undefined ? {} : { workspaceMode: team.workspace.mode, workspacePath: team.workspace.path }),
+        seats: team.seats, mode: 'launch',
+      });
+      if (briefs.kind === 'ok') briefsReal = physical(briefs.path);
+    }
+    for (const name of assignedWorktrees!) {
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
+        notes.push(`assigned worktree "${name}" is not a single folder name; skipped`);
+        continue;
+      }
+      const candidate = join(worktrees.path, name);
+      let stat;
+      try {
+        stat = lstatSync(candidate);
+      } catch {
+        notes.push(`assigned worktree "${name}" does not exist under {worktrees}; skipped`);
+        continue;
+      }
+      if (!stat.isDirectory() || stat.isSymbolicLink()) {
+        notes.push(`assigned worktree "${name}" is not a real directory; skipped`);
+        continue;
+      }
+      const candidateReal = physical(candidate);
+      if (candidateReal === worktreesBaseReal || !within(candidateReal, worktreesBaseReal)) {
+        notes.push(`assigned worktree "${name}" resolves outside {worktrees}; skipped`);
+        continue;
+      }
+      if (briefsReal !== null && (within(candidateReal, briefsReal) || within(briefsReal, candidateReal))) {
+        notes.push(`assigned worktree "${name}" overlaps team briefs; skipped`);
+        continue;
+      }
+      if (rootCommonReal !== null) {
+        const candCommon = git(candidateReal, ['rev-parse', '--git-common-dir']);
+        if (candCommon.code === 0 && candCommon.stdout.trim() !== '' && physical(resolve(candidateReal, candCommon.stdout.trim())) === rootCommonReal) {
+          notes.push(`assigned worktree "${name}" belongs to the team root repository; skipped`);
+          continue;
+        }
+      }
+      if (!readWrite.includes(candidateReal)) readWrite.push(candidateReal);
+    }
+    return { readWrite, notes, worktreeContainers };
+  }
   if (worktrees.ok) {
     readWrite.push(worktrees.path);
     worktreeContainers.push(worktrees.path);
-  } else notes.push(`${isOperator ? 'operator' : 'write-access'} worktrees folder was not resolved: ${worktrees.why}`);
-  if (!isOperator) return { readWrite, notes, worktreeContainers };
+  } else notes.push(`operator worktrees folder was not resolved: ${worktrees.why}`);
   const common = git(root, ['rev-parse', '--git-common-dir']);
   if (common.code === 0 && common.stdout.trim() !== '') readWrite.push(resolve(root, common.stdout.trim()));
   else notes.push('operator Git common directory was not resolved; no Git root was added');

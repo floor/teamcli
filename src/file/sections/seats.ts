@@ -85,6 +85,12 @@ export const seats: Section = {
         launch: { type: 'string', minLength: 1 },
         launcher: { type: 'string', minLength: 1, $comment: 'the declarative launcher whose argv this seat runs when the launch is asked to resolve one; omitted, the launch line is unchanged and the digest is unchanged' },
         access: { enum: ['read', 'write'], $comment: 'overrides the role default of a shipped launcher: read holds the seat to reads and team commands, write lets it write whatever its role; omitted, the role decides (reviewer, tester and assistant read)' },
+        worktrees: {
+          type: 'array',
+          uniqueItems: true,
+          items: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$' },
+          $comment: 'explicit single-segment worktree names under the entity {worktrees} directory granted to a non-operator seat with access: write; never grants {worktrees} itself, the team root .git, or briefs',
+        },
         git_identity: { enum: ['entity'], $comment: 'binds a shipped launch to the team entity GitHub account, independently of the vendor account' },
         permission_mode: { enum: ['default', 'bypass'], $comment: 'explicit launch permission for the shipped codex, muse and claude-code launchers' },
         brief: { type: 'string', minLength: 1, $comment: 'a file whose text is added to this seat\'s own rules at every launch, after the team\'s; relative to the team root or absolute' },
@@ -202,7 +208,7 @@ function readSeats(
   const assistants: { name: string; line: number }[] = [];
   for (const item of entry.value.items) {
     const fields = check.fields(item, 'a seat', [
-      'role', 'name', 'nickname', 'cli', 'vendor', 'account', 'model_from', 'model', 'version', 'display', 'launch', 'launcher', 'access', 'git_identity', 'permission_mode', 'brief', 'cwd', 'label', 'effort', 'mode',
+      'role', 'name', 'nickname', 'cli', 'vendor', 'account', 'model_from', 'model', 'version', 'display', 'launch', 'launcher', 'access', 'worktrees', 'git_identity', 'permission_mode', 'brief', 'cwd', 'label', 'effort', 'mode',
       'parked', 'stopped', 'count', 'leads', 'assistant', 'human', 'channel', 'watch_wake', 'public_only', 'compact_delivery', 'inbound', 'webhook', 'reach', 'delivery_order', 'sender_name', 'messaging', 'liveness', 'desktop_control',
     ]);
     if (item.kind !== 'map') continue;
@@ -263,6 +269,35 @@ function readSeats(
       check.fail(fields.get('permission_mode')?.line ?? line, `${at}: permission_mode requires the shipped launcher for codex, muse or claude-code`);
     }
     const access = check.oneOf(fields.get('access'), `${at}: access`, ['read', 'write']) as 'read' | 'write' | undefined;
+    const worktreesEntry = fields.get('worktrees');
+    let worktrees: string[] | undefined;
+    if (worktreesEntry !== undefined) {
+      if (worktreesEntry.value.kind !== 'seq') {
+        check.fail(worktreesEntry.value.line, `${at}: worktrees must be a list of worktree folder names`);
+      } else {
+        const seen = new Set<string>();
+        const list: string[] = [];
+        for (const item of worktreesEntry.value.items) {
+          const word = item.kind === 'scalar' && typeof item.value === 'string' && item.value.trim() !== ''
+            ? item.value.trim() : undefined;
+          if (word === undefined) {
+            check.fail(item.line, `${at}: worktrees entries must be non-empty strings`);
+            continue;
+          }
+          if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(word)) {
+            check.fail(item.line, `${at}: worktrees entry "${word}" must be a single folder name (no slashes or traversal)`);
+            continue;
+          }
+          if (seen.has(word)) {
+            check.fail(item.line, `${at}: duplicate worktrees entry "${word}"`);
+            continue;
+          }
+          seen.add(word);
+          list.push(word);
+        }
+        worktrees = list;
+      }
+    }
     const brief = check.text(fields.get('brief'), `${at}: brief`);
     const display = check.text(fields.get('display'), `${at}: display`) ?? (model && version ? `${model} ${version}` : undefined);
     if (display && version && fields.get('display') && !hasVersionToken(display, version)) {
@@ -390,6 +425,7 @@ function readSeats(
         ...(ownFolder || (fields.get('cwd') === undefined && cli === 'claude-code' && !channelOff && !human && !stopped)
           ? { cwdDefaulted: true as const } : {}),
         ...(access !== undefined ? { access } : {}),
+        ...(worktrees !== undefined ? { worktrees } : {}),
         ...(brief !== undefined ? { brief } : {}),
         name: name + suffix,
         label: (label ?? defaultLabel(model, version)) + suffix,
