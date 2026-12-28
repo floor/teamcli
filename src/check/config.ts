@@ -59,7 +59,8 @@ export function fromTeamFile(team: TeamFile, ledger: readonly SeatIdentity[] = [
     since: identity.since ?? undefined,
     forbidden: identity.forbidden,
     forbiddenPublic: identity.forbiddenPublic,
-    coauthorExceptions: identity.coauthorExceptions,
+    // Co-author exceptions live only in standalone check policies, never in team files.
+    coauthorExceptions: [],
     ledger: mergeLedger(ledger, team.seats),
   };
 }
