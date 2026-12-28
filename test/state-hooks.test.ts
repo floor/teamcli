@@ -1,7 +1,7 @@
 // Isolated tests for launch-scoped CLI state hooks, per-CLI authority mapping, daemon `/hook`
 // authentication/ordering/dedup, zero-polling proven coverage, safe-idle restart protection,
 // daemon adoption, login/dialog protection, fallback probes, and real private tmux exit notices.
-import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from 'bun:test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -895,7 +895,15 @@ describe('zero polling on proven hooks, safe-idle restart without stale hub clob
       post.close();
       seats.close();
       turns.close();
-      store.close();
+      // A failure queues help for the next microtask. Shutdown must cancel its store read.
+      const reads = spyOn(store, 'seat');
+      try {
+        await flushMicrotasks();
+        expect(reads).not.toHaveBeenCalled();
+      } finally {
+        reads.mockRestore();
+        store.close();
+      }
     }
 
     // 5. Explicit legacy probe fallback (`legacyTerminalProbe: true`) keeps probes armed even when hooks + exit watch are proven,

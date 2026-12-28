@@ -3,7 +3,7 @@
 // program is /bin/echo or /usr/bin/false, so this tests the side that sends. The side that receives
 // is in caller.test.ts; both together are for the two-machine day.
 import { afterAll, expect, test } from 'bun:test';
-import { mkdirSync, symlinkSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { machine, teamRunner } from './sandbox.ts';
@@ -56,7 +56,8 @@ test('a command for a team elsewhere runs there by ssh, names its caller, and an
   entity.machines.far.team = '~/bin/team1';
   const remoteBin = join(box.home, 'far/me@far/bin');
   mkdirSync(remoteBin, { recursive: true });
-  symlinkSync('/bin/echo', join(remoteBin, 'team1'));
+  // Some echo implementations reject other executable names when invoked via a symlink.
+  writeFileSync(join(remoteBin, 'team1'), '#!/bin/sh\nexec /bin/echo "$@"\n', { mode: 0o755 });
   writeFileSync(file, stringify(entity));
   for (const args of [['status', '@away'], ['doctor', '--team', 'away'], ['role', 'list', '--team', 'away']]) {
     expect(await team(args)).toEqual({ code: 0, out: '--from person ' + args.join(' '), err: '' });

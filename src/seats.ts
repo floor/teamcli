@@ -1386,8 +1386,10 @@ export class Seats {
    * fails as well, the seat stays there, and the lead hears it once.
    */
   async #help(teamName: string, name: string): Promise<void> {
+    // The seat queue can outlive shutdown and its database connection.
+    if (this.#closed) return;
     const row = this.#store.seat(teamName, name);
-    if (this.#closed || row === null || !TROUBLE.has(row.state)) return;
+    if (row === null || !TROUBLE.has(row.state)) return;
     const team = this.#config.team(teamName);
     const seat = this.#seat(team, name);
     const known = this.#store.episode(teamName, name);

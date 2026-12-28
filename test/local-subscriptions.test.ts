@@ -557,7 +557,8 @@ describe('local log -f subscriptions (plain & JSON, seat@team, @team, seat, unqu
       // 2. Unqualified seat name `team log builder -f --json` from alpha's cwd filters to builder only.
       const seatProc = spawnCli(['log', 'builder', '-f', '--json'], alphaRoot, fx.env);
       try {
-        await Bun.sleep(120);
+        // A completed turn is history and will be skipped if the CLI has not attached yet.
+        await until('builder log subscribed', () => fx.store.listenerCounts.turns > 0 && activeWorkListeners > 0);
         const leadNoise = fx.store.beginTurn({ team: 'alpha', seat: 'lead', lab: 'claude', cli: 'claude', account: 'a', brief: 'b', mark: 'ln', messages: [] });
         fx.store.endTurn(leadNoise.id, { outcome: 'done', text: 'lead', tokens: 1, answered: true });
         const b2 = fx.store.beginTurn({ team: 'alpha', seat: 'builder', lab: 'claude', cli: 'claude', account: 'a', brief: 'b', mark: 'b3', messages: [] });
