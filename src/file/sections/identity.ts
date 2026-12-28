@@ -58,7 +58,7 @@ export const identity: Section = {
 };
 
 export function readIdentity(entry: YamlEntry | undefined, check: Check): TeamFile['identity'] {
-  const identity = check.fields(entry?.value, 'identity', ['signature', 'humans', 'since', 'forbidden', 'forbidden_public']);
+  const identity = check.fields(entry?.value, 'identity', ['signature', 'humans', 'since', 'forbidden', 'forbidden_public', 'coauthor_exceptions']);
   const signature = check.fields(identity.get('signature')?.value, 'identity.signature', ['template', 'commits', 'pull_requests']);
   const commits = check.fields(signature.get('commits')?.value, 'identity.signature.commits', ['template', 'position', 'exempt']);
   const prs = check.fields(signature.get('pull_requests')?.value, 'identity.signature.pull_requests', ['template', 'position', 'exempt']);
@@ -84,6 +84,7 @@ export function readIdentity(entry: YamlEntry | undefined, check: Check): TeamFi
 
   const forbidden = readPatterns(identity.get('forbidden'), 'identity.forbidden', check);
   const forbiddenPublic = readPatterns(identity.get('forbidden_public'), 'identity.forbidden_public', check);
+  const coauthorExceptions = readCoauthorExceptions(identity.get('coauthor_exceptions'), check);
 
   return {
     signature: {
@@ -94,7 +95,37 @@ export function readIdentity(entry: YamlEntry | undefined, check: Check): TeamFi
     since: check.text(identity.get('since'), 'identity.since') ?? null,
     forbidden: [...DEFAULT_FORBIDDEN, ...forbidden.filter((pattern) => !DEFAULT_FORBIDDEN.includes(pattern))],
     forbiddenPublic,
+    coauthorExceptions,
   };
+}
+
+/** Reads `coauthor_exceptions`: exact whole-line co-authors a policy admits, each paired
+ *  with the exact signature line it may appear beside in one final trailer block. The
+ *  co-author must use the canonical `Co-authored-by: ` spelling git trailers carry; a
+ *  signature with newlines or an empty value cannot pair with anything. */
+function readCoauthorExceptions(entry: YamlEntry | undefined, check: Check): { coauthor: string; signature: string }[] {
+  const out: { coauthor: string; signature: string }[] = [];
+  const items = entry?.value?.kind === 'seq' ? entry.value.items : [];
+  if (entry !== undefined && entry.value?.kind !== 'seq') {
+    check.fail(entry.value?.line ?? entry.line, 'identity.coauthor_exceptions must be a list of maps');
+  }
+  for (const item of items) {
+    if (item.kind !== 'map') {
+      check.fail(item.line, 'identity.coauthor_exceptions entries must be maps of coauthor and signature');
+      continue;
+    }
+    const fields = check.fields(item, 'coauthor_exception', ['coauthor', 'signature']);
+    const coauthor = check.required(fields.get('coauthor'), 'coauthor_exception.coauthor', item.line);
+    const signature = check.required(fields.get('signature'), 'coauthor_exception.signature', item.line);
+    if (coauthor !== undefined && (!/^Co-authored-by: \S/.test(coauthor) || /[\r\n]/.test(coauthor))) {
+      check.fail(fields.get('coauthor')!.line, 'coauthor_exception.coauthor must be one canonical "Co-authored-by: <value>" line');
+    }
+    if (signature !== undefined && /[\r\n]/.test(signature)) {
+      check.fail(fields.get('signature')!.line, 'coauthor_exception.signature must be one line');
+    }
+    if (coauthor !== undefined && signature !== undefined) out.push({ coauthor, signature });
+  }
+  return out;
 }
 
 function readTemplate(entry: YamlEntry | undefined, name: string, check: Check): string | undefined {

@@ -4,6 +4,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { Check } from '../file/check.ts';
 import { readIdentity } from '../file/sections/identity.ts';
 import { hasVersionToken } from '../file/signature.ts';
+import { renderings } from './signature.ts';
 import type { Problem } from '../file/types.ts';
 import { parseYaml, YamlError, type YamlNode } from '../yaml.ts';
 import { mergeLedger } from '../store/store.ts';
@@ -67,6 +68,16 @@ export function readPolicyFile(cwd: string, file: string): PolicyResult | null {
     }
   }
   if (check.problems.length || project === undefined) return { ok: false, path, errors: check.problems };
+  // A co-author exception pairs an exact forbidden line with an exact signature line, so
+  // its signature must be one this policy's own signers render: a pairing nothing admits
+  // can never be satisfied and names a typo, not an intention.
+  const rendered = renderings(identity.signature.commits.template, signers);
+  for (const exception of identity.coauthorExceptions) {
+    if (!rendered.has(exception.signature)) {
+      check.fail(node.line, `coauthor_exceptions signature ${JSON.stringify(exception.signature)} is not a signature this policy's signers render`);
+    }
+  }
+  if (check.problems.length) return { ok: false, path, errors: check.problems };
   // Preserve the explicit-file store root used before this policy split: the containing folder.
   // This keeps the same local ledger lookup and project-based fallback in loadConfig.
   return { ok: true, project, root: dirname(path), warnings: [], config: {
@@ -81,6 +92,7 @@ export function readPolicyFile(cwd: string, file: string): PolicyResult | null {
     since: identity.since ?? undefined,
     forbidden: identity.forbidden,
     forbiddenPublic: identity.forbiddenPublic,
+    coauthorExceptions: identity.coauthorExceptions,
     ledger: mergeLedger([], signers),
   } };
 }

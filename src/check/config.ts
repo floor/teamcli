@@ -32,6 +32,9 @@ export interface CheckConfig {
   /** The file's patterns; the defaults are added by `forbiddenPatterns`. */
   forbidden: string[];
   forbiddenPublic: string[];
+  /** Exact co-author lines the policy admits, each only beside its exact paired signature
+   *  in one final trailer block; enforced by the commit check, never on pull request bodies. */
+  coauthorExceptions: { coauthor: string; signature: string }[];
   /** Every seat whose signature is accepted. */
   ledger: SeatIdentity[];
 }
@@ -56,6 +59,7 @@ export function fromTeamFile(team: TeamFile, ledger: readonly SeatIdentity[] = [
     since: identity.since ?? undefined,
     forbidden: identity.forbidden,
     forbiddenPublic: identity.forbiddenPublic,
+    coauthorExceptions: identity.coauthorExceptions,
     ledger: mergeLedger(ledger, team.seats),
   };
 }

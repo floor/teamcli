@@ -68,6 +68,35 @@ export function findForbidden(lines: readonly string[], patterns: readonly Forbi
   return findings;
 }
 
+/**
+ * Drops the forbidden findings a policy's co-author exceptions admit, and only those.
+ * An exception line is admitted when it appears exactly once in the whole message, sits
+ * in the final trailer block git reads, and that block carries the exception's exact
+ * paired signature as its ONE Agent trailer — no second Agent line of any spelling, so
+ * a dual or duplicated signature cannot ride the exception. A duplicate co-author, a
+ * prose occurrence, a body without trailers, or any other signature keeps the finding.
+ * Findings for lines no exception names pass through untouched.
+ */
+export function applyCoauthorExceptions(
+  findings: readonly Finding[],
+  input: { lines: readonly string[]; trailers?: readonly string[]; exceptions: readonly { coauthor: string; signature: string }[] },
+): Finding[] {
+  if (input.exceptions.length === 0) return [...findings];
+  return findings.filter((finding) => {
+    if (finding.kind !== 'forbidden' || finding.text === undefined) return true;
+    const admitted = input.exceptions.some((exception) => {
+      if (finding.text !== exception.coauthor) return false;
+      if (input.trailers === undefined) return false;
+      const whole = input.lines.filter((line) => line === exception.coauthor).length;
+      if (whole !== 1) return false;
+      if (!input.trailers.includes(exception.coauthor)) return false;
+      const agentTrailers = input.trailers.filter((line) => /^agent:/i.test(line));
+      return agentTrailers.length === 1 && agentTrailers[0] === exception.signature;
+    });
+    return !admitted;
+  });
+}
+
 /** The indexes of the last run of non-empty lines: [start, end). */
 function lastParagraph(lines: readonly string[]): [number, number] {
   let end = lines.length;

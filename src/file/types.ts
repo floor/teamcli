@@ -364,6 +364,9 @@ export type TeamFile = {
     // The two defaults first, then the file's own.
     forbidden: string[];
     forbiddenPublic: string[];
+    /** Exact co-author lines a policy admits, each only beside its exact paired signature
+     *  line in one final trailer block. Empty unless the policy declares any. */
+    coauthorExceptions: { coauthor: string; signature: string }[];
   };
   rules: string[];
   trust: string[];
