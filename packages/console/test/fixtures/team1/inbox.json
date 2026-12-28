@@ -1,0 +1,97 @@
+{
+  "owner": [
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "team": "demo",
+      "seat": "team",
+      "sender": "team@demo",
+      "text": "[redacted]",
+      "at": 1700000001000,
+      "turn": null,
+      "kind": "notice",
+      "task": 0,
+      "replyTo": "00000000-0000-4000-8000-000000000003",
+      "done": 1,
+      "answered": 0
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "team": "demo",
+      "seat": "team",
+      "sender": "team@demo",
+      "text": "[redacted]",
+      "at": 1700000003000,
+      "turn": null,
+      "kind": "notice",
+      "task": 0,
+      "replyTo": "00000000-0000-4000-8000-000000000004",
+      "done": 0,
+      "answered": 0
+    }
+  ],
+  "shorthand": [
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "team": "demo",
+      "seat": "team",
+      "sender": "team@demo",
+      "text": "[redacted]",
+      "at": 1700000001000,
+      "turn": null,
+      "kind": "notice",
+      "task": 0,
+      "replyTo": "00000000-0000-4000-8000-000000000003",
+      "done": 1,
+      "answered": 0
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "team": "demo",
+      "seat": "team",
+      "sender": "team@demo",
+      "text": "[redacted]",
+      "at": 1700000003000,
+      "turn": null,
+      "kind": "notice",
+      "task": 0,
+      "replyTo": "00000000-0000-4000-8000-000000000004",
+      "done": 0,
+      "answered": 0
+    }
+  ],
+  "seat": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "team": "demo",
+      "seat": "lead",
+      "sender": "member@demo",
+      "text": "[redacted]",
+      "at": 1700000000000,
+      "turn": 1,
+      "kind": "message",
+      "task": 0,
+      "replyTo": null,
+      "done": 1,
+      "answered": 0
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "team": "demo",
+      "seat": "lead",
+      "sender": "team@demo",
+      "text": "[redacted]",
+      "at": 1700000002000,
+      "turn": 3,
+      "kind": "message",
+      "task": 1,
+      "replyTo": null,
+      "done": 1,
+      "answered": 1
+    }
+  ],
+  "error": {
+    "code": 1,
+    "stdout": "",
+    "stderr": "team: there is no team \"console-fixture-missing\"\n  team status --all lists the teams\n"
+  }
+}

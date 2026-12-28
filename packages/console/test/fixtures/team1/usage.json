@@ -1,0 +1,129 @@
+[
+  {
+    "account": "account-1",
+    "labs": [
+      "acme/claude",
+      "acme/haiku"
+    ],
+    "windows": [
+      {
+        "window": "seven_day",
+        "used": 0.17,
+        "resetsAt": "2026-12-31T20:00:00.000Z",
+        "pace": 0.31,
+        "fullAt": null,
+        "at": "2026-12-28T15:41:24.801Z"
+      }
+    ],
+    "wall": null,
+    "tokens": [
+      {
+        "day": "2026-12-28",
+        "tokens": 2885687
+      }
+    ]
+  },
+  {
+    "account": "account-2",
+    "labs": [
+      "acme/grok"
+    ],
+    "windows": [],
+    "wall": null,
+    "tokens": [
+      {
+        "day": "2026-12-27",
+        "tokens": 158778
+      },
+      {
+        "day": "2026-12-28",
+        "tokens": 269541
+      }
+    ]
+  },
+  {
+    "account": "account-3",
+    "labs": [
+      "acme/deepseek-flash"
+    ],
+    "windows": [],
+    "wall": null,
+    "tokens": [
+      {
+        "day": "2026-12-28",
+        "tokens": 80621
+      }
+    ]
+  },
+  {
+    "account": "account-4",
+    "labs": [
+      "acme/gemini-neon",
+      "acme/gemini-argon",
+      "acme/gemini-flash",
+      "acme/neonlow"
+    ],
+    "windows": [
+      {
+        "window": "five_hour",
+        "used": 0.0946,
+        "resetsAt": "2026-12-28T19:24:08.000Z",
+        "pace": 0.36,
+        "fullAt": null,
+        "at": "2026-12-28T15:37:34.784Z"
+      },
+      {
+        "window": "seven_day",
+        "used": 0.2298,
+        "resetsAt": "2027-01-02T21:58:04.000Z",
+        "pace": 0.92,
+        "fullAt": null,
+        "at": "2026-12-28T15:37:34.784Z"
+      }
+    ],
+    "wall": null,
+    "tokens": [
+      {
+        "day": "2026-12-27",
+        "tokens": 657747
+      },
+      {
+        "day": "2026-12-28",
+        "tokens": 630110
+      }
+    ]
+  },
+  {
+    "account": "account-5",
+    "labs": [
+      "acme/kimi-k3"
+    ],
+    "windows": [],
+    "wall": null,
+    "tokens": [
+      {
+        "day": "2026-12-28",
+        "tokens": 48755
+      }
+    ]
+  },
+  {
+    "account": "account-6",
+    "labs": [
+      "acme/astra",
+      "acme/sol61"
+    ],
+    "windows": [],
+    "wall": null,
+    "tokens": [
+      {
+        "day": "2026-12-27",
+        "tokens": 82224
+      },
+      {
+        "day": "2026-12-28",
+        "tokens": 3378982
+      }
+    ]
+  }
+]

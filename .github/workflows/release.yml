@@ -1,0 +1,354 @@
+# Trusted beta release workflow for floor/teamcli (1.0.0-beta.1 on orphan next).
+#
+# Publishes ONLY on an exact push of tag `v1.0.0-beta.1` pointing to the verified
+# public `refs/heads/next` tip, after fresh full CI + dual-mode pack checks pass
+# on both Ubuntu and macOS. No secrets, no branch/PR/dispatch publication, and
+# `publish` alone holds `id-token: write` with no repository checkout.
+# Publishes ONLY the tracked `release-mode.txt` mode (`bundled` or `separate`)
+# with `--provenance --access public --tag next --ignore-scripts` (never `latest`).
+# In `separate` mode, `teamcli-console` is published first (or skipped only if
+# already published on npm with identical SHA-512 dist.integrity).
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v1.0.0-beta.1'
+
+permissions:
+  contents: read
+
+jobs:
+  release-gate:
+    name: Verify tag, next tip, versions, and release mode
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      release_mode: ${{ steps.gate.outputs.release_mode }}
+      version: ${{ steps.gate.outputs.version }}
+    steps:
+      - name: Check out tagged commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.5'
+
+      - name: Verify exact beta tag at public next tip and manifest alignment
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ "${GITHUB_REPOSITORY:-}" != "floor/teamcli" ]; then
+            echo "release-gate: repository must be floor/teamcli, got '${GITHUB_REPOSITORY:-}'" >&2
+            exit 1
+          fi
+          if [ "${GITHUB_EVENT_NAME:-}" != "push" ]; then
+            echo "release-gate: event must be push, got '${GITHUB_EVENT_NAME:-}'" >&2
+            exit 1
+          fi
+          if [ "${GITHUB_REF:-}" != "refs/tags/v1.0.0-beta.1" ] || [ "${GITHUB_REF_NAME:-}" != "v1.0.0-beta.1" ]; then
+            echo "release-gate: ref must be exact refs/tags/v1.0.0-beta.1, got '${GITHUB_REF:-}' / '${GITHUB_REF_NAME:-}'" >&2
+            exit 1
+          fi
+
+          git fetch --no-tags --force origin '+refs/heads/next:refs/remotes/origin/next'
+          NEXT_TIP="$(git rev-parse 'refs/remotes/origin/next^{commit}')"
+          HEAD_COMMIT="$(git rev-parse 'HEAD^{commit}')"
+          TAG_COMMIT="$(git rev-parse "${GITHUB_SHA}^{commit}")"
+
+          if [ "$HEAD_COMMIT" != "$TAG_COMMIT" ]; then
+            echo "release-gate: checked out HEAD ($HEAD_COMMIT) differs from GITHUB_SHA ($TAG_COMMIT)" >&2
+            exit 1
+          fi
+          if [ "$TAG_COMMIT" != "$NEXT_TIP" ]; then
+            echo "release-gate: tagged commit ($TAG_COMMIT) is not the public refs/heads/next tip ($NEXT_TIP)" >&2
+            exit 1
+          fi
+
+          git ls-files --error-unmatch release-mode.txt >/dev/null
+
+          bun -e '
+            import { appendFileSync, readFileSync } from "node:fs";
+
+            const EXPECTED_VERSION = "1.0.0-beta.1";
+            const rawMode = readFileSync("release-mode.txt", "utf8");
+            const mode = rawMode.replace(/\r?\n$/, "");
+            if (mode !== "bundled" && mode !== "separate") {
+              throw new Error(`release-mode.txt must contain exactly "bundled" or "separate", got ${JSON.stringify(rawMode)}`);
+            }
+
+            const rootPkg = JSON.parse(readFileSync("package.json", "utf8")) as {
+              name?: string;
+              version?: string;
+              private?: boolean;
+              dependencies?: Record<string, string>;
+            };
+            const consolePkg = JSON.parse(readFileSync("packages/console/package.json", "utf8")) as {
+              name?: string;
+              version?: string;
+              private?: boolean;
+              dependencies?: Record<string, string>;
+            };
+
+            if (rootPkg.name !== "team") {
+              throw new Error(`root package.json name must be "team", got ${String(rootPkg.name)}`);
+            }
+            if (rootPkg.version !== EXPECTED_VERSION) {
+              throw new Error(`root package.json version must be ${EXPECTED_VERSION}, got ${String(rootPkg.version)}`);
+            }
+            if (rootPkg.private === true) {
+              throw new Error("root package.json must not be private");
+            }
+            if (consolePkg.name !== "teamcli-console") {
+              throw new Error(`packages/console/package.json name must be "teamcli-console", got ${String(consolePkg.name)}`);
+            }
+            if (consolePkg.version !== EXPECTED_VERSION) {
+              throw new Error(`packages/console/package.json version must be ${EXPECTED_VERSION}, got ${String(consolePkg.version)}`);
+            }
+            if (consolePkg.private === true) {
+              throw new Error("packages/console/package.json must not be private");
+            }
+            if (Object.keys(consolePkg.dependencies ?? {}).length > 0) {
+              throw new Error("packages/console/package.json must have zero runtime dependencies");
+            }
+            if (mode === "separate" && rootPkg.dependencies?.["teamcli-console"] !== EXPECTED_VERSION) {
+              throw new Error(`separate mode requires root dependency teamcli-console@${EXPECTED_VERSION}`);
+            }
+
+            if (process.env.GITHUB_OUTPUT) {
+              appendFileSync(
+                process.env.GITHUB_OUTPUT,
+                `release_mode=${mode}\nversion=${EXPECTED_VERSION}\n`,
+              );
+            }
+            console.log(`release-gate ok: v${EXPECTED_VERSION} at refs/heads/next tip (${process.env.GITHUB_SHA}), mode=${mode}`);
+          '
+
+  verify:
+    name: Fresh CI and dual-mode pack checks
+    needs: [release-gate]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      upload_release_artifacts: true
+
+  # Isolated publish job: no checkout, no secrets, only job with id-token: write.
+  publish:
+    name: Publish verified beta packages to npm next
+    needs: [release-gate, verify]
+    if: "github.event_name == 'push' && github.ref == 'refs/tags/v1.0.0-beta.1' && github.repository == 'floor/teamcli'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+    steps:
+      - name: Download verified release packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-packages
+          path: release-packages
+
+      - name: Set up Node for npm trusted publishing
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.23.3'
+          registry-url: https://registry.npmjs.org
+
+      # Trusted publishing (OIDC) requires npm >= 11.5.1; pinned explicitly without scripts.
+      - name: Install pinned npm for trusted publishing
+        run: npm install -g npm@11.21.0 --ignore-scripts
+
+      - name: Verify artifacts and publish to npm next
+        env:
+          REQUIRED_RESULTS: ${{ toJSON(needs) }}
+          GATE_RELEASE_MODE: ${{ needs.release-gate.outputs.release_mode }}
+          GATE_VERSION: ${{ needs.release-gate.outputs.version }}
+          UBUNTU_RELEASE_MODE: ${{ needs.verify.outputs.ubuntu_release_mode }}
+          MACOS_RELEASE_MODE: ${{ needs.verify.outputs.macos_release_mode }}
+          UBUNTU_TEAM_SHA256: ${{ needs.verify.outputs.ubuntu_team_sha256 }}
+          MACOS_TEAM_SHA256: ${{ needs.verify.outputs.macos_team_sha256 }}
+          UBUNTU_CONSOLE_SHA256: ${{ needs.verify.outputs.ubuntu_console_sha256 }}
+          MACOS_CONSOLE_SHA256: ${{ needs.verify.outputs.macos_console_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=commonjs <<'NODE'
+          const { execFileSync, spawnSync } = require('node:child_process');
+          const { createHash } = require('node:crypto');
+          const { lstatSync, readdirSync, readFileSync } = require('node:fs');
+          const { join } = require('node:path');
+
+          const EXPECTED_VERSION = '1.0.0-beta.1';
+          const EXPECTED_TAG = `v${EXPECTED_VERSION}`;
+          const EXPECTED_REF = `refs/tags/${EXPECTED_TAG}`;
+          const TEAM_TGZ = `team-${EXPECTED_VERSION}.tgz`;
+          const CONSOLE_TGZ = `teamcli-console-${EXPECTED_VERSION}.tgz`;
+          const REGISTRY_URL = 'https://registry.npmjs.org';
+          const ARTIFACT_DIR = 'release-packages';
+          const SHA256_RE = /^[a-f0-9]{64}$/;
+
+          if (process.env.GITHUB_EVENT_NAME !== 'push') {
+            throw new Error(`refusing publish on non-push event: ${String(process.env.GITHUB_EVENT_NAME)}`);
+          }
+          if (process.env.GITHUB_REF !== EXPECTED_REF || process.env.GITHUB_REF_NAME !== EXPECTED_TAG) {
+            throw new Error(`refusing publish on unexpected ref: ${String(process.env.GITHUB_REF)} / ${String(process.env.GITHUB_REF_NAME)}`);
+          }
+          if (process.env.GITHUB_REPOSITORY !== 'floor/teamcli') {
+            throw new Error(`refusing publish for unexpected repository: ${String(process.env.GITHUB_REPOSITORY)}`);
+          }
+          if (process.env.GATE_VERSION !== EXPECTED_VERSION) {
+            throw new Error(`release-gate version mismatch: ${String(process.env.GATE_VERSION)}`);
+          }
+
+          const requiredJobs = ['release-gate', 'verify'];
+          const results = JSON.parse(process.env.REQUIRED_RESULTS ?? '{}');
+          for (const job of requiredJobs) {
+            if (results?.[job]?.result !== 'success') {
+              throw new Error(`required release job ${job} did not succeed`);
+            }
+          }
+
+          const gateMode = process.env.GATE_RELEASE_MODE ?? '';
+          const ubuntuMode = process.env.UBUNTU_RELEASE_MODE ?? '';
+          const macosMode = process.env.MACOS_RELEASE_MODE ?? '';
+          if (gateMode !== 'bundled' && gateMode !== 'separate') {
+            throw new Error(`invalid GATE_RELEASE_MODE: ${JSON.stringify(gateMode)}`);
+          }
+          if (ubuntuMode !== gateMode || macosMode !== gateMode) {
+            throw new Error(`release mode disagreement: gate=${gateMode}, ubuntu=${ubuntuMode}, macos=${macosMode}`);
+          }
+
+          const entries = readdirSync(ARTIFACT_DIR).sort();
+          const expectedEntries = gateMode === 'separate' ? [TEAM_TGZ, CONSOLE_TGZ].sort() : [TEAM_TGZ];
+          if (JSON.stringify(entries) !== JSON.stringify(expectedEntries)) {
+            throw new Error(`downloaded artifact set mismatch: expected ${expectedEntries.join(', ')}, got ${entries.join(', ')}`);
+          }
+
+          const readTarPackageJson = (tgzPath) => {
+            const stdout = execFileSync('tar', ['-xzOf', tgzPath, 'package/package.json'], { encoding: 'utf8' });
+            return JSON.parse(stdout);
+          };
+
+          const verifyTarball = (fileName, ubuntuKey, macosKey) => {
+            const fullPath = join(ARTIFACT_DIR, fileName);
+            const st = lstatSync(fullPath);
+            if (!st.isFile() || st.isSymbolicLink()) {
+              throw new Error(`artifact ${fileName} must be a regular file`);
+            }
+            const bytes = readFileSync(fullPath);
+            const actualSha256 = createHash('sha256').update(bytes).digest('hex');
+            for (const key of [ubuntuKey, macosKey]) {
+              const expected = process.env[key] ?? '';
+              if (!SHA256_RE.test(expected) || actualSha256 !== expected) {
+                throw new Error(`downloaded tarball ${fileName} does not match ${key}`);
+              }
+            }
+            const integrity = `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
+            return { fullPath, actualSha256, integrity, pkg: readTarPackageJson(fullPath) };
+          };
+
+          const team = verifyTarball(TEAM_TGZ, 'UBUNTU_TEAM_SHA256', 'MACOS_TEAM_SHA256');
+          if (team.pkg.name !== 'team' || team.pkg.version !== EXPECTED_VERSION || team.pkg.private === true) {
+            throw new Error(`invalid team tarball manifest: name=${String(team.pkg.name)}, version=${String(team.pkg.version)}, private=${String(team.pkg.private)}`);
+          }
+          if (gateMode === 'separate') {
+            if (team.pkg.dependencies?.['teamcli-console'] !== EXPECTED_VERSION) {
+              throw new Error(`separate mode team tarball must depend on teamcli-console@${EXPECTED_VERSION}`);
+            }
+          } else {
+            if (team.pkg.dependencies?.['teamcli-console'] !== undefined) {
+              throw new Error('bundled mode team tarball must not depend on teamcli-console');
+            }
+            if ((process.env.UBUNTU_CONSOLE_SHA256 ?? '') !== '' || (process.env.MACOS_CONSOLE_SHA256 ?? '') !== '') {
+              throw new Error('bundled mode must not carry console tarball hashes');
+            }
+          }
+
+          const publishTarball = (tgzPath) => {
+            const res = spawnSync(
+              'npm',
+              ['publish', tgzPath, '--provenance', '--access', 'public', '--tag', 'next', '--ignore-scripts'],
+              { stdio: 'inherit' },
+            );
+            if (res.status !== 0) {
+              throw new Error(`npm publish failed for ${tgzPath} with status ${String(res.status)}`);
+            }
+          };
+
+          const isNotFound = (res) => {
+            const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
+            try {
+              const parsed = JSON.parse((res.stdout ?? '').trim());
+              if (parsed?.error?.code === 'E404') return true;
+            } catch {
+              // Fall through to stderr/stdout E404 code check.
+            }
+            return /\bE404\b/.test(combined);
+          };
+
+          if (gateMode === 'separate') {
+            const consoleTar = verifyTarball(CONSOLE_TGZ, 'UBUNTU_CONSOLE_SHA256', 'MACOS_CONSOLE_SHA256');
+            if (
+              consoleTar.pkg.name !== 'teamcli-console'
+              || consoleTar.pkg.version !== EXPECTED_VERSION
+              || consoleTar.pkg.private === true
+              || Object.keys(consoleTar.pkg.dependencies ?? {}).length > 0
+            ) {
+              throw new Error('invalid teamcli-console tarball manifest');
+            }
+
+            // Console must exist on npm before `team` is published. If the owner already
+            // bootstrapped `teamcli-console@1.0.0-beta.1`, require exact dist.integrity equality.
+            const view = spawnSync(
+              'npm',
+              ['view', `teamcli-console@${EXPECTED_VERSION}`, 'dist.integrity', '--json', '--ignore-scripts', '--registry', REGISTRY_URL],
+              { encoding: 'utf8' },
+            );
+
+            let consoleAlreadyPublished = false;
+            if (view.status === 0) {
+              const trimmed = (view.stdout ?? '').trim();
+              if (trimmed !== '') {
+                const registryIntegrity = JSON.parse(trimmed);
+                if (typeof registryIntegrity !== 'string' || registryIntegrity !== consoleTar.integrity) {
+                  throw new Error(
+                    `already-published teamcli-console@${EXPECTED_VERSION} registry integrity mismatch: expected ${consoleTar.integrity}, got ${JSON.stringify(registryIntegrity)}`,
+                  );
+                }
+                consoleAlreadyPublished = true;
+                console.log(`teamcli-console@${EXPECTED_VERSION} already published with matching integrity (${consoleTar.integrity}); skipping console publish`);
+              } else {
+                const versionsView = spawnSync(
+                  'npm',
+                  ['view', 'teamcli-console', 'versions', '--json', '--ignore-scripts', '--registry', REGISTRY_URL],
+                  { encoding: 'utf8' },
+                );
+                if (versionsView.status === 0) {
+                  const parsedVersions = JSON.parse((versionsView.stdout ?? '').trim() || '[]');
+                  const list = Array.isArray(parsedVersions) ? parsedVersions : [parsedVersions];
+                  if (list.includes(EXPECTED_VERSION)) {
+                    throw new Error(`teamcli-console@${EXPECTED_VERSION} is already published without readable dist.integrity`);
+                  }
+                } else if (!isNotFound(versionsView)) {
+                  throw new Error(`failed to inspect teamcli-console versions on registry: ${versionsView.stderr || versionsView.stdout}`);
+                }
+              }
+            } else if (!isNotFound(view)) {
+              throw new Error(`failed to inspect teamcli-console@${EXPECTED_VERSION} on registry: ${view.stderr || view.stdout}`);
+            }
+
+            if (!consoleAlreadyPublished) {
+              publishTarball(consoleTar.fullPath);
+            }
+          }
+
+          publishTarball(team.fullPath);
+          NODE

@@ -1,0 +1,612 @@
+name: CI
+
+on:
+  push:
+    branches: [next]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      upload_release_artifacts:
+        description: Upload verified tracked-mode beta package tarballs for trusted release publication
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      ubuntu_release_mode:
+        description: Tracked release-mode.txt value verified on Ubuntu
+        value: ${{ jobs.verify-ubuntu.outputs.release_mode }}
+      macos_release_mode:
+        description: Tracked release-mode.txt value verified on macOS
+        value: ${{ jobs.verify-macos.outputs.release_mode }}
+      ubuntu_team_sha256:
+        description: SHA256 of tracked-mode team-1.0.0-beta.1.tgz packed on Ubuntu
+        value: ${{ jobs.verify-ubuntu.outputs.team_sha256 }}
+      macos_team_sha256:
+        description: SHA256 of tracked-mode team-1.0.0-beta.1.tgz packed on macOS
+        value: ${{ jobs.verify-macos.outputs.team_sha256 }}
+      ubuntu_console_sha256:
+        description: SHA256 of teamcli-console-1.0.0-beta.1.tgz packed on Ubuntu (separate mode only)
+        value: ${{ jobs.verify-ubuntu.outputs.console_sha256 }}
+      macos_console_sha256:
+        description: SHA256 of teamcli-console-1.0.0-beta.1.tgz packed on macOS (separate mode only)
+        value: ${{ jobs.verify-macos.outputs.console_sha256 }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/next' }}
+
+jobs:
+  verify-ubuntu:
+    name: Verify (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      release_mode: ${{ steps.pack.outputs.release_mode }}
+      team_sha256: ${{ steps.pack.outputs.team_sha256 }}
+      console_sha256: ${{ steps.pack.outputs.console_sha256 }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.5'
+
+      - name: Verify Bun version (>= 1.4.5)
+        shell: bash
+        run: |
+          bun --version
+          bun -e '
+            const raw = Bun.version.split("-")[0] ?? "";
+            const [maj = 0, min = 0, pat = 0] = raw.split(".").map(Number);
+            const ok = maj > 1 || (maj === 1 && (min > 4 || (min === 4 && pat >= 5)));
+            if (!ok) {
+              console.error(`Bun >= 1.4.5 is required, found ${Bun.version}`);
+              process.exit(1);
+            }
+          '
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck CLI
+        run: bun run typecheck
+
+      - name: Build console package
+        run: bun run build:console
+
+      - name: Typecheck console package
+        run: bun run --cwd packages/console typecheck
+
+      - name: Check console package invariants
+        run: bun run check:console-package
+
+      - name: Run CLI tests
+        shell: bash
+        run: |
+          TEAM_HOME="$RUNNER_TEMP/team-home-cli"
+          TALKYAI_HOME="$RUNNER_TEMP/talky-home-cli"
+          mkdir -p "$TEAM_HOME" "$TALKYAI_HOME"
+          TEAM_HOME="$TEAM_HOME" TALKYAI_HOME="$TALKYAI_HOME" bun test test
+
+      - name: Run console tests
+        shell: bash
+        working-directory: packages/console
+        run: |
+          TEAM_HOME="$RUNNER_TEMP/team-home-console"
+          TALKYAI_HOME="$RUNNER_TEMP/talky-home-console"
+          mkdir -p "$TEAM_HOME" "$TALKYAI_HOME"
+          TEAM_HOME="$TEAM_HOME" TALKYAI_HOME="$TALKYAI_HOME" bun test
+
+      - name: Verify offline console packaging fixture
+        shell: bash
+        run: |
+          TEAM_HOME="$RUNNER_TEMP/team-home-pack"
+          TALKYAI_HOME="$RUNNER_TEMP/talky-home-pack"
+          mkdir -p "$TEAM_HOME" "$TALKYAI_HOME"
+          TEAM_HOME="$TEAM_HOME" TALKYAI_HOME="$TALKYAI_HOME" bun run verify:console-pack
+
+      - name: Pack and verify both beta release modes
+        id: pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          git ls-files --error-unmatch release-mode.txt >/dev/null
+          bun -e '
+            import { spawnSync } from "node:child_process";
+            import { createHash } from "node:crypto";
+            import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+            import { isAbsolute, join } from "node:path";
+
+            const EXPECTED_VERSION = "1.0.0-beta.1";
+            const TEAM_TGZ = `team-${EXPECTED_VERSION}.tgz`;
+            const CONSOLE_TGZ = `teamcli-console-${EXPECTED_VERSION}.tgz`;
+
+            const runnerTemp = process.env.RUNNER_TEMP;
+            if (!runnerTemp || !isAbsolute(runnerTemp)) {
+              throw new Error(`RUNNER_TEMP must be an absolute path, got ${JSON.stringify(runnerTemp)}`);
+            }
+
+            const rawMode = readFileSync("release-mode.txt", "utf8");
+            const trackedMode = rawMode.replace(/\r?\n$/, "");
+            if (trackedMode !== "bundled" && trackedMode !== "separate") {
+              throw new Error(`release-mode.txt must contain exactly "bundled" or "separate", got ${JSON.stringify(rawMode)}`);
+            }
+
+            const listTar = (tgz: string) => {
+              const out = spawnSync("tar", ["-tzf", tgz], { encoding: "utf8" });
+              if (out.status !== 0) throw new Error(`tar -tzf failed for ${tgz}: ${out.stderr}`);
+              return out.stdout.split("\n").map((s) => s.trim()).filter(Boolean).sort();
+            };
+
+            const readTarPackageJson = (tgz: string) => {
+              const out = spawnSync("tar", ["-xzOf", tgz, "package/package.json"], { encoding: "utf8" });
+              if (out.status !== 0) throw new Error(`tar -xzOf package/package.json failed for ${tgz}: ${out.stderr}`);
+              return JSON.parse(out.stdout) as {
+                name?: string;
+                version?: string;
+                private?: boolean;
+                dependencies?: Record<string, string>;
+              };
+            };
+
+            const sha256File = (path: string) =>
+              createHash("sha256").update(readFileSync(path)).digest("hex");
+
+            const hashesByMode: Record<"bundled" | "separate", { team: string; console: string }> = {
+              bundled: { team: "", console: "" },
+              separate: { team: "", console: "" },
+            };
+
+            for (const mode of ["bundled", "separate"] as const) {
+              const outDir = join(runnerTemp, `pack-beta-${mode}`);
+              if (!isAbsolute(outDir)) throw new Error(`output dir must be absolute: ${outDir}`);
+              rmSync(outDir, { recursive: true, force: true });
+              mkdirSync(outDir, { recursive: true });
+
+              const pack = spawnSync("bun", ["scripts/pack-beta.ts", mode, outDir], { stdio: "inherit" });
+              if (pack.status !== 0) {
+                throw new Error(`bun scripts/pack-beta.ts ${mode} failed with status ${String(pack.status)}`);
+              }
+
+              const emitted = readdirSync(outDir).sort();
+              const expectedFiles = mode === "separate" ? [TEAM_TGZ, CONSOLE_TGZ].sort() : [TEAM_TGZ];
+              if (JSON.stringify(emitted) !== JSON.stringify(expectedFiles)) {
+                throw new Error(`${mode} pack output mismatch: expected ${expectedFiles.join(", ")}, got ${emitted.join(", ")}`);
+              }
+
+              const teamPath = join(outDir, TEAM_TGZ);
+              const teamStat = lstatSync(teamPath);
+              if (!teamStat.isFile() || teamStat.isSymbolicLink()) {
+                throw new Error(`${teamPath} must be a regular file`);
+              }
+
+              const cliEntries = listTar(teamPath);
+              const cliRequired = [
+                "package/package.json",
+                "package/src/main.ts",
+                "package/LICENSE",
+                "package/README.md",
+                ...(mode === "bundled"
+                  ? [
+                    "package/THIRD_PARTY_NOTICES.md",
+                    "package/console/package.json",
+                    "package/console/dist/server.js",
+                    "package/console/dist/manifest.json",
+                    "package/console/dist/client/index.html",
+                    "package/console/dist/client/app.js",
+                    "package/console/dist/client/app.css",
+                  ]
+                  : []),
+              ];
+              for (const req of cliRequired) {
+                if (!cliEntries.includes(req)) throw new Error(`${mode} CLI tarball missing ${req}`);
+              }
+              const cliForbidden = cliEntries.filter((e) =>
+                e.startsWith("package/test/")
+                || e.startsWith("package/packages/")
+                || e.startsWith("package/scripts/")
+                || e.startsWith("package/.github/")
+                || e.startsWith("package/docs/")
+                || e === "package/release-mode.txt"
+                || e === "package/bun.lock"
+                || e.includes("node_modules")
+              );
+              if (cliForbidden.length > 0) {
+                throw new Error(`${mode} CLI tarball leaked: ${cliForbidden.join(", ")}`);
+              }
+
+              const teamPkg = readTarPackageJson(teamPath);
+              if (teamPkg.name !== "team") throw new Error(`${mode} CLI tarball name must be "team", got ${String(teamPkg.name)}`);
+              if (teamPkg.version !== EXPECTED_VERSION) {
+                throw new Error(`${mode} CLI tarball version must be ${EXPECTED_VERSION}, got ${String(teamPkg.version)}`);
+              }
+              if (teamPkg.private === true) throw new Error(`${mode} CLI tarball must not be private`);
+              if (mode === "separate") {
+                if (teamPkg.dependencies?.["teamcli-console"] !== EXPECTED_VERSION) {
+                  throw new Error(`separate CLI tarball must depend on teamcli-console@${EXPECTED_VERSION}`);
+                }
+              } else if (teamPkg.dependencies?.["teamcli-console"] !== undefined) {
+                throw new Error("bundled CLI tarball must not depend on teamcli-console");
+              }
+
+              hashesByMode[mode].team = sha256File(teamPath);
+
+              if (mode === "separate") {
+                const consolePath = join(outDir, CONSOLE_TGZ);
+                const consoleStat = lstatSync(consolePath);
+                if (!consoleStat.isFile() || consoleStat.isSymbolicLink()) {
+                  throw new Error(`${consolePath} must be a regular file`);
+                }
+
+                const consoleEntries = listTar(consolePath);
+                for (const req of [
+                  "package/package.json",
+                  "package/dist/server.js",
+                  "package/dist/bin.js",
+                  "package/dist/manifest.json",
+                  "package/dist/client/index.html",
+                  "package/dist/client/app.js",
+                  "package/dist/client/app.css",
+                  "package/LICENSE",
+                  "package/THIRD_PARTY_NOTICES.md",
+                  "package/README.md",
+                ]) {
+                  if (!consoleEntries.includes(req)) throw new Error(`separate console tarball missing ${req}`);
+                }
+                const consoleForbidden = consoleEntries.filter((e) =>
+                  e.startsWith("package/src/")
+                  || e.startsWith("package/scripts/")
+                  || e.startsWith("package/test/")
+                  || e.includes("node_modules")
+                );
+                if (consoleForbidden.length > 0) {
+                  throw new Error(`separate console tarball leaked: ${consoleForbidden.join(", ")}`);
+                }
+
+                const consolePkg = readTarPackageJson(consolePath);
+                if (consolePkg.name !== "teamcli-console") {
+                  throw new Error(`console tarball name must be "teamcli-console", got ${String(consolePkg.name)}`);
+                }
+                if (consolePkg.version !== EXPECTED_VERSION) {
+                  throw new Error(`console tarball version must be ${EXPECTED_VERSION}, got ${String(consolePkg.version)}`);
+                }
+                if (consolePkg.private === true) throw new Error("console tarball must not be private");
+                if (Object.keys(consolePkg.dependencies ?? {}).length > 0) {
+                  throw new Error("console tarball must have zero runtime dependencies");
+                }
+
+                hashesByMode[mode].console = sha256File(consolePath);
+                console.log(`ok: verified separate mode (${cliEntries.length} CLI files, ${consoleEntries.length} console files)`);
+              } else {
+                if (existsSync(join(outDir, CONSOLE_TGZ))) {
+                  throw new Error(`bundled mode must not produce ${CONSOLE_TGZ}`);
+                }
+                console.log(`ok: verified bundled mode (${cliEntries.length} CLI files)`);
+              }
+            }
+
+            const stageDir = join(runnerTemp, "release-packages");
+            rmSync(stageDir, { recursive: true, force: true });
+            mkdirSync(stageDir, { recursive: true });
+            const trackedDir = join(runnerTemp, `pack-beta-${trackedMode}`);
+            copyFileSync(join(trackedDir, TEAM_TGZ), join(stageDir, TEAM_TGZ));
+            if (trackedMode === "separate") {
+              copyFileSync(join(trackedDir, CONSOLE_TGZ), join(stageDir, CONSOLE_TGZ));
+            }
+
+            const selected = hashesByMode[trackedMode];
+            if (process.env.GITHUB_OUTPUT) {
+              appendFileSync(
+                process.env.GITHUB_OUTPUT,
+                [
+                  `release_mode=${trackedMode}`,
+                  `team_sha256=${selected.team}`,
+                  `console_sha256=${selected.console}`,
+                  "",
+                ].join("\n"),
+              );
+            }
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              const lines = [
+                `### Verified Beta Pack (ubuntu-latest, tracked mode: \`${trackedMode}\`)`,
+                `- \`${TEAM_TGZ}\` SHA256: \`${selected.team}\``,
+              ];
+              if (trackedMode === "separate") {
+                lines.push(`- \`${CONSOLE_TGZ}\` SHA256: \`${selected.console}\``);
+              }
+              lines.push(`- Bun: \`${Bun.version}\``);
+              appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join("\n")}\n`);
+            }
+          '
+
+      - name: Upload verified release packages
+        if: inputs.upload_release_artifacts == true && github.event_name == 'push' && github.ref == 'refs/tags/v1.0.0-beta.1'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-packages
+          path: ${{ runner.temp }}/release-packages
+          if-no-files-found: error
+          retention-days: 5
+
+  verify-macos:
+    name: Verify (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    outputs:
+      release_mode: ${{ steps.pack.outputs.release_mode }}
+      team_sha256: ${{ steps.pack.outputs.team_sha256 }}
+      console_sha256: ${{ steps.pack.outputs.console_sha256 }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.5'
+
+      - name: Verify Bun version (>= 1.4.5)
+        shell: bash
+        run: |
+          bun --version
+          bun -e '
+            const raw = Bun.version.split("-")[0] ?? "";
+            const [maj = 0, min = 0, pat = 0] = raw.split(".").map(Number);
+            const ok = maj > 1 || (maj === 1 && (min > 4 || (min === 4 && pat >= 5)));
+            if (!ok) {
+              console.error(`Bun >= 1.4.5 is required, found ${Bun.version}`);
+              process.exit(1);
+            }
+          '
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck CLI
+        run: bun run typecheck
+
+      - name: Build console package
+        run: bun run build:console
+
+      - name: Typecheck console package
+        run: bun run --cwd packages/console typecheck
+
+      - name: Check console package invariants
+        run: bun run check:console-package
+
+      - name: Run CLI tests
+        shell: bash
+        run: |
+          TEAM_HOME="$RUNNER_TEMP/team-home-cli"
+          TALKYAI_HOME="$RUNNER_TEMP/talky-home-cli"
+          mkdir -p "$TEAM_HOME" "$TALKYAI_HOME"
+          TEAM_HOME="$TEAM_HOME" TALKYAI_HOME="$TALKYAI_HOME" bun test test
+
+      - name: Run console tests
+        shell: bash
+        working-directory: packages/console
+        run: |
+          TEAM_HOME="$RUNNER_TEMP/team-home-console"
+          TALKYAI_HOME="$RUNNER_TEMP/talky-home-console"
+          mkdir -p "$TEAM_HOME" "$TALKYAI_HOME"
+          TEAM_HOME="$TEAM_HOME" TALKYAI_HOME="$TALKYAI_HOME" bun test
+
+      - name: Verify offline console packaging fixture
+        shell: bash
+        run: |
+          TEAM_HOME="$RUNNER_TEMP/team-home-pack"
+          TALKYAI_HOME="$RUNNER_TEMP/talky-home-pack"
+          mkdir -p "$TEAM_HOME" "$TALKYAI_HOME"
+          TEAM_HOME="$TEAM_HOME" TALKYAI_HOME="$TALKYAI_HOME" bun run verify:console-pack
+
+      - name: Pack and verify both beta release modes
+        id: pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          git ls-files --error-unmatch release-mode.txt >/dev/null
+          bun -e '
+            import { spawnSync } from "node:child_process";
+            import { createHash } from "node:crypto";
+            import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+            import { isAbsolute, join } from "node:path";
+
+            const EXPECTED_VERSION = "1.0.0-beta.1";
+            const TEAM_TGZ = `team-${EXPECTED_VERSION}.tgz`;
+            const CONSOLE_TGZ = `teamcli-console-${EXPECTED_VERSION}.tgz`;
+
+            const runnerTemp = process.env.RUNNER_TEMP;
+            if (!runnerTemp || !isAbsolute(runnerTemp)) {
+              throw new Error(`RUNNER_TEMP must be an absolute path, got ${JSON.stringify(runnerTemp)}`);
+            }
+
+            const rawMode = readFileSync("release-mode.txt", "utf8");
+            const trackedMode = rawMode.replace(/\r?\n$/, "");
+            if (trackedMode !== "bundled" && trackedMode !== "separate") {
+              throw new Error(`release-mode.txt must contain exactly "bundled" or "separate", got ${JSON.stringify(rawMode)}`);
+            }
+
+            const listTar = (tgz: string) => {
+              const out = spawnSync("tar", ["-tzf", tgz], { encoding: "utf8" });
+              if (out.status !== 0) throw new Error(`tar -tzf failed for ${tgz}: ${out.stderr}`);
+              return out.stdout.split("\n").map((s) => s.trim()).filter(Boolean).sort();
+            };
+
+            const readTarPackageJson = (tgz: string) => {
+              const out = spawnSync("tar", ["-xzOf", tgz, "package/package.json"], { encoding: "utf8" });
+              if (out.status !== 0) throw new Error(`tar -xzOf package/package.json failed for ${tgz}: ${out.stderr}`);
+              return JSON.parse(out.stdout) as {
+                name?: string;
+                version?: string;
+                private?: boolean;
+                dependencies?: Record<string, string>;
+              };
+            };
+
+            const sha256File = (path: string) =>
+              createHash("sha256").update(readFileSync(path)).digest("hex");
+
+            const hashesByMode: Record<"bundled" | "separate", { team: string; console: string }> = {
+              bundled: { team: "", console: "" },
+              separate: { team: "", console: "" },
+            };
+
+            for (const mode of ["bundled", "separate"] as const) {
+              const outDir = join(runnerTemp, `pack-beta-${mode}`);
+              if (!isAbsolute(outDir)) throw new Error(`output dir must be absolute: ${outDir}`);
+              rmSync(outDir, { recursive: true, force: true });
+              mkdirSync(outDir, { recursive: true });
+
+              const pack = spawnSync("bun", ["scripts/pack-beta.ts", mode, outDir], { stdio: "inherit" });
+              if (pack.status !== 0) {
+                throw new Error(`bun scripts/pack-beta.ts ${mode} failed with status ${String(pack.status)}`);
+              }
+
+              const emitted = readdirSync(outDir).sort();
+              const expectedFiles = mode === "separate" ? [TEAM_TGZ, CONSOLE_TGZ].sort() : [TEAM_TGZ];
+              if (JSON.stringify(emitted) !== JSON.stringify(expectedFiles)) {
+                throw new Error(`${mode} pack output mismatch: expected ${expectedFiles.join(", ")}, got ${emitted.join(", ")}`);
+              }
+
+              const teamPath = join(outDir, TEAM_TGZ);
+              const teamStat = lstatSync(teamPath);
+              if (!teamStat.isFile() || teamStat.isSymbolicLink()) {
+                throw new Error(`${teamPath} must be a regular file`);
+              }
+
+              const cliEntries = listTar(teamPath);
+              const cliRequired = [
+                "package/package.json",
+                "package/src/main.ts",
+                "package/LICENSE",
+                "package/README.md",
+                ...(mode === "bundled"
+                  ? [
+                    "package/THIRD_PARTY_NOTICES.md",
+                    "package/console/package.json",
+                    "package/console/dist/server.js",
+                    "package/console/dist/manifest.json",
+                    "package/console/dist/client/index.html",
+                    "package/console/dist/client/app.js",
+                    "package/console/dist/client/app.css",
+                  ]
+                  : []),
+              ];
+              for (const req of cliRequired) {
+                if (!cliEntries.includes(req)) throw new Error(`${mode} CLI tarball missing ${req}`);
+              }
+              const cliForbidden = cliEntries.filter((e) =>
+                e.startsWith("package/test/")
+                || e.startsWith("package/packages/")
+                || e.startsWith("package/scripts/")
+                || e.startsWith("package/.github/")
+                || e.startsWith("package/docs/")
+                || e === "package/release-mode.txt"
+                || e === "package/bun.lock"
+                || e.includes("node_modules")
+              );
+              if (cliForbidden.length > 0) {
+                throw new Error(`${mode} CLI tarball leaked: ${cliForbidden.join(", ")}`);
+              }
+
+              const teamPkg = readTarPackageJson(teamPath);
+              if (teamPkg.name !== "team") throw new Error(`${mode} CLI tarball name must be "team", got ${String(teamPkg.name)}`);
+              if (teamPkg.version !== EXPECTED_VERSION) {
+                throw new Error(`${mode} CLI tarball version must be ${EXPECTED_VERSION}, got ${String(teamPkg.version)}`);
+              }
+              if (teamPkg.private === true) throw new Error(`${mode} CLI tarball must not be private`);
+              if (mode === "separate") {
+                if (teamPkg.dependencies?.["teamcli-console"] !== EXPECTED_VERSION) {
+                  throw new Error(`separate CLI tarball must depend on teamcli-console@${EXPECTED_VERSION}`);
+                }
+              } else if (teamPkg.dependencies?.["teamcli-console"] !== undefined) {
+                throw new Error("bundled CLI tarball must not depend on teamcli-console");
+              }
+
+              hashesByMode[mode].team = sha256File(teamPath);
+
+              if (mode === "separate") {
+                const consolePath = join(outDir, CONSOLE_TGZ);
+                const consoleStat = lstatSync(consolePath);
+                if (!consoleStat.isFile() || consoleStat.isSymbolicLink()) {
+                  throw new Error(`${consolePath} must be a regular file`);
+                }
+
+                const consoleEntries = listTar(consolePath);
+                for (const req of [
+                  "package/package.json",
+                  "package/dist/server.js",
+                  "package/dist/bin.js",
+                  "package/dist/manifest.json",
+                  "package/dist/client/index.html",
+                  "package/dist/client/app.js",
+                  "package/dist/client/app.css",
+                  "package/LICENSE",
+                  "package/THIRD_PARTY_NOTICES.md",
+                  "package/README.md",
+                ]) {
+                  if (!consoleEntries.includes(req)) throw new Error(`separate console tarball missing ${req}`);
+                }
+                const consoleForbidden = consoleEntries.filter((e) =>
+                  e.startsWith("package/src/")
+                  || e.startsWith("package/scripts/")
+                  || e.startsWith("package/test/")
+                  || e.includes("node_modules")
+                );
+                if (consoleForbidden.length > 0) {
+                  throw new Error(`separate console tarball leaked: ${consoleForbidden.join(", ")}`);
+                }
+
+                const consolePkg = readTarPackageJson(consolePath);
+                if (consolePkg.name !== "teamcli-console") {
+                  throw new Error(`console tarball name must be "teamcli-console", got ${String(consolePkg.name)}`);
+                }
+                if (consolePkg.version !== EXPECTED_VERSION) {
+                  throw new Error(`console tarball version must be ${EXPECTED_VERSION}, got ${String(consolePkg.version)}`);
+                }
+                if (consolePkg.private === true) throw new Error("console tarball must not be private");
+                if (Object.keys(consolePkg.dependencies ?? {}).length > 0) {
+                  throw new Error("console tarball must have zero runtime dependencies");
+                }
+
+                hashesByMode[mode].console = sha256File(consolePath);
+                console.log(`ok: verified separate mode (${cliEntries.length} CLI files, ${consoleEntries.length} console files)`);
+              } else {
+                if (existsSync(join(outDir, CONSOLE_TGZ))) {
+                  throw new Error(`bundled mode must not produce ${CONSOLE_TGZ}`);
+                }
+                console.log(`ok: verified bundled mode (${cliEntries.length} CLI files)`);
+              }
+            }
+
+            const selected = hashesByMode[trackedMode];
+            if (process.env.GITHUB_OUTPUT) {
+              appendFileSync(
+                process.env.GITHUB_OUTPUT,
+                [
+                  `release_mode=${trackedMode}`,
+                  `team_sha256=${selected.team}`,
+                  `console_sha256=${selected.console}`,
+                  "",
+                ].join("\n"),
+              );
+            }
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              const lines = [
+                `### Verified Beta Pack (macos-latest, tracked mode: \`${trackedMode}\`)`,
+                `- \`${TEAM_TGZ}\` SHA256: \`${selected.team}\``,
+              ];
+              if (trackedMode === "separate") {
+                lines.push(`- \`${CONSOLE_TGZ}\` SHA256: \`${selected.console}\``);
+              }
+              lines.push(`- Bun: \`${Bun.version}\``);
+              appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join("\n")}\n`);
+            }
+          '

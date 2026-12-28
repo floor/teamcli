@@ -1,0 +1,50 @@
+{"id": 101, "at": "2026-12-28T15:40:00.000Z", "type": "message", "entity": "acme", "team": "beta-core", "seat": "ops-1", "data": {"word": "synthetic"}}
+{"id": 102, "at": "2026-12-28T15:40:01.000Z", "type": "seat.state", "entity": "acme", "team": "beta-core", "seat": "worker-1", "data": {"from": "idle", "to": "working"}}
+{"id": 103, "at": "2026-12-28T15:40:02.000Z", "type": "turn.ended", "entity": "acme", "team": "beta-core", "seat": "lead", "data": {"turn": 10, "outcome": "done", "tokens": 1020}}
+{"id": 104, "at": "2026-12-28T15:40:03.000Z", "type": "command", "entity": "acme", "team": "beta-core", "seat": "team", "data": {"command": "status", "by": "team"}}
+{"id": 105, "at": "2026-12-28T15:40:04.000Z", "type": "message", "entity": "acme", "team": "beta-core", "seat": "ops-1", "data": {"word": "synthetic"}}
+{"id": 106, "at": "2026-12-28T15:40:05.000Z", "type": "seat.state", "entity": "acme", "team": "beta-core", "seat": "worker-1", "data": {"from": "idle", "to": "working"}}
+{"id": 107, "at": "2026-12-28T15:40:06.000Z", "type": "turn.ended", "entity": "acme", "team": "beta-core", "seat": "lead", "data": {"turn": 11, "outcome": "done", "tokens": 1060}}
+{"id": 108, "at": "2026-12-28T15:40:07.000Z", "type": "command", "entity": "acme", "team": "beta-core", "seat": "team", "data": {"command": "status", "by": "team"}}
+{"id": 109, "at": "2026-12-28T15:40:08.000Z", "type": "message", "entity": "acme", "team": "beta-core", "seat": "ops-1", "data": {"word": "synthetic"}}
+{"id": 110, "at": "2026-12-28T15:40:09.000Z", "type": "seat.state", "entity": "acme", "team": "beta-core", "seat": "worker-1", "data": {"from": "idle", "to": "working"}}
+{"id": 111, "at": "2026-12-28T15:40:10.000Z", "type": "turn.ended", "entity": "acme", "team": "beta-core", "seat": "lead", "data": {"turn": 12, "outcome": "done", "tokens": 1100}}
+{"id": 112, "at": "2026-12-28T15:40:11.000Z", "type": "command", "entity": "acme", "team": "beta-core", "seat": "team", "data": {"command": "status", "by": "team"}}
+{"id": 113, "at": "2026-12-28T15:40:12.000Z", "type": "message", "entity": "acme", "team": "beta-core", "seat": "ops-1", "data": {"word": "synthetic"}}
+{"id": 114, "at": "2026-12-28T15:40:13.000Z", "type": "seat.state", "entity": "acme", "team": "beta-core", "seat": "worker-1", "data": {"from": "idle", "to": "working"}}
+{"id": 115, "at": "2026-12-28T15:40:14.000Z", "type": "turn.ended", "entity": "acme", "team": "beta-core", "seat": "lead", "data": {"turn": 13, "outcome": "done", "tokens": 1140}}
+{"id": 116, "at": "2026-12-28T15:40:15.000Z", "type": "command", "entity": "acme", "team": "beta-core", "seat": "team", "data": {"command": "status", "by": "team"}}
+{"id": 117, "at": "2026-12-28T15:40:16.000Z", "type": "message", "entity": "acme", "team": "beta-core", "seat": "ops-1", "data": {"word": "synthetic"}}
+{"id": 118, "at": "2026-12-28T15:40:17.000Z", "type": "seat.state", "entity": "acme", "team": "beta-core", "seat": "worker-1", "data": {"from": "idle", "to": "working"}}
+{"id": 119, "at": "2026-12-28T15:40:18.000Z", "type": "turn.ended", "entity": "acme", "team": "beta-core", "seat": "lead", "data": {"turn": 14, "outcome": "done", "tokens": 1180}}
+{"id": 120, "at": "2026-12-28T15:40:19.000Z", "type": "command", "entity": "acme", "team": "beta-core", "seat": "team", "data": {"command": "status", "by": "team"}}
+{"id": 121, "at": "2026-12-28T15:40:20.000Z", "type": "message", "entity": "acme", "team": "beta-core", "seat": "ops-1", "data": {"word": "synthetic"}}
+{"id": 122, "at": "2026-12-28T15:40:21.000Z", "type": "seat.state", "entity": "acme", "team": "beta-core", "seat": "worker-1", "data": {"from": "idle", "to": "working"}}
+{"id": 123, "at": "2026-12-28T15:40:22.000Z", "type": "turn.ended", "entity": "acme", "team": "beta-core", "seat": "lead", "data": {"turn": 15, "outcome": "done", "tokens": 1220}}
+{"id": 124, "at": "2026-12-28T15:40:23.000Z", "type": "command", "entity": "acme", "team": "beta-core", "seat": "team", "data": {"command": "status", "by": "team"}}
+{"id": 125, "at": "2026-12-28T15:40:24.000Z", "type": "message", "entity": "acme", "team": "beta-core", "seat": "ops-1", "data": {"word": "synthetic"}}
+{"id": 126, "at": "2026-12-28T15:40:25.000Z", "type": "seat.state", "entity": "acme", "team": "beta-core", "seat": "worker-1", "data": {"from": "idle", "to": "working"}}
+{"id": 127, "at": "2026-12-28T15:40:26.000Z", "type": "turn.ended", "entity": "acme", "team": "beta-core", "seat": "lead", "data": {"turn": 16, "outcome": "done", "tokens": 1260}}
+{"id": 128, "at": "2026-12-28T15:40:27.000Z", "type": "command", "entity": "acme", "team": "beta-core", "seat": "team", "data": {"command": "status", "by": "team"}}
+{"id": 129, "at": "2026-12-28T15:40:28.000Z", "type": "message", "entity": "acme", "team": "beta-core", "seat": "ops-1", "data": {"word": "synthetic"}}
+{"id": 130, "at": "2026-12-28T15:40:29.000Z", "type": "seat.state", "entity": "acme", "team": "beta-core", "seat": "worker-1", "data": {"from": "idle", "to": "working"}}
+{"id": 131, "at": "2026-12-28T15:40:30.000Z", "type": "turn.ended", "entity": "acme", "team": "beta-core", "seat": "lead", "data": {"turn": 17, "outcome": "done", "tokens": 1300}}
+{"id": 132, "at": "2026-12-28T15:40:31.000Z", "type": "command", "entity": "acme", "team": "beta-core", "seat": "team", "data": {"command": "status", "by": "team"}}
+{"id": 133, "at": "2026-12-28T15:40:32.000Z", "type": "message", "entity": "acme", "team": "beta-core", "seat": "ops-1", "data": {"word": "synthetic"}}
+{"id": 134, "at": "2026-12-28T15:40:33.000Z", "type": "seat.state", "entity": "acme", "team": "beta-core", "seat": "worker-1", "data": {"from": "idle", "to": "working"}}
+{"id": 135, "at": "2026-12-28T15:40:34.000Z", "type": "turn.ended", "entity": "acme", "team": "beta-core", "seat": "lead", "data": {"turn": 18, "outcome": "done", "tokens": 1340}}
+{"id": 136, "at": "2026-12-28T15:40:35.000Z", "type": "command", "entity": "acme", "team": "beta-core", "seat": "team", "data": {"command": "status", "by": "team"}}
+{"id": 137, "at": "2026-12-28T15:40:36.000Z", "type": "message", "entity": "acme", "team": "beta-core", "seat": "ops-1", "data": {"word": "synthetic"}}
+{"id": 138, "at": "2026-12-28T15:40:37.000Z", "type": "seat.state", "entity": "acme", "team": "beta-core", "seat": "worker-1", "data": {"from": "idle", "to": "working"}}
+{"id": 139, "at": "2026-12-28T15:40:38.000Z", "type": "turn.ended", "entity": "acme", "team": "beta-core", "seat": "lead", "data": {"turn": 19, "outcome": "done", "tokens": 1380}}
+{"id": 140, "at": "2026-12-28T15:40:39.000Z", "type": "command", "entity": "acme", "team": "beta-core", "seat": "team", "data": {"command": "status", "by": "team"}}
+{"id": 141, "at": "2026-12-28T15:40:40.000Z", "type": "message", "entity": "acme", "team": "beta-core", "seat": "ops-1", "data": {"word": "synthetic"}}
+{"id": 142, "at": "2026-12-28T15:40:41.000Z", "type": "seat.state", "entity": "acme", "team": "beta-core", "seat": "worker-1", "data": {"from": "idle", "to": "working"}}
+{"id": 143, "at": "2026-12-28T15:40:42.000Z", "type": "turn.ended", "entity": "acme", "team": "beta-core", "seat": "lead", "data": {"turn": 20, "outcome": "done", "tokens": 1420}}
+{"id": 144, "at": "2026-12-28T15:40:43.000Z", "type": "command", "entity": "acme", "team": "beta-core", "seat": "team", "data": {"command": "status", "by": "team"}}
+{"id": 145, "at": "2026-12-28T15:40:44.000Z", "type": "message", "entity": "acme", "team": "beta-core", "seat": "ops-1", "data": {"word": "synthetic"}}
+{"id": 146, "at": "2026-12-28T15:40:45.000Z", "type": "seat.state", "entity": "acme", "team": "beta-core", "seat": "worker-1", "data": {"from": "idle", "to": "working"}}
+{"id": 147, "at": "2026-12-28T15:40:46.000Z", "type": "turn.ended", "entity": "acme", "team": "beta-core", "seat": "lead", "data": {"turn": 21, "outcome": "done", "tokens": 1460}}
+{"id": 148, "at": "2026-12-28T15:40:47.000Z", "type": "command", "entity": "acme", "team": "beta-core", "seat": "team", "data": {"command": "status", "by": "team"}}
+{"id": 149, "at": "2026-12-28T15:40:48.000Z", "type": "message", "entity": "acme", "team": "beta-core", "seat": "ops-1", "data": {"word": "synthetic"}}
+{"id": 150, "at": "2026-12-28T15:40:49.000Z", "type": "seat.state", "entity": "acme", "team": "beta-core", "seat": "worker-1", "data": {"from": "idle", "to": "working"}}

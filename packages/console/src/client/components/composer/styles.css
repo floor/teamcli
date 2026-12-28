@@ -1,0 +1,315 @@
+/* Composer: the chat input bar. Tokens (--mtrl-composer-*) default to material system
+   tokens, so a theme sets the colours; nothing here depends on the console. */
+.mtrl-composer {
+  --mtrl-composer-container-color: var(--mtrl-sys-color-surface-container);
+  --mtrl-composer-outline-color: color-mix(in srgb, var(--mtrl-sys-color-outline-variant) 80%, transparent);
+  --mtrl-composer-focus-outline-color: var(--mtrl-sys-color-outline);
+  --mtrl-composer-container-corner: 28px;
+  --mtrl-composer-height: 56px;
+  --mtrl-composer-button-size: 36px;
+  --mtrl-composer-tonal-color: var(--mtrl-sys-color-surface-container-highest);
+  --mtrl-composer-on-tonal-color: var(--mtrl-sys-color-on-surface);
+  --mtrl-composer-send-color: var(--mtrl-sys-color-on-surface);
+  --mtrl-composer-on-send-color: var(--mtrl-sys-color-surface);
+  --mtrl-composer-text-color: var(--mtrl-sys-color-on-surface);
+  --mtrl-composer-muted-color: var(--mtrl-sys-color-on-surface-variant);
+  --mtrl-composer-chip-corner: 18px;
+  --mtrl-composer-panel-color: var(--mtrl-sys-color-surface-container);
+  --mtrl-composer-panel-corner: 24px;
+  --mtrl-composer-item-height: 40px;
+  --mtrl-composer-plus-color: var(--mtrl-sys-color-success);
+  --mtrl-composer-minus-color: var(--mtrl-sys-color-error);
+
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-inline-size: 0;
+  color: var(--mtrl-composer-text-color);
+  font-family: var(--mtrl-ref-typeface-plain);
+}
+.mtrl-composer [hidden] { display: none !important; }
+.mtrl-composer svg { inline-size: 20px; block-size: 20px; fill: currentColor; flex: none; }
+
+/* Chips above: "Changes +N -M", then context chips. */
+.mtrl-composer__chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.mtrl-composer__context { display: contents; }
+.mtrl-composer__changes,
+.mtrl-composer__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  block-size: 36px;
+  padding-inline: 16px;
+  border: 1px solid var(--mtrl-composer-outline-color);
+  border-radius: var(--mtrl-composer-chip-corner);
+  color: var(--mtrl-composer-text-color);
+  font-size: 0.9375rem;
+  line-height: 1.25rem;
+  white-space: nowrap;
+}
+.mtrl-composer__chip { padding-inline-end: 6px; }
+.mtrl-composer__plus { color: var(--mtrl-composer-plus-color); }
+.mtrl-composer__minus { color: var(--mtrl-composer-minus-color); }
+.mtrl-composer__chip-remove,
+.mtrl-composer__attachment-remove {
+  display: inline-flex;
+  padding: 3px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--mtrl-composer-muted-color);
+  cursor: pointer;
+}
+.mtrl-composer__chip-remove svg { inline-size: 16px; block-size: 16px; }
+.mtrl-composer__chip-remove:hover { background: color-mix(in srgb, var(--mtrl-composer-text-color) 10%, transparent); }
+
+/* The bar holds the panel (above) and the pill. */
+.mtrl-composer__bar { position: relative; }
+.mtrl-composer__pill {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-block-size: var(--mtrl-composer-height);
+  box-sizing: border-box;
+  padding: 7px 8px;
+  border: 1px solid var(--mtrl-composer-outline-color);
+  border-radius: var(--mtrl-composer-container-corner);
+  background: var(--mtrl-composer-container-color);
+  transition: border-color 120ms ease;
+}
+.mtrl-composer__pill:focus-within { border-color: var(--mtrl-composer-focus-outline-color); }
+.mtrl-composer--dragging .mtrl-composer__pill { border-color: var(--mtrl-sys-color-primary); border-style: dashed; }
+.mtrl-composer__row { display: flex; align-items: flex-end; gap: 6px; min-inline-size: 0; }
+/* The material multiline text field, borderless inside the pill (public tokens only). */
+.mtrl-composer__field {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  align-self: center;
+  --mtrl-text-field-outline-color: transparent;
+  --mtrl-text-field-outline-hover-color: transparent;
+  --mtrl-text-field-outline-focus-color: transparent;
+  --mtrl-text-field-container-corner: 20px;
+}
+/* Material icon buttons: + and mic tonal, send filled with the composer's high-contrast pair. */
+.mtrl-composer__add,
+.mtrl-composer__mic,
+.mtrl-composer__send { flex: none; }
+.mtrl-composer__send {
+  --mtrl-sys-color-primary: var(--mtrl-composer-send-color);
+  --mtrl-sys-color-on-primary: var(--mtrl-composer-on-send-color);
+}
+.mtrl-composer__mic--listening { --mtrl-sys-color-on-secondary-container: var(--mtrl-sys-color-error); }
+.mtrl-composer button:focus-visible,
+.mtrl-composer__item--active:focus-visible { outline: 2px solid var(--mtrl-sys-color-secondary); outline-offset: 2px; }
+
+.mtrl-composer__kind {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  block-size: 28px;
+  padding-inline: 8px 10px;
+  border-radius: 14px;
+  background: var(--mtrl-composer-tonal-color);
+  font-size: 0.8125rem;
+}
+.mtrl-composer__kind svg { inline-size: 16px; block-size: 16px; }
+
+.mtrl-composer__model {
+  flex: 0 1 auto;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-inline-size: 0;
+  max-inline-size: 45%;
+  block-size: var(--mtrl-composer-button-size);
+  padding-inline: 10px 6px;
+  border: 0;
+  border-radius: 18px;
+  background: transparent;
+  color: var(--mtrl-composer-muted-color);
+  font: inherit;
+  font-size: 0.9375rem;
+  cursor: pointer;
+}
+.mtrl-composer__model:hover:not(:disabled) { background: color-mix(in srgb, var(--mtrl-composer-text-color) 8%, transparent); }
+.mtrl-composer__model:disabled { opacity: 1; }
+.mtrl-composer__model-text { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+
+/* Attachments: chips above the text, images as thumbnails. */
+.mtrl-composer__attachments { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 2px 6px; }
+.mtrl-composer__attachment {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  block-size: 52px;
+  max-inline-size: 200px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--mtrl-composer-tonal-color);
+}
+.mtrl-composer__thumbnail { inline-size: 52px; block-size: 52px; object-fit: cover; }
+.mtrl-composer__attachment-name { padding-inline: 12px 30px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 0.8125rem; }
+.mtrl-composer__attachment-remove {
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-end: 3px;
+  padding: 2px;
+  background: var(--mtrl-sys-color-inverse-surface);
+  color: var(--mtrl-sys-color-inverse-on-surface);
+}
+.mtrl-composer__attachment-remove svg { inline-size: 12px; block-size: 12px; }
+
+/* The + panel: rounded, the composer's full width, just above it. */
+.mtrl-composer__panel {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: calc(100% + 8px);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  max-block-size: min(60vh, 440px);
+  border: 1px solid var(--mtrl-composer-outline-color);
+  border-radius: var(--mtrl-composer-panel-corner);
+  background: var(--mtrl-composer-panel-color);
+  box-shadow: var(--mtrl-sys-elevation-level2, 0 4px 16px rgb(0 0 0 / 0.24));
+  overflow: hidden;
+}
+.mtrl-composer__search {
+  flex: none;
+  block-size: 52px;
+  padding-inline: 18px;
+  border: 0;
+  border-block-end: 1px solid var(--mtrl-composer-outline-color);
+  outline: none;
+  background: transparent;
+  color: var(--mtrl-composer-text-color);
+  font: inherit;
+  font-size: 1rem;
+}
+.mtrl-composer__search::placeholder { color: var(--mtrl-composer-muted-color); }
+.mtrl-composer__back {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--mtrl-composer-muted-color);
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+.mtrl-composer__back svg { inline-size: 18px; block-size: 18px; }
+.mtrl-composer__list { overflow-y: auto; padding: 6px 0; }
+.mtrl-composer__item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-block-size: var(--mtrl-composer-item-height);
+  padding-inline: 18px;
+  font-size: 0.9375rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mtrl-composer__item--active { background: color-mix(in srgb, var(--mtrl-composer-text-color) 8%, transparent); }
+.mtrl-composer__item--disabled { cursor: default; color: var(--mtrl-composer-muted-color); }
+.mtrl-composer__item--disabled .mtrl-composer__icon { opacity: 0.5; }
+.mtrl-composer__item-icon { display: inline-flex; inline-size: 20px; color: var(--mtrl-composer-muted-color); }
+.mtrl-composer__item-label { flex: none; }
+.mtrl-composer__item-description,
+.mtrl-composer__item-note {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--mtrl-composer-muted-color);
+}
+.mtrl-composer__item-note { flex: none; font-size: 0.8125rem; font-style: italic; }
+.mtrl-composer__item-check,
+.mtrl-composer__item-chevron { margin-inline-start: auto; color: var(--mtrl-composer-muted-color); }
+.mtrl-composer__item-check + .mtrl-composer__item-chevron { margin-inline-start: 0; }
+.mtrl-composer__divider { block-size: 1px; margin: 6px 18px; background: var(--mtrl-composer-outline-color); }
+.mtrl-composer__empty { padding: 10px 18px; color: var(--mtrl-composer-muted-color); font-size: 0.875rem; }
+.mtrl-composer__icon--primary { color: var(--mtrl-sys-color-primary); }
+.mtrl-composer__icon--secondary { color: var(--mtrl-sys-color-secondary); }
+.mtrl-composer__icon--tertiary { color: var(--mtrl-sys-color-tertiary); }
+.mtrl-composer__icon--error { color: var(--mtrl-sys-color-error); }
+.mtrl-composer__icon--success { color: var(--mtrl-sys-color-success); }
+.mtrl-composer__icon--warning { color: var(--mtrl-sys-color-warning, var(--mtrl-sys-color-tertiary)); }
+
+/* Under the composer: plain text, branch left, spinner right. */
+.mtrl-composer__footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-block-size: 24px;
+  padding-inline: 16px;
+  color: var(--mtrl-composer-muted-color);
+  font-size: 0.875rem;
+}
+.mtrl-composer__branch { display: inline-flex; align-items: center; gap: 6px; min-inline-size: 0; }
+.mtrl-composer__branch svg { inline-size: 16px; block-size: 16px; }
+.mtrl-composer__branch-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mtrl-composer__status {
+  margin-inline-start: auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 0.8125rem;
+}
+/* Context usage ring: amber from 80%, red from 90%, "—" when unreported. */
+.mtrl-composer__context-meter {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 16px;
+  block-size: 16px;
+  cursor: default;
+  color: var(--mtrl-sys-color-on-surface-variant);
+}
+.mtrl-composer svg.mtrl-composer__context-ring { inline-size: 16px; block-size: 16px; fill: none; }
+.mtrl-composer__context-none { font-size: 0.8125rem; line-height: 1; }
+.mtrl-composer__context-track { stroke: var(--mtrl-sys-color-outline-variant); }
+.mtrl-composer__context-arc { stroke: var(--mtrl-sys-color-primary); stroke-linecap: round; }
+.mtrl-composer__context-meter--amber .mtrl-composer__context-arc { stroke: var(--mtrl-sys-color-warning); }
+.mtrl-composer__context-meter--red .mtrl-composer__context-arc { stroke: var(--mtrl-sys-color-error); }
+
+/* The lasting state: a small dot before the status (live, retrying, snapshot). */
+.mtrl-composer__status--live::before,
+.mtrl-composer__status--retrying::before,
+.mtrl-composer__status--snapshot::before {
+  content: "";
+  display: inline-block;
+  inline-size: 6px;
+  block-size: 6px;
+  margin-inline-end: 6px;
+  border-radius: 50%;
+  vertical-align: middle;
+  background: var(--mtrl-composer-muted-color);
+}
+.mtrl-composer__status--live::before { background: var(--mtrl-sys-color-success, var(--mtrl-sys-color-primary)); }
+.mtrl-composer__status--retrying::before { background: var(--mtrl-sys-color-tertiary); }
+.mtrl-composer__spinner {
+  inline-size: 14px;
+  block-size: 14px;
+  box-sizing: border-box;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: mtrl-composer-spin 0.9s linear infinite;
+}
+@keyframes mtrl-composer-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .mtrl-composer__spinner { animation-duration: 3s; } }
+
+/* Compact density (phones): the model name gives way first. */
+@container (width < 480px) {
+  .mtrl-composer__model { display: none; }
+}
+@media (width < 480px) {
+  .mtrl-composer__model { max-inline-size: 30%; }
+}

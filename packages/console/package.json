@@ -1,0 +1,39 @@
+{
+  "name": "teamcli-console",
+  "version": "1.0.0-beta.1",
+  "description": "Prebuilt local web console assets and server entry for TeamCLI.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "teamcli-console": "./dist/bin.js"
+  },
+  "exports": {
+    ".": "./dist/server.js",
+    "./server": "./dist/server.js",
+    "./manifest.json": "./dist/manifest.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/server.js",
+    "dist/bin.js",
+    "dist/client/",
+    "dist/manifest.json",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "README.md"
+  ],
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "scripts": {
+    "build": "bun run scripts/build.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "highlight.js": "^11.11.1",
+    "marked": "^17.0.5",
+    "material": "3.23.16",
+    "vlist": "3.12.0"
+  }
+}

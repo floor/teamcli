@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>TeamCLI 1.0 console</title>
+  <script>
+    (function () {
+      var colors = {
+        "#6750A4": "purple",
+        "#0061A4": "blue",
+        "#006A6A": "teal",
+        "#386A20": "green",
+        "#9C4400": "orange",
+        "#B42579": "pink",
+        "#AF2850": "crimson",
+        "#AF2E27": "red",
+        "#875200": "amber",
+        "#755B00": "gold",
+        "#566500": "lime",
+        "#006D42": "emerald",
+        "#006B59": "turquoise",
+        "#00677C": "cyan",
+        "#00658C": "sky",
+        "#1D50DD": "indigo",
+        "#8235C3": "violet",
+        "#932EAD": "magenta",
+      };
+      var styles = ["baseline", "vibrant", "expressive", "fidelity", "content", "neutral", "monochrome", "rainbow", "fruit-salad"];
+      var modes = ["system", "light", "dark"];
+      var contrasts = ["standard", "medium", "high"];
+      var dirs = ["ltr", "rtl"];
+      var s = { color: "purple", mode: "system", style: "baseline", contrast: "standard", direction: "ltr" };
+      try {
+        var raw = localStorage.getItem("team-console-theme");
+        if (raw) {
+          var parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            if (typeof parsed.color === "string") {
+              var key = parsed.color.trim().toUpperCase();
+              if (Object.hasOwn(colors, key)) s.color = colors[key];
+            }
+            if (modes.indexOf(parsed.mode) !== -1) s.mode = parsed.mode;
+            if (styles.indexOf(parsed.style) !== -1) s.style = parsed.style;
+            if (contrasts.indexOf(parsed.contrast) !== -1) s.contrast = parsed.contrast;
+            if (dirs.indexOf(parsed.direction) !== -1) s.direction = parsed.direction;
+          }
+        }
+      } catch (_) {}
+      var dark = s.mode === "dark" || (s.mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      var resolved = dark ? "dark" : "light";
+      var root = document.documentElement;
+      if (s.color !== "purple" && (s.style === "rainbow" || s.style === "fruit-salad")) s.style = "baseline";
+      root.setAttribute("data-theme-color", s.color);
+      root.setAttribute("data-theme-style", s.style);
+      root.setAttribute("data-theme", s.color === "purple" ? s.style : s.color + "-" + s.style);
+      root.setAttribute("data-theme-mode", resolved);
+      if (s.contrast !== "standard") root.setAttribute("data-theme-contrast", s.contrast);
+      else root.removeAttribute("data-theme-contrast");
+      if (s.direction === "rtl") root.setAttribute("dir", "rtl");
+      root.style.colorScheme = resolved;
+      root.classList.toggle("dark-theme", dark);
+    })();
+  </script>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
