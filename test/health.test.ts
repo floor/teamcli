@@ -18,6 +18,7 @@ let place: Paths;
 let config: Config;
 let store: Store;
 let seats: Seats;
+let runner: Turns;
 
 const RECIPES = `boss:    { cli: claude, model: claude-opus-5-5, account: other }
 claude:  { cli: claude, model: claude-opus-5-5, account: anthropic }
@@ -47,7 +48,8 @@ beforeEach(async () => {
   set(teamFile(), ['seats', 'lead', 'lab'], 'boss'); // the lead pays from an account no test fills
   store = new Store(place.db);
   proveLabs(store, config);
-  seats = new Seats({ config, store, turns: new Turns(place.turns), paths: place, readKey: async () => ({ ok: true, value: 'k' }) });
+  runner = new Turns(place.turns);
+  seats = new Seats({ config, store, turns: runner, paths: place, readKey: async () => ({ ok: true, value: 'k' }) });
   await seats.open();
 });
 afterEach(async () => {
@@ -57,6 +59,7 @@ afterEach(async () => {
       for (const turn of store.openTurns()) if (turn.pid !== null) try { process.kill(-turn.pid, 'SIGKILL'); } catch { /* it ended */ }
     }
   } finally {
+    runner?.close();
     restoreEnv(before);
   }
 });
@@ -295,6 +298,9 @@ describe('who is told', () => {
   });
 
   test('a lead in trouble is not told about itself; the coordinator is', async () => {
+    // This test checks a single alarm's recipients. A fallback lab would also
+    // fail the same input and queue a second notice for the stalled swap.
+    labs('boss');
     set(join(place.home, 'cedar/entity.yaml'), ['coordinator'], 'coord@demo');
     await seats.add(team(), { name: 'coord', role: 'lead', lab: 'boss' });
     await seats.down(team(), 'coord', false);
@@ -302,6 +308,7 @@ describe('who is told', () => {
     send('lead', 'odd');
     await is('failed', 'lead');
     await until('the alarm', () => told('coord').length === 1);
+    expect(events('seat.swapped', 'lead')).toEqual([]);
     expect(told('coord')[0]).toContain('lead@demo is failed: the moon is full');
     expect(told('coord')[0]).toContain('To see why: team log lead@demo. Once it is fixed: team restart lead@demo.');
     expect(store.waiting('demo', 'lead').filter((message) => message.sender === 'team@demo')).toEqual([]);
