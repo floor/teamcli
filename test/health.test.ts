@@ -10,7 +10,7 @@ import { paths, type Paths } from '../src/paths.ts';
 import { Turns } from '../src/runner.ts';
 import { RETRY_MS, Seats, SILENT_MS } from '../src/seats.ts';
 import { Store, type SeatState } from '../src/store.ts';
-import { machine, proveLabs, until, type Machine } from './sandbox.ts';
+import { machine, proveLabs, restoreEnv, until, type Machine } from './sandbox.ts';
 
 const before = { ...process.env };
 let box: Machine;
@@ -51,9 +51,14 @@ beforeEach(async () => {
   await seats.open();
 });
 afterEach(async () => {
-  seats.close();
-  for (const turn of store.openTurns()) if (turn.pid !== null) try { process.kill(-turn.pid, 'SIGKILL'); } catch { /* it ended */ }
-  Object.assign(process.env, before);
+  try {
+    seats?.close();
+    if (store) {
+      for (const turn of store.openTurns()) if (turn.pid !== null) try { process.kill(-turn.pid, 'SIGKILL'); } catch { /* it ended */ }
+    }
+  } finally {
+    restoreEnv(before);
+  }
 });
 
 const team = () => config.team('demo');

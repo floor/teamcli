@@ -7,7 +7,7 @@ import { parse } from 'yaml';
 import { fromRegistry, importTeam, parseLabs, parseSeats } from '../scripts/import-0.5.ts';
 import { Config } from '../src/config.ts';
 import { paths, type Paths } from '../src/paths.ts';
-import { machine, type Machine } from './sandbox.ts';
+import { machine, restoreEnv, type Machine } from './sandbox.ts';
 
 const OLD = `format: 1
 project: shop
@@ -51,7 +51,7 @@ beforeEach(() => {
   writeFileSync(join(place.home, 'cedar/recipes.yaml'), 'claude: { cli: claude, model: claude-opus-5-5, account: a }\ngpt: { cli: codex, model: gpt-5.5, account: b }\n');
 });
 afterEach(() => {
-  Object.assign(process.env, before);
+  restoreEnv(before);
 });
 
 describe('a 0.5 team', () => {

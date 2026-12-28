@@ -122,6 +122,14 @@ describe('scripts/pack-beta.ts CLI and determinism', () => {
     const packs = await createRealBetaPacks(REPO_ROOT);
     cleanup.push(packs.scratchDir);
 
+    // A repeat pack from the same dist cannot detect build paths embedded by the bundler.
+    const rebuilt = await createRealBetaPacks(REPO_ROOT);
+    cleanup.push(rebuilt.scratchDir);
+    for (const mode of RELEASE_MODES) {
+      expect(rebuilt[mode].artifacts.map((a) => [a.filename, a.sha256]))
+        .toEqual(packs[mode].artifacts.map((a) => [a.filename, a.sha256]));
+    }
+
     const trackedRootPkgBefore = readFileSync(join(packs.workspaceDir, 'package.json'), 'utf8');
 
     // Run a second independent pack of both modes into fresh output dirs and assert identical SHA-256.

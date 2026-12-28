@@ -4,11 +4,11 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { which } from '../src/process.ts';
-import { machine } from './sandbox.ts';
+import { machine, restoreEnv } from './sandbox.ts';
 
 const before = { ...process.env };
 afterEach(() => {
-  Object.assign(process.env, before);
+  restoreEnv(before);
 });
 
 describe('finding a program', () => {

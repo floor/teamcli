@@ -6,7 +6,7 @@ import { parseDocument } from 'yaml';
 import { Config } from '../src/config.ts';
 import { paths, type Paths } from '../src/paths.ts';
 import { push } from '../src/push.ts';
-import { machine, type Machine } from './sandbox.ts';
+import { machine, restoreEnv, type Machine } from './sandbox.ts';
 
 const before = { ...process.env };
 let box: Machine;
@@ -30,7 +30,7 @@ beforeEach(() => {
   machines({ far: { ssh: 'me@far' }, cold: {}, gone: { ssh: 'nobody@unreachable' } });
 });
 afterEach(() => {
-  Object.assign(process.env, before);
+  restoreEnv(before);
 });
 
 describe('config push', () => {

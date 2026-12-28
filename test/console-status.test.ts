@@ -9,7 +9,7 @@ import { paths } from '../src/paths.ts';
 import { Turns } from '../src/runner.ts';
 import { Seats, type SeatStatus } from '../src/seats.ts';
 import { Store } from '../src/store.ts';
-import { machine, proveLabs, teamRunner } from './sandbox.ts';
+import { machine, proveLabs, restoreEnv, teamRunner } from './sandbox.ts';
 
 describe('modelLabOf', () => {
   test('maps known model families case-insensitively across variants and matching providers', () => {
@@ -85,7 +85,7 @@ describe('Seats.status and seatTable', () => {
   const cleanup: string[] = [];
 
   afterEach(() => {
-    Object.assign(process.env, before);
+    restoreEnv(before);
     while (cleanup.length > 0) rmSync(cleanup.pop()!, { recursive: true, force: true });
   });
 

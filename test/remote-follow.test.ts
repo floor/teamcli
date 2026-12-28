@@ -439,8 +439,10 @@ describe('configured SSH streaming transport and two-daemon hermetic remote foll
       expect(snapEv.code).toBe(1);
       expect(snapEv.stderr).toContain('away runs on far, not on this machine');
     } finally {
-      process.env.PATH = prevPath;
-      process.env.HOME = prevHome;
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
       fx.cleanup();
     }
   }, 25_000);

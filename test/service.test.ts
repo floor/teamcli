@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { paths, type Paths } from '../src/paths.ts';
 import { installService, service } from '../src/service.ts';
-import { machine, type Machine } from './sandbox.ts';
+import { machine, restoreEnv, type Machine } from './sandbox.ts';
 
 const before = { ...process.env };
 let box: Machine;
@@ -18,7 +18,7 @@ beforeEach(() => {
   place = paths(box.env);
 });
 afterEach(() => {
-  Object.assign(process.env, before);
+  restoreEnv(before);
 });
 
 describe('the unit', () => {

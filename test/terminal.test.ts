@@ -13,7 +13,7 @@ import { SILENT_MS, Seats } from '../src/seats.ts';
 import { Store } from '../src/store.ts';
 import { Hub } from '../src/talky.ts';
 import { JOIN_MS, pretrust, sessionOf, SOCKET, Terminals } from '../src/terminal.ts';
-import { machine, proveLabs, until, type Machine } from './sandbox.ts';
+import { machine, proveLabs, restoreEnv, until, type Machine } from './sandbox.ts';
 
 const TMUX = Bun.which('tmux');
 const TALKY = Bun.which('talky');
@@ -62,12 +62,15 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  if (!ready) return;
-  post.close();
-  seats.close();
-  spawnSync(TMUX!, ['-L', SOCKET, 'kill-server'], { env: { ...env, TMUX: '' } });
-  hubProcess.kill();
-  Object.assign(process.env, before);
+  try {
+    if (!ready) return;
+    post?.close();
+    seats?.close();
+    if (env) spawnSync(TMUX!, ['-L', SOCKET, 'kill-server'], { env: { ...env, TMUX: '' } });
+    hubProcess?.kill();
+  } finally {
+    restoreEnv(before);
+  }
 });
 
 const team = () => config.team('demo');

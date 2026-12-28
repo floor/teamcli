@@ -6,7 +6,7 @@ import { Config } from '../src/config.ts';
 import { paths, type Paths } from '../src/paths.ts';
 import { Store } from '../src/store.ts';
 import { pace, usageReport } from '../src/usage.ts';
-import { machine } from './sandbox.ts';
+import { machine, restoreEnv } from './sandbox.ts';
 
 const HOUR = 3_600_000;
 const NOW = Date.parse('2026-12-18T12:00:00Z');
@@ -42,7 +42,7 @@ describe('the report', () => {
     store = new Store(place.db);
   });
   afterEach(() => {
-    Object.assign(process.env, before);
+    restoreEnv(before);
   });
 
   test('names each account with its labs, its windows, its wall and its tokens by day', () => {

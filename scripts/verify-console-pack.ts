@@ -19,7 +19,6 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildConsolePackage } from '../packages/console/scripts/build.ts';
 import { BUILD_ONLY_CONSOLE_DEPS, checkConsolePackage } from './check-console-package.ts';
 import { createDeterministicTgz, packBeta, type PackBetaResult, type TarFileInput } from './pack-beta.ts';
 
@@ -137,7 +136,9 @@ export async function createRealBetaPacks(repoRoot = REPO_ROOT): Promise<RealBet
     symlinkSync(findInstalledDep(repoRoot, dep), join(consoleDir, 'node_modules', dep), 'dir');
   }
 
-  const built = await buildConsolePackage({ packageDir: consoleDir });
+  // Bun labels source files relative to the build process's cwd. Run the same
+  // command as the package build so those labels never include the fixture path.
+  runChecked(process.execPath, ['scripts/build.ts'], consoleDir);
 
   const separateOutDir = join(scratchDir, 'out-separate');
   const bundledOutDir = join(scratchDir, 'out-bundled');
@@ -159,7 +160,7 @@ export async function createRealBetaPacks(repoRoot = REPO_ROOT): Promise<RealBet
     emptyCacheDir,
     bunOnlyBinDir,
     yamlTgzPath,
-    version: built.version,
+    version: separate.version,
     separate,
     bundled,
     cleanup: () => rmSync(scratchDir, { recursive: true, force: true }),

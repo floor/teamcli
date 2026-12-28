@@ -8,7 +8,7 @@ import { paths, type Paths } from '../src/paths.ts';
 import { Turns } from '../src/runner.ts';
 import { Seats } from '../src/seats.ts';
 import { Store } from '../src/store.ts';
-import { machine } from './sandbox.ts';
+import { machine, restoreEnv } from './sandbox.ts';
 
 const before = { ...process.env };
 let place: Paths;
@@ -34,7 +34,7 @@ beforeEach(() => {
   forgetVersions();
 });
 afterEach(() => {
-  Object.assign(process.env, before);
+  restoreEnv(before);
 });
 
 const prove = (lab: string) => proveRecipe({ entity: 'cedar', lab, recipe: config.recipe('cedar', lab), store, turns, paths: place });

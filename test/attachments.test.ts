@@ -559,8 +559,10 @@ describe('remote send --attach over configured fake SSH, denials, boundaries, an
         noHub.cleanup();
       }
     } finally {
-      process.env.PATH = prevPath;
-      process.env.HOME = prevHome;
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
       local.cleanup();
       far.cleanup();
     }

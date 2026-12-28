@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { Config } from '../src/config.ts';
 import { answerBytes, GRANTABLE, Grants, newCard, paramsHash, writeCard, type GrantCard } from '../src/grants.ts';
 import { paths, type Paths } from '../src/paths.ts';
-import { machine, type Machine } from './sandbox.ts';
+import { machine, restoreEnv, type Machine } from './sandbox.ts';
 
 const before = { ...process.env };
 let box: Machine;
@@ -71,7 +71,7 @@ beforeEach(() => {
   helper(publicHex);
 });
 afterEach(() => {
-  Object.assign(process.env, before);
+  restoreEnv(before);
 });
 
 describe('an owner grant', () => {

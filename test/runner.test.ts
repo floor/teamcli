@@ -6,7 +6,7 @@ import type { Launch, RunEvent } from '../src/cli/adapter.ts';
 import { claude } from '../src/cli/claude.ts';
 import { isSameProcess } from '../src/process.ts';
 import { Turns, turnEnv } from '../src/runner.ts';
-import { machine, until } from './sandbox.ts';
+import { machine, restoreEnv, until } from './sandbox.ts';
 
 const box = machine();
 const before = { ...process.env };
@@ -14,7 +14,7 @@ const turns = new Turns(join(box.home, 'turns'));
 let next = 1;
 
 beforeAll(() => { Object.assign(process.env, box.env); });
-afterAll(() => { Object.assign(process.env, before); });
+afterAll(() => { restoreEnv(before); });
 
 const launch = (id: string, resume = false): Omit<Launch, 'promptFile'> => ({
   recipe: { lab: 'claude', cli: 'claude', model: 'm1', account: 'main' },

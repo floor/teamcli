@@ -7,7 +7,7 @@ import { Config } from '../src/config.ts';
 import { paths, type Paths } from '../src/paths.ts';
 import { flatten, KEYS, parseWord, resolve, type Layer } from '../src/policy.ts';
 import { Store } from '../src/store.ts';
-import { machine } from './sandbox.ts';
+import { machine, restoreEnv } from './sandbox.ts';
 
 const before = { ...process.env };
 let place: Paths;
@@ -32,7 +32,7 @@ beforeEach(() => {
   config.createTeam({ team: 'demo', entity: 'cedar', root: box.root, lab: 'claude', project: 'web' });
 });
 afterEach(() => {
-  Object.assign(process.env, before);
+  restoreEnv(before);
 });
 
 describe('resolving one key', () => {

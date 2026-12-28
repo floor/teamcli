@@ -13,7 +13,7 @@ import {
 } from '../src/runner.ts';
 import { POLL_FALLBACK_ENV } from '../src/stream.ts';
 import type { TurnWatcher, TurnWatchRequest } from '../src/turn-watch.ts';
-import { machine, until } from './sandbox.ts';
+import { machine, restoreEnv, until } from './sandbox.ts';
 
 function makeIsolatedSandbox() {
   const box = machine();
@@ -194,7 +194,7 @@ describe('adopted process event-driven exit tracking, PID identity, missed notif
     } finally {
       unsub();
       turns.close();
-      Object.assign(process.env, prevEnv);
+      restoreEnv(prevEnv);
       sb.cleanup();
     }
   }, 15_000);

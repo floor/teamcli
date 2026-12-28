@@ -15,7 +15,7 @@ import { Turns } from '../src/runner.ts';
 import { Seats } from '../src/seats.ts';
 import { Store } from '../src/store.ts';
 import { Hub } from '../src/talky.ts';
-import { machine, proveLabs, until, type Machine } from './sandbox.ts';
+import { machine, proveLabs, restoreEnv, until, type Machine } from './sandbox.ts';
 
 const TALKY = Bun.which('talky'); // found with the real PATH, before a test replaces it
 const before = { ...process.env };
@@ -69,14 +69,19 @@ beforeEach(async () => {
   alpha = await side('alpha', 'demo', { demo: 'alpha' });
 });
 afterEach(async () => {
-  if (!TALKY) return;
-  for (const one of [alpha]) {
-    one.post.close();
-    one.seats.close();
-    for (const turn of one.store.openTurns()) if (turn.pid !== null) try { process.kill(-turn.pid, 'SIGKILL'); } catch { /* it ended */ }
+  try {
+    if (!TALKY) return;
+    if (alpha) {
+      for (const one of [alpha]) {
+        one.post.close();
+        one.seats.close();
+        for (const turn of one.store.openTurns()) if (turn.pid !== null) try { process.kill(-turn.pid, 'SIGKILL'); } catch { /* it ended */ }
+      }
+    }
+    for (const hub of hubs.splice(0)) hub.kill();
+  } finally {
+    restoreEnv(before);
   }
-  for (const hub of hubs.splice(0)) hub.kill();
-  Object.assign(process.env, before);
 });
 
 const team = (one = alpha, name = 'demo') => one.config.team(name);

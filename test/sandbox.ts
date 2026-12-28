@@ -15,6 +15,17 @@ export interface Machine {
   env: Record<string, string>;
 }
 
+/** Restores `process.env` exactly to `before`, deleting any keys added afterward (e.g. unset TMPDIR). */
+export function restoreEnv(before: NodeJS.ProcessEnv): void {
+  for (const key of Object.keys(process.env)) {
+    if (!(key in before) || before[key] === undefined) delete process.env[key];
+  }
+  for (const [key, value] of Object.entries(before)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}
+
 export function machine(): Machine {
   // A short path: a Unix socket's own path may not be longer than about 100 characters.
   const home = realpathSync(mkdtempSync(join(tmpdir(), 't1-')));
