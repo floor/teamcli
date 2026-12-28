@@ -57,8 +57,8 @@ export const identity: Section = {
   },
 };
 
-export function readIdentity(entry: YamlEntry | undefined, check: Check): TeamFile['identity'] {
-  const identity = check.fields(entry?.value, 'identity', ['signature', 'humans', 'since', 'forbidden', 'forbidden_public']);
+export function readIdentity(entry: YamlEntry | undefined, check: Check, options: { extraFields?: readonly string[] } = {}): TeamFile['identity'] {
+  const identity = check.fields(entry?.value, 'identity', ['signature', 'humans', 'since', 'forbidden', 'forbidden_public', ...(options.extraFields ?? [])]);
   const signature = check.fields(identity.get('signature')?.value, 'identity.signature', ['template', 'commits', 'pull_requests']);
   const commits = check.fields(signature.get('commits')?.value, 'identity.signature.commits', ['template', 'position', 'exempt']);
   const prs = check.fields(signature.get('pull_requests')?.value, 'identity.signature.pull_requests', ['template', 'position', 'exempt']);

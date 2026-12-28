@@ -1,7 +1,7 @@
 import { formatTable, renderDifferences, type OutputDifference } from '../output/index.ts';
 import { forbiddenPatterns, type CheckConfig } from './config.ts';
 import { selectCommits, type Commit } from './git.ts';
-import { checkSignature, findForbidden, splitLines, withoutPublicationTrailer, type Finding, type FindingKind } from './message.ts';
+import { applyCoauthorExceptions, checkSignature, findForbidden, splitLines, withoutPublicationTrailer, type Finding, type FindingKind } from './message.ts';
 
 export interface CheckOptions {
   /** A folder of the repository to read. */
@@ -46,7 +46,12 @@ export function runCheck(config: CheckConfig, options: CheckOptions): CheckRepor
   const commits = selection.commits.map((commit): CommitReport => {
     const lines = splitLines(commit.message);
     const exempt = exemption(commit, config, humans);
-    const findings = findForbidden(lines, patterns);
+    // The co-author exception belongs to signed agent work only: human and merge
+    // commits keep every forbidden pattern, exception or not.
+    const raw = findForbidden(lines, patterns);
+    const findings = exempt
+      ? raw
+      : applyCoauthorExceptions(raw, { lines, trailers: commit.trailers, exceptions: config.coauthorExceptions });
     if (!exempt) {
       findings.push(
         ...checkSignature({ lines, rule: config.commits, ledger: config.ledger, trailers: commit.trailers }),

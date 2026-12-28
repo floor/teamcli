@@ -27,6 +27,7 @@ export function config(overrides: Partial<CheckConfig> = {}): CheckConfig {
     humans: [HUMAN_EMAIL],
     forbidden: [],
     forbiddenPublic: ['\\bWEB-[0-9]+\\b'],
+    coauthorExceptions: [],
     ledger: [OPUS, SOL],
     ...overrides,
   };

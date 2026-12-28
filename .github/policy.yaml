@@ -12,6 +12,13 @@ identity:
     - "\\bw[0-9A-Z]+:p[0-9]+\\b"
     - "\\bfloor-[0-9a-f]{2}\\b"
     - "\\bOD-(?:20[0-9]{6}-)?[0-9]+\\b"
+  # The one co-author the checker may admit: the exact bot attribution GitHub appends to
+  # gemini-code-assist commits, and only beside its exact paired signature in one final
+  # trailer block, exactly once per message. Every other co-author line, every other
+  # pairing, duplicates and prose occurrences stay forbidden by the pattern above.
+  coauthor_exceptions:
+    - coauthor: "Co-authored-by: gemini-code-assist[bot] <176961590+gemini-code-assist[bot]@users.noreply.github.com>"
+      signature: "Agent: Gemini Neon 4 · builder"
 
 signers:
   - { display: "Claude Opus 5.5", role: "coordinator", model: "Claude Opus", version: "5.5" }
@@ -29,6 +36,7 @@ signers:
   - { display: "Claude Opus 5.5", role: "orchestrator", model: "Opus", version: "5.5" }
   - { display: "Grok 4.7", role: "builder", model: "Grok", version: "4.7" }
   - { display: "Gemini 4 Argon", role: "builder", model: "Gemini Argon", version: "4" }
+  - { display: "Gemini Neon 4", role: "builder", model: "Gemini Neon", version: "4" }
   - { display: "Gemini 4 Argon", role: "operator", model: "Gemini Argon", version: "4" }
   - { display: "Gemini 3.8 Flash", role: "operator", model: "Gemini Flash", version: "3.8" }
   - { display: "GLM 5.3", role: "tester", model: "GLM", version: "5.3" }
