@@ -169,12 +169,25 @@ class MiniBoundHub {
 }
 
 const beforeEnv = { ...process.env };
-const cleanups: Array<() => void> = [];
+const cleanups: Array<() => void | Promise<void>> = [];
 
-afterEach(() => {
-  while (cleanups.length > 0) cleanups.pop()!();
+// A failed assertion must also let the fake CLI exit before its store closes.
+function releaseOnFailure(seats: Seats, gateFile: string): void {
+  cleanups.push(async () => {
+    if (!seats.running('demo', 'lead')) return;
+    writeFileSync(gateFile, 'go\n');
+    await until('gated test process exited', () => seats.running('demo', 'lead') === null);
+  });
+}
+
+afterEach(async () => {
+  const failures: unknown[] = [];
+  while (cleanups.length > 0) {
+    try { await cleanups.pop()!(); } catch (error) { failures.push(error); }
+  }
   for (const k of Object.keys(process.env)) if (!(k in beforeEnv)) delete process.env[k];
   Object.assign(process.env, beforeEnv);
+  if (failures.length) throw new AggregateError(failures, "adapter fixture cleanup failed");
 });
 
 function createIsolatedEnv(prefix = 't1ae-') {
@@ -477,6 +490,7 @@ describe('event-driven runner lifecycle across every supported CLI adapter', () 
     const hub = new Hub(fx.talkyHome);
     const post = new Post({ config, store, seats, hub, clock });
     cleanups.push(() => { unsubHooks(); post.close(); seats.close(); turns.close(); store.close(); });
+    releaseOnFailure(seats, gateFile);
 
     proveLabs(store, config, 'acme');
     await seats.open();
@@ -508,6 +522,11 @@ describe('event-driven runner lifecycle across every supported CLI adapter', () 
     expect(post.timerCount).toBe(0);
 
     // Advance 5 minutes while bound and waiting for exit -> ZERO duplicate renewal writes!
+    // A confirmed stream can still have transition writes queued behind its bind.
+    // Reconcile on the same seat queue before measuring timer-driven renewals.
+    await post.sync();
+    expect(post.boundSeats).toContain('lead@demo');
+    expect(post.pendingDeadlines).toEqual([]);
     const writesBeforeAdvance = fakeHub.presenceWrites.length;
     await clock.advance(5 * PRESENCE_LEASE_MS);
     expect(fakeHub.presenceWrites.length).toBe(writesBeforeAdvance);
@@ -574,6 +593,7 @@ describe('event-driven runner lifecycle across every supported CLI adapter', () 
     const hub = new Hub(fx.talkyHome);
     const post = new Post({ config, store, seats, hub, clock });
     cleanups.push(() => { unsubHooks(); post.close(); seats.close(); turns.close(); store.close(); });
+    releaseOnFailure(seats, gateFile);
 
     proveLabs(store, config, 'acme');
     await seats.open();
@@ -589,6 +609,11 @@ describe('event-driven runner lifecycle across every supported CLI adapter', () 
     expect(observedHooks.some((h) => h.state === 'done')).toBe(false);
 
     // Zero duplicate renewals while bound over 5 minutes.
+    // A confirmed stream can still have transition writes queued behind its bind.
+    // Reconcile on the same seat queue before measuring timer-driven renewals.
+    await post.sync();
+    expect(post.boundSeats).toContain('lead@demo');
+    expect(post.pendingDeadlines).toEqual([]);
     const writesBefore = fakeHub.presenceWrites.length;
     await clock.advance(5 * PRESENCE_LEASE_MS);
     expect(fakeHub.presenceWrites.length).toBe(writesBefore);
@@ -638,6 +663,7 @@ describe('event-driven runner lifecycle across every supported CLI adapter', () 
     const unsub = turns.listenState((h) => hooks.push(h));
     const seats = new Seats({ config, store, turns, paths: fx.place });
     cleanups.push(() => { unsub(); seats.close(); turns.close(); store.close(); });
+    releaseOnFailure(seats, gateFile);
 
     proveLabs(store, config, 'acme');
     await seats.open();
