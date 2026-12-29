@@ -3,6 +3,10 @@
   "version": "1.0.0-beta.1",
   "description": "TeamCLI 1.0 beta — coordinate a team of AI coding agents on your machine.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/floor/teamcli.git"
+  },
   "type": "module",
   "workspaces": [
     "packages/*"

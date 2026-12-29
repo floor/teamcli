@@ -79,6 +79,7 @@ interface PackageManifest {
   version: string;
   description?: string;
   license?: string;
+  repository?: { type: string; url: string };
   type?: string;
   bin?: Record<string, string>;
   exports?: Record<string, string>;
@@ -389,6 +390,7 @@ function buildStagedTeamManifest(raw: PackageManifest, mode: ReleaseMode): Packa
     version: raw.version,
     ...(raw.description ? { description: raw.description } : {}),
     ...(raw.license ? { license: raw.license } : {}),
+    ...(raw.repository ? { repository: raw.repository } : {}),
     type: raw.type ?? 'module',
     bin: {
       team: raw.bin?.team ?? 'src/main.ts',

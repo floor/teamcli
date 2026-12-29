@@ -204,6 +204,8 @@ describe('scripts/pack-beta.ts CLI and determinism', () => {
     expect(sepTeamPkg.scripts).toBeUndefined();
     expect(sepTeamPkg.workspaces).toBeUndefined();
     expect(Object.keys(sepTeamPkg.bin as Record<string, string>)).toEqual(['team', 'team1']);
+    const repository = { type: 'git', url: 'git+https://github.com/floor/teamcli.git' };
+    expect(sepTeamPkg.repository).toEqual(repository);
     expect(sepTeamPkg.dependencies).toEqual({ 'teamcli-console': '1.0.0-beta.1', yaml: '^2.9.1' });
 
     const sepConsolePkg = readStagedPkg(sepConsole.path);
@@ -225,6 +227,7 @@ describe('scripts/pack-beta.ts CLI and determinism', () => {
     expect(bunTeamPkg.scripts).toBeUndefined();
     expect(bunTeamPkg.workspaces).toBeUndefined();
     expect(Object.keys(bunTeamPkg.bin as Record<string, string>)).toEqual(['team', 'team1']);
+    expect(bunTeamPkg.repository).toEqual(repository);
     expect(bunTeamPkg.dependencies).toEqual({ yaml: '^2.9.1' });
 
     // Bundled tarball includes prebuilt console, notices, and staged console manifest (no scripts/devDeps).
