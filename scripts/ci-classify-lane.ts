@@ -92,6 +92,7 @@ export const CAREFUL_RULES: readonly LaneRule[] = [
       // Picks the runtime the installed command runs under.
       'bin/team',
       'src/cli.ts',
+      'src/deprecation-notice.ts',
       'src/client-cli.ts',
       'src/index.ts',
       'src/state.ts',
