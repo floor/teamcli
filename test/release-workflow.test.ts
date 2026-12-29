@@ -550,7 +550,7 @@ process.exit(1);
     const res = runPublish({ mode: 'bundled' });
     expect(res.status, res.stderr).toBe(0);
     expect(res.publishCalls).toEqual([
-      ['publish', 'release-packages/team-1.0.0-beta.1.tgz', '--provenance', '--access', 'public', '--tag', 'next', '--ignore-scripts'],
+      ['publish', './release-packages/team-1.0.0-beta.1.tgz', '--provenance', '--access', 'public', '--tag', 'next', '--ignore-scripts'],
     ]);
   }, 30_000);
 
@@ -568,22 +568,22 @@ process.exit(1);
     const res = runPublish({ mode: 'separate', consoleState: 'not-found' });
     expect(res.status, res.stderr).toBe(0);
     expect(res.publishCalls).toEqual([
-      ['publish', 'release-packages/teamcli-console-1.0.0-beta.1.tgz', '--provenance', '--access', 'public', '--tag', 'next', '--ignore-scripts'],
-      ['publish', 'release-packages/team-1.0.0-beta.1.tgz', '--provenance', '--access', 'public', '--tag', 'next', '--ignore-scripts'],
+      ['publish', './release-packages/teamcli-console-1.0.0-beta.1.tgz', '--provenance', '--access', 'public', '--tag', 'next', '--ignore-scripts'],
+      ['publish', './release-packages/team-1.0.0-beta.1.tgz', '--provenance', '--access', 'public', '--tag', 'next', '--ignore-scripts'],
     ]);
 
     const emptyAbsent = runPublish({ mode: 'separate', consoleState: 'empty-absent' });
     expect(emptyAbsent.status, emptyAbsent.stderr).toBe(0);
     expect(emptyAbsent.publishCalls.length).toBe(2);
-    expect(emptyAbsent.publishCalls[0]?.[1]).toBe('release-packages/teamcli-console-1.0.0-beta.1.tgz');
-    expect(emptyAbsent.publishCalls[1]?.[1]).toBe('release-packages/team-1.0.0-beta.1.tgz');
+    expect(emptyAbsent.publishCalls[0]?.[1]).toBe('./release-packages/teamcli-console-1.0.0-beta.1.tgz');
+    expect(emptyAbsent.publishCalls[1]?.[1]).toBe('./release-packages/team-1.0.0-beta.1.tgz');
   }, 30_000);
 
   test('separate mode skips console publish ONLY when already-published registry integrity matches exact bytes', () => {
     const matched = runPublish({ mode: 'separate', consoleState: 'matching' });
     expect(matched.status, matched.stderr).toBe(0);
     expect(matched.publishCalls).toEqual([
-      ['publish', 'release-packages/team-1.0.0-beta.1.tgz', '--provenance', '--access', 'public', '--tag', 'next', '--ignore-scripts'],
+      ['publish', './release-packages/team-1.0.0-beta.1.tgz', '--provenance', '--access', 'public', '--tag', 'next', '--ignore-scripts'],
     ]);
 
     const mismatched = runPublish({ mode: 'separate', consoleState: 'mismatch' });

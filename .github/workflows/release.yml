@@ -275,7 +275,8 @@ jobs:
           const publishTarball = (tgzPath) => {
             const res = spawnSync(
               'npm',
-              ['publish', tgzPath, '--provenance', '--access', 'public', '--tag', 'next', '--ignore-scripts'],
+              // A bare directory/file pair is GitHub shorthand to npm.
+              ['publish', './' + tgzPath, '--provenance', '--access', 'public', '--tag', 'next', '--ignore-scripts'],
               { stdio: 'inherit' },
             );
             if (res.status !== 0) {
