@@ -1,5 +1,7 @@
 # Upgrading to 0.5.0
 
+> **Deprecated:** TeamCLI 0.5 is deprecated. Try 1.0 with `npm i -g team@next`. Migration guide: [https://teamcli.io/docs/migrating/](https://teamcli.io/docs/migrating/)
+
 For a team running under 0.3.5, or under one of the 0.4.x builds between them.
 
 The install leaves your team as it is: the file stays byte for byte what it was, the 0.3.5 key,

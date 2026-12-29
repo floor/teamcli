@@ -1,5 +1,7 @@
 # Quickstart for agents
 
+> **Deprecated:** TeamCLI 0.5 is deprecated. Try 1.0 with `npm i -g team@next`. Migration guide: [https://teamcli.io/docs/migrating/](https://teamcli.io/docs/migrating/)
+
 You are an AI session (the orchestrator, Claude, Gemini or another) and the owner said: "install TeamCLI and
 create a team to solve this problem". This page is what you run, in order, and what you must hand
 back to the owner instead of trying to work around it.

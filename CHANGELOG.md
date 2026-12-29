@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.27] - 2026-12-29
+
+This is the final release on the 0.5 line. `0.5.26` was intentionally skipped to avoid a version collision with a different local build.
+
+### Deprecated
+
+- TeamCLI 0.5 is deprecated. Try 1.0 with `npm i -g team@next`; see the migration guide at `https://teamcli.io/docs/migrating/`.
+
+### Changed
+
+- Interactive CLI invocations emit a single line to `stderr` at most once per local calendar day per user:
+  `TeamCLI 0.5 is deprecated. Try 1.0 with npm i -g team@next. Migration guide: https://teamcli.io/docs/migrating/`
+  Deduplication uses an atomic `O_CREAT | O_EXCL | O_NOFOLLOW` dated marker file under `~/.config/team/notices/` with no network calls and prunes earlier-day marker files best-effort. `stdout`, `--json` runs, non-TTY/piped scripts, `CI` runs, and background/protocol commands (`daemon`, `watch`, `broker`, `bus`, `mcp`, `presence-hook`, `conformance-adapter`) stay untouched, and inaccessible, read-only, or symlinked state folders skip silently without failing the command.
+- Updated `README.md`, `npm-readme.md`, `packages/teamcli/README.md`, `docs/quickstart-for-agents.md`, `UPGRADE-0.5.md`, and `UPGRADE-0.5.5.md` with the 0.5 deprecation notice, `npm i -g team@next`, and `https://teamcli.io/docs/migrating/`.
+
+### Fixed
+
+- `team wait ci-lane` checks the PR’s actual base branch, verifies browser results against Full CI, and reads beyond the first 100 commits. At 250 commits it uses the compare API and rejects incomplete results (#791).
+- `team wait ci-lane` identifies Full CI runs by workflow path (`.github/workflows/ci.yml`), allowed non-scheduled trigger event (`pull_request`, `push`, `merge_group`, or `workflow_dispatch`), and exact PR head SHA instead of display run name, supporting dynamic `run-name` values (#793).
+
 ## [0.5.25] - 2026-12-06
 
 ### Added

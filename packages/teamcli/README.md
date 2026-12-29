@@ -2,6 +2,8 @@
 
 The same tool as [team](https://github.com/floor/teamcli), under its other name.
 
+> **Deprecated:** TeamCLI 0.5 is deprecated. Try 1.0 with `npm i -g team@next`. Migration guide: [https://teamcli.io/docs/migrating/](https://teamcli.io/docs/migrating/)
+
 `@teamcli/cli` installs the `team` command, and `teamcli`, the same command under the package's
 name. npm refuses the bare package name as too similar to another package's, so the package is
 scoped; the tool itself is the `team` package, installed with it. A project's team lives in
@@ -10,6 +12,14 @@ touch — and the commands check that file against this machine and start and wa
 runs the team in [herdr](https://herdr.dev), and Node 22 or later runs it.
 
 ## Install
+
+TeamCLI 0.5 is deprecated; try 1.0 with:
+
+```sh
+npm i -g team@next
+```
+
+If you still need the final deprecated 0.5 launcher:
 
 ```sh
 npm install -g @teamcli/cli
@@ -25,6 +35,14 @@ team up       # starts the session and its seats
 ```
 
 The file stays private to your clone; `init` puts it in `.git/info/exclude`, never `.gitignore`.
+
+## What's new in 0.5.27
+
+This is the final 0.5.x release (`0.5.26` was intentionally skipped to avoid a version collision
+with a different local build). Interactive runs print a single-line deprecation notice to `stderr`
+at most once per local calendar day per user via an atomic marker under `~/.config/team/notices/`
+with no network calls, leaving `stdout`, `--json`, non-TTY scripts, `CI`, and daemon/hook commands
+untouched. See the [migration guide](https://teamcli.io/docs/migrating/).
 
 ## What's new in 0.5.0
 
@@ -49,6 +67,7 @@ The first release since 0.3.5. The full list is in
 
 ## Documentation
 
+- Migrating to 1.0: [teamcli.io/docs/migrating/](https://teamcli.io/docs/migrating/)
 - The site: [teamcli.io](https://teamcli.io)
 - The README and command reference: [github.com/floor/teamcli](https://github.com/floor/teamcli#readme)
 - One page per command: [docs/commands](https://github.com/floor/teamcli/tree/main/docs/commands)
