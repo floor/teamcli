@@ -23,7 +23,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { forbiddenPatterns, type CheckConfig } from '../src/check/config.ts';
-import { checkSignature, findForbidden, splitLines } from '../src/check/message.ts';
+import { applyCoauthorExceptions, checkSignature, findForbidden, splitLines } from '../src/check/message.ts';
 import {
   defaultPrivateListPaths,
   privateDiffCorpus,
@@ -148,12 +148,22 @@ function checkCommitMessages(
       }
     }
 
-    for (const finding of findForbidden(lines, patterns)) {
+    const exempt = (config.commits.exemptMerge && parents.length > 1) || humans.has(authorEmail.toLowerCase());
+    // The co-author exception belongs to signed agent work only: human and merge
+    // commits keep every forbidden pattern, exception or not.
+    const rawForbidden = findForbidden(lines, patterns);
+    const forbidden = exempt
+      ? rawForbidden
+      : applyCoauthorExceptions(rawForbidden, {
+          lines,
+          trailers: rawTrailers,
+          exceptions: config.coauthorExceptions,
+        });
+    for (const finding of forbidden) {
       const pattern = finding.message.replace(/^forbidden pattern /, '');
       hits.push(`commit:${hash}:${String(finding.line ?? 1)}: it matches the forbidden pattern ${JSON.stringify(pattern)}`);
     }
 
-    const exempt = (config.commits.exemptMerge && parents.length > 1) || humans.has(authorEmail.toLowerCase());
     if (!exempt) {
       for (const finding of checkSignature({ lines, rule: config.commits, ledger: config.ledger, trailers })) {
         const where = finding.line === undefined ? `commit:${hash}` : `commit:${hash}:${String(finding.line)}`;
