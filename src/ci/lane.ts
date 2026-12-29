@@ -104,7 +104,7 @@ const PR_COMMITS_MAX_PAGES = 3;
 const GITHUB_COMMITS_CAP = 250;
 const COMPARE_MAX_PAGES = 10;
 const CI_WORKFLOW_PATH = '.github/workflows/ci.yml';
-const CI_WORKFLOW_NAME = 'CI';
+const CI_ALLOWED_EVENTS = new Set(['pull_request', 'push', 'merge_group', 'workflow_dispatch']);
 const CI_CHECKS_MAX_BYTES = 1_000_000;
 const RUN_JOBS_PAGE_SIZE = 100;
 const RUN_JOBS_MAX_PAGES = 20;
@@ -525,14 +525,20 @@ async function verifyFullCiRows(
       problems.add(problem);
       continue;
     }
-    if (run.path !== CI_WORKFLOW_PATH || (run.name !== undefined && run.name !== CI_WORKFLOW_NAME)) {
-      const problem = `Full CI run ${runId} is workflow ${JSON.stringify(run.path ?? run.name ?? 'unknown')}, not ${CI_WORKFLOW_PATH}`;
+    if (run.path !== CI_WORKFLOW_PATH) {
+      const problem = `Full CI run ${runId} is workflow ${JSON.stringify(run.path ?? 'unknown')}, not ${CI_WORKFLOW_PATH}`;
       runResults.set(runId, { ok: false, problem });
       problems.add(problem);
       continue;
     }
     if (run.event === 'schedule') {
       const problem = `Full CI run ${runId} is a scheduled workflow run and cannot cover pull request browser rows`;
+      runResults.set(runId, { ok: false, problem });
+      problems.add(problem);
+      continue;
+    }
+    if (typeof run.event !== 'string' || !CI_ALLOWED_EVENTS.has(run.event)) {
+      const problem = `Full CI run ${runId} event is ${JSON.stringify(run.event ?? 'unknown')}, not an allowed CI trigger`;
       runResults.set(runId, { ok: false, problem });
       problems.add(problem);
       continue;
