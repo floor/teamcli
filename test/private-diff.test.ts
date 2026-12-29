@@ -17,6 +17,9 @@ const FLO_ID = ['FL', 'O-', '11', '90'].join('');
 const OD_ID = ['O', 'D-', '20261105-1'].join('');
 const CUSTOM_ID = ['AC', 'ME-', '42'].join('');
 const SIGNATURE = 'Agent: Claude Opus 5.5 · implementer';
+const COAUTHOR_PREFIX = ['Co', 'authored', 'by:'].join('-');
+const GEMINI_BOT_COAUTHOR = `${COAUTHOR_PREFIX} gemini-code-assist[bot] <176961590+gemini-code-assist[bot]@users.noreply.github.com>`;
+const GEMINI_SIGNATURE = 'Agent: Gemini Neon 4 · builder';
 const HUMAN_EMAIL = 'synthetic-owner@example.test';
 
 const dirs: string[] = [];
@@ -619,4 +622,162 @@ describe('the diff check command', () => {
     const cleanRelease = run(base.dir, ['--release', '--private-names', listFile(`${SECRET}\n`)]);
     expect(cleanRelease.status).toBe(0);
   });
+});
+
+describe('coauthor_exceptions parity with team commits check', () => {
+  test('admits the exact Gemini Neon 4 co-author pair on a non-exempt commit while keeping other forbidden patterns enforced', () => {
+    const base = repo({ 'keep.txt': 'clean\n' }, 'base');
+    write(base.dir, { 'keep.txt': 'clean\nupdated\n' });
+    commit(base.dir, `feat: assisted change\n\n${GEMINI_BOT_COAUTHOR}\n${GEMINI_SIGNATURE}`, { signed: false });
+
+    const clean = run(base.dir, ['--base', base.ref]);
+    expect(clean.status).toBe(0);
+
+    const withPrivateList = run(base.dir, ['--base', base.ref, '--private-names', listFile(`${SECRET}\n`)]);
+    expect(withPrivateList.status).toBe(0);
+
+    // Other forbidden patterns in the same commit remain refused.
+    const withTracker = commit(
+      base.dir,
+      `feat: tracker leak\n\nTracks ${FLO_ID}.\n\n${GEMINI_BOT_COAUTHOR}\n${GEMINI_SIGNATURE}`,
+      { signed: false },
+    );
+    const refused = run(base.dir, ['--base', base.ref]);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain(`commit:${withTracker}:3`);
+    expect(refused.stderr).toContain('forbidden pattern');
+    expect(refused.stdout + refused.stderr).not.toContain(FLO_ID);
+  }, 30_000);
+
+  test('refuses the exact Gemini pair when the policy declares no coauthor_exceptions', () => {
+    const baseYaml = readFileSync(join(ROOT, '.github', 'policy.yaml'), 'utf8');
+    const withoutExceptions = baseYaml.replace(/\n  coauthor_exceptions:\n(?:    [^\n]*\n)+/, '\n');
+    expect(withoutExceptions).not.toBe(baseYaml);
+    const policyFile = join(temp(), 'policy-no-exceptions.yaml');
+    writeFileSync(policyFile, withoutExceptions);
+
+    const base = repo({ 'keep.txt': 'clean\n' }, 'base');
+    const head = commit(base.dir, `feat: assisted without exception\n\n${GEMINI_BOT_COAUTHOR}\n${GEMINI_SIGNATURE}`, { signed: false });
+    const refused = run(base.dir, ['--base', base.ref, '--file', policyFile]);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain(`commit:${head}:3`);
+    expect(refused.stderr).toContain('forbidden pattern');
+  }, 30_000);
+
+  test('refuses malformed, unpaired, prose, dual-Agent, and NUL-smuggled co-author lines', () => {
+    const base = repo({ 'keep.txt': 'clean\n' }, 'base');
+    let before = base.sha;
+    const invalidMessages = [
+      `feat: wrong signer\n\n${GEMINI_BOT_COAUTHOR}\nAgent: GLM 5.3 · reviewer`,
+      `feat: dual agent other\n\n${GEMINI_BOT_COAUTHOR}\nAgent: GLM 5.3 · reviewer\n${GEMINI_SIGNATURE}`,
+      `feat: dual agent same\n\n${GEMINI_BOT_COAUTHOR}\n${GEMINI_SIGNATURE}\n${GEMINI_SIGNATURE}`,
+      `feat: prose coauthor\n\n${GEMINI_BOT_COAUTHOR}\n\n${GEMINI_SIGNATURE}`,
+      `feat: arbitrary coauthor\n\n${COAUTHOR_PREFIX} Someone Else <else@example.invalid>\n${GEMINI_SIGNATURE}`,
+      `feat: wrong bot id\n\n${COAUTHOR_PREFIX} gemini-code-assist[bot] <176961591+gemini-code-assist[bot]@users.noreply.github.com>\n${GEMINI_SIGNATURE}`,
+      `feat: uppercase header\n\n${COAUTHOR_PREFIX.toUpperCase()} gemini-code-assist[bot] <176961590+gemini-code-assist[bot]@users.noreply.github.com>\n${GEMINI_SIGNATURE}`,
+      `feat: truncated coauthor\n\n${COAUTHOR_PREFIX} gemini-code-assist[bot]\n${GEMINI_SIGNATURE}`,
+      `feat: trailing words\n\n${GEMINI_BOT_COAUTHOR} extra\n${GEMINI_SIGNATURE}`,
+    ];
+    for (const message of invalidMessages) {
+      const head = commit(base.dir, message, { signed: false });
+      git(base.dir, ['update-ref', `refs/tags/${base.ref}`, before]);
+      git(base.dir, ['update-ref', 'refs/remotes/origin/main', before]);
+      const result = run(base.dir, ['--base', base.ref]);
+      expect(result.status, message).toBe(1);
+      expect(result.stderr, message).toContain(`commit:${head}:3`);
+      expect(result.stderr, message).toContain('forbidden pattern');
+      before = head;
+    }
+
+    // A NUL before the final trailer block prevents git from reading the trailer block, so the exception cannot apply.
+    const nulHead = literalCommit(base.dir, before, `feat: nul trailer\n\n\u0000${GEMINI_BOT_COAUTHOR}\n${GEMINI_SIGNATURE}\n`);
+    git(base.dir, ['update-ref', `refs/tags/${base.ref}`, before]);
+    git(base.dir, ['update-ref', 'refs/remotes/origin/main', before]);
+    const nulResult = run(base.dir, ['--base', base.ref]);
+    expect(nulResult.status).toBe(1);
+    expect(nulResult.stderr).toContain(`commit:${nulHead}:3`);
+    expect(nulResult.stderr).toContain('forbidden pattern');
+  }, 30_000);
+
+  test('refuses duplicate co-author lines whether adjacent in the trailer block or repeated in prose', () => {
+    const base = repo({ 'keep.txt': 'clean\n' }, 'base');
+    const dupTrailer = commit(
+      base.dir,
+      `feat: duplicate in trailer\n\n${GEMINI_BOT_COAUTHOR}\n${GEMINI_BOT_COAUTHOR}\n${GEMINI_SIGNATURE}`,
+      { signed: false },
+    );
+    const dupTrailerRes = run(base.dir, ['--base', base.ref]);
+    expect(dupTrailerRes.status).toBe(1);
+    expect(dupTrailerRes.stderr).toContain(`commit:${dupTrailer}:3`);
+    expect(dupTrailerRes.stderr).toContain(`commit:${dupTrailer}:4`);
+
+    git(base.dir, ['reset', '--hard', base.sha]);
+    const dupProse = commit(
+      base.dir,
+      `feat: duplicate in prose and trailer\n\n${GEMINI_BOT_COAUTHOR}\n\n${GEMINI_BOT_COAUTHOR}\n${GEMINI_SIGNATURE}`,
+      { signed: false },
+    );
+    const dupProseRes = run(base.dir, ['--base', base.ref]);
+    expect(dupProseRes.status).toBe(1);
+    expect(dupProseRes.stderr).toContain(`commit:${dupProse}:3`);
+    expect(dupProseRes.stderr).toContain(`commit:${dupProse}:5`);
+  }, 30_000);
+
+  test('never grants coauthor_exceptions to exempt human or merge commits', () => {
+    const baseYaml = readFileSync(join(ROOT, '.github', 'policy.yaml'), 'utf8');
+    const syntheticHumans = baseYaml.replace(/(  humans:\n)(?:    - [^\n]*\n)+/, `$1    - ${HUMAN_EMAIL}\n`);
+    expect(syntheticHumans).not.toBe(baseYaml);
+    const humanPolicy = join(temp(), 'policy-human.yaml');
+    writeFileSync(humanPolicy, syntheticHumans);
+
+    // Control: the same synthetic policy admits the exact Gemini pair on a non-exempt agent commit.
+    const base = repo({ 'keep.txt': 'clean\n' }, 'base');
+    commit(base.dir, `feat: non-exempt control\n\n${GEMINI_BOT_COAUTHOR}\n${GEMINI_SIGNATURE}`, { signed: false });
+    expect(run(base.dir, ['--base', base.ref, '--file', humanPolicy]).status).toBe(0);
+
+    // Human-authored commit with the exact Gemini pair is refused.
+    git(base.dir, ['reset', '--hard', base.sha]);
+    const humanPaired = commit(
+      base.dir,
+      `docs: human with pair\n\n${GEMINI_BOT_COAUTHOR}\n${GEMINI_SIGNATURE}`,
+      { signed: false, authorEmail: HUMAN_EMAIL },
+    );
+    const humanPairedRes = run(base.dir, ['--base', base.ref, '--file', humanPolicy]);
+    expect(humanPairedRes.status).toBe(1);
+    expect(humanPairedRes.stderr).toContain(`commit:${humanPaired}:3`);
+    expect(humanPairedRes.stderr).toContain('forbidden pattern');
+
+    // Human-authored commit with the bot line alone is refused.
+    git(base.dir, ['reset', '--hard', base.sha]);
+    const humanLonely = commit(
+      base.dir,
+      `docs: human lonely\n\n${GEMINI_BOT_COAUTHOR}`,
+      { signed: false, authorEmail: HUMAN_EMAIL },
+    );
+    const humanLonelyRes = run(base.dir, ['--base', base.ref, '--file', humanPolicy]);
+    expect(humanLonelyRes.status).toBe(1);
+    expect(humanLonelyRes.stderr).toContain(`commit:${humanLonely}:3`);
+    expect(humanLonelyRes.stderr).toContain('forbidden pattern');
+
+    // Two-parent merge commit with the exact Gemini pair is refused.
+    git(base.dir, ['reset', '--hard', base.sha]);
+    git(base.dir, ['switch', '--quiet', '-c', 'side', base.sha]);
+    write(base.dir, { 'side.txt': 'side\n' });
+    commit(base.dir, 'feat: side branch');
+    git(base.dir, ['switch', '--quiet', 'main']);
+    git(base.dir, [
+      'merge',
+      '--quiet',
+      '--no-ff',
+      '--no-gpg-sign',
+      '-m',
+      `Merge branch side\n\n${GEMINI_BOT_COAUTHOR}\n${GEMINI_SIGNATURE}`,
+      'side',
+    ]);
+    const mergeSha = git(base.dir, ['rev-parse', 'HEAD']).trim();
+    const mergeRes = run(base.dir, ['--base', base.ref, '--file', humanPolicy]);
+    expect(mergeRes.status).toBe(1);
+    expect(mergeRes.stderr).toContain(`commit:${mergeSha}:3`);
+    expect(mergeRes.stderr).toContain('forbidden pattern');
+  }, 30_000);
 });
