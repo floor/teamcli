@@ -102,6 +102,8 @@ test('no dispatcher route is unmeasured: each has a release row or is declared u
 });
 
 const NEEDS_RELEASE_TAGS = 'this test needs the release tags (git fetch --tags)';
+/** Legacy 0.x release tags only: 1.0+ orphan branches (such as `v1.0.0-beta.1`) do not carry the 0.5 `src/cli.ts` dispatcher. */
+const LEGACY_RELEASE_TAG_PATTERN = 'v0.*';
 
 /** The table's newest release: the row whose `at` is latest. Its tag may not exist yet — the
  *  release commit lands before the owner tags it — so it is the one table tag a clone may lack. */
@@ -143,9 +145,9 @@ function dispatcherRoutes(source: string, release: string): string[] {
   return routes;
 }
 
-function readReleaseTags(repo: string): string[] | null {
+function readReleaseTags(repo: string, tagPattern = 'v*'): string[] | null {
   try {
-    return execFileSync('git', ['tag', '--list', '--sort=v:refname', 'v*'], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    return execFileSync('git', ['tag', '--list', '--sort=v:refname', tagPattern], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
       .split('\n').filter((tag) => tag !== '' && !tag.includes('-rc.'));
   } catch {
     return null;
@@ -157,8 +159,9 @@ function releaseOpProblems(
   unshipped: readonly string[],
   firstShipped: Readonly<Record<string, { tag: string; at: string } | null | undefined>>,
   refused: ReadonlySet<string> = GENERAL_REFUSED_COMMANDS,
+  tagPattern = 'v*',
 ): string[] {
-  const tags = readReleaseTags(repo);
+  const tags = readReleaseTags(repo, tagPattern);
   if (tags === null || tags.length === 0) return [NEEDS_RELEASE_TAGS];
   const problems: string[] = [];
   const { version } = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')) as { version?: unknown };
@@ -182,7 +185,7 @@ function releaseOpProblems(
     }
   }
   for (const tag of tags) {
-    const source = execFileSync('git', ['show', `${tag}:src/cli.ts`], { cwd: repo, encoding: 'utf8' });
+    const source = execFileSync('git', ['show', `${tag}:src/cli.ts`], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     const routes = dispatcherRoutes(source, tag);
     for (const op of unshipped.filter((op) => routes.includes(op))) problems.push(`${tag} ships declared-unshipped op ${op}`);
   }
@@ -258,11 +261,104 @@ test('an empty or unreadable release-tag set refuses a dated candidate', () => {
   expect(releaseOpProblems(notRepo, [], complete)).toEqual([NEEDS_RELEASE_TAGS]);
 });
 
+test('legacy v0.* history walk skips orphan 1.0 beta tags without src/cli.ts while failing on missing or broken v0 dispatchers', () => {
+  const repo = fixtureBase('.op-release-legacy-');
+  homes.push(repo);
+  const gitEnv = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+  };
+  const git = (...args: string[]) => execFileSync('git', args, {
+    cwd: repo,
+    encoding: 'utf8',
+    env: gitEnv,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const commit = (message: string) => {
+    git('add', '-A');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', message);
+  };
+
+  // Start with an orphan 1.0 branch carrying src/main.ts and no src/cli.ts.
+  git('init', '-q', '--initial-branch=next');
+  mkdirSync(join(repo, 'src'));
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ version: '1.0.0-beta.1' }));
+  writeFileSync(join(repo, 'src', 'main.ts'), 'export const entry = true;\n');
+  commit('orphan 1.0 beta tree without src/cli.ts');
+  git('tag', 'v1.0.0-beta.1');
+  git('tag', 'v1.0.0');
+
+  // With only orphan 1.0 tags and no v0.* tags, the legacy walk refuses rather than passing empty.
+  const rows = { config: { tag: 'v0.5.25', at: '2026-12-06T23:59:59Z' }, pending: null };
+  expect(readReleaseTags(repo, LEGACY_RELEASE_TAG_PATTERN)).toEqual([]);
+  expect(releaseOpProblems(repo, ['pending'], rows, GENERAL_REFUSED_COMMANDS, LEGACY_RELEASE_TAG_PATTERN)).toEqual([NEEDS_RELEASE_TAGS]);
+
+  // Create a separate 0.x history with a valid v0.5.25 dispatcher and an excluded v0.5.26-rc.1 tag.
+  git('checkout', '-q', '--orphan', 'main');
+  git('rm', '-rfq', '.');
+  mkdirSync(join(repo, 'src'));
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ version: '0.5.25' }));
+  writeFileSync(join(repo, 'CHANGELOG.md'), '# Changelog\n\n## [0.5.25] - 2026-12-06\n');
+  writeFileSync(join(repo, 'src', 'cli.ts'), `const commands = {
+  config: () => import('./commands/config.ts'),
+};\n`);
+  commit('valid 0.5.25 dispatcher');
+  git('tag', 'v0.5.25');
+
+  // An rc tag under v0.* stays excluded even if it lacks src/cli.ts.
+  git('rm', '-q', 'src/cli.ts');
+  commit('excluded rc without dispatcher');
+  git('tag', 'v0.5.26-rc.1');
+
+  // Restore a valid 0.5.27 working tree on top of v0.5.25.
+  git('reset', '--hard', '-q', 'v0.5.25');
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ version: '0.5.27' }));
+  writeFileSync(join(repo, 'CHANGELOG.md'), '# Changelog\n\n## [0.5.27] - 2026-12-29\n');
+
+  // Legacy walk reads only valid non-rc v0.* tags and ignores orphan v1.0.0-beta.1 / v1.0.0.
+  expect(readReleaseTags(repo, LEGACY_RELEASE_TAG_PATTERN)).toEqual(['v0.5.25']);
+  expect(releaseOpProblems(repo, ['pending'], rows, GENERAL_REFUSED_COMMANDS, LEGACY_RELEASE_TAG_PATTERN)).toEqual([]);
+  // Walking all v* tags fails on the orphan v1.0.0-beta.1 tag that lacks src/cli.ts.
+  expect(() => releaseOpProblems(repo, ['pending'], rows, GENERAL_REFUSED_COMMANDS, 'v*')).toThrow();
+
+  // A non-rc v0.* tag that is missing src/cli.ts fails loudly.
+  git('tag', 'v0.5.26', 'v0.5.26-rc.1');
+  expect(() => releaseOpProblems(repo, ['pending'], rows, GENERAL_REFUSED_COMMANDS, LEGACY_RELEASE_TAG_PATTERN)).toThrow();
+  git('tag', '-d', 'v0.5.26');
+
+  // A non-rc v0.* tag with a broken src/cli.ts dispatcher (no routes) fails loudly.
+  writeFileSync(join(repo, 'src', 'cli.ts'), 'export const notADispatcher = true;\n');
+  commit('broken 0.5.26 dispatcher');
+  git('tag', 'v0.5.26');
+  git('reset', '--hard', '-q', 'v0.5.25');
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ version: '0.5.27' }));
+  writeFileSync(join(repo, 'CHANGELOG.md'), '# Changelog\n\n## [0.5.27] - 2026-12-29\n');
+  expect(() => releaseOpProblems(repo, ['pending'], rows, GENERAL_REFUSED_COMMANDS, LEGACY_RELEASE_TAG_PATTERN)).toThrow(
+    'v0.5.26 does not read a dispatcher',
+  );
+  git('tag', '-d', 'v0.5.26');
+
+  // A non-rc v0.* tag shipping a declared-unshipped op is still caught.
+  writeFileSync(join(repo, 'src', 'cli.ts'), `const commands = {
+  config: () => import('./commands/config.ts'),
+  pending: () => import('./commands/pending.ts'),
+};\n`);
+  commit('0.5.26 shipping unmeasured pending');
+  git('tag', 'v0.5.26');
+  git('reset', '--hard', '-q', 'v0.5.25');
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ version: '0.5.27' }));
+  writeFileSync(join(repo, 'CHANGELOG.md'), '# Changelog\n\n## [0.5.27] - 2026-12-29\n');
+  expect(releaseOpProblems(repo, ['pending'], rows, GENERAL_REFUSED_COMMANDS, LEGACY_RELEASE_TAG_PATTERN)).toEqual([
+    'v0.5.26 ships declared-unshipped op pending',
+  ]);
+});
+
 test('release tags and the package release ship no unmeasured op', () => {
   const repo = join(import.meta.dir, '..');
-  const tags = readReleaseTags(repo) ?? [];
+  const tags = readReleaseTags(repo, LEGACY_RELEASE_TAG_PATTERN) ?? [];
   expect(tagSetProblem(tags)).toBeNull();
-  expect(releaseOpProblems(repo, UNRELEASED_OPS, OP_FIRST_SHIPPED)).toEqual([]);
+  expect(releaseOpProblems(repo, UNRELEASED_OPS, OP_FIRST_SHIPPED, GENERAL_REFUSED_COMMANDS, LEGACY_RELEASE_TAG_PATTERN)).toEqual([]);
 });
 
 test('a wildcard grant signed before a release reaches the ops that release shipped', () => {
