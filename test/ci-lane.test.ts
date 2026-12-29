@@ -7,7 +7,15 @@ import { auditNext, nextMergeProblem } from '../src/ci/lane-audit.ts';
 import { ciLaneBeat, ciLaneMergeGate, publishLaneMeasurement } from '../src/ci/lane-runtime.ts';
 import { CI_WAIT_INTERVAL_MS } from '../src/ci/wait-record.ts';
 import { machineConfigDir } from '../src/daemon/paths.ts';
-import { laneTick, newLaneState, parseLaneRules, type LaneSources } from '../src/ci/lane.ts';
+import {
+  lanePullProblems,
+  laneTick,
+  newLaneState,
+  parseBrowserCheckJobs,
+  parseLaneRules,
+  readLanePull,
+  type LaneSources,
+} from '../src/ci/lane.ts';
 import type { NextVerdict } from '../src/ci/next-verdict.ts';
 import { emptySession, updateState } from '../src/state.ts';
 
@@ -325,4 +333,572 @@ test('the daemon lane beat opts in only a hosted v2 team and keeps its review re
     expect(lookedUp).toEqual(['material', 'material']);
     expect(deliveries).toHaveLength(1);
   } finally { rmSync(root, { force: true, recursive: true }); }
+});
+
+function shaFor(index: number): string {
+  return index.toString(16).padStart(40, '0');
+}
+
+function makeGateComment(head: string, next: string, lane: 'fast' | 'core', rows: string[], fullCi?: string): string {
+  return [
+    marker,
+    'Gate log v1',
+    `Head: ${head}`,
+    `Next: ${next}`,
+    `Lane: ${lane}`,
+    ...(fullCi === undefined ? [] : [`Full CI: ${fullCi}`]),
+    '',
+    '| Gate | Command | Result | Seconds |',
+    '| --- | --- | --- | ---: |',
+    ...rows,
+    '',
+    'Engines: chromium firefox webkit',
+    'Size: 1,036,670 B packed',
+    'Result: pass',
+    'Total: 41 s',
+    '',
+    '**Agent:** GPT Sol · builder',
+  ].join('\n');
+}
+
+const SYNTHETIC_CI_CHECKS = `
+// Synthetic browser matrix fixture
+const SHARDS: Readonly<Record<string, readonly string[]>> = {
+  "shard-alpha": ["group-a", "group-b"],
+  "shard-beta": ["group-c"],
+  "conformance-matrix": ["conformance-matrix"],
+  "bottom-app-bar-toolbar": ["bottom-app-bar-toolbar"],
+};
+
+export const GROUPS: readonly Group[] = [
+  { group: "group-a", browsers: "chromium", checks: ["widget-a:check", "widget-a2:check"] },
+  { group: "group-b", browsers: "firefox webkit", checks: ["widget-b:check"] },
+  { group: "group-c", browsers: "chromium", checks: ["widget-c:check"] },
+  { group: "conformance-matrix", browsers: "chromium firefox webkit", checks: ["matrix:check"] },
+  { group: "bottom-app-bar-toolbar", browsers: "chromium", checks: ["bottom-app-bar-toolbar:check"] },
+];
+`;
+
+test('pages PR commits past 100: 101 known commits pass, 101 with an unknown author on page 2 is refused, and commit 101 author lab is excluded from approvals', async () => {
+  const baseSha = 'b'.repeat(40);
+  const runCase = async (commits: { sha: string; message: string }[], approvals: string[]) => {
+    const requestedUrls: string[] = [];
+    const prCommitsFirst100 = commits.slice(0, 100).map((c) => ({ messageBody: c.message }));
+    const gate = makeGateComment(HEAD, MERGE, 'fast', ['| static | bun run check | pass | 2 |']);
+    const githubInput = {
+      home: '',
+      cwd: '/checkout',
+      via: 'team-gh' as const,
+      now: () => AT,
+      github: (_via: unknown, _cwd: string, args: readonly string[]) => {
+        if (args[0] === 'api' && typeof args[1] === 'string') {
+          requestedUrls.push(args[1]);
+          const commitsMatch = /^repos\/floor\/material\/pulls\/12\/commits\?per_page=100&page=(\d+)$/.exec(args[1]);
+          if (commitsMatch !== null) {
+            const page = Number(commitsMatch[1]);
+            const slice = commits.slice((page - 1) * 100, page * 100).map((c) => ({
+              sha: c.sha,
+              commit: { message: c.message },
+            }));
+            return { code: 0, stdout: JSON.stringify(slice), stderr: '' };
+          }
+          return { code: 1, stdout: '', stderr: `unexpected api call: ${args[1]}` };
+        }
+        return {
+          code: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            headRefOid: HEAD,
+            baseRefOid: baseSha,
+            baseRefName: 'next',
+            state: 'OPEN',
+            isDraft: false,
+            body: 'Release PR\nAgent: GPT Sol · builder',
+            changedFiles: 1,
+            files: [{ path: 'src/components/a.ts' }],
+            commits: prCommitsFirst100,
+            comments: [
+              ...approvals.map((body) => ({ body, authorAssociation: 'MEMBER' })),
+              { body: gate, authorAssociation: 'MEMBER' },
+            ],
+          }),
+        };
+      },
+    };
+    const info = await readLanePull(githubInput, rules, 12, HEAD);
+    const problems = await lanePullProblems(githubInput, rules, info, MERGE);
+    return { info, problems, requestedUrls };
+  };
+
+  // 1. 101 commits, all with known Agent trailers: passes across 2 pages (100 + 1).
+  const allKnown101 = Array.from({ length: 101 }, (_, i) => ({
+    sha: i === 100 ? HEAD : shaFor(i + 1),
+    message: `feat: commit ${i + 1}\n\nAgent: GPT Sol · builder`,
+  }));
+  const pass101 = await runCase(allKnown101, [`Approve at ${HEAD}\nAgent: Claude · reviewer`]);
+  expect(pass101.problems).toEqual([]);
+  expect(pass101.requestedUrls).toEqual([
+    'repos/floor/material/pulls/12/commits?per_page=100&page=1',
+    'repos/floor/material/pulls/12/commits?per_page=100&page=2',
+  ]);
+
+  // 2. 101 commits where commit #101 (page 2) has no recognized Agent trailer: refused.
+  const unknownOn101 = allKnown101.map((c, i) => (i === 100 ? { ...c, message: 'feat: unsigned commit 101' } : c));
+  const fail101 = await runCase(unknownOn101, [`Approve at ${HEAD}\nAgent: Claude · reviewer`]);
+  expect(fail101.problems).toEqual(['a PR or commit signature has no recognized author lab']);
+
+  // 3. 101 commits where commit #101 is authored by lab b (Claude): Claude approval cannot self-approve.
+  const claudeOn101 = allKnown101.map((c, i) => (i === 100 ? { ...c, message: 'feat: commit 101\n\nAgent: Claude · builder' } : c));
+  const selfApprove101 = await runCase(claudeOn101, [`Approve at ${HEAD}\nAgent: Claude · reviewer`]);
+  expect(selfApprove101.problems).toEqual(['the fast lane has 0 of 1 required cross-lab approvals at the exact head']);
+  const crossLab101 = await runCase(claudeOn101, [`Approve at ${HEAD}\nAgent: Gemini · reviewer`]);
+  expect(crossLab101.problems).toEqual([]);
+});
+
+test('handles 250 and 251 commits via compare API fallback and fails clearly when GitHub truncates beyond 250', async () => {
+  const baseSha = 'b'.repeat(40);
+  const makeCommits = (count: number, overrideLast?: string) =>
+    Array.from({ length: count }, (_, i) => ({
+      sha: i === count - 1 ? HEAD : shaFor(i + 1),
+      message: i === count - 1 && overrideLast !== undefined ? overrideLast : `feat: commit ${i + 1}\n\nAgent: GPT Sol · builder`,
+    }));
+
+  const buildInput = (prCommitsCap: { sha: string; message: string }[], compareCommits: { sha: string; message: string }[], totalCommits: number) => {
+    const gate = makeGateComment(HEAD, MERGE, 'fast', ['| static | bun run check | pass | 2 |']);
+    const urls: string[] = [];
+    const githubInput = {
+      home: '',
+      cwd: '/checkout',
+      via: 'team-gh' as const,
+      now: () => AT,
+      github: (_via: unknown, _cwd: string, args: readonly string[]) => {
+        if (args[0] === 'api' && typeof args[1] === 'string') {
+          urls.push(args[1]);
+          const prMatch = /^repos\/floor\/material\/pulls\/12\/commits\?per_page=100&page=(\d+)$/.exec(args[1]);
+          if (prMatch !== null) {
+            const page = Number(prMatch[1]);
+            const slice = prCommitsCap.slice((page - 1) * 100, page * 100).map((c) => ({
+              sha: c.sha,
+              commit: { message: c.message },
+            }));
+            return { code: 0, stdout: JSON.stringify(slice), stderr: '' };
+          }
+          const cmpMatch = new RegExp(`^repos/floor/material/compare/${baseSha}\\.\\.\\.${HEAD}\\?per_page=100&page=(\\d+)$`).exec(args[1]);
+          if (cmpMatch !== null) {
+            const page = Number(cmpMatch[1]);
+            const slice = compareCommits.slice((page - 1) * 100, page * 100).map((c) => ({
+              sha: c.sha,
+              commit: { message: c.message },
+            }));
+            return { code: 0, stdout: JSON.stringify({ total_commits: totalCommits, commits: slice }), stderr: '' };
+          }
+          if (args[1].includes('/status?')) {
+            return {
+              code: 0,
+              stderr: '',
+              stdout: JSON.stringify({
+                sha: MERGE,
+                statuses: [{ context: 'nightly', state: 'success', id: 99, created_at: new Date(AT - 60_000).toISOString(), target_url: status.url }],
+              }),
+            };
+          }
+          return { code: 0, stdout: JSON.stringify({ sha: MERGE, parents: [], commit: { message: 'baseline' } }), stderr: '' };
+        }
+        if (args[1] === 'list') {
+          return {
+            code: 0,
+            stderr: '',
+            stdout: JSON.stringify(args.includes('open') ? [{ number: 12, headRefOid: HEAD, baseRefName: 'next', isDraft: false }] : []),
+          };
+        }
+        return {
+          code: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            headRefOid: HEAD,
+            baseRefOid: baseSha,
+            baseRefName: 'next',
+            state: 'OPEN',
+            isDraft: false,
+            body: 'Release PR\nAgent: GPT Sol · builder',
+            changedFiles: 1,
+            files: [{ path: 'src/components/a.ts' }],
+            commits: prCommitsCap.slice(0, 100).map((c) => ({ messageBody: c.message })),
+            comments: [
+              { body: `Approve at ${HEAD}\nAgent: Claude · reviewer`, authorAssociation: 'MEMBER' },
+              { body: gate, authorAssociation: 'MEMBER' },
+            ],
+          }),
+        };
+      },
+    };
+    return { githubInput, urls };
+  };
+
+  // 1. 251 commits where GitHub's PR commits and compare APIs both cap at 250: fails clearly and laneTick escalates without asking reviewers.
+  const all251 = makeCommits(251);
+  const capped250 = all251.slice(0, 250);
+  const truncated251 = buildInput(capped250, capped250, 251);
+  const info251 = await readLanePull(truncated251.githubInput, rules, 12, HEAD);
+  const problems251 = await lanePullProblems(truncated251.githubInput, rules, info251, MERGE);
+  expect(problems251).toEqual([
+    'PR has 251 commits, exceeding GitHub\'s 250-commit API limit; cannot verify all commit authors',
+  ]);
+  const state251 = newLaneState(AT);
+  const notices251: { to: string; body: string }[] = [];
+  await laneTick(rules, state251, {
+    github: truncated251.githubInput,
+    available: new Set(rules.reviewers.map((r) => r.address)),
+    next: async () => ({ kind: 'green', status }),
+    notify: async (to, body) => { notices251.push({ to, body }); return true; },
+    measure: async () => 'written',
+    save: () => {},
+  });
+  expect(notices251).toHaveLength(1);
+  expect(notices251[0]!.to).toBe(lead);
+  expect(notices251[0]!.body).toContain('PR has 251 commits, exceeding GitHub\'s 250-commit API limit');
+
+  // 2. 251 commits when compare API returns all 251 commits across pages: passes when all known, refuses when commit #251 is unknown.
+  const complete251 = buildInput(capped250, all251, 251);
+  expect(await lanePullProblems(complete251.githubInput, rules, await readLanePull(complete251.githubInput, rules, 12, HEAD), MERGE)).toEqual([]);
+
+  const badLast251 = makeCommits(251, 'chore: unsigned commit 251');
+  const completeBad251 = buildInput(capped250, badLast251, 251);
+  expect(await lanePullProblems(completeBad251.githubInput, rules, await readLanePull(completeBad251.githubInput, rules, 12, HEAD), MERGE)).toEqual([
+    'a PR or commit signature has no recognized author lab',
+  ]);
+
+  // 3. Exact 250 commits confirmed by compare API: passes.
+  const exact250 = makeCommits(250);
+  const ok250 = buildInput(exact250, exact250, 250);
+  expect(await lanePullProblems(ok250.githubInput, rules, await readLanePull(ok250.githubInput, rules, 12, HEAD), MERGE)).toEqual([]);
+});
+
+test('parseBrowserCheckJobs statically parses SHARDS and GROUPS and fails closed on malformed or duplicate definitions', () => {
+  const parsed = parseBrowserCheckJobs(SYNTHETIC_CI_CHECKS);
+  expect(parsed?.get('widget-a:check')).toBe('browser (shard-alpha)');
+  expect(parsed?.get('widget-b:check')).toBe('browser (shard-alpha)');
+  expect(parsed?.get('widget-c:check')).toBe('browser (shard-beta)');
+  expect(parsed?.get('matrix:check')).toBe('browser (conformance-matrix)');
+  expect(parsed?.get('bottom-app-bar-toolbar:check')).toBe('browser (bottom-app-bar-toolbar)');
+
+  // Missing shard for a group -> fail closed
+  expect(parseBrowserCheckJobs(`
+    const SHARDS = { "shard-a": ["group-a"] };
+    export const GROUPS = [{ group: "group-missing", browsers: "chromium", checks: ["a:check"] }];
+  `)).toBeNull();
+
+  // Duplicate check across groups -> fail closed
+  expect(parseBrowserCheckJobs(`
+    const SHARDS = { "shard-a": ["group-a", "group-b"] };
+    export const GROUPS = [
+      { group: "group-a", browsers: "chromium", checks: ["dup:check"] },
+      { group: "group-b", browsers: "chromium", checks: ["dup:check"] },
+    ];
+  `)).toBeNull();
+});
+
+test('accepts Full CI n/a browser rows only when ci.yml completed green at exact PR head and each mapped browser job succeeded', async () => {
+  const baseSha = 'b'.repeat(40);
+  const runId = '52442193917';
+
+  type FullCiFixture = {
+    rows?: string[];
+    runResponse?: { code: number; body: unknown };
+    jobsPages?: { total_count: number; jobs: { name: string; status?: string; conclusion: string | null }[] }[];
+    ciChecksSource?: { code: number; stdout: string };
+  };
+
+  const evaluate = async (fixture: FullCiFixture) => {
+    const rows = fixture.rows ?? [
+      '| static | `bun run ts:check` | pass | 4 |',
+      `| browser | \`bun run widget-a:check\` | n/a: covered by Full CI ${runId} | 0 |`,
+      `| browser | \`bun run widget-c:check\` | n/a: covered by Full CI ${runId} | 0 |`,
+      `| browser | \`MATRIX_BASE_SHA=${MERGE} bun run matrix:check\` | n/a: covered by Full CI ${runId} | 0 |`,
+      `| browser | \`PROTOTYPE_BASE_SHA=${MERGE} bun run bottom-app-bar-toolbar:check\` | n/a: covered by Full CI ${runId} | 0 |`,
+    ];
+    const gate = makeGateComment(HEAD, MERGE, 'fast', rows, runId);
+    const defaultJobsPages = [
+      {
+        total_count: 102,
+        jobs: [
+          ...Array.from({ length: 98 }, (_, i) => ({ name: `filler-${i}`, status: 'completed', conclusion: 'success' })),
+          { name: 'browser (shard-alpha)', status: 'completed', conclusion: 'success' },
+          { name: 'browser (conformance-matrix)', status: 'completed', conclusion: 'success' },
+        ],
+      },
+      {
+        total_count: 102,
+        jobs: [
+          { name: 'browser (shard-beta)', status: 'completed', conclusion: 'success' },
+          { name: 'browser (bottom-app-bar-toolbar)', status: 'completed', conclusion: 'success' },
+        ],
+      },
+    ];
+    const pages = fixture.jobsPages ?? defaultJobsPages;
+    const runRes = fixture.runResponse ?? {
+      code: 0,
+      body: { id: Number(runId), name: 'CI', path: '.github/workflows/ci.yml', event: 'pull_request', status: 'completed', conclusion: 'success', head_sha: HEAD },
+    };
+    const ciChecks = fixture.ciChecksSource ?? { code: 0, stdout: SYNTHETIC_CI_CHECKS };
+
+    const githubInput = {
+      home: '',
+      cwd: '/checkout',
+      via: 'team-gh' as const,
+      now: () => AT,
+      github: (_via: unknown, _cwd: string, args: readonly string[]) => {
+        if (args[0] === 'api' && typeof args[1] === 'string') {
+          if (args[1] === `repos/${REPO}/actions/runs/${runId}`) {
+            return { code: runRes.code, stdout: runRes.code === 0 ? JSON.stringify(runRes.body) : '', stderr: runRes.code === 0 ? '' : 'not found' };
+          }
+          const jobsMatch = new RegExp(`^repos/${REPO}/actions/runs/${runId}/jobs\\?per_page=100&page=(\\d+)$`).exec(args[1]);
+          if (jobsMatch !== null) {
+            const page = Number(jobsMatch[1]);
+            const data = pages[page - 1] ?? { total_count: pages[0]?.total_count ?? 0, jobs: [] };
+            return { code: 0, stdout: JSON.stringify(data), stderr: '' };
+          }
+          if (args[1] === `repos/${REPO}/contents/scripts/ci-checks.ts?ref=${HEAD}`) {
+            return { code: ciChecks.code, stdout: ciChecks.stdout, stderr: ciChecks.code === 0 ? '' : 'not found' };
+          }
+          if (args[1] === `repos/${REPO}/commits/main?per_page=1`) {
+            return { code: 0, stdout: JSON.stringify({ sha: MERGE }), stderr: '' };
+          }
+          return { code: 1, stdout: '', stderr: `unexpected api call: ${args[1]}` };
+        }
+        return {
+          code: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            headRefOid: HEAD,
+            baseRefOid: baseSha,
+            baseRefName: 'main',
+            state: 'OPEN',
+            isDraft: false,
+            body: 'Release PR\nAgent: GPT Sol · builder',
+            changedFiles: 1,
+            files: [{ path: 'src/components/a.ts' }],
+            commits: [{ messageBody: 'Agent: GPT Sol · builder' }],
+            comments: [
+              { body: `Approve at ${HEAD}\nAgent: Claude · reviewer`, authorAssociation: 'MEMBER' },
+              { body: gate, authorAssociation: 'MEMBER' },
+            ],
+          }),
+        };
+      },
+    };
+    const info = await readLanePull(githubInput, rules, 12, HEAD);
+    return { info, problems: await lanePullProblems(githubInput, rules, info, MERGE) };
+  };
+
+  // 1. Happy path across paginated run jobs (page 1 + page 2): passes and includes verified Full CI commands in passingCommands.
+  const happy = await evaluate({});
+  expect(happy.problems).toEqual([]);
+  expect(happy.info && 'passingCommands' in happy.info ? happy.info.passingCommands : []).toEqual([
+    'bun run ts:check',
+    'bun run widget-a:check',
+    'bun run widget-c:check',
+    `MATRIX_BASE_SHA=${MERGE} bun run matrix:check`,
+    `PROTOTYPE_BASE_SHA=${MERGE} bun run bottom-app-bar-toolbar:check`,
+  ]);
+
+  // 2. Text alone never counts when the Full CI run cannot be verified from GitHub.
+  const textOnly = await evaluate({ runResponse: { code: 1, body: null } });
+  expect(textOnly.problems.some((p) => p.includes(`Full CI run ${runId} could not be read`))).toBe(true);
+
+  // 3. Full CI run at another head: refused.
+  const otherHead = 'd'.repeat(40);
+  const wrongHead = await evaluate({
+    runResponse: {
+      code: 0,
+      body: { id: Number(runId), name: 'CI', path: '.github/workflows/ci.yml', status: 'completed', conclusion: 'success', head_sha: otherHead },
+    },
+  });
+  expect(wrongHead.problems.some((p) => p.includes('not PR head'))).toBe(true);
+
+  // 4. Red job in the Full CI run: refused.
+  const redJob = await evaluate({
+    jobsPages: [{
+      total_count: 4,
+      jobs: [
+        { name: 'browser (shard-alpha)', status: 'completed', conclusion: 'success' },
+        { name: 'browser (shard-beta)', status: 'completed', conclusion: 'failure' },
+        { name: 'browser (conformance-matrix)', status: 'completed', conclusion: 'success' },
+        { name: 'browser (bottom-app-bar-toolbar)', status: 'completed', conclusion: 'success' },
+      ],
+    }],
+  });
+  expect(redJob.problems.some((p) => p.includes('browser (shard-beta)') && p.includes('failure'))).toBe(true);
+
+  // 5. Skipped job in the Full CI run: refused.
+  const skippedJob = await evaluate({
+    jobsPages: [{
+      total_count: 4,
+      jobs: [
+        { name: 'browser (shard-alpha)', status: 'completed', conclusion: 'success' },
+        { name: 'browser (shard-beta)', status: 'completed', conclusion: 'skipped' },
+        { name: 'browser (conformance-matrix)', status: 'completed', conclusion: 'success' },
+        { name: 'browser (bottom-app-bar-toolbar)', status: 'completed', conclusion: 'success' },
+      ],
+    }],
+  });
+  expect(skippedJob.problems.some((p) => p.includes('browser (shard-beta)') && p.includes('skipped'))).toBe(true);
+
+  // 6. Non-CI workflow run (not .github/workflows/ci.yml): refused.
+  const nonCiWorkflow = await evaluate({
+    runResponse: {
+      code: 0,
+      body: { id: Number(runId), name: 'Merge evidence', path: '.github/workflows/merge-evidence.yml', status: 'completed', conclusion: 'success', head_sha: HEAD },
+    },
+  });
+  expect(nonCiWorkflow.problems.some((p) => p.includes('not .github/workflows/ci.yml'))).toBe(true);
+
+  // 7. Non-completed, failed, or scheduled workflow run: refused.
+  const inProgress = await evaluate({
+    runResponse: {
+      code: 0,
+      body: { id: Number(runId), name: 'CI', path: '.github/workflows/ci.yml', status: 'in_progress', conclusion: null, head_sha: HEAD },
+    },
+  });
+  expect(inProgress.problems.some((p) => p.includes('not completed'))).toBe(true);
+
+  const failedRun = await evaluate({
+    runResponse: {
+      code: 0,
+      body: { id: Number(runId), name: 'CI', path: '.github/workflows/ci.yml', status: 'completed', conclusion: 'failure', head_sha: HEAD },
+    },
+  });
+  expect(failedRun.problems.some((p) => p.includes('not success'))).toBe(true);
+
+  const scheduledRun = await evaluate({
+    runResponse: {
+      code: 0,
+      body: { id: Number(runId), name: 'CI', path: '.github/workflows/ci.yml', event: 'schedule', status: 'completed', conclusion: 'success', head_sha: HEAD },
+    },
+  });
+  expect(scheduledRun.problems.some((p) => p.includes('scheduled workflow run'))).toBe(true);
+
+  // 8. Non-browser gate row claiming Full CI coverage: refused.
+  const nonBrowserRow = await evaluate({
+    rows: [
+      `| static | \`bun run ts:check\` | n/a: covered by Full CI ${runId} | 0 |`,
+      `| browser | \`bun run widget-a:check\` | n/a: covered by Full CI ${runId} | 0 |`,
+    ],
+  });
+  expect(nonBrowserRow.problems.some((p) => p.includes('non-browser gate static'))).toBe(true);
+
+  // 9. Missing job in the Full CI run: refused.
+  const missingJob = await evaluate({
+    jobsPages: [{
+      total_count: 3,
+      jobs: [
+        { name: 'browser (shard-alpha)', status: 'completed', conclusion: 'success' },
+        { name: 'browser (conformance-matrix)', status: 'completed', conclusion: 'success' },
+        { name: 'browser (bottom-app-bar-toolbar)', status: 'completed', conclusion: 'success' },
+      ],
+    }],
+  });
+  expect(missingJob.problems.some((p) => p.includes('missing job "browser (shard-beta)"'))).toBe(true);
+
+  // 10. Wrong MATRIX_BASE_SHA in a Full CI row: refused.
+  const wrongBaseSha = await evaluate({
+    rows: [
+      '| static | `bun run ts:check` | pass | 4 |',
+      `| browser | \`bun run widget-a:check\` | n/a: covered by Full CI ${runId} | 0 |`,
+      `| browser | \`bun run widget-c:check\` | n/a: covered by Full CI ${runId} | 0 |`,
+      `| browser | \`MATRIX_BASE_SHA=${'f'.repeat(40)} bun run matrix:check\` | n/a: covered by Full CI ${runId} | 0 |`,
+      `| browser | \`PROTOTYPE_BASE_SHA=${MERGE} bun run bottom-app-bar-toolbar:check\` | n/a: covered by Full CI ${runId} | 0 |`,
+    ],
+  });
+  expect(wrongBaseSha.problems.some((p) => p.includes('not a recognized browser check command'))).toBe(true);
+});
+
+test('verifies gate log base against the PR actual base branch tip (main for release PRs, not next)', async () => {
+  const mainTip = '8'.repeat(40);
+  const olderMain = '7'.repeat(40);
+  const nextTip = '4'.repeat(40);
+  const runCase = async (opts: {
+    gateBase: string;
+    mainCommitRes?: { code: number; body: unknown };
+    compareRes?: { code: number; body: unknown };
+  }) => {
+    const requested: string[] = [];
+    const gate = makeGateComment(HEAD, opts.gateBase, 'fast', ['| static | bun run check | pass | 2 |']);
+    const githubInput = {
+      home: '',
+      cwd: '/checkout',
+      via: 'team-gh' as const,
+      now: () => AT,
+      github: (_via: unknown, _cwd: string, args: readonly string[]) => {
+        if (args[0] === 'api' && typeof args[1] === 'string') {
+          requested.push(args[1]);
+          if (args[1] === `repos/${REPO}/commits/main?per_page=1`) {
+            const res = opts.mainCommitRes ?? { code: 0, body: { sha: mainTip } };
+            return { code: res.code, stdout: res.code === 0 ? JSON.stringify(res.body) : '', stderr: '' };
+          }
+          if (args[1].startsWith(`repos/${REPO}/compare/`)) {
+            const res = opts.compareRes ?? { code: 0, body: { status: 'ahead', merge_base_commit: { sha: opts.gateBase } } };
+            return { code: res.code, stdout: res.code === 0 ? JSON.stringify(res.body) : '', stderr: '' };
+          }
+          return { code: 1, stdout: '', stderr: `unexpected api call: ${args[1]}` };
+        }
+        return {
+          code: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            headRefOid: HEAD,
+            baseRefOid: mainTip,
+            baseRefName: 'main',
+            state: 'OPEN',
+            isDraft: false,
+            body: 'Release PR\nAgent: GPT Sol · builder',
+            changedFiles: 1,
+            files: [{ path: 'src/components/a.ts' }],
+            commits: [{ messageBody: 'Agent: GPT Sol · builder' }],
+            comments: [
+              { body: `Approve at ${HEAD}\nAgent: Claude · reviewer`, authorAssociation: 'MEMBER' },
+              { body: gate, authorAssociation: 'MEMBER' },
+            ],
+          }),
+        };
+      },
+    };
+    const info = await readLanePull(githubInput, rules, 12, HEAD);
+    const problems = await lanePullProblems(githubInput, rules, info, nextTip);
+    return { problems, requested };
+  };
+
+  // 1. Gate log Next equals main tip while next tip is completely different: passes without comparing against next.
+  const exactMain = await runCase({ gateBase: mainTip });
+  expect(exactMain.problems).toEqual([]);
+  expect(exactMain.requested).toEqual([`repos/${REPO}/commits/main?per_page=1`]);
+
+  // 2. Gate log Next is an ancestor of current main tip: compares against main tip and passes.
+  const ancestorMain = await runCase({
+    gateBase: olderMain,
+    compareRes: { code: 0, body: { status: 'ahead', merge_base_commit: { sha: olderMain } } },
+  });
+  expect(ancestorMain.problems).toEqual([]);
+  expect(ancestorMain.requested).toEqual([
+    `repos/${REPO}/commits/main?per_page=1`,
+    `repos/${REPO}/compare/${olderMain}...${mainTip}?per_page=1`,
+  ]);
+
+  // 3. Gate log Next is NOT an ancestor of current main tip (e.g. a next-only commit): refused.
+  const notAncestor = await runCase({
+    gateBase: nextTip,
+    compareRes: { code: 0, body: { status: 'behind', merge_base_commit: { sha: mainTip } } },
+  });
+  expect(notAncestor.problems).toEqual([
+    `the gate log's Next ${nextTip} is not an ancestor of current main ${mainTip}`,
+  ]);
+
+  // 4. Unreadable main tip: fails closed.
+  const unreadableMain = await runCase({
+    gateBase: mainTip,
+    mainCommitRes: { code: 1, body: null },
+  });
+  expect(unreadableMain.problems).toEqual([
+    `could not read current main tip to verify the gate log's Next ${mainTip}`,
+  ]);
 });
