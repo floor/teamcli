@@ -442,6 +442,7 @@
     "test/delivery-policy.test.ts": 0,
     "test/delivery-text-compact.test.ts": 1,
     "test/departed-seats-acceptance.test.ts": 5,
+    "test/deprecation-notice.test.ts": 2,
     "test/desk-feed-boundaries.test.ts": 2,
     "test/desktop-control.test.ts": 0,
     "test/dev-mode-authority-home.test.ts": 0,
@@ -867,6 +868,7 @@
     "test/placed-seat-grant.test.ts": 2,
     "test/plan.test.ts": 4,
     "test/policy-address-registry.test.ts": 0,
+    "test/policy-gemini-neon4.test.ts": 1,
     "test/policy-log-real-writer-independent.test.ts": 1,
     "test/policy-owner-device.test.ts": 4,
     "test/policy-router-independent.test.ts": 4,
@@ -1418,7 +1420,6 @@
     "test/yaml-id-roundtrip-independent.test.ts": 4,
     "test/yaml-own-keys.test.ts": 1,
     "test/yaml.test.ts": 5,
-    "test/zz-src-home.test.ts": 5,
-    "test/policy-gemini-neon4.test.ts": 1
+    "test/zz-src-home.test.ts": 5
   }
 }

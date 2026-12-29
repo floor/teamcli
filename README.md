@@ -2,6 +2,8 @@
 
 Ship with a team that never sleeps. Specialized agents, from any lab.
 
+> **Deprecated:** TeamCLI 0.5 is deprecated. Try 1.0 with `npm i -g team@next`. Migration guide: [https://teamcli.io/docs/migrating/](https://teamcli.io/docs/migrating/)
+
 `team` is a small command-line tool with no runtime dependencies: you set the roster, the
 agents do the work in [herdr](https://herdr.dev) panes, and you stay the one who decides.
 It is early and herdr only. Every command `team --help` lists is here. Bun 1.4 or later runs it.
@@ -12,9 +14,17 @@ It is early and herdr only. Every command `team --help` lists is here. Bun 1.4 o
 
 ## Install
 
+TeamCLI 0.5 is deprecated; for new setups and upgrades, install TeamCLI 1.0:
+
+```sh
+npm i -g team@next
+```
+
+If you still need the final deprecated 0.5 release:
+
 ```sh
 npm install -g team
-team --version # 0.5.25
+team --version # 0.5.27
 ```
 
 ## Your first team in five minutes
@@ -68,6 +78,19 @@ edge. Approvals guard against mistakes, not against a hostile process running as
 Every command, flag, refusal and exit code is in
 [the command reference](https://github.com/floor/teamcli/blob/main/docs/commands/README.md).
 
+## What's new in 0.5.27
+
+This is the final 0.5.x release (`0.5.26` was intentionally skipped to avoid a version collision
+with a different local build). TeamCLI 0.5 is deprecated — try 1.0 with `npm i -g team@next` and
+see the [migration guide](https://teamcli.io/docs/migrating/).
+
+- **Once-per-day deprecation notice.** Interactive CLI runs print one line to `stderr`:
+  `TeamCLI 0.5 is deprecated. Try 1.0 with npm i -g team@next. Migration guide: https://teamcli.io/docs/migrating/`
+  at most once per local calendar day per user. Deduplication uses an atomic dated marker file
+  under `~/.config/team/notices/` (`O_CREAT | O_EXCL | O_NOFOLLOW`) with no network calls. `stdout`,
+  `--json` output, non-TTY/piped scripts, `CI` runs, and daemon/watch/broker/bus/mcp/hook commands
+  stay untouched, and inaccessible or unsafe state folders are skipped silently.
+
 ## What's new in 0.5.21
 
 - **Restore with proof.** The automatic restore sweep leaves live seats alone and relaunches
@@ -114,6 +137,7 @@ The full list is in [CHANGELOG.md](https://github.com/floor/teamcli/blob/main/CH
 
 ## Learn more
 
+- [Migrating to TeamCLI 1.0](https://teamcli.io/docs/migrating/) — move from 0.5 to `team@next`.
 - [Team configuration](https://github.com/floor/teamcli/blob/main/docs/team-file.md) — the registry record, `team config`, the format by example, then every section field by field.
 - [The command reference](https://github.com/floor/teamcli/blob/main/docs/commands/README.md) — every command, flag, refusal and exit code.
 - [Upgrading to 0.5](https://github.com/floor/teamcli/blob/main/UPGRADE-0.5.md) — from 0.3.5 or 0.4.x.

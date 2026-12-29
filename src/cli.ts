@@ -2,7 +2,9 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { Command, Io } from './io.ts';
+import { maybeEmitDeprecationNotice } from './deprecation-notice.ts';
 import { AMBIGUOUS, HOSTED_COMMANDS, tryHost } from './host/client.ts';
+import { hostedRequest } from './host/request-scope.ts';
 import { NOT_PRETENDED, NOT_PRETENDED_ENTRIES } from './permissions/must-not-pretend.ts';
 import { description, homepage, license, version } from './version.ts';
 
@@ -172,6 +174,13 @@ export function reportFailure(error: unknown, stderr: (text: string) => void): n
 }
 
 export async function main(argv: string[], io: Io): Promise<number> {
+  const code = await dispatch(argv, io);
+  // Skip inside the warm send host (the client process emits after receiving the answer).
+  if (hostedRequest() === null) maybeEmitDeprecationNotice(argv, io);
+  return code;
+}
+
+async function dispatch(argv: string[], io: Io): Promise<number> {
   const [name, ...line] = argv;
   let rest = line;
   if (!name || name === '--help' || name === '-h' || name === 'help') {
@@ -306,6 +315,7 @@ async function entry(argv: string[]): Promise<number> {
     if (outcome.kind === 'ran') {
       if (outcome.stdout !== '') process.stdout.write(outcome.stdout);
       if (outcome.stderr !== '') process.stderr.write(outcome.stderr);
+      maybeEmitDeprecationNotice(argv, processIo());
       return outcome.code;
     }
     if (outcome.kind === 'ambiguous') {

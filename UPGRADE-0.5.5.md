@@ -1,5 +1,7 @@
 # Moving to 0.5.5: run `team migrate` in each project
 
+> **Deprecated:** TeamCLI 0.5 is deprecated. Try 1.0 with `npm i -g team@next`. Migration guide: [https://teamcli.io/docs/migrating/](https://teamcli.io/docs/migrating/)
+
 0.5.5 finishes moving the team's definition out of the project. The team lives in the registry
 (`~/.config/team/team-config/`), and `.agents/team.yaml` is no longer read, so there is nothing to
 keep in sync.
