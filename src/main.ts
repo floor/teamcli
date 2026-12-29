@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 // The program `team`: finds the command, reads its options, and prints its answer.
 import { parseArgs } from 'node:util';
+import manifest from '../package.json' with { type: 'json' };
 import { call, receiveAttachments, sendWithAttachments, stream } from './client.ts';
 import type { Command } from './commands/command.ts';
 import { commit } from './commands/commit.ts';
@@ -20,6 +21,7 @@ function help(): string {
 }
 
 async function main(given: string[]): Promise<void> {
+  if (given.length === 1 && given[0] === '--version') return console.log(manifest.version);
   // `--from <caller>` comes first, from another machine's daemon only (design, section 2).
   const from = given[0] === '--from' ? given[1] : undefined;
   const words = from === undefined ? given : given.slice(2);

@@ -465,6 +465,13 @@ async function verifyInstalledTeamLayout(options: {
     CONSOLE_VAULTS_ROOT: undefined,
   };
 
+  for (const bin of [teamBin, team1Bin]) {
+    const version = runChecked(bin, ['--version'], elsewhere, fixtureEnv).trim();
+    if (version !== packs.version) {
+      throw new Error(`${label}: ${bin} --version returned ${version}, expected ${packs.version}`);
+    }
+  }
+
   runChecked(teamBin, ['init', 'demo', '--entity', 'acme'], fixtureProject, fixtureEnv);
   daemonsToStop.push({ bin: teamBin, env: fixtureEnv });
 
