@@ -276,6 +276,9 @@ describe('an account with no reading in its turns', () => {
 
 describe('who is told', () => {
   test('coordinator rights and alarms follow the new address before the old seat is removed', async () => {
+    // The fake login fails on every lab. A fallback would send a second
+    // alarm to the new coordinator before the first one can be observed.
+    labs('boss');
     const file = join(place.home, 'cedar/entity.yaml');
     for (const name of ['old', 'next']) {
       await seats.add(team(), { name, role: 'builder', lab: 'boss' });
@@ -290,7 +293,9 @@ describe('who is told', () => {
     expect(() => list('old')).toThrow('refused');
     seats.up(team(), 'lead');
     send('lead', 'login');
-    await until('alarm at the new coordinator', () => told('next').length === 1);
+    await until('alarm at the new coordinator', () => told('next').length > 0);
+    expect(events('seat.swapped', 'lead')).toEqual([]);
+    expect(told('next')).toHaveLength(1);
     expect(told('next')[0]).toContain('lead@demo is blocked');
     expect(told('old')).toEqual([]);
     await seats.remove(team(), 'old');
