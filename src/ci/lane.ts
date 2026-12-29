@@ -97,7 +97,522 @@ async function themeImports(input: CiGitHub, repo: string, base: string | undefi
   return paths.some((path) => imports.has(clean(path)));
 }
 
-async function details(input: CiGitHub, value: unknown, head: string, rules: LaneRules) {
+const PICK_TOKEN = /^[A-Za-z0-9._:@/-]+$/;
+const EXACT_RUNNERS = new Set(['bun run', 'bun', 'npm run', 'pnpm run', 'yarn']);
+const PR_COMMITS_PAGE_SIZE = 100;
+const PR_COMMITS_MAX_PAGES = 3;
+const GITHUB_COMMITS_CAP = 250;
+const COMPARE_MAX_PAGES = 10;
+const CI_WORKFLOW_PATH = '.github/workflows/ci.yml';
+const CI_WORKFLOW_NAME = 'CI';
+const CI_CHECKS_MAX_BYTES = 1_000_000;
+const RUN_JOBS_PAGE_SIZE = 100;
+const RUN_JOBS_MAX_PAGES = 20;
+const FULL_CI_NA = /^n\/a:\s*covered by Full CI ([1-9]\d*)$/;
+const FULL_CI_NA_PREFIX = /^n\/a:\s*covered by Full CI\b/i;
+const MATRIX_BOUND_CMD = /^MATRIX_BASE_SHA=([a-f0-9]{40}) (?:bun run )?matrix:check$/i;
+const PROTOTYPE_BOUND_CMD = /^PROTOTYPE_BASE_SHA=([a-f0-9]{40}) (?:bun run )?bottom-app-bar-toolbar:check$/i;
+
+function normalizeCommand(command: string): string {
+  const trimmed = command.trim().replace(/^`+|`+$/g, '').trim();
+  return trimmed.replace(/\s+/g, ' ');
+}
+
+function stripTsComments(source: string): string {
+  let out = '';
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i]!;
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch;
+      out += ch;
+      i++;
+      while (i < source.length) {
+        const c = source[i]!;
+        out += c;
+        i++;
+        if (c === '\\' && i < source.length) {
+          out += source[i]!;
+          i++;
+        } else if (c === quote) {
+          break;
+        }
+      }
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '/') {
+      i += 2;
+      while (i < source.length && source[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      i += 2;
+      while (i + 1 < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
+      i += 2;
+      out += ' ';
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function skipWs(text: string, index: number): number {
+  let i = index;
+  while (i < text.length && /\s/.test(text[i]!)) i++;
+  return i;
+}
+
+function readQuotedString(text: string, index: number): { value: string; next: number } | null {
+  const quote = text[index];
+  if (quote !== '"' && quote !== "'") return null;
+  let value = '';
+  let i = index + 1;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === '\n' || ch === '\r') return null;
+    if (ch === '\\') {
+      if (i + 1 >= text.length) return null;
+      const esc = text[i + 1]!;
+      value += esc === 'n' ? '\n' : esc === 'r' ? '\r' : esc === 't' ? '\t' : esc;
+      i += 2;
+      continue;
+    }
+    if (ch === quote) return { value, next: i + 1 };
+    value += ch;
+    i++;
+  }
+  return null;
+}
+
+function extractBalanced(text: string, openIndex: number, openChar: '{' | '[', closeChar: '}' | ']'): { body: string; next: number } | null {
+  if (text[openIndex] !== openChar) return null;
+  let depth = 0;
+  let i = openIndex;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch;
+      i++;
+      while (i < text.length) {
+        const c = text[i]!;
+        i++;
+        if (c === '\\' && i < text.length) i++;
+        else if (c === quote) break;
+      }
+      continue;
+    }
+    if (ch === openChar) depth++;
+    else if (ch === closeChar) {
+      depth--;
+      if (depth === 0) return { body: text.slice(openIndex + 1, i), next: i + 1 };
+    }
+    i++;
+  }
+  return null;
+}
+
+function parseStringLiteralList(body: string): string[] | null {
+  const items: string[] = [];
+  let i = skipWs(body, 0);
+  while (i < body.length) {
+    const str = readQuotedString(body, i);
+    if (str === null) return null;
+    items.push(str.value);
+    i = skipWs(body, str.next);
+    if (i < body.length) {
+      if (body[i] !== ',') return null;
+      i = skipWs(body, i + 1);
+    }
+  }
+  return items;
+}
+
+function readObjectKey(text: string, index: number): { key: string; next: number } | null {
+  const ch = text[index];
+  if (ch === '"' || ch === "'") {
+    const str = readQuotedString(text, index);
+    return str === null || str.value === '' ? null : { key: str.value, next: str.next };
+  }
+  const rest = text.slice(index);
+  const ident = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(rest);
+  return ident === null ? null : { key: ident[0], next: index + ident[0].length };
+}
+
+/** Statically parses browser check -> `browser (<shard>)` job mappings from a repository's
+ *  `scripts/ci-checks.ts` (`SHARDS` and `GROUPS` declarations) without executing PR code. */
+export function parseBrowserCheckJobs(source: string): Map<string, string> | null {
+  const stripped = stripTsComments(source);
+  const shardMatches = [...stripped.matchAll(/\bconst\s+SHARDS\b[^=]*=\s*\{/g)];
+  const groupMatches = [...stripped.matchAll(/\bexport\s+const\s+GROUPS\b[^=]*=\s*\[/g)];
+  if (shardMatches.length !== 1 || groupMatches.length !== 1) return null;
+
+  const shardOpen = shardMatches[0]!.index! + shardMatches[0]![0].length - 1;
+  const shardsBlock = extractBalanced(stripped, shardOpen, '{', '}');
+  if (shardsBlock === null) return null;
+
+  const groupToShard = new Map<string, string>();
+  let i = skipWs(shardsBlock.body, 0);
+  while (i < shardsBlock.body.length) {
+    const key = readObjectKey(shardsBlock.body, i);
+    if (key === null) return null;
+    i = skipWs(shardsBlock.body, key.next);
+    if (shardsBlock.body[i] !== ':') return null;
+    i = skipWs(shardsBlock.body, i + 1);
+    const arr = extractBalanced(shardsBlock.body, i, '[', ']');
+    if (arr === null) return null;
+    const members = parseStringLiteralList(arr.body);
+    if (members === null) return null;
+    for (const member of members) {
+      if (member === '' || groupToShard.has(member)) return null;
+      groupToShard.set(member, key.key);
+    }
+    i = skipWs(shardsBlock.body, arr.next);
+    if (i < shardsBlock.body.length) {
+      if (shardsBlock.body[i] !== ',') return null;
+      i = skipWs(shardsBlock.body, i + 1);
+    }
+  }
+  if (groupToShard.size === 0) return null;
+
+  const groupOpen = groupMatches[0]!.index! + groupMatches[0]![0].length - 1;
+  const groupsBlock = extractBalanced(stripped, groupOpen, '[', ']');
+  if (groupsBlock === null) return null;
+
+  const checkToJob = new Map<string, string>();
+  let g = skipWs(groupsBlock.body, 0);
+  while (g < groupsBlock.body.length) {
+    const obj = extractBalanced(groupsBlock.body, g, '{', '}');
+    if (obj === null) return null;
+    let groupName: string | undefined;
+    let checks: string[] | undefined;
+    let p = skipWs(obj.body, 0);
+    while (p < obj.body.length) {
+      const prop = readObjectKey(obj.body, p);
+      if (prop === null) return null;
+      p = skipWs(obj.body, prop.next);
+      if (obj.body[p] !== ':') return null;
+      p = skipWs(obj.body, p + 1);
+      if (obj.body[p] === '[') {
+        const arr = extractBalanced(obj.body, p, '[', ']');
+        if (arr === null) return null;
+        if (prop.key === 'checks') {
+          const list = parseStringLiteralList(arr.body);
+          if (list === null || checks !== undefined) return null;
+          checks = list;
+        }
+        p = skipWs(obj.body, arr.next);
+      } else {
+        const str = readQuotedString(obj.body, p);
+        if (str === null) return null;
+        if (prop.key === 'group') {
+          if (groupName !== undefined) return null;
+          groupName = str.value;
+        }
+        p = skipWs(obj.body, str.next);
+      }
+      if (p < obj.body.length) {
+        if (obj.body[p] !== ',') return null;
+        p = skipWs(obj.body, p + 1);
+      }
+    }
+    if (groupName === undefined || groupName === '' || checks === undefined) return null;
+    const shard = groupToShard.get(groupName);
+    if (shard === undefined) return null;
+    const jobName = `browser (${shard})`;
+    for (const check of checks) {
+      if (!PICK_TOKEN.test(check) || checkToJob.has(check)) return null;
+      checkToJob.set(check, jobName);
+    }
+    g = skipWs(groupsBlock.body, obj.next);
+    if (g < groupsBlock.body.length) {
+      if (groupsBlock.body[g] !== ',') return null;
+      g = skipWs(groupsBlock.body, g + 1);
+    }
+  }
+  return checkToJob.size > 0 ? checkToJob : null;
+}
+
+function extractBrowserCheckName(command: string, gateBase: string, baseRefOid: string | undefined): string | null {
+  const norm = normalizeCommand(command);
+  const shaMatchesBase = (sha: string) => {
+    const lower = sha.toLowerCase();
+    return lower === gateBase.toLowerCase() || (baseRefOid !== undefined && lower === baseRefOid.toLowerCase());
+  };
+  const matrixMatch = MATRIX_BOUND_CMD.exec(norm);
+  if (matrixMatch !== null) return shaMatchesBase(matrixMatch[1]!) ? 'matrix:check' : null;
+  const protoMatch = PROTOTYPE_BOUND_CMD.exec(norm);
+  if (protoMatch !== null) return shaMatchesBase(protoMatch[1]!) ? 'bottom-app-bar-toolbar:check' : null;
+  for (const runner of EXACT_RUNNERS) {
+    if (norm.startsWith(`${runner} `)) {
+      const rest = norm.slice(runner.length + 1);
+      return PICK_TOKEN.test(rest) ? rest : null;
+    }
+  }
+  return PICK_TOKEN.test(norm) ? norm : null;
+}
+
+type ApiCommit = { sha: string; message: string };
+
+function parseApiCommits(raw: unknown): ApiCommit[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: ApiCommit[] = [];
+  for (const item of raw) {
+    if (item === null || typeof item !== 'object') return null;
+    const row = item as { sha?: unknown; commit?: { message?: unknown } | null };
+    if (typeof row.sha !== 'string' || !COMMIT_SHA.test(row.sha) || typeof row.commit?.message !== 'string') return null;
+    out.push({ sha: row.sha.toLowerCase(), message: row.commit.message });
+  }
+  return out;
+}
+
+async function readPullCommitMessages(
+  input: CiGitHub,
+  repo: string,
+  pr: number,
+  baseRefOid: string | undefined,
+  head: string,
+  initialCommits: readonly { messageBody: string }[],
+): Promise<{ ok: true; messages: string[] } | { ok: false; problem: string }> {
+  if (initialCommits.length < PR_COMMITS_PAGE_SIZE) {
+    return { ok: true, messages: initialCommits.map((commit) => commit.messageBody) };
+  }
+  const headLower = head.toLowerCase();
+  const seen = new Map<string, string>();
+  for (let page = 1; page <= PR_COMMITS_MAX_PAGES; page++) {
+    const pageRaw = await json(input, ['api', `repos/${repo}/pulls/${pr}/commits?per_page=${PR_COMMITS_PAGE_SIZE}&page=${page}`]);
+    const pageCommits = parseApiCommits(pageRaw);
+    if (pageCommits === null) return { ok: false, problem: 'could not read all PR commits from GitHub' };
+    let added = 0;
+    for (const commit of pageCommits) {
+      if (!seen.has(commit.sha)) {
+        seen.set(commit.sha, commit.message);
+        added++;
+      }
+    }
+    if (pageCommits.length < PR_COMMITS_PAGE_SIZE || added === 0) break;
+  }
+  if (seen.size === 0) return { ok: false, problem: 'could not read all PR commits from GitHub' };
+  if (seen.size < GITHUB_COMMITS_CAP) {
+    if (!seen.has(headLower)) {
+      return { ok: false, problem: `PR commits list did not include exact head ${head.slice(0, 12)}` };
+    }
+    return { ok: true, messages: [...seen.values()] };
+  }
+  if (baseRefOid === undefined || !COMMIT_SHA.test(baseRefOid)) {
+    return {
+      ok: false,
+      problem: `PR has at least ${seen.size} commits, reaching GitHub's ${GITHUB_COMMITS_CAP}-commit PR commits limit, and its base SHA is unavailable for comparison`,
+    };
+  }
+  const compareSeen = new Map<string, string>();
+  let totalCommits: number | undefined;
+  for (let page = 1; page <= COMPARE_MAX_PAGES; page++) {
+    const raw = await json(input, ['api', `repos/${repo}/compare/${baseRefOid}...${head}?per_page=${PR_COMMITS_PAGE_SIZE}&page=${page}`]);
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ok: false, problem: `could not verify PR commits beyond GitHub's ${GITHUB_COMMITS_CAP}-commit PR commits limit` };
+    }
+    const cmp = raw as { total_commits?: unknown; commits?: unknown };
+    if (typeof cmp.total_commits !== 'number' || !Number.isSafeInteger(cmp.total_commits) || cmp.total_commits < 1) {
+      return { ok: false, problem: `could not verify PR commits beyond GitHub's ${GITHUB_COMMITS_CAP}-commit PR commits limit` };
+    }
+    if (totalCommits === undefined) totalCommits = cmp.total_commits;
+    else if (cmp.total_commits !== totalCommits) {
+      return { ok: false, problem: `PR commit count changed while comparing ${baseRefOid.slice(0, 12)}...${head.slice(0, 12)}` };
+    }
+    const pageCommits = parseApiCommits(cmp.commits);
+    if (pageCommits === null) {
+      return { ok: false, problem: `could not verify PR commits beyond GitHub's ${GITHUB_COMMITS_CAP}-commit PR commits limit` };
+    }
+    let added = 0;
+    for (const commit of pageCommits) {
+      if (!compareSeen.has(commit.sha)) {
+        compareSeen.set(commit.sha, commit.message);
+        added++;
+      }
+    }
+    if (compareSeen.size >= totalCommits || pageCommits.length === 0 || added === 0 || pageCommits.length < PR_COMMITS_PAGE_SIZE) break;
+  }
+  if (totalCommits === undefined) {
+    return { ok: false, problem: `could not verify PR commits beyond GitHub's ${GITHUB_COMMITS_CAP}-commit PR commits limit` };
+  }
+  if (totalCommits > compareSeen.size) {
+    return {
+      ok: false,
+      problem: `PR has ${totalCommits} commits, exceeding GitHub's ${compareSeen.size}-commit API limit; cannot verify all commit authors`,
+    };
+  }
+  if (compareSeen.size !== totalCommits || !compareSeen.has(headLower)) {
+    return { ok: false, problem: `could not verify all ${totalCommits} PR commits at head ${head.slice(0, 12)}` };
+  }
+  return { ok: true, messages: [...compareSeen.values()] };
+}
+
+type FullCiRow = { command: string; runId: string };
+type RunJob = { name: string; status?: string; conclusion: string | null };
+
+async function readWorkflowRunJobs(input: CiGitHub, repo: string, runId: string): Promise<Map<string, RunJob[]> | null> {
+  const jobsByName = new Map<string, RunJob[]>();
+  let count = 0;
+  let totalCount: number | undefined;
+  let reachedEnd = false;
+  for (let page = 1; page <= RUN_JOBS_MAX_PAGES; page++) {
+    const raw = await json(input, ['api', `repos/${repo}/actions/runs/${runId}/jobs?per_page=${RUN_JOBS_PAGE_SIZE}&page=${page}`]);
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const body = raw as { total_count?: unknown; jobs?: unknown };
+    if (body.total_count !== undefined && (typeof body.total_count !== 'number' || !Number.isSafeInteger(body.total_count) || body.total_count < 0)) {
+      return null;
+    }
+    if (typeof body.total_count === 'number') {
+      if (totalCount === undefined) totalCount = body.total_count;
+      else if (body.total_count !== totalCount) return null;
+    }
+    if (!Array.isArray(body.jobs)) return null;
+    for (const item of body.jobs) {
+      if (item === null || typeof item !== 'object') return null;
+      const job = item as { name?: unknown; status?: unknown; conclusion?: unknown };
+      if (typeof job.name !== 'string' || job.name === ''
+        || (job.status !== undefined && typeof job.status !== 'string')
+        || (job.conclusion !== null && job.conclusion !== undefined && typeof job.conclusion !== 'string')) return null;
+      const list = jobsByName.get(job.name) ?? [];
+      list.push({
+        name: job.name,
+        ...(job.status === undefined ? {} : { status: job.status }),
+        conclusion: job.conclusion ?? null,
+      });
+      jobsByName.set(job.name, list);
+      count++;
+    }
+    if (body.jobs.length === 0 || (totalCount !== undefined && count >= totalCount) || body.jobs.length < RUN_JOBS_PAGE_SIZE) {
+      reachedEnd = true;
+      break;
+    }
+  }
+  if (!reachedEnd) return null;
+  if (totalCount !== undefined && count < totalCount) return null;
+  return jobsByName;
+}
+
+async function verifyFullCiRows(
+  input: CiGitHub,
+  repo: string,
+  head: string,
+  gateBase: string,
+  baseRefOid: string | undefined,
+  rows: readonly FullCiRow[],
+): Promise<{ verifiedCommands: string[]; problems: string[] }> {
+  const uniqueRuns = [...new Set(rows.map((row) => row.runId))];
+  const runResults = new Map<string, { ok: true; jobsByName: Map<string, RunJob[]> } | { ok: false; problem: string }>();
+  const problems = new Set<string>();
+  const headLower = head.toLowerCase();
+
+  for (const runId of uniqueRuns) {
+    const raw = await json(input, ['api', `repos/${repo}/actions/runs/${runId}`]);
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+      const problem = `Full CI run ${runId} could not be read from GitHub`;
+      runResults.set(runId, { ok: false, problem });
+      problems.add(problem);
+      continue;
+    }
+    const run = raw as {
+      id?: unknown; name?: unknown; path?: unknown; event?: unknown;
+      status?: unknown; conclusion?: unknown; head_sha?: unknown;
+    };
+    if (run.id !== undefined && String(run.id) !== runId) {
+      const problem = `Full CI run ${runId} returned mismatched run id ${String(run.id)}`;
+      runResults.set(runId, { ok: false, problem });
+      problems.add(problem);
+      continue;
+    }
+    if (run.path !== CI_WORKFLOW_PATH || (run.name !== undefined && run.name !== CI_WORKFLOW_NAME)) {
+      const problem = `Full CI run ${runId} is workflow ${JSON.stringify(run.path ?? run.name ?? 'unknown')}, not ${CI_WORKFLOW_PATH}`;
+      runResults.set(runId, { ok: false, problem });
+      problems.add(problem);
+      continue;
+    }
+    if (run.event === 'schedule') {
+      const problem = `Full CI run ${runId} is a scheduled workflow run and cannot cover pull request browser rows`;
+      runResults.set(runId, { ok: false, problem });
+      problems.add(problem);
+      continue;
+    }
+    if (typeof run.head_sha !== 'string' || !COMMIT_SHA.test(run.head_sha) || run.head_sha.toLowerCase() !== headLower) {
+      const got = typeof run.head_sha === 'string' && run.head_sha !== '' ? run.head_sha.slice(0, 12) : 'unknown';
+      const problem = `Full CI run ${runId} is for ${got}, not PR head ${head.slice(0, 12)}`;
+      runResults.set(runId, { ok: false, problem });
+      problems.add(problem);
+      continue;
+    }
+    if (run.status !== 'completed') {
+      const problem = `Full CI run ${runId} status is ${String(run.status ?? 'unknown')}, not completed`;
+      runResults.set(runId, { ok: false, problem });
+      problems.add(problem);
+      continue;
+    }
+    if (run.conclusion !== 'success') {
+      const problem = `Full CI run ${runId} conclusion is ${String(run.conclusion ?? 'unknown')}, not success`;
+      runResults.set(runId, { ok: false, problem });
+      problems.add(problem);
+      continue;
+    }
+    const jobsByName = await readWorkflowRunJobs(input, repo, runId);
+    if (jobsByName === null) {
+      const problem = `Full CI run ${runId} jobs could not be read from GitHub`;
+      runResults.set(runId, { ok: false, problem });
+      problems.add(problem);
+      continue;
+    }
+    runResults.set(runId, { ok: true, jobsByName });
+  }
+
+  if (![...runResults.values()].some((res) => res.ok)) {
+    return { verifiedCommands: [], problems: [...problems] };
+  }
+
+  const found = await readCiGitHub(input, ['api', `repos/${repo}/contents/scripts/ci-checks.ts?ref=${head}`,
+    '-H', 'Accept: application/vnd.github.raw+json']);
+  const checkToJob = found.code === 0 && found.stdout.length > 0 && found.stdout.length <= CI_CHECKS_MAX_BYTES
+    ? parseBrowserCheckJobs(found.stdout)
+    : null;
+  if (checkToJob === null) {
+    problems.add(`could not read the browser check-to-job mapping from scripts/ci-checks.ts at ${head.slice(0, 12)}`);
+    return { verifiedCommands: [], problems: [...problems] };
+  }
+
+  const verifiedCommands: string[] = [];
+  for (const row of rows) {
+    const run = runResults.get(row.runId);
+    if (run === undefined || !run.ok) continue;
+    const checkName = extractBrowserCheckName(row.command, gateBase, baseRefOid);
+    if (checkName === null) {
+      problems.add(`Full CI row ${row.command} is not a recognized browser check command`);
+      continue;
+    }
+    const jobName = checkToJob.get(checkName);
+    if (jobName === undefined) {
+      problems.add(`Full CI row ${row.command} has no browser CI job in scripts/ci-checks.ts`);
+      continue;
+    }
+    const matched = run.jobsByName.get(jobName);
+    if (matched === undefined || matched.length === 0) {
+      problems.add(`Full CI run ${row.runId} is missing job "${jobName}"`);
+      continue;
+    }
+    const ok = matched.every((job) => (job.status === undefined || job.status === 'completed') && job.conclusion === 'success');
+    if (!ok) {
+      const states = [...new Set(matched.map((job) => (
+        job.status !== undefined && job.status !== 'completed' ? job.status : (job.conclusion ?? 'unknown')
+      )))].join(', ');
+      problems.add(`Full CI run ${row.runId} job "${jobName}" did not succeed (${states})`);
+      continue;
+    }
+    verifiedCommands.push(row.command);
+  }
+  return { verifiedCommands, problems: [...problems] };
+}
+
+async function details(input: CiGitHub, value: unknown, pr: number, head: string, rules: LaneRules) {
   const row = value as { body?: string; headRefOid?: string; baseRefOid?: string; changedFiles?: number; files?: { path: string }[];
     baseRefName?: string; state?: string; isDraft?: boolean; commits?: { messageBody: string }[];
     comments?: PullComment[]; reviews?: PullComment[] } | null;
@@ -105,8 +620,11 @@ async function details(input: CiGitHub, value: unknown, head: string, rules: Lan
     || typeof row.body !== 'string' || !Array.isArray(row.commits)
     || row.commits.length === 0 || !row.commits.every((commit) => typeof commit?.messageBody === 'string')
     || !Array.isArray(row.files) || !row.files.every((file) => typeof file?.path === 'string')) return null;
-  const authors = new Set([labOf(row.body, rules), ...row.commits.map((commit) => labOf(commit.messageBody, rules))]);
-  if (row.commits.length >= 100) authors.add(undefined);
+  const commitRead = await readPullCommitMessages(input, rules.repository, pr, row.baseRefOid, head, row.commits);
+  const commitProblem = commitRead.ok ? undefined : commitRead.problem;
+  const authors = commitRead.ok
+    ? new Set([labOf(row.body, rules), ...commitRead.messages.map((message) => labOf(message, rules))])
+    : new Set([labOf(row.body, rules), ...row.commits.map((commit) => labOf(commit.messageBody, rules))]);
   const paths = row.files.map(({ path }) => path);
   const core = row.files.length !== row.changedFiles || row.files.length >= 100
     || paths.some((path) => rules.corePaths.some((pattern) => matchesGlob(path, pattern)))
@@ -124,14 +642,27 @@ async function details(input: CiGitHub, value: unknown, head: string, rules: Lan
   const lane: keyof LaneRules['lanes'] = core ? 'core' : 'fast';
   const gate = comments.map((body) => body.split(/\r?\n/)).filter((lines) => lines[0] === rules.gateLog.marker
     && rules.gateLog.header.test(lines[1] ?? '') && rules.gateLog.head.exec(lines[2] ?? '')?.[1] === head);
-  const evidence = gate.length === 1 ? gateEvidence(gate[0]!, lane, rules, authors) : {
+  const parsedEvidence = gate.length === 1 ? gateEvidence(gate[0]!, lane, rules, authors) : {
     gateProblem: gate.length === 0 ? 'no eligible gate log for the exact head'
       : `${gate.length} eligible gate logs for the exact head (expected one)`,
   };
-  return { authors, lane, verdictLabs, ...evidence };
+  let fullCiProblems: string[] = [];
+  let evidence: GateEvidence = parsedEvidence;
+  if (parsedEvidence.gateBase !== undefined && parsedEvidence.fullCiRows.length > 0) {
+    const verified = await verifyFullCiRows(input, rules.repository, head, parsedEvidence.gateBase, row.baseRefOid, parsedEvidence.fullCiRows);
+    fullCiProblems = verified.problems;
+    evidence = {
+      gateBase: parsedEvidence.gateBase,
+      passingCommands: [...parsedEvidence.passingCommands, ...verified.verifiedCommands],
+      fullCiRows: parsedEvidence.fullCiRows,
+    };
+  }
+  return { head, baseRef: row.baseRefName!, authors, commitProblem, fullCiProblems, lane, verdictLabs, ...evidence };
 }
 
-type GateEvidence = { gateBase: string; gateProblem?: never } | { gateBase?: never; gateProblem: string };
+type GateEvidence =
+  | { gateBase: string; passingCommands: string[]; fullCiRows: FullCiRow[]; gateProblem?: never }
+  | { gateBase?: never; passingCommands?: never; fullCiRows?: never; gateProblem: string };
 
 function gateEvidence(lines: string[], lane: string, rules: LaneRules, authors: ReadonlySet<string | undefined>): GateEvidence {
   const format = rules.gateLog;
@@ -146,6 +677,29 @@ function gateEvidence(lines: string[], lane: string, rules: LaneRules, authors: 
   }
   const bad = rows.findIndex((row) => row === null || (row[3] !== 'pass' && !row[3]?.startsWith('n/a')));
   if (bad !== -1) return { gateProblem: `gate log command row ${bad + 1} ${rows[bad] === null ? 'is malformed' : 'is marked fail'}` };
+  const passingCommands: string[] = [];
+  const fullCiRows: FullCiRow[] = [];
+  for (let idx = 0; idx < rows.length; idx++) {
+    const row = rows[idx]!;
+    const gateKind = row[1];
+    const command = row[2];
+    const resultCell = row[3];
+    if (typeof command !== 'string' || typeof resultCell !== 'string') continue;
+    if (resultCell === 'pass') {
+      passingCommands.push(command);
+      continue;
+    }
+    if (FULL_CI_NA_PREFIX.test(resultCell)) {
+      const match = FULL_CI_NA.exec(resultCell);
+      if (match === null) {
+        return { gateProblem: `gate log command row ${idx + 1} has an invalid Full CI reference` };
+      }
+      if (gateKind !== 'browser') {
+        return { gateProblem: `gate log command row ${idx + 1} claims Full CI coverage on non-browser gate ${gateKind ?? 'unknown'}` };
+      }
+      fullCiRows.push({ command, runId: match[1]! });
+    }
+  }
   const result = lines.filter((line) => line.startsWith('Result:'));
   if (result.length !== 1 || format.result.exec(result[0]!)?.[1] !== 'pass') {
     return { gateProblem: 'the gate log needs exactly one passing Result' };
@@ -158,33 +712,44 @@ function gateEvidence(lines: string[], lane: string, rules: LaneRules, authors: 
   if (!format.signature.test(last) || lab === undefined || !authors.has(lab)) {
     return { gateProblem: 'the gate log needs a signature from an author lab' };
   }
-  return { gateBase: next };
+  return { gateBase: next, passingCommands, fullCiRows };
 }
 
 export async function readLanePull(input: CiGitHub, rules: LaneRules, number: number, head: string) {
   const read = await readPrSnapshot({ ...input, repo: rules.repository, pr: number, expectedHead: head });
   if (read.code !== 0) return null;
-  try { return await details(input, JSON.parse(read.stdout), head, rules); } catch { return null; }
+  try { return await details(input, JSON.parse(read.stdout), number, head, rules); } catch { return null; }
 }
 
 export async function lanePullProblems(input: CiGitHub, rules: LaneRules, info: Awaited<ReturnType<typeof readLanePull>>, tip: string): Promise<string[]> {
   if (info === null) return ['could not verify an open, non-draft PR at the exact PR head on a configured base'];
   const problems: string[] = [];
   if (info.gateBase === undefined) problems.push(info.gateProblem);
-  if (info.authors.has(undefined)) problems.push('a PR or commit signature has no recognized author lab');
+  if (info.fullCiProblems.length > 0) problems.push(...info.fullCiProblems);
+  if (info.commitProblem !== undefined) problems.push(info.commitProblem);
+  else if (info.authors.has(undefined)) problems.push('a PR or commit signature has no recognized author lab');
   const required = rules.lanes[info.lane].reviewers;
   if (info.verdictLabs.size < required) {
     problems.push(`the ${info.lane} lane has ${info.verdictLabs.size} of ${required} required cross-lab approvals at the exact head`);
   }
-  if (problems.length > 0 || info.gateBase === undefined || info.gateBase === tip) return problems;
-  const diff = await json(input, ['api', `repos/${rules.repository}/compare/${info.gateBase}...${tip}?per_page=1`]) as {
+  if (problems.length > 0 || info.gateBase === undefined) return problems;
+  let baseTip = tip;
+  if (info.baseRef !== 'next') {
+    const branch = await json(input, ['api', `repos/${rules.repository}/commits/${info.baseRef}?per_page=1`]) as { sha?: unknown } | null;
+    if (typeof branch?.sha !== 'string' || !COMMIT_SHA.test(branch.sha)) {
+      return [`could not read current ${info.baseRef} tip to verify the gate log's Next ${info.gateBase}`];
+    }
+    baseTip = branch.sha;
+  }
+  if (info.gateBase.toLowerCase() === baseTip.toLowerCase()) return [];
+  const diff = await json(input, ['api', `repos/${rules.repository}/compare/${info.gateBase}...${baseTip}?per_page=1`]) as {
     status?: string; merge_base_commit?: { sha: string };
   } | null;
   if (diff?.status === undefined || diff.merge_base_commit?.sha === undefined) {
-    return [`could not verify that the gate log's Next ${info.gateBase} is an ancestor of current next ${tip}`];
+    return [`could not verify that the gate log's Next ${info.gateBase} is an ancestor of current ${info.baseRef} ${baseTip}`];
   }
-  return diff.status === 'ahead' && diff.merge_base_commit.sha === info.gateBase ? []
-    : [`the gate log's Next ${info.gateBase} is not an ancestor of current next ${tip}`];
+  return (diff.status === 'ahead' || diff.status === 'identical') && diff.merge_base_commit.sha.toLowerCase() === info.gateBase.toLowerCase() ? []
+    : [`the gate log's Next ${info.gateBase} is not an ancestor of current ${info.baseRef} ${baseTip}`];
 }
 
 export async function lanePullReady(input: CiGitHub, rules: LaneRules, info: Awaited<ReturnType<typeof readLanePull>>, tip: string): Promise<boolean> {
@@ -265,6 +830,14 @@ export async function laneTick(rules: LaneRules, state: LaneState, source: LaneS
       }
       delete review.signed;
 
+      if (info.commitProblem !== undefined) {
+        if (review.verdict !== 'commit-history' && await notify(rules.escalation.lead, `commits:${key}:${head}`,
+          `${label}: ${info.commitProblem}. Review needs your attention.`)) {
+          review.verdict = 'commit-history';
+          source.save();
+        }
+        continue;
+      }
       if (info.authors.has(undefined)) {
         if (review.verdict !== 'unknown-author' && await notify(rules.escalation.lead, `author:${key}:${head}`,
           `${label}: author lab could not be established from the Agent lines. Review needs your attention.`)) {
