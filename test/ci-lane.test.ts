@@ -702,6 +702,38 @@ test('accepts Full CI n/a browser rows only when ci.yml completed green at exact
     `PROTOTYPE_BASE_SHA=${MERGE} bun run bottom-app-bar-toolbar:check`,
   ]);
 
+  // 1b. Dynamic workflow run-name (e.g. `CI PR #<n> against <base> (full-ci)` or `CI · workflow_dispatch · ...`)
+  // passes when path is .github/workflows/ci.yml, event is an allowed trigger, and head/status/jobs match.
+  for (const [label, runBody] of [
+    [
+      'PR run-name on pull_request',
+      {
+        id: Number(runId),
+        name: `CI PR #12 against ${baseSha} (full-ci)`,
+        path: '.github/workflows/ci.yml',
+        event: 'pull_request',
+        status: 'completed',
+        conclusion: 'success',
+        head_sha: HEAD,
+      },
+    ],
+    [
+      'workflow_dispatch run-name',
+      {
+        id: Number(runId),
+        name: 'CI · workflow_dispatch · next',
+        path: '.github/workflows/ci.yml',
+        event: 'workflow_dispatch',
+        status: 'completed',
+        conclusion: 'success',
+        head_sha: HEAD,
+      },
+    ],
+  ] as const) {
+    const dynamicName = await evaluate({ runResponse: { code: 0, body: runBody } });
+    expect(dynamicName.problems, label).toEqual([]);
+  }
+
   // 2. Text alone never counts when the Full CI run cannot be verified from GitHub.
   const textOnly = await evaluate({ runResponse: { code: 1, body: null } });
   expect(textOnly.problems.some((p) => p.includes(`Full CI run ${runId} could not be read`))).toBe(true);
@@ -711,7 +743,7 @@ test('accepts Full CI n/a browser rows only when ci.yml completed green at exact
   const wrongHead = await evaluate({
     runResponse: {
       code: 0,
-      body: { id: Number(runId), name: 'CI', path: '.github/workflows/ci.yml', status: 'completed', conclusion: 'success', head_sha: otherHead },
+      body: { id: Number(runId), name: `CI PR #12 against ${baseSha}`, path: '.github/workflows/ci.yml', event: 'pull_request', status: 'completed', conclusion: 'success', head_sha: otherHead },
     },
   });
   expect(wrongHead.problems.some((p) => p.includes('not PR head'))).toBe(true);
@@ -744,20 +776,20 @@ test('accepts Full CI n/a browser rows only when ci.yml completed green at exact
   });
   expect(skippedJob.problems.some((p) => p.includes('browser (shard-beta)') && p.includes('skipped'))).toBe(true);
 
-  // 6. Non-CI workflow run (not .github/workflows/ci.yml): refused.
+  // 6. Non-CI workflow run (not .github/workflows/ci.yml), even if its display name is 'CI': refused.
   const nonCiWorkflow = await evaluate({
     runResponse: {
       code: 0,
-      body: { id: Number(runId), name: 'Merge evidence', path: '.github/workflows/merge-evidence.yml', status: 'completed', conclusion: 'success', head_sha: HEAD },
+      body: { id: Number(runId), name: 'CI', path: '.github/workflows/merge-evidence.yml', event: 'pull_request', status: 'completed', conclusion: 'success', head_sha: HEAD },
     },
   });
   expect(nonCiWorkflow.problems.some((p) => p.includes('not .github/workflows/ci.yml'))).toBe(true);
 
-  // 7. Non-completed, failed, or scheduled workflow run: refused.
+  // 7. Non-completed, failed, scheduled, missing-event, or disallowed-event workflow run: refused.
   const inProgress = await evaluate({
     runResponse: {
       code: 0,
-      body: { id: Number(runId), name: 'CI', path: '.github/workflows/ci.yml', status: 'in_progress', conclusion: null, head_sha: HEAD },
+      body: { id: Number(runId), name: `CI PR #12 against ${baseSha}`, path: '.github/workflows/ci.yml', event: 'pull_request', status: 'in_progress', conclusion: null, head_sha: HEAD },
     },
   });
   expect(inProgress.problems.some((p) => p.includes('not completed'))).toBe(true);
@@ -765,7 +797,7 @@ test('accepts Full CI n/a browser rows only when ci.yml completed green at exact
   const failedRun = await evaluate({
     runResponse: {
       code: 0,
-      body: { id: Number(runId), name: 'CI', path: '.github/workflows/ci.yml', status: 'completed', conclusion: 'failure', head_sha: HEAD },
+      body: { id: Number(runId), name: `CI PR #12 against ${baseSha}`, path: '.github/workflows/ci.yml', event: 'pull_request', status: 'completed', conclusion: 'failure', head_sha: HEAD },
     },
   });
   expect(failedRun.problems.some((p) => p.includes('not success'))).toBe(true);
@@ -773,10 +805,26 @@ test('accepts Full CI n/a browser rows only when ci.yml completed green at exact
   const scheduledRun = await evaluate({
     runResponse: {
       code: 0,
-      body: { id: Number(runId), name: 'CI', path: '.github/workflows/ci.yml', event: 'schedule', status: 'completed', conclusion: 'success', head_sha: HEAD },
+      body: { id: Number(runId), name: 'CI · schedule · next', path: '.github/workflows/ci.yml', event: 'schedule', status: 'completed', conclusion: 'success', head_sha: HEAD },
     },
   });
   expect(scheduledRun.problems.some((p) => p.includes('scheduled workflow run'))).toBe(true);
+
+  const missingEventRun = await evaluate({
+    runResponse: {
+      code: 0,
+      body: { id: Number(runId), name: `CI PR #12 against ${baseSha}`, path: '.github/workflows/ci.yml', status: 'completed', conclusion: 'success', head_sha: HEAD },
+    },
+  });
+  expect(missingEventRun.problems.some((p) => p.includes('not an allowed CI trigger'))).toBe(true);
+
+  const disallowedEventRun = await evaluate({
+    runResponse: {
+      code: 0,
+      body: { id: Number(runId), name: `CI PR #12 against ${baseSha}`, path: '.github/workflows/ci.yml', event: 'pull_request_target', status: 'completed', conclusion: 'success', head_sha: HEAD },
+    },
+  });
+  expect(disallowedEventRun.problems.some((p) => p.includes('not an allowed CI trigger'))).toBe(true);
 
   // 8. Non-browser gate row claiming Full CI coverage: refused.
   const nonBrowserRow = await evaluate({
