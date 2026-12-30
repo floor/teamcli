@@ -456,29 +456,43 @@ type FullCiRow = { gate: string; command: string; runId: string };
 const isWholeIsolateTestsRow = (row: FullCiRow): boolean => row.gate === 'tests' && row.command === 'bun test --isolate';
 type RunJob = { name: string; status?: string; conclusion: string | null };
 
-async function readWorkflowRunJobs(input: CiGitHub, repo: string, runId: string): Promise<Map<string, RunJob[]> | null> {
+type RunJobsRead = { ok: true; jobsByName: Map<string, RunJob[]> } | { ok: false; problem: string };
+
+async function readWorkflowRunJobs(input: CiGitHub, repo: string, runId: string, attempt: number): Promise<RunJobsRead> {
   const jobsByName = new Map<string, RunJob[]>();
   let count = 0;
   let totalCount: number | undefined;
   let reachedEnd = false;
+  const unreadable = (): RunJobsRead => ({ ok: false, problem: `Full CI run ${runId} jobs could not be read from GitHub` });
   for (let page = 1; page <= RUN_JOBS_MAX_PAGES; page++) {
-    const raw = await json(input, ['api', `repos/${repo}/actions/runs/${runId}/jobs?per_page=${RUN_JOBS_PAGE_SIZE}&page=${page}`]);
-    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const raw = await json(input, ['api', `repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=${RUN_JOBS_PAGE_SIZE}&page=${page}`]);
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return unreadable();
     const body = raw as { total_count?: unknown; jobs?: unknown };
     if (body.total_count !== undefined && (typeof body.total_count !== 'number' || !Number.isSafeInteger(body.total_count) || body.total_count < 0)) {
-      return null;
+      return unreadable();
     }
     if (typeof body.total_count === 'number') {
       if (totalCount === undefined) totalCount = body.total_count;
-      else if (body.total_count !== totalCount) return null;
+      else if (body.total_count !== totalCount) return unreadable();
     }
-    if (!Array.isArray(body.jobs)) return null;
+    if (!Array.isArray(body.jobs)) return unreadable();
     for (const item of body.jobs) {
-      if (item === null || typeof item !== 'object') return null;
-      const job = item as { name?: unknown; status?: unknown; conclusion?: unknown };
+      if (item === null || typeof item !== 'object') return unreadable();
+      const job = item as { name?: unknown; status?: unknown; conclusion?: unknown; run_attempt?: unknown };
       if (typeof job.name !== 'string' || job.name === ''
         || (job.status !== undefined && typeof job.status !== 'string')
-        || (job.conclusion !== null && job.conclusion !== undefined && typeof job.conclusion !== 'string')) return null;
+        || (job.conclusion !== null && job.conclusion !== undefined && typeof job.conclusion !== 'string')) return unreadable();
+      if (job.run_attempt !== undefined) {
+        if (typeof job.run_attempt !== 'number' || !Number.isSafeInteger(job.run_attempt) || job.run_attempt < 1) {
+          return { ok: false, problem: `Full CI run ${runId} job "${job.name}" has an invalid run_attempt` };
+        }
+        if (job.run_attempt > attempt) {
+          return { ok: false, problem: `Full CI run ${runId} jobs are from a later attempt (${job.run_attempt}), not verified attempt ${attempt}` };
+        }
+        if (job.run_attempt !== attempt) {
+          return { ok: false, problem: `Full CI run ${runId} jobs returned run_attempt ${job.run_attempt}, not verified attempt ${attempt}` };
+        }
+      }
       const list = jobsByName.get(job.name) ?? [];
       list.push({
         name: job.name,
@@ -493,9 +507,9 @@ async function readWorkflowRunJobs(input: CiGitHub, repo: string, runId: string)
       break;
     }
   }
-  if (!reachedEnd) return null;
-  if (totalCount !== undefined && count < totalCount) return null;
-  return jobsByName;
+  if (!reachedEnd) return unreadable();
+  if (totalCount !== undefined && count < totalCount) return unreadable();
+  return { ok: true, jobsByName };
 }
 
 async function verifyFullCiRows(
@@ -521,7 +535,7 @@ async function verifyFullCiRows(
     }
     const run = raw as {
       id?: unknown; name?: unknown; path?: unknown; event?: unknown;
-      status?: unknown; conclusion?: unknown; head_sha?: unknown;
+      status?: unknown; conclusion?: unknown; head_sha?: unknown; run_attempt?: unknown;
     };
     if (run.id !== undefined && String(run.id) !== runId) {
       const problem = `Full CI run ${runId} returned mismatched run id ${String(run.id)}`;
@@ -566,14 +580,40 @@ async function verifyFullCiRows(
       problems.add(problem);
       continue;
     }
-    const jobsByName = await readWorkflowRunJobs(input, repo, runId);
-    if (jobsByName === null) {
-      const problem = `Full CI run ${runId} jobs could not be read from GitHub`;
+    const attempt = run.run_attempt;
+    if (typeof attempt !== 'number' || !Number.isSafeInteger(attempt) || attempt < 1) {
+      const problem = `Full CI run ${runId} has invalid run_attempt ${JSON.stringify(run.run_attempt ?? null)}`;
       runResults.set(runId, { ok: false, problem });
       problems.add(problem);
       continue;
     }
-    runResults.set(runId, { ok: true, jobsByName });
+    const jobsRead = await readWorkflowRunJobs(input, repo, runId, attempt);
+    if (!jobsRead.ok) {
+      const problem = jobsRead.problem;
+      runResults.set(runId, { ok: false, problem });
+      problems.add(problem);
+      continue;
+    }
+    if (run.event === 'workflow_dispatch') {
+      const nightly = jobsRead.jobsByName.get('nightly-issue');
+      if (nightly === undefined || nightly.length === 0) {
+        const problem = `Full CI run ${runId} (workflow_dispatch) is missing the nightly-issue job required to prove it is not a nightly run`;
+        runResults.set(runId, { ok: false, problem });
+        problems.add(problem);
+        continue;
+      }
+      const skipped = nightly.every((job) => (job.status === undefined || job.status === 'completed') && job.conclusion === 'skipped');
+      if (!skipped) {
+        const states = [...new Set(nightly.map((job) => (
+          job.status !== undefined && job.status !== 'completed' ? job.status : (job.conclusion ?? 'unknown')
+        )))].join(', ');
+        const problem = `Full CI run ${runId} (workflow_dispatch) ran nightly-issue (${states}), so it tested nightly next instead of head ${head.slice(0, 12)}`;
+        runResults.set(runId, { ok: false, problem });
+        problems.add(problem);
+        continue;
+      }
+    }
+    runResults.set(runId, { ok: true, jobsByName: jobsRead.jobsByName });
   }
 
   if (![...runResults.values()].some((res) => res.ok)) {
@@ -700,8 +740,14 @@ function gateEvidence(lines: string[], lane: string, rules: LaneRules, authors: 
   if (next === undefined || !COMMIT_SHA.test(next)) return { gateProblem: 'the gate log needs a full Next SHA' };
   const declaredLane = format.lane.exec(lines[4] ?? '')?.[1];
   if (declaredLane !== lane) return { gateProblem: `the gate log declares ${declaredLane ?? 'no lane'} but the PR requires ${lane}` };
-  const table = lines.filter((line) => line.startsWith('|'));
-  const rows = table.slice(2).map((line) => format.row.exec(line));
+  const table = lines.filter((line) => line.trimStart().startsWith('|'));
+  const rows = table.slice(2).map((line) => {
+    const match = format.row.exec(line);
+    if (match === null) return null;
+    const command = match[2];
+    if (typeof command === 'string' && line.includes('`') && !line.includes(`\`${command}\``)) return null;
+    return match;
+  });
   if (table[0] !== '| Gate | Command | Result | Seconds |' || !/^\|[ |:-]+\|$/.test(table[1] ?? '') || rows.length === 0) {
     return { gateProblem: 'the gate log needs a command results table' };
   }

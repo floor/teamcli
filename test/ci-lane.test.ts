@@ -379,6 +379,90 @@ export const GROUPS: readonly Group[] = [
 ];
 `;
 
+const FULL_CI_FIXTURE_RUN_ID = '52442193919';
+
+type FullCiFixture = {
+  rows?: string[];
+  gate?: string;
+  runResponse?: { code: number; body: unknown };
+  jobsPages?: { total_count: number; jobs: { name: string; status?: string; conclusion: string | null; run_attempt?: number }[] }[];
+  ciChecksSource?: { code: number; stdout: string };
+};
+
+async function evaluateFullCiLog(fixture: FullCiFixture) {
+  const baseSha = 'b'.repeat(40);
+  const runId = FULL_CI_FIXTURE_RUN_ID;
+  const rows = fixture.rows ?? [
+    '| static | `bun run ts:check` | pass | 4 |',
+    `| tests | \`bun test --isolate\` | n/a: covered by Full CI ${runId} | 0 |`,
+    `| browser | \`bun run widget-a:check\` | n/a: covered by Full CI ${runId} | 0 |`,
+  ];
+  const gate = fixture.gate ?? makeGateComment(HEAD, MERGE, 'fast', rows, runId);
+  const defaultJobsPages = [{
+    total_count: 3,
+    jobs: [
+      { name: 'tests', status: 'completed', conclusion: 'success' },
+      { name: 'browser (shard-alpha)', status: 'completed', conclusion: 'success' },
+      { name: 'filler', status: 'completed', conclusion: 'success' },
+    ],
+  }];
+  const pages = fixture.jobsPages ?? defaultJobsPages;
+  const runRes = fixture.runResponse ?? {
+    code: 0,
+    body: { id: Number(runId), name: `CI PR #12 against ${baseSha} (full-ci)`, path: '.github/workflows/ci.yml', event: 'pull_request', status: 'completed', conclusion: 'success', head_sha: HEAD, run_attempt: 1 },
+  };
+  const ciChecks = fixture.ciChecksSource ?? { code: 0, stdout: SYNTHETIC_CI_CHECKS };
+  const jobRequests: string[] = [];
+  const githubInput = {
+    home: '',
+    cwd: '/checkout',
+    via: 'team-gh' as const,
+    now: () => AT,
+    github: (_via: unknown, _cwd: string, args: readonly string[]) => {
+      if (args[0] === 'api' && typeof args[1] === 'string') {
+        if (args[1] === `repos/${REPO}/actions/runs/${runId}`) {
+          return { code: runRes.code, stdout: runRes.code === 0 ? JSON.stringify(runRes.body) : '', stderr: runRes.code === 0 ? '' : 'not found' };
+        }
+        const jobsMatch = new RegExp(`^repos/${REPO}/actions/runs/${runId}/attempts/(\\d+)/jobs\\?per_page=100&page=(\\d+)$`).exec(args[1]);
+        if (jobsMatch !== null) {
+          jobRequests.push(args[1]);
+          const page = Number(jobsMatch[2]);
+          const data = pages[page - 1] ?? { total_count: pages[0]?.total_count ?? 0, jobs: [] };
+          return { code: 0, stdout: JSON.stringify(data), stderr: '' };
+        }
+        if (args[1] === `repos/${REPO}/contents/scripts/ci-checks.ts?ref=${HEAD}`) {
+          return { code: ciChecks.code, stdout: ciChecks.stdout, stderr: ciChecks.code === 0 ? '' : 'not found' };
+        }
+        if (args[1] === `repos/${REPO}/commits/main?per_page=1`) {
+          return { code: 0, stdout: JSON.stringify({ sha: MERGE }), stderr: '' };
+        }
+        return { code: 1, stdout: '', stderr: `unexpected api call: ${args[1]}` };
+      }
+      return {
+        code: 0,
+        stderr: '',
+        stdout: JSON.stringify({
+          headRefOid: HEAD,
+          baseRefOid: baseSha,
+          baseRefName: 'main',
+          state: 'OPEN',
+          isDraft: false,
+          body: 'Release PR\nAgent: GPT Sol · builder',
+          changedFiles: 1,
+          files: [{ path: 'src/components/a.ts' }],
+          commits: [{ messageBody: 'Agent: GPT Sol · builder' }],
+          comments: [
+            { body: `Approve at ${HEAD}\nAgent: Claude · reviewer`, authorAssociation: 'MEMBER' },
+            { body: gate, authorAssociation: 'MEMBER' },
+          ],
+        }),
+      };
+    },
+  };
+  const info = await readLanePull(githubInput, rules, 12, HEAD);
+  return { info, problems: await lanePullProblems(githubInput, rules, info, MERGE), jobRequests };
+}
+
 test('pages PR commits past 100: 101 known commits pass, 101 with an unknown author on page 2 is refused, and commit 101 author lab is excluded from approvals', async () => {
   const baseSha = 'b'.repeat(40);
   const runCase = async (commits: { sha: string; message: string }[], approvals: string[]) => {
@@ -638,7 +722,7 @@ test('accepts Full CI n/a browser rows only when ci.yml completed green at exact
     const pages = fixture.jobsPages ?? defaultJobsPages;
     const runRes = fixture.runResponse ?? {
       code: 0,
-      body: { id: Number(runId), name: 'CI', path: '.github/workflows/ci.yml', event: 'pull_request', status: 'completed', conclusion: 'success', head_sha: HEAD },
+      body: { id: Number(runId), name: 'CI', path: '.github/workflows/ci.yml', event: 'pull_request', status: 'completed', conclusion: 'success', head_sha: HEAD, run_attempt: 1 },
     };
     const ciChecks = fixture.ciChecksSource ?? { code: 0, stdout: SYNTHETIC_CI_CHECKS };
 
@@ -652,7 +736,7 @@ test('accepts Full CI n/a browser rows only when ci.yml completed green at exact
           if (args[1] === `repos/${REPO}/actions/runs/${runId}`) {
             return { code: runRes.code, stdout: runRes.code === 0 ? JSON.stringify(runRes.body) : '', stderr: runRes.code === 0 ? '' : 'not found' };
           }
-          const jobsMatch = new RegExp(`^repos/${REPO}/actions/runs/${runId}/jobs\\?per_page=100&page=(\\d+)$`).exec(args[1]);
+          const jobsMatch = new RegExp(`^repos/${REPO}/actions/runs/${runId}/attempts/\\d+/jobs\\?per_page=100&page=(\\d+)$`).exec(args[1]);
           if (jobsMatch !== null) {
             const page = Number(jobsMatch[1]);
             const data = pages[page - 1] ?? { total_count: pages[0]?.total_count ?? 0, jobs: [] };
@@ -704,10 +788,10 @@ test('accepts Full CI n/a browser rows only when ci.yml completed green at exact
 
   // 1b. Dynamic workflow run-name (e.g. `CI PR #<n> against <base> (full-ci)` or `CI · workflow_dispatch · ...`)
   // passes when path is .github/workflows/ci.yml, event is an allowed trigger, and head/status/jobs match.
-  for (const [label, runBody] of [
-    [
-      'PR run-name on pull_request',
-      {
+  for (const { label, runBody, jobsPages } of [
+    {
+      label: 'PR run-name on pull_request',
+      runBody: {
         id: Number(runId),
         name: `CI PR #12 against ${baseSha} (full-ci)`,
         path: '.github/workflows/ci.yml',
@@ -715,11 +799,12 @@ test('accepts Full CI n/a browser rows only when ci.yml completed green at exact
         status: 'completed',
         conclusion: 'success',
         head_sha: HEAD,
+        run_attempt: 1,
       },
-    ],
-    [
-      'workflow_dispatch run-name',
-      {
+    },
+    {
+      label: 'workflow_dispatch run-name',
+      runBody: {
         id: Number(runId),
         name: 'CI · workflow_dispatch · next',
         path: '.github/workflows/ci.yml',
@@ -727,10 +812,21 @@ test('accepts Full CI n/a browser rows only when ci.yml completed green at exact
         status: 'completed',
         conclusion: 'success',
         head_sha: HEAD,
+        run_attempt: 1,
       },
-    ],
-  ] as const) {
-    const dynamicName = await evaluate({ runResponse: { code: 0, body: runBody } });
+      jobsPages: [{
+        total_count: 5,
+        jobs: [
+          { name: 'browser (shard-alpha)', status: 'completed', conclusion: 'success' },
+          { name: 'browser (conformance-matrix)', status: 'completed', conclusion: 'success' },
+          { name: 'browser (shard-beta)', status: 'completed', conclusion: 'success' },
+          { name: 'browser (bottom-app-bar-toolbar)', status: 'completed', conclusion: 'success' },
+          { name: 'nightly-issue', status: 'completed', conclusion: 'skipped' },
+        ],
+      }],
+    },
+  ]) {
+    const dynamicName = await evaluate({ runResponse: { code: 0, body: runBody }, ...(jobsPages === undefined ? {} : { jobsPages }) });
     expect(dynamicName.problems, label).toEqual([]);
   }
 
@@ -890,7 +986,7 @@ test('accepts the whole-isolate tests row as Full CI n/a only when ci.yml succee
     const pages = fixture.jobsPages ?? defaultJobsPages;
     const runRes = fixture.runResponse ?? {
       code: 0,
-      body: { id: Number(runId), name: `CI PR #12 against ${baseSha} (full-ci)`, path: '.github/workflows/ci.yml', event: 'pull_request', status: 'completed', conclusion: 'success', head_sha: HEAD },
+      body: { id: Number(runId), name: `CI PR #12 against ${baseSha} (full-ci)`, path: '.github/workflows/ci.yml', event: 'pull_request', status: 'completed', conclusion: 'success', head_sha: HEAD, run_attempt: 1 },
     };
     const ciChecks = fixture.ciChecksSource ?? { code: 0, stdout: SYNTHETIC_CI_CHECKS };
     const githubInput = {
@@ -903,7 +999,7 @@ test('accepts the whole-isolate tests row as Full CI n/a only when ci.yml succee
           if (args[1] === `repos/${REPO}/actions/runs/${runId}`) {
             return { code: runRes.code, stdout: runRes.code === 0 ? JSON.stringify(runRes.body) : '', stderr: runRes.code === 0 ? '' : 'not found' };
           }
-          const jobsMatch = new RegExp(`^repos/${REPO}/actions/runs/${runId}/jobs\\?per_page=100&page=(\\d+)$`).exec(args[1]);
+          const jobsMatch = new RegExp(`^repos/${REPO}/actions/runs/${runId}/attempts/\\d+/jobs\\?per_page=100&page=(\\d+)$`).exec(args[1]);
           if (jobsMatch !== null) {
             const page = Number(jobsMatch[1]);
             const data = pages[page - 1] ?? { total_count: pages[0]?.total_count ?? 0, jobs: [] };
@@ -1035,6 +1131,105 @@ test('accepts the whole-isolate tests row as Full CI n/a only when ci.yml succee
     ],
   });
   expect(browserGateRow.problems.some((p) => p.includes('not a recognized browser check command'))).toBe(true);
+});
+
+test('requires a workflow_dispatch Full CI run to prove the nightly-issue job exists and was skipped', async () => {
+  const runId = FULL_CI_FIXTURE_RUN_ID;
+  const dispatchRun = {
+    code: 0,
+    body: { id: Number(runId), name: 'CI · workflow_dispatch · next', path: '.github/workflows/ci.yml', event: 'workflow_dispatch', status: 'completed', conclusion: 'success', head_sha: HEAD, run_attempt: 1 },
+  };
+  const jobs = (nightly: { name: string; status: string; conclusion: string } | undefined) => [{
+    total_count: nightly === undefined ? 3 : 4,
+    jobs: [
+      { name: 'tests', status: 'completed', conclusion: 'success' },
+      { name: 'browser (shard-alpha)', status: 'completed', conclusion: 'success' },
+      { name: 'filler', status: 'completed', conclusion: 'success' },
+      ...(nightly === undefined ? [] : [nightly]),
+    ],
+  }];
+  const skipped = await evaluateFullCiLog({ runResponse: dispatchRun, jobsPages: jobs({ name: 'nightly-issue', status: 'completed', conclusion: 'skipped' }) });
+  expect(skipped.problems).toEqual([]);
+  expect(skipped.info && 'passingCommands' in skipped.info ? skipped.info.passingCommands : []).toContain('bun test --isolate');
+
+  const missing = await evaluateFullCiLog({ runResponse: dispatchRun, jobsPages: jobs(undefined) });
+  expect(missing.problems.some((p) => p.includes('nightly-issue') && p.includes('missing'))).toBe(true);
+
+  const ran = await evaluateFullCiLog({ runResponse: dispatchRun, jobsPages: jobs({ name: 'nightly-issue', status: 'completed', conclusion: 'success' }) });
+  expect(ran.problems.some((p) => p.includes('nightly-issue') && p.includes('success'))).toBe(true);
+});
+
+test('asks for jobs of the verified run_attempt and refuses a missing, mismatched or later attempt', async () => {
+  const runId = FULL_CI_FIXTURE_RUN_ID;
+  const runWith = (attempt: number | undefined) => ({
+    code: 0,
+    body: {
+      id: Number(runId), name: `CI PR #12 against ${'b'.repeat(40)} (full-ci)`, path: '.github/workflows/ci.yml',
+      event: 'pull_request', status: 'completed', conclusion: 'success', head_sha: HEAD,
+      ...(attempt === undefined ? {} : { run_attempt: attempt }),
+    },
+  });
+  const jobsWith = (testsAttempt: number | undefined, browserAttempt: number | undefined) => [{
+    total_count: 3,
+    jobs: [
+      { name: 'tests', status: 'completed', conclusion: 'success', ...(testsAttempt === undefined ? {} : { run_attempt: testsAttempt }) },
+      { name: 'browser (shard-alpha)', status: 'completed', conclusion: 'success', ...(browserAttempt === undefined ? {} : { run_attempt: browserAttempt }) },
+      { name: 'filler', status: 'completed', conclusion: 'success', run_attempt: 2 },
+    ],
+  }];
+
+  const green = await evaluateFullCiLog({ runResponse: runWith(2), jobsPages: jobsWith(2, 2) });
+  expect(green.problems).toEqual([]);
+  expect(green.jobRequests).toContain(`repos/${REPO}/actions/runs/${runId}/attempts/2/jobs?per_page=100&page=1`);
+
+  const missing = await evaluateFullCiLog({ runResponse: runWith(undefined), jobsPages: jobsWith(undefined, undefined) });
+  expect(missing.problems.some((p) => p.includes('invalid run_attempt'))).toBe(true);
+
+  const mismatch = await evaluateFullCiLog({ runResponse: runWith(2), jobsPages: jobsWith(1, 2) });
+  expect(mismatch.problems.some((p) => p.includes('run_attempt 1') && p.includes('not verified attempt 2'))).toBe(true);
+
+  const later = await evaluateFullCiLog({ runResponse: runWith(1), jobsPages: jobsWith(2, 2) });
+  expect(later.problems.some((p) => p.includes('later attempt') && p.includes('not verified attempt 1'))).toBe(true);
+  expect(later.jobRequests).toContain(`repos/${REPO}/actions/runs/${runId}/attempts/1/jobs?per_page=100&page=1`);
+});
+
+test('finds indented table rows and refuses an unmatched single backtick', async () => {
+  const gateWithRows = (rows: string[]) => [
+    marker,
+    'Gate log v1',
+    `Head: ${HEAD}`,
+    `Next: ${MERGE}`,
+    'Lane: fast',
+    '',
+    '| Gate | Command | Result | Seconds |',
+    '| --- | --- | --- | ---: |',
+    ...rows,
+    '',
+    'Engines: chromium firefox webkit',
+    'Size: 1,036,670 B packed',
+    'Result: pass',
+    'Total: 3 s',
+    '',
+    '**Agent:** GPT Sol · builder',
+  ].join('\n');
+
+  const indented = await evaluateFullCiLog({
+    gate: gateWithRows([
+      '| static | `bun run ts:check` | pass | 2 |',
+      '  | static | `bun run lint` | fail | 1 |',
+    ]),
+  });
+  expect(indented.problems.some((p) => p.includes('gate log command row 2') && p.includes('malformed'))).toBe(true);
+
+  const unmatchedPass = await evaluateFullCiLog({
+    gate: gateWithRows(['| static | `bun run ts:check | pass | 2 |']),
+  });
+  expect(unmatchedPass.problems.some((p) => p.includes('gate log command row 1') && p.includes('malformed'))).toBe(true);
+
+  const unmatchedFullCi = await evaluateFullCiLog({
+    gate: gateWithRows([`| browser | \`bun run widget-a:check | n/a: covered by Full CI ${FULL_CI_FIXTURE_RUN_ID} | 0 |`]),
+  });
+  expect(unmatchedFullCi.problems.some((p) => p.includes('gate log command row 1') && p.includes('malformed'))).toBe(true);
 });
 
 test('verifies gate log base against the PR actual base branch tip (main for release PRs, not next)', async () => {
