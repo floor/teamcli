@@ -1230,6 +1230,22 @@ test('finds indented table rows and refuses an unmatched single backtick', async
     gate: gateWithRows([`| browser | \`bun run widget-a:check | n/a: covered by Full CI ${FULL_CI_FIXTURE_RUN_ID} | 0 |`]),
   });
   expect(unmatchedFullCi.problems.some((p) => p.includes('gate log command row 1') && p.includes('malformed'))).toBe(true);
+
+  // The result cell may quote a command; it neither spoils a good command cell nor repairs a bad one.
+  const quotedResult = await evaluateFullCiLog({
+    gate: gateWithRows([
+      '| tests | `bun test --isolate` | pass | 2 |',
+      '| tests | bun test --isolate test/build | n/a: covered by full bun test `bun test --isolate` | 0 |',
+    ]),
+  });
+  expect(quotedResult.problems.filter((p) => p.includes('malformed'))).toEqual([]);
+
+  for (const cell of ['`bun run ts:check', 'bun run ts:check`']) {
+    const repeated = await evaluateFullCiLog({
+      gate: gateWithRows([`| static | ${cell} | n/a: same as \`bun run ts:check\` | 0 |`]),
+    });
+    expect(repeated.problems.some((p) => p.includes('gate log command row 1') && p.includes('malformed'))).toBe(true);
+  }
 });
 
 test('verifies gate log base against the PR actual base branch tip (main for release PRs, not next)', async () => {

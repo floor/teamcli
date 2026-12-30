@@ -744,9 +744,10 @@ function gateEvidence(lines: string[], lane: string, rules: LaneRules, authors: 
   const rows = table.slice(2).map((line) => {
     const match = format.row.exec(line);
     if (match === null) return null;
-    const command = match[2];
-    if (typeof command === 'string' && line.includes('`') && !line.includes(`\`${command}\``)) return null;
-    return match;
+    // Only the command cell counts: bare, or in one pair of backticks. The result
+    // cell may name a command in backticks of its own.
+    const cell = line.split('|')[2]?.trim();
+    return cell === match[2] || cell === `\`${match[2]}\`` ? match : null;
   });
   if (table[0] !== '| Gate | Command | Result | Seconds |' || !/^\|[ |:-]+\|$/.test(table[1] ?? '') || rows.length === 0) {
     return { gateProblem: 'the gate log needs a command results table' };
