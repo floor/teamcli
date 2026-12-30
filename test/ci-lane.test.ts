@@ -861,6 +861,182 @@ test('accepts Full CI n/a browser rows only when ci.yml completed green at exact
   expect(wrongBaseSha.problems.some((p) => p.includes('not a recognized browser check command'))).toBe(true);
 });
 
+test('accepts the whole-isolate tests row as Full CI n/a only when ci.yml succeeded at the exact head and its tests job succeeded', async () => {
+  const baseSha = 'b'.repeat(40);
+  const runId = '52442193918';
+
+  type FullIsolateFixture = {
+    rows?: string[];
+    runResponse?: { code: number; body: unknown };
+    jobsPages?: { total_count: number; jobs: { name: string; status?: string; conclusion: string | null }[] }[];
+    ciChecksSource?: { code: number; stdout: string };
+  };
+
+  const evaluate = async (fixture: FullIsolateFixture) => {
+    const rows = fixture.rows ?? [
+      '| static | `bun run ts:check` | pass | 4 |',
+      `| tests | \`bun test --isolate\` | n/a: covered by Full CI ${runId} | 0 |`,
+      `| browser | \`bun run widget-a:check\` | n/a: covered by Full CI ${runId} | 0 |`,
+    ];
+    const gate = makeGateComment(HEAD, MERGE, 'fast', rows, runId);
+    const defaultJobsPages = [{
+      total_count: 3,
+      jobs: [
+        { name: 'tests', status: 'completed', conclusion: 'success' },
+        { name: 'browser (shard-alpha)', status: 'completed', conclusion: 'success' },
+        { name: 'filler', status: 'completed', conclusion: 'success' },
+      ],
+    }];
+    const pages = fixture.jobsPages ?? defaultJobsPages;
+    const runRes = fixture.runResponse ?? {
+      code: 0,
+      body: { id: Number(runId), name: `CI PR #12 against ${baseSha} (full-ci)`, path: '.github/workflows/ci.yml', event: 'pull_request', status: 'completed', conclusion: 'success', head_sha: HEAD },
+    };
+    const ciChecks = fixture.ciChecksSource ?? { code: 0, stdout: SYNTHETIC_CI_CHECKS };
+    const githubInput = {
+      home: '',
+      cwd: '/checkout',
+      via: 'team-gh' as const,
+      now: () => AT,
+      github: (_via: unknown, _cwd: string, args: readonly string[]) => {
+        if (args[0] === 'api' && typeof args[1] === 'string') {
+          if (args[1] === `repos/${REPO}/actions/runs/${runId}`) {
+            return { code: runRes.code, stdout: runRes.code === 0 ? JSON.stringify(runRes.body) : '', stderr: runRes.code === 0 ? '' : 'not found' };
+          }
+          const jobsMatch = new RegExp(`^repos/${REPO}/actions/runs/${runId}/jobs\\?per_page=100&page=(\\d+)$`).exec(args[1]);
+          if (jobsMatch !== null) {
+            const page = Number(jobsMatch[1]);
+            const data = pages[page - 1] ?? { total_count: pages[0]?.total_count ?? 0, jobs: [] };
+            return { code: 0, stdout: JSON.stringify(data), stderr: '' };
+          }
+          if (args[1] === `repos/${REPO}/contents/scripts/ci-checks.ts?ref=${HEAD}`) {
+            return { code: ciChecks.code, stdout: ciChecks.stdout, stderr: ciChecks.code === 0 ? '' : 'not found' };
+          }
+          if (args[1] === `repos/${REPO}/commits/main?per_page=1`) {
+            return { code: 0, stdout: JSON.stringify({ sha: MERGE }), stderr: '' };
+          }
+          return { code: 1, stdout: '', stderr: `unexpected api call: ${args[1]}` };
+        }
+        return {
+          code: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            headRefOid: HEAD,
+            baseRefOid: baseSha,
+            baseRefName: 'main',
+            state: 'OPEN',
+            isDraft: false,
+            body: 'Release PR\nAgent: GPT Sol · builder',
+            changedFiles: 1,
+            files: [{ path: 'src/components/a.ts' }],
+            commits: [{ messageBody: 'Agent: GPT Sol · builder' }],
+            comments: [
+              { body: `Approve at ${HEAD}\nAgent: Claude · reviewer`, authorAssociation: 'MEMBER' },
+              { body: gate, authorAssociation: 'MEMBER' },
+            ],
+          }),
+        };
+      },
+    };
+    const info = await readLanePull(githubInput, rules, 12, HEAD);
+    return { info, problems: await lanePullProblems(githubInput, rules, info, MERGE) };
+  };
+
+  // Green case: the exact tests row is covered by the run's successful tests job, alongside a browser row.
+  const green = await evaluate({});
+  expect(green.problems).toEqual([]);
+  expect(green.info && 'passingCommands' in green.info ? green.info.passingCommands : []).toEqual([
+    'bun run ts:check',
+    'bun test --isolate',
+    'bun run widget-a:check',
+  ]);
+
+  // Green case with only the whole-isolate tests row: no browser check mapping is needed.
+  const testsOnly = await evaluate({
+    rows: [
+      '| static | `bun run ts:check` | pass | 4 |',
+      `| tests | \`bun test --isolate\` | n/a: covered by Full CI ${runId} | 0 |`,
+    ],
+    jobsPages: [{ total_count: 2, jobs: [{ name: 'tests', status: 'completed', conclusion: 'success' }, { name: 'filler', status: 'completed', conclusion: 'success' }] }],
+    ciChecksSource: { code: 1, stdout: '' },
+  });
+  expect(testsOnly.problems).toEqual([]);
+  expect(testsOnly.info && 'passingCommands' in testsOnly.info ? testsOnly.info.passingCommands : []).toEqual([
+    'bun run ts:check',
+    'bun test --isolate',
+  ]);
+
+  // Run at another head: refused.
+  const wrongHead = await evaluate({
+    runResponse: {
+      code: 0,
+      body: { id: Number(runId), name: `CI PR #12 against ${baseSha} (full-ci)`, path: '.github/workflows/ci.yml', event: 'pull_request', status: 'completed', conclusion: 'success', head_sha: 'd'.repeat(40) },
+    },
+  });
+  expect(wrongHead.problems.some((p) => p.includes('not PR head'))).toBe(true);
+
+  // Red or cancelled run: refused even when the tests job itself is green.
+  for (const conclusion of ['failure', 'cancelled'] as const) {
+    const badRun = await evaluate({
+      runResponse: {
+        code: 0,
+        body: { id: Number(runId), name: `CI PR #12 against ${baseSha} (full-ci)`, path: '.github/workflows/ci.yml', event: 'pull_request', status: 'completed', conclusion, head_sha: HEAD },
+      },
+    });
+    expect(badRun.problems.some((p) => p.includes('not success')), conclusion).toBe(true);
+  }
+
+  // Missing tests job: refused.
+  const missingTests = await evaluate({
+    jobsPages: [{
+      total_count: 2,
+      jobs: [
+        { name: 'browser (shard-alpha)', status: 'completed', conclusion: 'success' },
+        { name: 'filler', status: 'completed', conclusion: 'success' },
+      ],
+    }],
+  });
+  expect(missingTests.problems.some((p) => p.includes('missing job "tests"'))).toBe(true);
+
+  // Skipped or failed tests job: refused.
+  for (const conclusion of ['skipped', 'failure'] as const) {
+    const badTestsJob = await evaluate({
+      jobsPages: [{
+        total_count: 2,
+        jobs: [
+          { name: 'tests', status: 'completed', conclusion },
+          { name: 'browser (shard-alpha)', status: 'completed', conclusion: 'success' },
+        ],
+      }],
+    });
+    expect(badTestsJob.problems.some((p) => p.includes('job "tests" did not succeed') && p.includes(conclusion)), conclusion).toBe(true);
+  }
+
+  // Every other non-browser row stays refused: bun test, isolated path rows, and static rows.
+  for (const row of [
+    `| tests | \`bun test\` | n/a: covered by Full CI ${runId} | 0 |`,
+    `| tests | \`bun test --isolate test/build\` | n/a: covered by Full CI ${runId} | 0 |`,
+    `| static | \`bun run ts:check\` | n/a: covered by Full CI ${runId} | 0 |`,
+  ]) {
+    const refused = await evaluate({
+      rows: [
+        `| browser | \`bun run widget-a:check\` | n/a: covered by Full CI ${runId} | 0 |`,
+        row,
+      ],
+    });
+    expect(refused.problems.some((p) => p.includes('non-browser gate')), row).toBe(true);
+  }
+
+  // The exact command on the browser gate is not the tests row: refused.
+  const browserGateRow = await evaluate({
+    rows: [
+      `| browser | \`bun test --isolate\` | n/a: covered by Full CI ${runId} | 0 |`,
+      `| browser | \`bun run widget-a:check\` | n/a: covered by Full CI ${runId} | 0 |`,
+    ],
+  });
+  expect(browserGateRow.problems.some((p) => p.includes('not a recognized browser check command'))).toBe(true);
+});
+
 test('verifies gate log base against the PR actual base branch tip (main for release PRs, not next)', async () => {
   const mainTip = '8'.repeat(40);
   const olderMain = '7'.repeat(40);

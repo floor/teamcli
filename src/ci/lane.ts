@@ -449,7 +449,11 @@ async function readPullCommitMessages(
   return { ok: true, messages: [...compareSeen.values()] };
 }
 
-type FullCiRow = { command: string; runId: string };
+type FullCiRow = { gate: string; command: string; runId: string };
+// The whole-isolate `tests` row may be covered by ci.yml's `tests` job instead of a
+// server pass. merge-evidence's hasPassingFullBunTest does not see this n/a row, so
+// focused `bun test --isolate <path>` rows must stay real pass rows.
+const isWholeIsolateTestsRow = (row: FullCiRow): boolean => row.gate === 'tests' && row.command === 'bun test --isolate';
 type RunJob = { name: string; status?: string; conclusion: string | null };
 
 async function readWorkflowRunJobs(input: CiGitHub, repo: string, runId: string): Promise<Map<string, RunJob[]> | null> {
@@ -576,26 +580,46 @@ async function verifyFullCiRows(
     return { verifiedCommands: [], problems: [...problems] };
   }
 
-  const found = await readCiGitHub(input, ['api', `repos/${repo}/contents/scripts/ci-checks.ts?ref=${head}`,
-    '-H', 'Accept: application/vnd.github.raw+json']);
-  const checkToJob = found.code === 0 && found.stdout.length > 0 && found.stdout.length <= CI_CHECKS_MAX_BYTES
-    ? parseBrowserCheckJobs(found.stdout)
-    : null;
-  if (checkToJob === null) {
-    problems.add(`could not read the browser check-to-job mapping from scripts/ci-checks.ts at ${head.slice(0, 12)}`);
-    return { verifiedCommands: [], problems: [...problems] };
+  let checkToJob: Map<string, string> | null = new Map();
+  if (rows.some((row) => !isWholeIsolateTestsRow(row))) {
+    const found = await readCiGitHub(input, ['api', `repos/${repo}/contents/scripts/ci-checks.ts?ref=${head}`,
+      '-H', 'Accept: application/vnd.github.raw+json']);
+    checkToJob = found.code === 0 && found.stdout.length > 0 && found.stdout.length <= CI_CHECKS_MAX_BYTES
+      ? parseBrowserCheckJobs(found.stdout)
+      : null;
+    if (checkToJob === null) {
+      problems.add(`could not read the browser check-to-job mapping from scripts/ci-checks.ts at ${head.slice(0, 12)}`);
+      return { verifiedCommands: [], problems: [...problems] };
+    }
   }
 
   const verifiedCommands: string[] = [];
   for (const row of rows) {
     const run = runResults.get(row.runId);
     if (run === undefined || !run.ok) continue;
+    if (isWholeIsolateTestsRow(row)) {
+      const matched = run.jobsByName.get('tests');
+      if (matched === undefined || matched.length === 0) {
+        problems.add(`Full CI run ${row.runId} is missing job "tests"`);
+        continue;
+      }
+      const ok = matched.every((job) => (job.status === undefined || job.status === 'completed') && job.conclusion === 'success');
+      if (!ok) {
+        const states = [...new Set(matched.map((job) => (
+          job.status !== undefined && job.status !== 'completed' ? job.status : (job.conclusion ?? 'unknown')
+        )))].join(', ');
+        problems.add(`Full CI run ${row.runId} job "tests" did not succeed (${states})`);
+        continue;
+      }
+      verifiedCommands.push(row.command);
+      continue;
+    }
     const checkName = extractBrowserCheckName(row.command, gateBase, baseRefOid);
     if (checkName === null) {
       problems.add(`Full CI row ${row.command} is not a recognized browser check command`);
       continue;
     }
-    const jobName = checkToJob.get(checkName);
+    const jobName = checkToJob?.get(checkName);
     if (jobName === undefined) {
       problems.add(`Full CI row ${row.command} has no browser CI job in scripts/ci-checks.ts`);
       continue;
@@ -700,10 +724,11 @@ function gateEvidence(lines: string[], lane: string, rules: LaneRules, authors: 
       if (match === null) {
         return { gateProblem: `gate log command row ${idx + 1} has an invalid Full CI reference` };
       }
-      if (gateKind !== 'browser') {
+      const wholeIsolateTestsRow = gateKind === 'tests' && command === 'bun test --isolate';
+      if (gateKind !== 'browser' && !wholeIsolateTestsRow) {
         return { gateProblem: `gate log command row ${idx + 1} claims Full CI coverage on non-browser gate ${gateKind ?? 'unknown'}` };
       }
-      fullCiRows.push({ command, runId: match[1]! });
+      fullCiRows.push({ gate: gateKind ?? 'unknown', command, runId: match[1]! });
     }
   }
   const result = lines.filter((line) => line.startsWith('Result:'));
